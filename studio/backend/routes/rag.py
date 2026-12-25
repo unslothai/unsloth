@@ -613,6 +613,10 @@ def upload_thread_document(
     subject: str = Depends(get_current_subject),
 ) -> dict:
     _require_rag()
+    from storage.studio_db import chat_thread_deleted
+
+    if chat_thread_deleted(thread_id):
+        raise HTTPException(status_code = 404, detail = "Chat not found")
     stored_path, filename, content_hash = _resolve_document_upload(
         file, native_path_lease, config.MEDIA_SOURCE_EXTS
     )
@@ -627,6 +631,10 @@ def upload_thread_document(
             caption = caption,
             content_hash = content_hash,
         )
+    # The delete can commit after the check above.
+    if chat_thread_deleted(thread_id):
+        _discard_document(document_id)
+        raise HTTPException(status_code = 404, detail = "Chat not found")
     return {"documentId": document_id, "jobId": job_id, "filename": filename}
 
 

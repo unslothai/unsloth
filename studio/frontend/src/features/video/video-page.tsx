@@ -259,7 +259,13 @@ import {
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
-import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import {
+  type RestoredRecipe,
+  pickKeepsRestored,
+  recipeModelReloadNote,
+  recipeModelToReload,
+  restoredModelLanded,
+} from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
@@ -1322,8 +1328,10 @@ function VideoGenerator({
   const familySeeded = useRef(false);
   // A preset chosen during the download is newer, so the pick's defaults and rollback must not land.
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
+  const restoredClip = useRef<RestoredRecipe<VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">> | null>(null);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
+    if (restoredClip.current) restoredClip.current.step = "waiting";
     setPendingModelDefaults(null);
     // Equality cannot tell untouched from the same number chosen again.
     if (!pickRecipeSuperseded.current?.()) {
@@ -1842,6 +1850,7 @@ function VideoGenerator({
   }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, durationOptions, familyDefaultFrames, fps, resolutionPresets, startGuidance, startHeight, startSteps, startWidth, status?.defaults, status?.loaded]);
   const applyVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
+      restoredClip.current = null;
       const size = fitVideoSize(params.width, params.height, sizeLimits);
       const rate = presetFps(params.fps);
       const options = presetDurationOptions(rate);
@@ -1907,8 +1916,9 @@ function VideoGenerator({
     [sizeLimits],
   );
   const applyVideoModelDefaults = useCallback(
-    (repoId: string, effectiveFamilyOverride = familyOverride) => {
+    (repoId: string, effectiveFamilyOverride = familyOverride, loadId?: string) => {
       const revert = quantRevert.current;
+      const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimVideoRecipe();
         revert.commitRecipeClaim = claim.commit;
@@ -1923,20 +1933,27 @@ function VideoGenerator({
       const recommended = saved ?? (forcedFamily ? null : recommendedSettingsFor(repoId, "video")) ?? builtIn;
       const model = { repoId, family: effectiveFamilyOverride };
       setPendingModelDefaults({ ...builtIn, model });
+      if (revert) {
+        revert.modelSeeded ??= modelSeeded.current;
+        revert.familySeeded ??= familySeeded.current;
+      }
+      // revertPick restores both markers so a saved recipe can still outrank a discovered resident.
+      modelSeeded.current = true;
+      familySeeded.current = true;
+      if (pickKeepsRestored(restoredClip.current, repick, repoId, null, loadId)) {
+        // Nor may the load's own defaults land on it.
+        pickRecipeSuperseded.current = () => true;
+        return;
+      }
       setSteps(recommended.steps);
       setGuidance(recommended.guidance);
       const savedSize: [number, number] | null =
         saved?.width && saved.height ? [saved.width, saved.height] : null;
       if (savedSize) showResolution(savedSize);
       if (revert) {
-        revert.modelSeeded ??= modelSeeded.current;
-        revert.familySeeded ??= familySeeded.current;
         revert.appliedSteps = recommended.steps;
         revert.appliedGuidance = recommended.guidance;
       }
-      // revertPick restores both markers so a saved recipe can still outrank a discovered resident.
-      modelSeeded.current = true;
-      familySeeded.current = true;
       const before = formSettings.current;
       const after = { steps: recommended.steps, guidance: recommended.guidance };
       if (sameSettings(before, after) || sameSettings(before, VIDEO_DEFAULT_GEN)) return;
@@ -2036,6 +2053,15 @@ function VideoGenerator({
       // This status confirms the pick. Runs after the family effect on the same status.
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
+      const restored = restoredClip.current;
+      if (restored && !applyDefaults && restoredModelLanded(restored, status, ggufQuantLabel)) {
+        restoredClip.current = null;
+        // What only the clip's own family could take, or the clip did not record.
+        const clipFps = restored.recipe.fps;
+        if (clipFps && fpsOptions?.includes(clipFps)) setPickedFps(clipFps);
+        if (restored.recipe.flow_shift == null) setFlowShift(defaultFlowShift);
+        if (restored.recipe.audio_flow_shift == null) setAudioFlowShift(defaultAudioFlowShift);
+      } else if (restored?.step === "passed") restoredClip.current = null;
       if (!applyDefaults) return;
       setSteps(residentSteps ?? defaultSteps);
       setGuidance(residentGuidance ?? defaultGuidance);
@@ -2047,9 +2073,12 @@ function VideoGenerator({
     defaultFlowShift,
     defaultGuidance,
     defaultSteps,
+    fpsOptions,
     residentGuidance,
     residentSteps,
     loadedModelKey,
+    setPickedFps,
+    status,
     videoPresets.storedRecipe,
   ]);
 
@@ -2170,6 +2199,8 @@ function VideoGenerator({
         toast.success("Settings restored. Add the source clip again to reproduce this clip.");
         return;
       }
+      // Newer than a pick still loading, whose defaults and rollback must not land on it.
+      if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
       if (video.prompt) setPrompt(video.prompt);
       const restoredNegative = video.negative_prompt ?? "";
       setNegativePrompt(restoredNegative);
@@ -2208,7 +2239,8 @@ function VideoGenerator({
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
         resolutionChosen.current = true;
-        setResolutionIntent(size);
+        // Unfitted: the loaded family shows the nearest it takes, and the clip's own model takes them as they are.
+        setResolutionIntent([video.width, video.height]);
         const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
         setAspect(matched.key);
         setPortrait(matched.portrait);
@@ -2217,10 +2249,10 @@ function VideoGenerator({
       const clipFps = video.fps;
       const clipFrames = video.num_frames;
       if (clipFps && clipFrames) {
+        setDurationIntentSeconds(clipFrames / clipFps);
         // The clip's count only when this family's window takes it.
         if (!statusKnown) {
           setPendingPresetFps({ fps: clipFps });
-          setDurationIntentSeconds(clipFrames / clipFps);
           setNumFrames(clipFrames);
         } else if (fpsOptions?.includes(clipFps)) {
           const option = restoredClipDuration(
@@ -2229,13 +2261,9 @@ function VideoGenerator({
             clipFps,
           );
           setPickedFps(clipFps);
-          if (option) {
-            setDurationIntentSeconds(option.seconds);
-            setNumFrames(option.frames);
-          }
+          if (option) setNumFrames(option.frames);
         } else if (durationOptions.some((o) => o.frames === clipFrames)) {
           // Restore the frame count when it lies on the current lattice.
-          setDurationIntentSeconds(clipFrames / fps);
           setNumFrames(clipFrames);
         }
       }
@@ -2257,11 +2285,12 @@ function VideoGenerator({
           : "Settings restored to inputs",
       );
       const reloadModel = recipeModelToReload(video, restoreStatusRef.current, ggufQuantLabel);
+      restoredClip.current = reloadModel ? { recipe: video, step: "waiting" } : null;
       if (reloadModel) {
         toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
       }
     },
-    [sizeLimits, durationOptions, fps, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3528,7 +3557,11 @@ function VideoGenerator({
         quantRevert.current = revert;
         setQuant(null);
         // The distilled variant lives in the filename; otherwise defaults fall to LTX 40-step/CFG-4.
-        applyVideoModelDefaults(spec.filename ? `${id}/${spec.filename}` : id, nextFamilyOverride);
+        applyVideoModelDefaults(
+          spec.filename ? `${id}/${spec.filename}` : id,
+          nextFamilyOverride,
+          pipelineTarget.repoId,
+        );
         if (isH3PipelinePick(id, spec.kind, nextFamilyOverride)) {
           setPendingH3Load({
             repoId: pipelineTarget.repoId,
@@ -3640,7 +3673,7 @@ function VideoGenerator({
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
       quantRevert.current = revert;
       setQuant(null);
-      applyVideoModelDefaults(id, nextFamilyOverride);
+      applyVideoModelDefaults(id, nextFamilyOverride, pipelineTarget.repoId);
       // The on-device H3 pipeline lands here and needs the partition question too.
       if (isH3PipelinePick(id, "pipeline", nextFamilyOverride)) {
         setPendingH3Load({
@@ -3724,6 +3757,7 @@ function VideoGenerator({
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
       quantRevert.current = revert;
       setQuant(null);
+      restoredClip.current = null;
       applyVideoModelDefaults(args.baseRepo, "auto");
       const deployLoras: LoraSpecInput[] = [{ id: loraId, weight: 1 }];
       setLoraSelection(deployLoras);

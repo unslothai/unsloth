@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -41,6 +42,8 @@ class ImportSummary:
     messages: int = 0
     skipped: int = 0
     warnings: list[str] = field(default_factory = list)
+    missing_documents: list[str] = field(default_factory = list)
+    indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
 
 
 @dataclass
@@ -85,6 +88,7 @@ class Transcript:
     new_ids: bool = False
     # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
+    on_new: Optional[Callable[[], None]] = None
 
 
 @dataclass(frozen = True)
@@ -104,6 +108,13 @@ class Source:
     # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
     prefix_projects: bool = True
     managed_homes: Optional[Callable[[], list[Path]]] = None
+    # Outside state read_transcript depends on; None if a change could go unseen. Leave unset when
+    # the source also reads a database or attachments: those are always read again.
+    stamp: Optional[Callable[[Path], Optional[tuple]]] = None
+    # (project, is it new, {chat with new messages: is it new}, summary, what holds back indexing)
+    copy_documents: Optional[
+        Callable[[SourceProject, bool, dict[Path, bool], ImportSummary, threading.Semaphore], None]
+    ] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
@@ -279,6 +290,24 @@ def file_times_ms(path: Path) -> tuple[int, int]:
     info = path.stat()
     created = getattr(info, "st_birthtime", None) or info.st_ctime
     return int(created * 1000), int(max(info.st_mtime, created) * 1000)
+
+
+# A file written this recently may be written again without its times moving (FAT keeps 2 s steps).
+_STAMP_SETTLE_NS = 3 * 10**9
+
+
+def file_stamp(path: Path) -> Optional[tuple]:
+    """() if the file is missing, None while another write could go unseen."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+    if info.st_mtime_ns > time.time_ns() - _STAMP_SETTLE_NS:
+        return None
+    # The inode and ctime catch a same-size replacement that kept the old modification time.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _zstd_reader(raw):
@@ -703,6 +732,8 @@ def _import_session(
         except studio_db.ChatThreadDeletedError:
             summary.skipped += 1
             return False
+    if not existing and transcript.on_new:
+        transcript.on_new()
     # One read of the thread's rows serves both passes; nothing writes between them.
     stored = studio_db.list_chat_messages(thread_id) if existing else []
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
@@ -744,6 +775,48 @@ def _import_session(
     return True
 
 
+# {source: {file: (what its last pass depended on, imported, skipped)}}; guarded by sync._lock.
+# A pass that wrote moved its chat's revision, so it never matches.
+_SETTLED: dict[str, dict[Path, tuple[tuple, bool, int]]] = {}
+
+
+@dataclass
+class _Settled:
+    before: dict[Path, tuple[tuple, bool, int]]
+    chats: dict[str, int]
+    marks: dict[str, tuple[int, str]]
+    now: dict[Path, tuple[tuple, bool, int]] = field(default_factory = dict)
+    # Chats this sync has already read a file into, so ``chats`` may be out of date for them.
+    touched: set[str] = field(default_factory = set)
+
+
+def _import_session_if_changed(
+    source: Source,
+    path: Path,
+    project_id: Optional[str],
+    summary: ImportSummary,
+    moved_from: Optional[str],
+    settled: _Settled,
+) -> bool:
+    # Read before the files are: a write during the pass then differs from what is remembered.
+    files = source.stamp(path)
+    session_id = source.session_id(path)
+    thread_id = thread_id_for(source, session_id)
+    stored = (settled.chats.get(thread_id), settled.marks.get(session_id))
+    key = (files, project_id, moved_from, stored)
+    last = settled.before.get(path)
+    if files and last and last[0] == key and thread_id not in settled.touched:
+        settled.now[path] = last
+        summary.skipped += last[2]
+        return last[1]
+    settled.touched.add(thread_id)
+    skipped, counts = summary.skipped, (summary.messages, len(summary.warnings))
+    imported = _import_session(source, path, project_id, summary, moved_from)
+    if files and counts == (summary.messages, len(summary.warnings)):
+        settled.now[path] = (key, imported, summary.skipped - skipped)
+    return imported
+
+
 def _all_filed(source: Source, project: SourceProject) -> bool:
     return not project.moved_from and all(
         studio_db.get_chat_thread(thread_id_for(source, source.session_id(path)))
@@ -752,7 +825,12 @@ def _all_filed(source: Source, project: SourceProject) -> bool:
 
 
 def _import_project(
-    source: Source, project: SourceProject, summary: ImportSummary, now_ms: int
+    source: Source,
+    project: SourceProject,
+    summary: ImportSummary,
+    now_ms: int,
+    indexing: threading.Semaphore,
+    settled: Optional[_Settled] = None,
 ) -> None:
     if project.slug is None:
         project_id, existing = None, {}
@@ -779,20 +857,28 @@ def _import_project(
         project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
+    changed = {}
     for path in project.sessions:
+        new_chats, messages = summary.new_chats, summary.messages
         moved_from = project.moved_from.get(path)
+        if moved_from is not None:
+            moved_from = project_id_for(source, moved_from)
         try:
-            imported += _import_session(
-                source,
-                path,
-                project_id,
-                summary,
-                project_id_for(source, moved_from) if moved_from is not None else None,
-            )
+            if settled is None:
+                imported += _import_session(source, path, project_id, summary, moved_from)
+            else:
+                imported += _import_session_if_changed(
+                    source, path, project_id, summary, moved_from, settled
+                )
         except sqlite3.Error:
             raise  # storage failure, not a corrupt file
         except Exception as exc:
             summary.warnings.append(f"{path.name}: could not be imported ({exc}).")
+        if (summary.new_chats, summary.messages) != (new_chats, messages):
+            changed[path] = summary.new_chats > new_chats
+    if changed and source.copy_documents:
+        new_project = bool(project_id) and not existing
+        source.copy_documents(project, new_project, changed, summary, indexing)
     if project_id is None:
         summary.chats += imported
     elif studio_db.list_chat_threads(project_id = project_id):
@@ -836,8 +922,13 @@ def run_import(
     home: Optional[Path] = None,
     exclude: frozenset[str] = frozenset(),
     lift_tombstones: bool = True,
+    skip_unchanged: bool = False,
 ) -> ImportSummary:
     summary = ImportSummary()
+    before = _SETTLED.pop(source.key, {})
+    settled = None
+    if skip_unchanged and source.stamp:
+        settled = _Settled(before, *studio_db.get_external_import_states(source.key))
     now_ms = int(time.time() * 1000)
     projects = [p for p in source.projects(home) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
@@ -851,8 +942,15 @@ def run_import(
         for project in projects:
             project.sessions = [p for p in project.sessions if source.session_id(p) not in twins]
         projects = [p for p in projects if p.sessions]
-    for project in projects:
-        _import_project(source, project, summary, now_ms)
+    # Every document is listed before the first is read, then two at a time.
+    indexing = threading.Semaphore(0)
+    try:
+        for project in projects:
+            _import_project(source, project, summary, now_ms, indexing, settled)
+    finally:
+        indexing.release(2)
+    if settled is not None:
+        _SETTLED[source.key] = settled.now
     _drop_emptied_projects(
         {
             project_id_for(source, slug)

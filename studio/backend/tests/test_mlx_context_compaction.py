@@ -621,11 +621,12 @@ def _read_logs(
         yield "".join(call % i for i in range(done, min(12, done + per_reply))) or "Done."
 
     def _execute(_name, arguments, **kwargs):
-        rooms.append(kwargs["result_budget_tokens"])
-        token = tools_mod._REQUEST_RESULT_BUDGET.set(rooms[-1])
+        token = tools_mod._REQUEST_RESULT_BUDGET.set(kwargs["result_budget_tokens"])
         try:
             text = _log(int(arguments["command"][7:]), window // 2)
-            return tools_mod._fit_result_to_room(text, "terminal")
+            fitted = tools_mod._fit_result_to_room(text, "terminal")
+            rooms.append(tools_mod._request_result_room())
+            return fitted
         finally:
             tools_mod._REQUEST_RESULT_BUDGET.reset(token)
 

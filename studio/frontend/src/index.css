@@ -3588,6 +3588,12 @@ html[data-chat-font] .aui-root {
 	.dark :is(.composer-pill-btn, .unsloth-thinking-pill, .unsloth-composer-plus):is(:hover:not(:disabled), [data-state="open"]) {
 		background-color: color-mix(in srgb, var(--accent) 60%, var(--card));
 	}
+	/* These dark accents are close to grey and dimmer than the ink, so the on pill looked off: dim the off pills.
+	   A lowered contrast slider already fades --foreground, so ease off there or the label is unreadable. */
+	:root:is([data-palette="earl-grey"], [data-palette="espresso"], [data-palette="gingerbread"], [data-palette="oat-milk"]).dark
+		.composer-pill-btn[data-active="false"]:not(:disabled, .opacity-40) {
+		color: color-mix(in oklab, var(--foreground) calc(60% / min(1, var(--contrast-wash-gain, 1))), transparent);
+	}
 	/* Permission-level pill: higher-contrast grey than the resting pills so
 	   the active level stays legible (darker in light mode, lighter in dark).
 	   Full access looks like every other level. */
@@ -8729,25 +8735,23 @@ html[data-glass="macos"] [data-slot="chat-settings-panel"] {
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 /* Not WebKitGTK < 2.54 glass: its strip mask keeps only the caption. */
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {
-  --chat-settings-top: 0px;
-  padding-top: var(--studio-custom-titlebar-height, 0px);
-}
 html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-resize-handle"] {
   top: var(--studio-custom-titlebar-height, 0px);
 }
-/* The strip's glass covers this column: two adjacent backdrop blurs always show a seam. */
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {
+/* The strip covers only the docked column. The popover over chat needs its own glass. */
+html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] {
+  --chat-settings-top: 0px;
+  padding-top: var(--studio-custom-titlebar-height, 0px);
   background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
 }
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]::before {
+html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"]::before {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] > [data-chat-settings-content] {
+html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] > [data-chat-settings-content] {
   border-left-color: transparent;
 }
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] .bg-panel-surface,
@@ -8766,13 +8770,13 @@ html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat
 html.dark[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="chat-settings-panel"] {
   box-shadow: inset 1px 0 0 rgb(255 255 255 / .08);
 }
-html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] {
   transition: border-top-left-radius .2s ease;
 }
-html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-sidebar-glass-frame]) aside[data-slot="chat-settings-panel"] {
+html[data-glass][data-chat-wallpaper-workspace-ready]:not([data-sidebar-glass-frame]) aside[data-chat-settings-layout="docked"] {
   border-top-left-radius: min(14px, var(--studio-custom-titlebar-height, 0px));
 }
-html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] > [data-chat-settings-content] {
+html[data-glass][data-chat-wallpaper-workspace-ready] aside[data-chat-settings-layout="docked"] > [data-chat-settings-content] {
   border-top-left-radius: inherit;
 }
 

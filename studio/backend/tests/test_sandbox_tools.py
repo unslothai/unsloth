@@ -2782,12 +2782,30 @@ class TestSandboxEnvIsolation:
             "TMP",
             "HOMEDRIVE",  # Windows only; Path.home() at the workdir, never inherited
             "HOMEPATH",
+            "ONEDNN_MAX_CPU_ISA",  # Windows only; unsloth/_onednn_amx_env.py
+            "DNNL_MAX_CPU_ISA",
         }
         extras = set(env.keys()) - allowed
         assert not extras, f"sandbox env added unexpected keys: {extras}"
         assert env["MPLBACKEND"] == "Agg"
         assert env["PYTHONPATH"].endswith("sandbox_site")
         assert "leak-me" not in env["PYTHONPATH"]
+
+    @pytest.mark.parametrize("name", ["ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"])
+    def test_a_windows_tool_call_keeps_the_limit_on_cpu_instructions(
+        self, monkeypatch, tmp_path, name
+    ):
+        """Studio sets it on virtual machines whose AMX is broken: without it a bfloat16 product kills the call."""
+        import core.inference.tools as tools_mod
+
+        _build_safe_env = tools_mod._build_safe_env
+        for other in ("ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"):
+            monkeypatch.delenv(other, raising = False)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(tools_mod.shutil, "which", lambda *a, **k: None)
+        assert not {"ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"} & set(_build_safe_env(str(tmp_path)))
+        monkeypatch.setenv(name, "AVX512_CORE_FP16")
+        assert _build_safe_env(str(tmp_path))[name] == "AVX512_CORE_FP16"
 
     def _trusted_git_bash(
         self,

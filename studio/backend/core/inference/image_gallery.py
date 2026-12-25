@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from core.inference import gallery_flags, image_sources, png_encode
+from core.inference import gallery_flags, image_sources, png_encode, temporary_media
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, studio_root
@@ -246,6 +246,8 @@ def _publish(image_id: str, meta: dict[str, Any], data: bytes) -> dict[str, Any]
     tmp_path = directory / f".{image_id}.png.tmp"
     try:
         tmp_path.write_bytes(data)
+        source = image_sources.entry(meta.get("sources"), "init") or {}
+        temporary_media.hold(directory, image_id, source.get("id"))
         os.replace(tmp_path, final_path)
     except BaseException:
         try:
@@ -510,7 +512,7 @@ def list_images(
     pngs = [
         (stem, entry, _entry_stat(entry))
         for stem, entry in listed
-        if gallery_flags.is_archived(flags, stem) == archived
+        if gallery_flags.on_shelf(flags, stem, archived)
     ]
     pngs.sort(
         key = lambda png: (
@@ -664,6 +666,9 @@ def versions(image_id: str) -> list[dict[str, Any]]:
                 reached.add(child)
                 queue.append(child)
     flags = gallery_flags.read(directory)
+    if not gallery_flags.is_held(flags, image_id):
+        # What a temporary chat made of this picture is still that chat's own.
+        order = [stem for stem in order if not gallery_flags.is_held(flags, stem)]
     records = [
         {**_record(stem, metas[stem], flags, directory = directory), "parent_id": parents.get(stem)}
         for stem in order
@@ -731,7 +736,7 @@ def clear(include_archived: bool = False) -> int:
             meta = _read_meta(path)
             if meta is None:
                 continue
-            if not include_archived and gallery_flags.is_archived(flags, path.stem):
+            if not include_archived and not gallery_flags.on_shelf(flags, path.stem, False):
                 continue
             try:
                 path.unlink()

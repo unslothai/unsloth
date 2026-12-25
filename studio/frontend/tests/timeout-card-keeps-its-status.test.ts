@@ -53,9 +53,11 @@ test("a stream whose marker line the backend indented is shown once", () => {
   assert.equal(timedOutCard.split("finished step").length - 1, 1, timedOutCard);
   assert.ok(timedOutCard.endsWith(SENTENCE), timedOutCard);
 
-  const completed = "progress\n__FILES__:[]\nfinished step\n";
-  const completedCard = preferFullToolOutput(completed, "progress\n __FILES__:[]\nfinished step\n");
-  assert.equal(completedCard.split("finished step").length - 1, 1, completedCard);
+  for (const marker of ["__FILES__:[]", "__FOLDER__:7"]) {
+    const completed = `progress\n${marker}\nfinished step\n`;
+    const completedCard = preferFullToolOutput(completed, `progress\n ${marker}\nfinished step\n`);
+    assert.equal(completedCard.split("finished step").length - 1, 1, completedCard);
+  }
 });
 
 test("a colored marker line is shown once whether or not the result was truncated", () => {
