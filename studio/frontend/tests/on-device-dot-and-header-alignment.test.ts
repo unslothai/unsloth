@@ -262,13 +262,13 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "and none takes its probe state either",
   );
   assert.equal(
-    PICKERS.split("gpuGb={expanderGpuGb}").length - 1,
+    PICKERS.match(/gpuGb=\{mediaGpuGb\((entry\.id|entry\.repoId|c\.repo_id|id)\) \?\? expanderGpuGb\}/g)?.length,
     6,
     "four expanders and the two quant rows beside them",
   );
   // The memoized On Device rows' two expanders take the same figure through one props object.
   assert.ok(PICKERS.includes("gpuGb: expanderGpuGb,"));
-  assert.equal(PICKERS.split("gpuGb={expander.gpuGb}").length - 1, 2);
+  assert.equal(PICKERS.split(" ?? expander.gpuGb}").length - 1, 2);
   assert.ok(
     HUB_CARD.includes(
       "const showFitInfo = !mediaRuntime && (Boolean(gpuGb) || Boolean(systemRamGb));",
@@ -317,21 +317,22 @@ test("chat and the Hub answer the fit question with one formula", () => {
   const hubSource = new Function(
     "mediaRow",
     "result",
+    "mediaGpu",
     "gpu",
     "inferenceGpu",
     "withMediaLoadRam",
     `return (${sourceExpression});`,
   );
   const hubSourceOf = (mediaRow: boolean, isGguf: boolean) =>
-    hubSource(mediaRow, { isGguf }, "torch", "gguf", (g: string) => `${g}+freed`);
+    hubSource(mediaRow, { isGguf }, "load card", "torch", "gguf", (g: string) => `${g}+freed`);
   assert.equal(hubSourceOf(false, true), "gguf");
   assert.equal(hubSourceOf(false, false), "torch");
   // A media load frees the chat model first, also when its file is a GGUF.
-  assert.equal(hubSourceOf(true, true), "torch+freed");
-  assert.equal(hubSourceOf(true, false), "torch+freed");
+  assert.equal(hubSourceOf(true, true), "load card+freed");
+  assert.equal(hubSourceOf(true, false), "load card+freed");
   assert.ok(HUB_PAGE.includes("mediaLoad: mediaRow,"));
   assert.ok(
-    HUB_PAGE.includes("studioPageForTask(result.pipelineTag) !== undefined"),
+    /const page = studioPageForTask\(result\.pipelineTag\);\s*const mediaRow = page !== undefined;/.test(HUB_PAGE),
   );
   // The count narrows with the capacity so both describe the same inventory.
   assert.ok(RECOMMENDED.includes("deviceCount: 1,"), "scoped to one device");

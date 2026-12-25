@@ -94,29 +94,22 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     return out.squeeze(1) if flat else out
 
 
-def _with_lora(layer, x):
-    """One token per row through PEFT's 4-bit LoRA layer with one rounding, or None: PEFT's forward runs."""
+def lora_step(layer, x):
+    """(base layer, A, B, scale) of PEFT's LoRA layer for a step of one token per row [rows, 1, in_features] that one
+    kernel can run with its LoRA, or None: no such step, or a layer that needs PEFT's forward."""
     if x.dim() != 3 or x.shape[1] != 1 or not x.is_cuda or x.dtype not in _DTYPES:
-        return None
-    rows = x.shape[0]
-    one_launch = K._nf4_lora_linear is not None and K._nf4_lora_takes(rows, x.device.index)
-    least_rows, least_elements = _own_from(x.device)
-    if not one_launch and not least_rows <= rows <= K._gemv_rows_cap(x.device):
         return None
     adapters = layer.active_adapters
     if len(adapters) != 1 or layer.disable_adapters or layer.merged:
         return None
-    adapter, base = adapters[0], layer.base_layer
+    adapter = adapters[0]
     if adapter not in layer.lora_A or adapter in layer.lora_variant or type(x) is not torch.Tensor:
         return None
-    weight = base._parameters.get("weight")
-    quant_state = getattr(weight, "quant_state", None)
-    lora_A, lora_B, bias = layer.lora_A[adapter], layer.lora_B[adapter], base.bias
+    lora_A, lora_B = layer.lora_A[adapter], layer.lora_B[adapter]
     dropout = layer.lora_dropout[adapter]
+    bias = getattr(layer.base_layer, "bias", None)
     if (
-        getattr(quant_state, "quant_type", None) != "nf4"
-        or base.compute_dtype is not x.dtype
-        or lora_A.bias is not None
+        lora_A.bias is not None
         or lora_B.bias is not None
         or (dropout.training and type(dropout) is not torch.nn.Identity)
         or (
@@ -128,8 +121,28 @@ def _with_lora(layer, x):
         or not _PLAIN_EAGER[0](x)
     ):
         return None
-    A, B = K._fast_lora_weights(lora_A.weight, lora_B.weight, x.dtype)
-    args = (x, weight, quant_state, A, B, layer.scaling[adapter], bias)
+    return layer.base_layer, lora_A.weight, lora_B.weight, layer.scaling[adapter]
+
+
+def _with_lora(layer, x):
+    """One token per row through PEFT's 4-bit LoRA layer with one rounding, or None: PEFT's forward runs."""
+    if x.dim() != 3 or x.shape[1] != 1 or not x.is_cuda or x.dtype not in _DTYPES:
+        return None
+    rows = x.shape[0]
+    one_launch = K._nf4_lora_linear is not None and K._nf4_lora_takes(rows, x.device.index)
+    least_rows, least_elements = _own_from(x.device)
+    if not one_launch and not least_rows <= rows <= K._gemv_rows_cap(x.device):
+        return None
+    step = lora_step(layer, x)
+    if step is None:
+        return None
+    base, A, B, scale = step
+    weight = base._parameters.get("weight")
+    quant_state = getattr(weight, "quant_state", None)
+    if getattr(quant_state, "quant_type", None) != "nf4" or base.compute_dtype is not x.dtype:
+        return None
+    A, B = K._fast_lora_weights(A, B, x.dtype)
+    args = (x, weight, quant_state, A, B, scale, base.bias)
     out = K._nf4_lora_linear(*args) if one_launch else None
     # On a card with the one launch kernel, our kernel for few rows is what beats it there.
     if out is None and (
