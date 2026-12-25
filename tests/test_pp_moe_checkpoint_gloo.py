@@ -44,7 +44,7 @@ if wrapper and not gpu:  # with the class a GPU loads: the CPU loader takes the 
         name, transformers.AutoConfig.from_pretrained(name), load, kw
     )
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
-if four and not gpu:
+if (four or os.environ.get("TEST_UNSLOTH_EXPERTS") == "1") and not gpu:
     # A one-process CPU load applies these after the load, so the experts would stay 16-bit there.
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
     for patch in list(TEMPORARY_PATCHES):
@@ -80,10 +80,14 @@ if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
         assert bc.patch_block_compile(model)
     finally:
         torch.cuda.is_available, torch.compile = available, real
-if os.environ.get("TEST_DOUBLE") == "1":
-    model.double()
+gc_stats = {"checkpoint_calls": 0, "offloaded": 0, "restored": 0}
+if os.environ.get("TEST_UNSLOTH_GC"):  # Unsloth's checkpoint instead of torch's: on CPU ranks the loader leaves it off
+    sys.path.insert(0, os.path.join(os.environ["TEST_REPO"], "tests"))
+    from test_parallel_cp_compose_gloo import _install_unsloth_checkpoint
+    _install_unsloth_checkpoint(model, os.environ["TEST_UNSLOTH_GC"], gc_stats)
 packed = sum(type(p).__name__ == "Params4bit" and "experts" in n for n, p in model.named_parameters())
-grads, calls = {}, []
+grads, calls, cp_sizes = {}, [], [1]
+from unsloth.context_parallel import get_cp_manager
 def named():
     return {n: p for n, p in model.named_parameters() if p.requires_grad}
 class Record(TrainerCallback):
@@ -111,11 +115,12 @@ if first:
 if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
-            first = next((m for n, m in module.named_children() if "norm" in n or "attn" in n), None)
-            if first is not None:
-                first.register_forward_pre_hook(lambda *_: calls.append(1))
+            part = next((m for n, m in module.named_children() if "norm" in n or "attn" in n), None)
+            if part is not None:
+                part.register_forward_pre_hook(lambda *_: calls.append(1))
 from unsloth import parallel_capabilities as caps
 memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
+trainer.model.register_forward_pre_hook(lambda *_: cp_sizes.append(getattr(get_cp_manager(), "size", 1)))
 from unsloth.utils import compile_counters
 before = compile_counters.snapshot()
 if os.environ.get("TEST_OFFLOAD_HOOKS") == "1":  # what the default checkpointing does on a GPU: a recompute gets new tensors
@@ -127,7 +132,7 @@ from unsloth.models._block_compile import get_block_compile_stats
 log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
     dict(
-        loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
+        cp_size = max(cp_sizes), gc_stats = gc_stats, loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
         calls = len(calls), packed = packed, memory = memory, compiled = compiled,
         blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, used = compile_counters.since(before), stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
     ),
@@ -215,6 +220,7 @@ def _train(
     case,
     aux,
     gpus = "",
+    axis = "pp",
     **extra,
 ):
     from spawned_exit import rank_command
@@ -242,7 +248,7 @@ def _train(
     if stages > 1:
         from tests._rendezvous_port import free_port
         env.update(
-            UNSLOTH_PARALLEL = f"pp={stages}",
+            UNSLOTH_PARALLEL = f"{axis}={stages}",
             MASTER_ADDR = "127.0.0.1",
             MASTER_PORT = str(free_port()),
             WORLD_SIZE = str(stages),

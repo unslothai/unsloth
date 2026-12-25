@@ -82,18 +82,6 @@ AMD_CARDS = {
     48: "AMD Radeon PRO W7900",
 }
 
-AMD_GFX = {
-    "RX 6700": "gfx1031",
-    "RX 7600": "gfx1102",
-    "RX 7700 XT": "gfx1101",
-    "RX 7900": "gfx1100",
-    "W7900": "gfx1100",
-    "8060S": "gfx1151",
-    "RX 9060 XT": "gfx1200",
-    "RX 9070 XT": "gfx1201",
-    "R9700": "gfx1201",
-}
-
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "cpu-linux")
 
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
@@ -833,6 +821,7 @@ def cells(full = None):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
     for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
         add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 32, 4, 128)
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -1386,7 +1375,8 @@ def make_release_tools(bindir, system):
 
 
 def _amd_gfx(name):
-    return next((gfx for card, gfx in AMD_GFX.items() if card in name), None)
+    from utils.hardware.hardware import _GPU_NAME_GFX_TABLE
+    return next((gfx for card, gfx in _GPU_NAME_GFX_TABLE if re.search(card, name, re.I)), None)
 
 
 def release_marker(cell):

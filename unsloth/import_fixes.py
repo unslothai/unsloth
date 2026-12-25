@@ -10357,6 +10357,25 @@ def _torch_is_rocm():
     return _is_rocm_torch(torch)
 
 
+def raise_open_file_limit(want = 65536):
+    """ROCm torch keeps every compiled kernel's file open, so long runs pass the usual soft limit of 1024."""
+    if (
+        sys.platform != "linux"
+        or os.environ.get("UNSLOTH_RAISE_FILE_LIMIT", "1") == "0"
+        or not _torch_is_rocm()
+    ):
+        return
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = want if hard == resource.RLIM_INFINITY else min(want, hard)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
 def _sdpa_has_flag(fn, flag):
     """``flag`` on ``fn`` or anything it wraps (later SDPA wrappers keep ``__wrapped__``)."""
     for _ in range(32):
