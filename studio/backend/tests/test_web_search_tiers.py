@@ -23,10 +23,12 @@ class _Recorder:
     def __init__(self, monkeypatch):
         self._monkeypatch = monkeypatch
         self.calls = []
+        self.regions = []
 
     def _search_for(self, name, behaviour):
         def search(engine, query, **kwargs):
             self.calls.append((name, query))
+            self.regions.append(kwargs.get("region"))
             if behaviour == "empty":
                 return []
             if behaviour == "raise":
@@ -94,6 +96,18 @@ def test_tier_two_runs_only_after_tier_one_finds_nothing(engine_calls):
     contacted = _names(engine_calls)
     assert set(contacted) & set(TIER2), "tier 2 was never reached"
     assert "yandex" not in contacted
+    assert "URL: https://" in result
+
+
+def test_configured_region_reaches_ddgs_engines_in_both_tiers(monkeypatch, engine_calls):
+    _require_two_tiers()
+    monkeypatch.setenv("UNSLOTH_WEB_SEARCH_REGION", "hu-hu")
+    engine_calls.install(lambda name: "empty" if name in TIER1 else "results")
+
+    result = tools.execute_tool("web_search", {"query": "Hungarian railway"})
+
+    assert set(engine_calls.names) & set(TIER2)
+    assert set(engine_calls.regions) == {"hu-hu"}
     assert "URL: https://" in result
 
 
