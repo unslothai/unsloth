@@ -600,25 +600,60 @@ function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
   );
 }
 
+const TABLE_PT = 14;
+const MIN_TABLE_PT = 7;
+
 function SlideTable({
   rows,
   headerRows = [0],
   caption,
+  grid,
   widthPt,
 }: {
   rows: string[][];
   headerRows?: number[];
   caption?: string;
+  grid?: SlideBox["grid"];
   widthPt: number;
 }) {
+  const fit = useCallback(
+    (table: HTMLTableElement | null) => {
+      const box = table?.parentElement;
+      if (!table || !box) return;
+      const fits = () => box.scrollHeight <= box.clientHeight;
+      const fitsAt = (pt: number) => {
+        table.style.fontSize = `${(pt / widthPt) * 100}cqw`;
+        if (table.caption) table.style.height = `calc(100% - ${table.caption.offsetHeight + 1}px)`;
+        return fits();
+      };
+      // Measuring starts the load of the fonts this text needs, so ready waits for them.
+      fits();
+      void document.fonts.ready.then(() => {
+        if (fits()) return;
+        table.style.lineHeight = "1.2";
+        if (grid) {
+          grid.columns.forEach((share, index) => table.rows[0]?.cells[index]?.style.setProperty("width", `${share * 100}%`));
+          box.style.height = `max(${box.style.height}, min(${grid.height * 100}%, 100% - ${box.style.top}))`;
+        }
+        let pt = MIN_TABLE_PT;
+        if (!fitsAt(pt)) {
+          box.style.overflowY = "auto";
+        } else if (!fitsAt(TABLE_PT)) {
+          for (let step = (TABLE_PT - pt) / 2; step > 0.25; step /= 2) if (fitsAt(pt + step)) pt += step;
+          fitsAt(pt);
+        }
+      });
+    },
+    [grid, widthPt],
+  );
   return (
-    <table className="size-full table-fixed border-collapse" style={{ fontSize: `${(14 / widthPt) * 100}cqw` }}>
+    <table ref={fit} className="size-full table-fixed border-collapse" style={{ fontSize: `${(TABLE_PT / widthPt) * 100}cqw` }}>
       {caption && <caption className="pb-[0.4em] text-left font-semibold">{caption}</caption>}
       <tbody>
         {rows.map((row, r) => (
           <tr key={r} className={cn(headerRows.includes(r) && "font-semibold")}>
             {row.map((cell, c) => (
-              <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap">
+              <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap wrap-anywhere">
                 {cell}
               </td>
             ))}
@@ -674,7 +709,7 @@ const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck:
               {box.image ? (
                 <SlideImage image={box.image} crop={box.crop} />
               ) : box.table ? (
-                <SlideTable rows={box.table} headerRows={box.headerRows} caption={box.caption} widthPt={deck.widthPt} />
+                <SlideTable rows={box.table} headerRows={box.headerRows} caption={box.caption} grid={box.grid} widthPt={deck.widthPt} />
               ) : (
                 <SlideText box={box} widthPt={deck.widthPt} />
               )}

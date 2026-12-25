@@ -94,6 +94,7 @@ ALL = (
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_MM_F32_WMMA",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
+    "LLAMA_SERVER_CKPT_MIN_SPAN",
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_SWA_KV_MAX",
     "GGML_HIP_FA_WMMA_512",
@@ -107,6 +108,7 @@ ALL = (
     "LLAMA_MOE_CACHE_SEED",
     "GGML_CPU_Q8_THREE",
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
+    "GGML_CUDA_BLAS_PREINIT",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -896,7 +898,7 @@ def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
     assert _run(binary, mtp, arch = "qwen35") == ([], {})
 
 
-def test_nemochonk_draft_head_on_the_windows_plans_for_32gb(tmp_path, monkeypatch):
+def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):
     mapped, head = "LLAMA_MOE_CACHE_INGRAPH_MAPPED", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
     rows, share = "LLAMA_MTP_DRAFT_HEAD_EXTRA", "LLAMA_SHARE_COMPUTE_BUFFERS"
     binary = _build(tmp_path, {"libllama.so.1.1.1": (mapped, head, rows)})
@@ -934,6 +936,9 @@ def test_nemochonk_draft_head_on_the_windows_plans_for_32gb(tmp_path, monkeypatc
     monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run()[0] == [mapped]
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: True)
+    assert run()[0] == [mapped]
+    assert run(pinned) == ([head], {share: "1", head: "1", rows: "512"})
 
 
 STRIDE, LM_BATCH = "LLAMA_MOE_LAYER_MAJOR_STRIDE", "LLAMA_MOE_LAYER_MAJOR_BATCH"
@@ -969,7 +974,12 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
         assert _run(binary, plan, **card) == ([], {}), switch
         monkeypatch.delenv(switch)
     monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: True)
+    pinned = [*plan, "--load-mode", "none"]
     assert _run(binary, plan, **card) == ([], {})
+    assert _run(binary, pinned, **card) == ([STRIDE], on)
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: False)
+    assert _run(binary, pinned, **card) == ([], {})
 
 
 def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypatch):
@@ -1501,9 +1511,12 @@ FA512 = "GGML_HIP_FA_WMMA_512"
 FA512_MARK = "head-512 prompt attention (n_q > 8, 8+ query heads per K/V head)"
 
 
-def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc.sys, "platform", "linux")
-    binary = _build(tmp_path, {"libggml-hip.so": (FA512, FA512_MARK)})
+@pytest.mark.parametrize("system, lib", [("linux", "libggml-hip.so"), ("win32", "ggml-hip.dll")])
+def test_hip_fa_wmma_512_gemma4_on_strix_halo_needs_the_exact_sum(
+    tmp_path, monkeypatch, system, lib
+):
+    monkeypatch.setattr(lc.sys, "platform", system)
+    binary = _build(tmp_path, {lib: (FA512, FA512_MARK)})
     gemma = {"arch": "gemma4", "hip_arch": "gfx1151"}
     on = ([FA512], {FA512: "1"})
     for backend in ("rocm", "unified"):
@@ -1522,7 +1535,7 @@ def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path
     # b13559 reads the switch too, but its sum loses 6% at 32K cells.
     (tmp_path / "old").mkdir()
     old_text = "head-512 prompt attention (n_q > 8, F16 K/V)"
-    old = _build(tmp_path / "old", {"libggml-hip.so": (FA512, old_text)})
+    old = _build(tmp_path / "old", {lib: (FA512, old_text)})
     assert _run(old, [], backend = "rocm", **gemma) == ([], {})
     monkeypatch.setenv("UNSLOTH_HIP_FA_WMMA_512", "on")
     assert _run(old, [], backend = "rocm", **gemma) == ([], {})
@@ -1530,8 +1543,6 @@ def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path
     assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
     monkeypatch.delenv("UNSLOTH_HIP_FA_WMMA_512")
     assert _run(binary, [], backend = "rocm", **gemma) == on
-    monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
 
 
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):
@@ -1996,6 +2007,29 @@ def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "aarch64")
     assert run() == []
+
+
+BLAS_PREINIT = "GGML_CUDA_BLAS_PREINIT"
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_on_radeon_makes_no_hipblas_handle_before_it_needs_one(tmp_path, monkeypatch, arch):
+    binary = _build(tmp_path, {"libggml-hip.so": (BLAS_PREINIT,)})
+    whole = ["--fit", "off", "-ngl", "-1"]
+    run = lambda args = whole, **kw: _run(binary, args, **{"arch": arch, "backend": "rocm", **kw})
+    assert run() == ([BLAS_PREINIT], {BLAS_PREINIT: "0"})
+    assert run([*whole, "--n-cpu-moe", "1", "--moe-cache-mib", "144"])[0] == [BLAS_PREINIT]
+    # --fit measures the free memory after the handle was made.
+    for args in ([], ["--fit", "on"], CACHE, [*whole, "--device", "none"]):
+        assert run(args)[0] == [], args
+    for kw in ({"backend": "cuda"}, {"backend": "vulkan"}, {"n_gpus": 2}, {"arch": "qwen4exp"}):
+        assert run(**kw)[0] == [], kw
+    assert run(env = {BLAS_PREINIT: "1"})[1] == {BLAS_PREINIT: "1"}
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libggml-hip.so": ("GGML_CUDA_POOL_CROSS_FLUSH",)})
+    assert _run(old, whole, arch = arch, backend = "rocm")[0] == []
+    monkeypatch.setenv("UNSLOTH_INKLING_ROCM_BLAS_PREINIT", "off")
+    assert run()[0] == []
 
 
 STAGE_LOOP = "LLAMA_MOE_PROMPT_STAGE_LOOP"

@@ -345,6 +345,7 @@ def key_parts(
     quant_device: Optional[str] = None,
 ) -> dict:
     """Everything besides the source weights that changes the quantized bytes this cache would hold."""
+    from .diffusion_int8_text_input import cache_key_parts
     from .diffusion_transformer_quant import (
         DEFAULT_MIN_LINEAR_FEATURES,
         TQ_FP8,
@@ -377,6 +378,7 @@ def key_parts(
         else None,
         "fast_accum": _resolve_fast_accum(None) if scheme == TQ_FP8 else None,
         **extra,
+        **cache_key_parts(scheme, family),
         **_nvfp4_parts(scheme, quant_device),
         **_toolchain(),
     }

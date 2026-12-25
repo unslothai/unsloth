@@ -9,6 +9,8 @@ import sys
 
 import torch
 
+from .import_fixes import _decode_tool_schemas
+
 __all__ = ["row_tools", "patch_trl_row_tools", "grpo_batch_tools", "grpo_chat_template"]
 
 _ORIGINAL = {}
@@ -36,7 +38,7 @@ def row_tools(value):
     tools = _json(value) if isinstance(value, str) else _without_nulls(value)
     if not isinstance(tools, list):
         return None
-    tools = [_json(tool) for tool in tools]
+    tools = [_json(tool) for tool in _decode_tool_schemas(tools)]
     return tools if tools and all(isinstance(tool, dict) for tool in tools) else None
 
 

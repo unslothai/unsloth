@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
 
 export type DiffLine = { kind: " " | "+" | "-"; text: string };
 
@@ -149,7 +150,12 @@ function resultText(result: unknown): string {
 }
 
 function applied(part: PartLike): boolean {
-  if (part.result === undefined || part.isError === true) return false;
+  if (
+    part.result === undefined ||
+    part.isError === true ||
+    approvalOutcomeOf(part)
+  )
+    return false;
   const text = resultText(part.result).trimStart();
   return !/^(Error|Blocked:|Failed)/.test(text);
 }

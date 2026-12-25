@@ -35,6 +35,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
     generate_with_decode_promote,
@@ -350,14 +351,23 @@ def _trainable_tokens_weight_meta(lm_head_module):
 
 
 def output_head_weight(lm_head_module):
-    """Packed GGUF and active trainable-tokens heads return (None, meta): reading `.weight` would decode or merge them."""
+    """Packed GGUF and active trainable-tokens heads return (None, meta): reading `.weight` would decode or merge them.
+    So does a head accelerate keeps in RAM or on disk: its weight is empty outside the head's own call."""
     if getattr(lm_head_module, "_unsloth_packed_lm_head", False):
         return None, lm_head_module.unsloth_weight_meta()
     meta = _trainable_tokens_weight_meta(lm_head_module)
     if meta is not None:
         return None, meta
     weight = lm_head_module.weight
+    if weight.device.type == "meta":
+        return None, weight
     return weight, weight
+
+
+def output_head_device(lm_head_meta, hidden_states):
+    """Where the head runs; accelerate moves the inputs of an offloaded head itself."""
+    device = lm_head_meta.device
+    return hidden_states.device if device.type == "meta" else device
 
 
 def lm_head_needs_forward(lm_head_module):
@@ -1201,6 +1211,10 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
     """softmax(Q K^T) V of one decode token inside a whole-step graph: over the first static.span
     cache rows, rows past the true length masked by the device-side static.keep. The same ops as
     _decode_attention_core on a longer (masked) row, so only the reduction order differs."""
+    if static.drop is None:
+        # A padded batch: the kernel reads the length and the padding on the GPU, one graph for every length.
+        from ..kernels.decode_attention import decode_attention
+        return decode_attention(Qn, self.paged_attention, static.keep, static.slot, self.scalar)
     span = static.span
     keep = static.keep[..., :span]
     drop = static.drop[..., :span]
@@ -2418,6 +2432,7 @@ def _decode_logits(self, hidden_states):
     dtype = lm_head_meta.dtype
     if (
         hidden_states.shape[0] == 1
+        and lm_head is not None
         and type(self.lm_head) is torch.nn.Linear
         and self.lm_head.bias is None
     ):
@@ -2534,7 +2549,7 @@ def CausalLM_fast_forward(fast_forward_inference):
         unsloth_fsdp_unshard(self.lm_head)
         # Packed GGUF head: lm_head is None here; the fused loss takes the module instead.
         lm_head, lm_head_meta = output_head_weight(self.lm_head)
-        lm_head_device = lm_head_meta.device
+        lm_head_device = output_head_device(lm_head_meta, hidden_states)
 
         dtype = lm_head_meta.dtype
         keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
@@ -2576,6 +2591,7 @@ def CausalLM_fast_forward(fast_forward_inference):
         elif (
             bsz == 1
             and q_len == 1
+            and lm_head is not None
             and type(self.lm_head) is torch.nn.Linear
             and self.lm_head.bias is None
             and not getattr(self.lm_head, "_unsloth_vocab_parallel", False)
@@ -5316,18 +5332,6 @@ class FastLlamaModel:
         except:
             raise RuntimeError("Unsloth: Unsuccessfully patched inner_training_loop")
 
-        import transformers.trainer
-
-        items_in_trainer = dir(transformers.trainer)
-        good_items = []
-        for item in items_in_trainer:
-            if item in inner_training_loop:
-                good_items.append(item)
-        exec(
-            "from transformers.trainer import (" + ", ".join(x for x in good_items) + ")",
-            globals(),
-        )
-
         start = re.search(r"logger\.info\([\"\'].+?Running training", inner_training_loop).span(0)[
             0
         ]
@@ -5402,8 +5406,9 @@ class FastLlamaModel:
             "    except Exception: pass",
             1,
         )
-        exec(inner_training_loop, globals())
-        Trainer._inner_training_loop = _fast_inner_training_loop
+        namespace = trainer_source_namespace(globals())
+        exec(inner_training_loop, namespace)
+        Trainer._inner_training_loop = namespace["_fast_inner_training_loop"]
 
         model.max_seq_length = max_seq_length
         m = model
@@ -5439,7 +5444,7 @@ class FastLlamaModel:
         patch_saving_functions(model)
         # The GGUF export keeps its converter to this consent, as FastBaseModel's stamp does.
         model._unsloth_trust_remote_code = trust_remote_code
-        Trainer._inner_training_loop = _fast_inner_training_loop
+        Trainer._inner_training_loop = namespace["_fast_inner_training_loop"]
 
         # Fix gradient accumulation; see #4982.
         apply_accepts_loss_kwargs_fix(model)

@@ -403,6 +403,7 @@ export {
   userStopTargetCancelMode,
 } from "./utils/prompt-queue-user-stop";
 export { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
+export { setChatUploads } from "./utils/chat-uploads";
 export { rangeBetween, toggleSelected } from "./utils/row-selection";
 export {
   addQueuedChatRunSettingsThreadIds,

@@ -540,6 +540,7 @@ from .import_fixes import (
     fix_cudnn_sdpa_known_bad_shapes,
     fix_rocm_windows_fused_sdpa,
     fix_rocm_wide_head_sdpa,
+    raise_open_file_limit,
     fix_triton_compiled_kernel_missing_attrs,
     fix_dynamo_config_thread_visibility,
     fix_inductor_reduction_readback_race,
@@ -650,6 +651,7 @@ fix_cudnn_sdpa_known_bad_shapes()
 fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers).
 fix_rocm_wide_head_sdpa()
+raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
 from .torch_native_fallback import fix_torch_native_triton_fallback
 
@@ -738,6 +740,7 @@ del fix_cudnn_sdpa_backward_grad_layout
 del fix_cudnn_sdpa_known_bad_shapes
 del fix_rocm_windows_fused_sdpa
 del fix_rocm_wide_head_sdpa
+del raise_open_file_limit
 del fix_triton_compiled_kernel_missing_attrs
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race

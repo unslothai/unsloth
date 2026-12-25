@@ -327,3 +327,42 @@ def test_other_backends_keep_their_launch(plans, cell):
     assert old[cell][2] == new[cell][2]
     env = [{k: v for k, v in r[cell][0]["env_added"].items() if k != SWITCH} for r in (old, new)]
     assert env[0] == env[1]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
+def test_the_price_alone_moves_no_picture_model_to_the_card(tmp_path):
+    """An idle RX 7900 XT went from 96,512 to 47,872 tokens."""
+    cells = {f: ROCM_CELL.format("v24", f"free_{f}") for f in (19764, 19841, 20164)}
+    card = {"ink_banded_lib": "r15", "card": "AMD Radeon RX 7900 XT", "total_mib": 20464}
+    profiles = {f"free_{f}": {**card, "free_mib": f} for f in cells}
+    ids = list(cells.values())
+    old, new = H.plan_variants(tmp_path, [(ids, {SWITCH: "off"}), (ids, {})], profiles)
+    on_cpu = lambda plan: ["--no-mmproj-offload" in plan[cell][2] for cell in ids]
+    assert on_cpu(new) == on_cpu(old) == [True, True, False]
+    for cell in ids:
+        assert _launch(new[cell])[0] > 0.9 * _launch(old[cell])[0], (old[cell][1], new[cell][1])
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
+def test_short_batches_do_not_copy_a_quantized_cache(tmp_path):
+    """A prompt tail of 17 tokens made llama.cpp copy the whole K/V cache to f16: 238 MiB at once on an R9700."""
+    q8, f16 = ROCM_CELL.format("v24", "ink_card_q8"), ROCM_CELL.format("v48", "ink_card")
+    typed = ROCM_CELL.format("v24", "ink_typed")
+    cells = [q8, f16, typed, *OTHERS]
+    q8_card = {**CARD, "kv": "q8_0"}
+    profiles = {
+        "ink_card": CARD,
+        "ink_card_q8": q8_card,
+        "ink_typed": {**q8_card, "env": {DENSE: "33"}},
+    }
+    new, off = H.plan_variants(
+        tmp_path, [(cells, {}), (cells, {"UNSLOTH_INKLING_ROCM_SHORT_BATCHES": "off"})], profiles
+    )
+    short = lambda plan, cell: plan[cell][0]["env_added"].get(DENSE)
+    assert H.flag(new[q8][2], "--cache-type-k") == "q8_0"
+    assert H.flag(new[f16][2], "--cache-type-k") in (None, "f16")
+    assert short(new, q8) == "9" and short(off, q8) is None
+    assert [short(new, cell) for cell in (f16, *OTHERS)] == [None] * (1 + len(OTHERS))
+    assert short(new, typed) in (None, "33")
+    # The switch changes nothing else.
+    assert [new[cell][2] for cell in cells] == [off[cell][2] for cell in cells]
