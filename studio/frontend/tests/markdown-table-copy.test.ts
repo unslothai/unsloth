@@ -41,8 +41,10 @@ class FakeElement {
   readonly name: string;
   readonly classes: string[];
   readonly nodes: Child[];
+  readonly width: string | null;
 
-  constructor(name: string, classes: string[], nodes: Child[]) {
+  constructor(name: string, classes: string[], nodes: Child[], width: string | null = null) {
+    this.width = width;
     this.name = name;
     this.classes = classes;
     this.nodes = nodes;
@@ -62,6 +64,9 @@ class FakeElement {
     return this.nodes.map((node) => (typeof node === "string" ? node : node.textContent)).join("");
   }
 
+  getAttribute(name: string): string | null {
+    return name === "width" ? this.width : null;
+  }
   matches(selectors: string): boolean {
     return selectors
       .split(", ")
@@ -102,6 +107,7 @@ class FakeElement {
       this.name,
       this.classes,
       this.nodes.map((node) => (typeof node === "string" ? node : node.cloneNode())),
+      this.width,
     );
   }
 }
@@ -110,7 +116,8 @@ function fake(node: DefaultTreeAdapterMap["childNode"]): Child {
   if ("value" in node) return node.value;
   if (!("tagName" in node)) return "";
   const classes = node.attrs.find(({ name }) => name === "class")?.value.split(" ") ?? [];
-  return new FakeElement(node.tagName, classes, node.childNodes.map(fake));
+  const width = node.attrs.find(({ name }) => name === "width")?.value ?? null;
+  return new FakeElement(node.tagName, classes, node.childNodes.map(fake), width);
 }
 
 const math = createMathPlugin({ singleDollarTextMath: true });
@@ -159,6 +166,9 @@ test("a formula is copied once, as the page shows it", () => {
     "$O(n \\log n)$ or $\\max(1)$": "O(nlog n) or max(1)",
     "$180^\\circ\\text{C}$": "180°C",
     "$5\\quad 6$": "5 6",
+    "$1\\!0$": "10",
+    "$1\\kern{0pt}0$": "10",
+    "$1\\kern{-2pt}0$": "10",
   };
   assert.deepEqual(pick("CSV", ...Object.keys(cases)), Object.values(cases));
 });

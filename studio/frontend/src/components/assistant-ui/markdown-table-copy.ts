@@ -16,14 +16,15 @@ function formulaText(formula: Element): string {
     return formula.querySelector("annotation")?.textContent ?? "";
   }
   for (const gap of formula.querySelectorAll("mspace")) {
-    gap.append(" ");
+    if (!/^(?:-|0+(?:\.0+)?[a-z])/.test(gap.getAttribute("width") ?? "")) gap.append(" ");
   }
   const shown = formula.querySelector("semantics")?.firstElementChild;
-  // KaTeX draws a minus sign a spreadsheet can't read, and puts U+2061 between "log" and "n".
+  // KaTeX draws a minus sign a spreadsheet can't read, puts U+2061 between "log" and "n", and ends a
+  // negative space with U+2063.
   return (shown?.textContent ?? "")
     .replaceAll("−", "-")
-    .replace(/⁡(?=\()/g, "")
-    .replace(/[\s⁡]+/g, " ");
+    .replace(/\s{1,2}\u2063|\u2061(?=\()/g, "")
+    .replace(/[\s\u2061]+/g, " ");
 }
 
 // Streamdown reads a cell's textContent, where a formula repeats itself and <br> is empty.
