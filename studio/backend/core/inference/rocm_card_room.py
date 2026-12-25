@@ -226,6 +226,8 @@ def shared_ram_room(state: Any) -> Iterator[None]:
         if getattr(state, "offload_policy", None) not in (None, "none") and not _off():
             import torch
 
+            from utils.hardware import rocm_windows_apu_own_free_bytes
+
             from .diffusion_memory import _available_system_memory_mib, system_ram_reserve_mib
             from .host_pinning import rocm_is_integrated
 
@@ -235,6 +237,8 @@ def shared_ram_room(state: Any) -> Iterator[None]:
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
                 room = max(0, available - system_ram_reserve_mib(available)) << 20
+                # Memory that the firmware set aside for the GPU is no RAM: a picture may fill it.
+                room += rocm_windows_apu_own_free_bytes(f"cuda:{index}") or 0
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
                 old = float(read(index)) if callable(read) else 1.0
                 total = torch.cuda.get_device_properties(index).total_memory
