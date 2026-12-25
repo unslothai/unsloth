@@ -6,6 +6,7 @@ import { fetchWithTimeout } from "@/features/hub/lib/network";
 import { fingerprintToken } from "@/features/hub/lib/token-fingerprint";
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { defaultUrlTransform, type UrlTransform } from "streamdown";
+import { ABSOLUTE_URL_RE, resolveReadmeRelativeUrl } from "./rehype-readme-urls";
 
 export type ReadmeKind = "model" | "dataset";
 
@@ -102,14 +103,14 @@ export function fetchReadme(
   return entry.promise;
 }
 
-const ABSOLUTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|data:|mailto:|tel:)/i;
 const BLOCKED_README_PROTOCOLS = new Set(["javascript:", "vbscript:"]);
 
 function resolveAgainstBase(src: string, baseUrl: string): string {
   if (!src) return src;
-  if (ABSOLUTE_URL_RE.test(src)) return src;
+  const trimmed = src.trim();
+  if (!trimmed || ABSOLUTE_URL_RE.test(trimmed)) return src;
   try {
-    return new URL(src, baseUrl).toString();
+    return resolveReadmeRelativeUrl(trimmed, baseUrl).toString();
   } catch {
     return src;
   }
