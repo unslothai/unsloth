@@ -10558,10 +10558,16 @@ def _unsloth_save_torchao_with_given_config(
     staging = tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = staging_parent)
     try:
         arguments["save_directory"] = staging
-        from unsloth.models.quantized_base_export import has_bnb_weights
+        from unsloth.models.gguf_packed import is_gguf_dense_load
+        from unsloth.models.quantized_base_export import has_bnb_weights, quantized_base_format
 
-        # A merged and unloaded 4-bit / 8-bit model still holds codes, which torchao cannot quantize: write 16-bit.
-        if not isinstance(model, PeftModel) and not has_bnb_weights(model):
+        # save_pretrained writes these as they were loaded (also after merge_and_unload()), which torchao refuses.
+        needs_16bit = (
+            has_bnb_weights(model)
+            or quantized_base_format(model) is not None
+            or is_gguf_dense_load(model)
+        )
+        if not isinstance(model, PeftModel) and not needs_16bit:
             model.save_pretrained(staging)
             tokenizer.save_pretrained(staging)
         else:
