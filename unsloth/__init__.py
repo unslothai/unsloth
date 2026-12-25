@@ -757,7 +757,7 @@ if _IS_MLX:
                 reset = _mlx_memory_fn("reset_peak_memory")
                 if reset is not None:
                     reset()
-                    # mlx zeroes the peak; an allocation raises it to current usage, as torch's reset does.
+                    # mlx zeroes the peak; this allocation re-raises it to current usage, like torch.
                     mx.array(0)
 
             def synchronize(device = None):
