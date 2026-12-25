@@ -35,6 +35,7 @@ on:
       - 'tests/studio/playwright_data_settings.py'
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
+      - 'tests/studio/playwright_slide_tables.py'
       - 'tests/studio/playwright_project_folders.py'
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
@@ -112,6 +113,7 @@ on:
       - 'tests/studio/playwright_data_settings.py'
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
+      - 'tests/studio/playwright_slide_tables.py'
       - 'tests/studio/playwright_project_folders.py'
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
@@ -736,6 +738,7 @@ jobs:
               PW_OUT=logs/settings_tabs_blocked_report.json \
               python3 tests/studio/playwright_settings_tabs.py
             run_check find_in_page python3 tests/studio/playwright_find_in_page.py
+            run_check slide_tables python3 tests/studio/playwright_slide_tables.py
             run_check keyboard_shortcuts python3 tests/studio/playwright_keyboard_shortcuts.py
             run_check strip_ansi env PW_BROWSER=chromium \
               python3 tests/studio/playwright_strip_ansi_smoke.py
