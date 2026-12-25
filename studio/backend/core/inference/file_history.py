@@ -421,11 +421,12 @@ class FileHistory:
                 continue  # unreadable just now, which says nothing about a change
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
                 # Same content, so a known digest still holds; a probe that hashed nothing must not drop it.
-                old.mtime_ns, old.mode, old.fresh = new.mtime_ns, new.mode, new.fresh
+                old.mtime_ns, old.size = new.mtime_ns, new.size
+                old.mode, old.fresh = new.mode, new.fresh
                 old.digest = old.digest if new.digest is None else new.digest
                 self._db.execute(
-                    "UPDATE workdir_state SET mtime_ns=?, digest=?, mode=? WHERE workdir=? AND rel_path=?",
-                    (old.mtime_ns, old.digest, old.mode, workdir, rel),
+                    "UPDATE workdir_state SET mtime_ns=?, size=?, digest=?, mode=? WHERE workdir=? AND rel_path=?",
+                    (old.mtime_ns, old.size, old.digest, old.mode, workdir, rel),
                 )
                 continue
             changes[rel] = (old, new)

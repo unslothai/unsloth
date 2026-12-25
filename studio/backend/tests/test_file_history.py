@@ -167,6 +167,28 @@ def test_only_a_freshly_written_file_is_read_again(chat, monkeypatch):
     assert read == ["new.txt"]
 
 
+def test_a_file_that_grew_during_the_first_scan_is_not_read_on_every_call(chat, monkeypatch):
+    workdir, history = chat
+    root = os.path.realpath(workdir)
+    log = workdir / "build.log"
+    log.write_text("one\n", encoding = "utf-8")
+    walked = _walk(root)
+    log.write_text("one\ntwo\n", encoding = "utf-8")
+    past = log.stat().st_mtime_ns - 2 * file_history.FRESH_NS
+    os.utime(log, ns = (past, past))
+    history._sync(root, walked[0])
+    assert history._walk_sync(root, _walk) == {}
+    read = []
+    capture = history._capture
+    monkeypatch.setattr(
+        history, "_capture", lambda wd, rel, *rest: read.append(rel) or capture(wd, rel, *rest)
+    )
+    assert history._walk_sync(root, _walk) == {}
+    history._state.clear()  # as after a restart
+    assert history._walk_sync(root, _walk) == {}
+    assert read == []
+
+
 def test_nothing_is_recorded_outside_a_chat_turn(chat):
     workdir, history = chat
     _edit("a.txt", "", "a\n")
