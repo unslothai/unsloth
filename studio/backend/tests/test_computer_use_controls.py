@@ -150,3 +150,98 @@ def test_risk_words_ignore_a_longer_unrelated_name():
     assert controls.risk_reason(control) is None
     risky = controls.Control(2, "button", "Send", 0, 0, 20, 20)
     assert controls.risk_reason(risky)
+
+
+def _answers(
+    monkeypatch,
+    pick,
+    *,
+    clear = 0.9,
+    present = 0.9,
+):
+    from core.inference.computer_use import decide
+    def ask(state, questions):
+        labels = list(questions["which"]["criteria"])
+        chosen = pick if pick in labels else labels[0]
+        return {
+            "clear": {"noul": clear},
+            "present": {"noul": present},
+            "which": {
+                "choice": chosen,
+                "confidence": 0.91,
+                "probabilities": {chosen: 0.91},
+            },
+        }
+
+    monkeypatch.setattr(decide, "ask_model", ask)
+
+
+def test_a_single_step_request_is_the_step_and_a_longer_one_is_not():
+    from core.inference.computer_use import decide
+
+    assert decide.step_of("", "click OK") == "click OK"
+    assert decide.step_of("press OK", "type hello and click OK") == "press OK"
+    assert decide.step_of("", "type hello and click OK") == ""
+
+
+def test_the_decision_model_pick_is_shown_and_a_different_control_is_refused(desktop, monkeypatch):
+    _answers(monkeypatch, '#2 button "OK"')
+    text, _images = split_images(run({"action": "screenshot"}, approved = True, task = "click OK"))
+    state.session(state.session_key(SESSION)).apps.add("notes")
+    assert 'picks control 2 "OK"' in text
+    refused = run({"action": "click", "element": "Type here"}, task = "click OK")
+    assert refused.startswith("Error:") and "control 2" in refused
+    assert desktop.presses == 0
+    assert run({"action": "click", "element": "OK"}, task = "click OK").startswith("Done:")
+    assert desktop.presses == 1
+
+
+def test_a_vague_step_asks_instead_of_clicking_a_named_control(desktop, monkeypatch):
+    _answers(monkeypatch, '#2 button "OK"', clear = 0.2)
+    look()
+    refused = run({"action": "click", "element": "OK", "why": "click it"}, task = "click it")
+    assert refused.startswith("Error:") and "Ask the user" in refused
+    assert desktop.presses == 0
+    frame = state.session(state.session_key(SESSION)).frame
+    x, y = frame.from_desktop(640, 450)
+    assert run({"action": "click", "x": round(x), "y": round(y)}, task = "click it").startswith(
+        "Done:"
+    )
+    assert desktop.presses == 1
+
+
+def test_no_fitting_control_refuses_a_named_click(desktop, monkeypatch):
+    _answers(monkeypatch, "none of these controls helps", present = 0.1)
+    look()
+    refused = run({"action": "click", "element": "OK"}, task = "click OK")
+    assert refused.startswith("Error:") and "none of the listed controls" in refused
+    assert desktop.presses == 0
+
+
+def test_a_multi_step_request_does_not_block_until_why_names_the_step(desktop, monkeypatch):
+    _answers(monkeypatch, '#2 button "OK"')
+    look()
+    typed = run(
+        {"action": "type", "element": "Type here", "text": "hello"},
+        task = "type hello and click OK",
+    )
+    assert typed.startswith("Done:")
+    assert desktop.text == "hello"
+    refused = run(
+        {"action": "click", "element": "Type here", "why": "click OK"},
+        task = "type hello and click OK",
+    )
+    assert refused.startswith("Error:") and "control 2" in refused
+    assert desktop.presses == 0
+
+
+def test_a_decision_answer_that_names_no_listed_control_is_ignored():
+    from core.inference.computer_use import decide
+
+    offered = [controls.Control(1, "button", "OK", 0, 0, 20, 20)]
+    answers = {
+        "clear": {"noul": 0.9},
+        "present": {"noul": 0.9},
+        "which": {"choice": '#9 button "Missing"', "confidence": 0.9},
+    }
+    assert decide.read(answers, offered) is None

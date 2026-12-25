@@ -16864,6 +16864,7 @@ def execute_tool(
         return update_todos(arguments)
 
     if is_computer_tool(name):
+        task = request_text or (_last_user_text(conversation_branch) if conversation_branch else "")
         return execute_computer_tool(
             arguments,
             cancel_event = cancel_event,
@@ -16871,6 +16872,7 @@ def execute_tool(
             session_id = thread_id or session_id,
             approved = host_access_approved,
             full_access = disable_sandbox,
+            task = task,
         )
     if name == "create_skill":
         from utils.account_context import via_api_key_context

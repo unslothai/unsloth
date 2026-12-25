@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from loggers import get_logger
 
-from . import controls, policy, screen
+from . import controls, decide, policy, screen
 from .actions import ACTIONS, INPUT_OPS, describe, parse_actions
 from .backends import Backend, BackendError, FrontWindow, get_backend
 from .keys import chord_text
@@ -72,7 +72,9 @@ def computer_tool(mode: str = "pixels", backend: Optional[Backend] = None) -> di
                 + " The screenshot also lists numbered controls when the app exposes them. "
                 "Prefer element, a control number or its name, over x and y: a number is only "
                 "good for the screenshot that listed it, and a control that moved is refused. "
-                "Use x and y for a canvas or when no control matches. After an action the result "
+                "Use x and y for a canvas or when no control matches. If a decision model is on, "
+                "put the current step in why: it picks the listed control for that step, and a "
+                "named click on a different control is refused. After an action the result "
                 "shows the screen again, so look before the next step. open_app opens or switches "
                 "to an application; shortcuts such as "
                 f"{mod}+c are often quicker than the mouse. Ask the user before anything that "
@@ -214,6 +216,8 @@ class _Run:
         cancel_event: Any,
         allowed: bool,
         halts: int,
+        task: str = "",
+        why: str = "",
     ) -> None:
         from state import computer_use as state
 
@@ -224,6 +228,8 @@ class _Run:
         self.actions = actions
         self.cancel_event = cancel_event
         self.allowed = allowed
+        self.task = task
+        self.why = why
         self.displays = backend.displays()
         self.done = 0
         self.checked_at: Optional[int] = None
@@ -417,6 +423,8 @@ class _Run:
             control = self._resolve(action[key])
             if action["op"] != "move":
                 self._guard_control(action, control)
+            if prefix == "" and action["op"] in ("click", "double_click", "right_click", "type"):
+                self._check_pick(control)
             gx, gy = control.center()
             if guard and self._on_own_window(gx, gy, front):
                 raise _Halt(
@@ -426,6 +434,54 @@ class _Run:
             self._use(self._under(gx, gy, front))
             return gx, gy
         return self._target(action[f"{prefix}x"], action[f"{prefix}y"], front, guard = guard)
+
+    def _step(self) -> str:
+        return decide.step_of(self.why, self.task)
+
+    def _choice(self, step: str) -> Optional[decide.Choice]:
+        shown = controls.restore(self.session.controls)
+        if not step or not shown:
+            return None
+        listed = tuple(
+            (item["number"], item["role"], item["name"]) for item in self.session.controls
+        )
+        key = (step, listed)
+        cached = self.session.picks.get(key)
+        if isinstance(cached, decide.Choice):
+            return cached
+        try:
+            window = self.backend.front_window().title
+        except Exception:  # noqa: BLE001 - the pick can go ahead without the title
+            window = ""
+        choice = decide.consult(step, window, shown)
+        if choice is not None:
+            if len(self.session.picks) > 8:
+                self.session.picks.clear()
+            self.session.picks[key] = choice
+        return choice
+
+    def _check_pick(self, control: controls.Control) -> None:
+        choice = self._choice(self._step())
+        if choice is None:
+            return
+        if choice.kind == "ask":
+            raise _Halt(
+                "the decision model could not tell which control this step means. Ask the user "
+                "what they mean. x and y still work if the target is only on the picture."
+            )
+        if choice.kind == "absent":
+            raise _Halt(
+                "none of the listed controls fits this step. Ask the user, or use x and y if "
+                "the target is only on the picture."
+            )
+        shown = controls.restore(self.session.controls)
+        picked = next((item for item in shown if item.number == choice.number), None)
+        if picked is None or not controls.same(picked, control):
+            name = f' "{choice.name}"' if choice.name else ""
+            raise _Halt(
+                f"the decision model picked control {choice.number}{name} for this step. "
+                "Use that control, or x and y if the target has no name."
+            )
 
     def _guard_control(self, action: dict, control: controls.Control) -> None:
         if action["op"] == "type" and control.password:
@@ -684,7 +740,16 @@ class _Run:
             + extra
             + "\n"
             + _fenced("\n".join(lines))
+            + self._pick_note()
         )
+
+    def _pick_note(self) -> str:
+        step = self._step()
+        overall = not step and bool(self.task)
+        choice = self._choice(step or controls.clean(self.task, 500))
+        if choice is None:
+            return ""
+        return "\n" + decide.note(choice, overall = overall)
 
     def result(self) -> str:
         done: list[str] = []
@@ -820,6 +885,7 @@ def execute_computer_tool(
     session_id: Optional[str] = None,
     approved: bool = False,
     full_access: bool = False,
+    task: str = "",
 ) -> str:
     """Run one call. Without `approved` or Full access, a first or risky call is refused here."""
     from state import computer_use as state
@@ -874,7 +940,17 @@ def execute_computer_tool(
                 )
             )
             try:
-                return _Run(backend, key, actions, cancel_event, allowed, halts).result()
+                why = arguments.get("why") if isinstance(arguments, dict) else ""
+                return _Run(
+                    backend,
+                    key,
+                    actions,
+                    cancel_event,
+                    allowed,
+                    halts,
+                    task if isinstance(task, str) else "",
+                    why if isinstance(why, str) else "",
+                ).result()
             finally:
                 backend.cancelled = None
     except _UserBack:

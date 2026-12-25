@@ -178,6 +178,10 @@ def _same(shown: Control, fresh: Control) -> bool:
     return abs(sx - fx) <= _MOVED_PX and abs(sy - fy) <= _MOVED_PX
 
 
+def same(shown: Control, fresh: Control) -> bool:
+    return _same(shown, fresh)
+
+
 def _match_name(name: str, controls: list[Control]) -> list[Control]:
     folded = name.casefold()
     exact = [control for control in controls if control.name.casefold() == folded]

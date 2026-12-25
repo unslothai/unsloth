@@ -42,6 +42,8 @@ class Session:
     misses: tuple = (0, 0.0, 0.0)
     # Controls listed with the latest screenshot. A number is only good for that list.
     controls: list = field(default_factory = list)
+    # Last decision-model answers, keyed by the step and the controls that were listed.
+    picks: dict = field(default_factory = dict)
 
 
 _lock = threading.RLock()
