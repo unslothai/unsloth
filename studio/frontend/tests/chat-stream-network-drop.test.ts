@@ -18,8 +18,13 @@ const fetched: {
 
 type ChatApi = typeof import("../src/features/chat/api/chat-api.ts");
 
-const { completeChat, getApiMonitor, streamChatCompletions, StreamInterruptedError: Interrupted } =
-  loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
+const {
+  completeChat,
+  getApiMonitor,
+  getApiMonitorEntry,
+  streamChatCompletions,
+  StreamInterruptedError: Interrupted,
+} = loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
     "./skill-load-event": { skillLoadCardEvent },
     "./thread-read-cache.ts": loadWithStubs(
       new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
@@ -306,4 +311,15 @@ test("a broken monitor poll rejects before the overlay merges it, then polling r
   const empty = { ...valid, entries: [] };
   nextResponse = () => Response.json(empty);
   assert.deepEqual(await getApiMonitor(), empty);
+});
+
+test("a broken monitor detail read rejects before the page caches it", async () => {
+  for (const body of ["", "null", '{"id":"a","prom', "{}"]) {
+    nextResponse = () => new Response(body);
+    await assert.rejects(getApiMonitorEntry("a"), /Invalid API monitor entry/);
+  }
+
+  const valid = { id: "a", endpoint: "/v1/chat", prompt: "hi" };
+  nextResponse = () => Response.json(valid);
+  assert.deepEqual(await getApiMonitorEntry("a"), valid);
 });
