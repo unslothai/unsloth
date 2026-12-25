@@ -26946,7 +26946,9 @@ def _drain_process_output(
 
 _MAX_REPORTED_FILES = 25
 # In path segments, matching the download route, so cards never advertise refused files.
-_MAX_SANDBOX_PATH_SEGMENTS = 4
+_MAX_SANDBOX_PATH_SEGMENTS = 16
+# Files deeper than this get a walk of their own, so they never take the place of nearer ones.
+_NEAR_PATH_SEGMENTS = 4
 _MAX_SNAPSHOT_FILES = 2000  # a shard-writing script must not blow up the result
 _MAX_SNAPSHOT_DIRS = 2000  # nor a directory-writing one stall the next call
 _MAX_HISTORY_FILES = 20000
@@ -26962,6 +26964,10 @@ def _user_path_parts(parts: "list[str]", root: "str | None" = None) -> "list[str
     ):
         return parts
     return parts[1:]
+
+
+def _is_deeper(name: str) -> bool:
+    return len(_user_path_parts(name.split("/"))) > _NEAR_PATH_SEGMENTS
 
 
 # Same per-segment allowlist as the download route, so names it would refuse never reach a file chip.
@@ -27047,6 +27053,9 @@ _MAX_SNAPSHOT_HASH_BYTES = 64 * 1024 * 1024
 
 # Dependency and bytecode trees skipped: their files use the walk budget, hiding new files.
 _SNAPSHOT_SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
+# Where tools keep caches below HOME, which is the chat's folder.
+_HOME_CACHES = frozenset({"Library/Caches", "pip/cache", "npm-cache", "go/pkg/mod", "go/pkg/sumdb"})
+_VENV_DIRS = frozenset({"bin", "etc", "include", "lib", "lib64", "scripts", "share"})
 
 
 def _snapshot_skips_dir(base: str, name: str) -> bool:
@@ -27054,13 +27063,38 @@ def _snapshot_skips_dir(base: str, name: str) -> bool:
     return name in _SNAPSHOT_SKIP_DIRS or os.path.isfile(os.path.join(base, name, "pyvenv.cfg"))
 
 
+def _deeper_walk_skips_dir(parent: str, name: str, beside: "list[str]") -> bool:
+    if name.lower() in _VENV_DIRS and "pyvenv.cfg" in beside:
+        return True
+    return name == "site-packages" or parent + name in _HOME_CACHES
+
+
+def _is_compiled(name: str) -> bool:
+    return name.endswith(".class")
+
+
+_DEEPER = None
+
+
 def _snapshot_workdir_files(workdir: str | None, history: bool = False) -> "dict[str, tuple]":
     """Maps every regular file to a change key; digests are added only on coarse-timestamp volumes."""
-    return _snapshot_workdir_views(workdir, (history,))[0]
+    if history:
+        return _snapshot_workdir_views(workdir, (True,))[0]
+    return _with_deeper(*_snapshot_workdir_views(workdir, (False, _DEEPER)))
+
+
+def _snapshot_card_and_history(workdir: "str | None") -> "tuple[dict, dict]":
+    near, deeper, history = _snapshot_workdir_views(workdir, (False, _DEEPER, True))
+    return _with_deeper(near, deeper), history
+
+
+def _with_deeper(near: dict, deeper: dict) -> dict:
+    files = {**near, **deeper}
+    return _CappedSnapshot(files, deeper.unread) if isinstance(deeper, _CappedSnapshot) else files
 
 
 def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
-    """One walk giving each view (False: files card, True: file history) exactly its own walk."""
+    """One walk giving each view (False: files card, _DEEPER: more of it, True: file history) exactly its own walk."""
     snapshots: "list[dict[str, tuple]]" = [{} for _ in views]
     if not workdir or not os.path.isdir(workdir):
         return snapshots
@@ -27079,6 +27113,13 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
     # Pre-order restricted to a view's directories is that view's own walk order.
     owners: "dict[str, list[int]]" = {workdir: sorted(live)}
     digests: "dict[str, str | None]" = {}
+
+    def cap(v: int, unread: "list[str]") -> None:
+        unread += [path for path, waiting in owners.items() if v in waiting]
+        relative = (path[len(workdir) :].strip(os.sep).replace(os.sep, "/") for path in unread)
+        snapshots[v] = _CappedSnapshot(snapshots[v], relative)
+        live.discard(v)
+
     # walked to include nested outputs such as outputs/report.csv that a top-level listing drops.
     for base, dirs, names in os.walk(workdir):
         here = []
@@ -27087,8 +27128,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                 continue
             visited[v] += 1
             if visited[v] > caps[v][1]:
-                snapshots[v] = _CappedSnapshot(snapshots[v])
-                live.discard(v)
+                cap(v, [base])
             else:
                 here.append(v)
         if not live:
@@ -27111,9 +27151,12 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
         children: "dict[str, list[int]]" = {}
         for v in here:
             history = views[v]
-            if not history and depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1:
+            limit = _MAX_SANDBOX_PATH_SEGMENTS if history is _DEEPER else _NEAR_PATH_SEGMENTS
+            if not history and depth >= limit - 1:
                 continue
             for d in kept:
+                if history is _DEEPER and _deeper_walk_skips_dir(prefix, d, names):
+                    continue
                 # history drops scratch anyway; a torch.compile cache there would spend the whole budget.
                 if history and base == workdir and not file_history.tracked(d + "/", ()):
                     continue
@@ -27121,8 +27164,10 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
         dirs[:] = [d for d in kept if d in children]
         for d in dirs:
             owners[os.path.join(base, d)] = children[d]
+        if depth < _NEAR_PATH_SEGMENTS:
+            here = [v for v in here if views[v] is not _DEEPER]
         joined = os.path.join(base, "")
-        for name in names:
+        for name in names if here else ():
             # ignore internal markers only at the root; nested files with these names remain valid artifacts.
             if base == workdir and name in _INTERNAL_SANDBOX_FILES:
                 continue
@@ -27138,7 +27183,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                 continue
             relative = prefix + name
             for v in here:
-                if v not in live:
+                if v not in live or (views[v] is _DEEPER and _is_compiled(name)):
                     continue
                 content = None
                 if hash_budget[v] and hash_budget[v] >= stat.st_size:
@@ -27149,8 +27194,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                         hash_budget[v] -= stat.st_size
                 snapshots[v][relative] = (stat.st_mtime_ns, stat.st_size, content)
                 if len(snapshots[v]) >= caps[v][0]:
-                    snapshots[v] = _CappedSnapshot(snapshots[v])
-                    live.discard(v)
+                    cap(v, [joined + other for other in names])
             if live.isdisjoint(here):
                 break
         if not live:
@@ -27160,6 +27204,21 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
 
 class _CappedSnapshot(dict):
     """A walk cut short by a cap: a file missing from it is not known to be gone."""
+
+    def __init__(
+        self,
+        files: dict,
+        unread: "Iterable[str]" = (),
+    ):
+        super().__init__(files)
+        self.unread = set(unread)
+        self.taken = time.time_ns()
+
+    def was_there(self, name: str, written: int) -> bool:
+        if written >= self.taken or not _is_deeper(name):
+            return False
+        parts = name.split("/")
+        return any("/".join(parts[:end]) in self.unread for end in range(1, len(parts) + 1))
 
 
 # Scratch scripts of calls running right now. Chats in one project share a workdir and each snapshots all of it, so
@@ -27257,7 +27316,7 @@ def _snapshot_and_history_begin(
         before = _snapshot_workdir_files(workdir)
         _history_begin(call_token, session_id)
         return before
-    before, walked = _snapshot_workdir_views(workdir, (False, True))
+    before, walked = _snapshot_card_and_history(workdir)
     _history_begin(call_token, session_id, walked)
     return before
 
@@ -27342,10 +27401,19 @@ def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> s
     if workdir and ".py" in sentinels and "SyntaxError" not in result:
         files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
         names = [entry["name"] for entry in files if entry["name"].endswith(".py")]
-        for name in names[:_MAX_SYNTAX_CHECKS]:
+        for name in sorted(names, key = _is_deeper)[:_MAX_SYNTAX_CHECKS]:
             with contextlib.suppress(OSError):
                 result = _with_syntax_error(result, name, _read_changed_file(workdir, name))
     return result + sentinels
+
+
+def _card_rows(names: "list[str]", after: "dict[str, tuple]") -> "list[str]":
+    if len(names) > _MAX_REPORTED_FILES:
+        # Deeper ones as they were written: what a build makes comes after what it is made from.
+        names = sorted(
+            names, key = lambda name: (True, after[name][0]) if _is_deeper(name) else (False,)
+        )
+    return names[:_MAX_REPORTED_FILES]
 
 
 def _created_file_sentinels(
@@ -27361,7 +27429,7 @@ def _created_file_sentinels(
         # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
         return folder
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
-        after, walked = _snapshot_workdir_views(workdir, (False, True))
+        after, walked = _snapshot_card_and_history(workdir)
         _history_end(token, walked)
     else:
         after = _snapshot_workdir_files(workdir)
@@ -27373,12 +27441,17 @@ def _created_file_sentinels(
     with _scratch_lock:
         scratch = set(_active_scratch)
     scratch.discard(exclude)  # this call's own is named below anyway
+    capped = isinstance(before, _CappedSnapshot)
     changed = sorted(
         name
         for name, key in after.items()
         if name != exclude
         and name not in scratch
-        and (name not in before or _snapshot_differs(before[name], key))
+        and (
+            _snapshot_differs(before[name], key)
+            if name in before
+            else not (capped and before.was_there(name, key[0]))
+        )
     )
     if not changed:
         return folder
@@ -27387,9 +27460,9 @@ def _created_file_sentinels(
 
     # Same cap on both lists: a frame-per-step script would otherwise flood the stored chat and UI.
     images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
-    images = images[:_MAX_REPORTED_FILES]
+    images = _card_rows(images, after)
     entries = []
-    for name in changed[:_MAX_REPORTED_FILES]:
+    for name in _card_rows(changed, after):
         try:
             size = os.stat(os.path.join(workdir, name)).st_size
         except OSError:
