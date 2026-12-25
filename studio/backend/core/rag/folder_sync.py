@@ -1091,6 +1091,8 @@ def request_sync(folder_id: str, *, rebuild: bool = False) -> str:
 
 def _fold_into_active_job(conn, active, kind: str) -> None:
     """Pending jobs take the kind; a running job's files are fixed, so the request becomes a successor."""
+    # Only users' requests are folded in, so the job is no longer the timer's alone.
+    conn.execute("UPDATE linked_folder_sync_jobs SET periodic=0 WHERE id=?", (active["id"],))
     if active["status"] == "pending":
         if kind == "rebuild":
             conn.execute(
@@ -1127,9 +1129,6 @@ def _request_sync(folder_id: str, *, rebuild: bool = False) -> str:
         ).fetchone()
         if active is not None:
             _fold_into_active_job(conn, active, "rebuild" if rebuild else "sync")
-            conn.execute(
-                "UPDATE linked_folder_sync_jobs SET periodic=0 WHERE id=?", (active["id"],)
-            )
             conn.commit()
             return active["id"]
         conn.execute(

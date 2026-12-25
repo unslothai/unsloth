@@ -204,6 +204,27 @@ def test_a_job_says_whether_only_the_timer_wants_it(linked):
     assert active()["id"] != running and active()["background"] is False
 
 
+def test_a_follow_up_folded_into_a_timed_rescan_is_still_the_users(linked):
+    """Another process can queue its rescan between a job's end and its follow-up."""
+    _, folder = linked
+    finished = folder_sync.request_sync(folder["id"])
+    with rag_db.get_connection() as conn:
+        conn.execute(
+            "UPDATE linked_folder_sync_jobs SET status='completed', successor_kind='sync' "
+            "WHERE id=?",
+            (finished,),
+        )
+        conn.commit()
+    folder_sync._enqueue_periodic()
+    timed = folder_sync.list_folders(folder["scope"])[0]["active_job_id"]
+    assert _folder_job_view(folder_sync.get_job(timed))["background"] is True
+
+    folder_sync._queue_successor(finished)
+
+    assert folder_sync.list_folders(folder["scope"])[0]["active_job_id"] == timed
+    assert _folder_job_view(folder_sync.get_job(timed))["background"] is False
+
+
 def test_an_existing_job_table_gains_the_periodic_column():
     conn = sqlite3.connect(":memory:")
     conn.execute(
