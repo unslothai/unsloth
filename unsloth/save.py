@@ -105,6 +105,7 @@ from .models._utils import (
     RESIDUAL_INIT_LORA_WEIGHTS,
     lora_relative_to_original_base,
     lora_saved_relative_to_original_base,
+    is_bfloat16_supported,
 )
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
@@ -2927,7 +2928,7 @@ def _gguf_drops_bf16() -> bool:
     if os.environ.get("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0") != "1":
         return False
     try:
-        return not torch.cuda.is_bf16_supported()
+        return not is_bfloat16_supported()
     except Exception:
         return True
 
@@ -9418,7 +9419,7 @@ def unsloth_generic_save(
                 if _requests_float32(dtype)
                 else _model_dtype
                 if _model_dtype in (torch.float16, torch.bfloat16)
-                else (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+                else (torch.bfloat16 if is_bfloat16_supported() else torch.float16)
             )
             if (
                 os.environ.get("UNSLOTH_SAVE_EAGER_CAST", "0") != "1"

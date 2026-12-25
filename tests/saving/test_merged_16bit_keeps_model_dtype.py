@@ -57,7 +57,7 @@ def _saved(directory):
 def test_a_16bit_model_is_written_in_its_own_dtype(
     monkeypatch, tmp_path, dtype, bf16_hardware, eager
 ):
-    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: bf16_hardware)
+    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: bf16_hardware)
     monkeypatch.setenv("UNSLOTH_SAVE_EAGER_CAST", eager)
     model = _model(dtype)
     expected = model.state_dict()
@@ -76,7 +76,7 @@ def test_a_16bit_model_is_written_in_its_own_dtype(
 
 @pytest.mark.parametrize("bf16_hardware", [True, False], ids = ["bf16-host", "fp16-host"])
 def test_a_float32_model_still_follows_the_hardware(monkeypatch, tmp_path, bf16_hardware):
-    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: bf16_hardware)
+    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: bf16_hardware)
     save_mod.unsloth_generic_save(
         _model(torch.float32), None, save_directory = str(tmp_path), save_method = "merged_16bit"
     )
@@ -86,7 +86,7 @@ def test_a_float32_model_still_follows_the_hardware(monkeypatch, tmp_path, bf16_
 
 
 def test_an_explicit_float32_request_still_wins(monkeypatch, tmp_path):
-    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: True)
     save_mod.unsloth_generic_save(
         _model(torch.float16),
         None,
