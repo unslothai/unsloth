@@ -1001,13 +1001,11 @@ def dequantize_gguf(
 # eager decoders run ~10 elementwise ops over fp32 intermediates, which costs more than the matmul they feed
 # (Q4_K 3072 x 1024: 9.3 ms eager vs 0.8 ms compiled vs 3.0 ms for its 1024-token bf16 matmul, 4 threads).
 # Inductor's C++ backend fuses each decoder, its cast and the store into the output slice into one loop with bitwise
-# equal output. A type is compiled only once its eager decodes have cost more than a cold compile (seconds), so
-# short runs and one-off decodes stay eager. The compiled decoder then runs beside the eager one for a few decodes and
-# the faster stays. Windows never compiles: PyTorch's vectorized number conversions (integer to float32, float32 to
-# bf16) are left out of its headers for MSVC, so the compiled decoder converts one value at a time and loses to the eager
-# one, after a compile of 12 to 40 s.
-# UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling, on
-# Windows too, and skips the comparison.
+# equal output. A type is compiled only once its eager decodes have cost more than a cold compile, then the faster of
+# the two decoders stays. Not on Windows: PyTorch's headers leave out the vectorized number conversions for MSVC, so
+# the compiled decoder loses there.
+# UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling (on
+# Windows too) and skips the comparison.
 # The graphs are static over fixed slices of _CPU_COMPILE_ELEMS elements and a quarter of that (the tail zero
 # padded): two graphs per type. A dynamic-shape graph ran about 2x slower (Q8_0 at one thread slower than eager).
 _CPU_DECODERS = {}  # ggml type -> [eager seconds, {_compile_key: decoder} | None | False (eager for good)]
@@ -1057,8 +1055,7 @@ _DECODE_THEN_STORE = frozenset((GGML_TYPE_IDS["IQ4_NL"], GGML_TYPE_IDS["IQ4_XS"]
 
 
 def _race(fn, ggml_type, key, blocks, dtype, seconds):
-    """One decode took the compiled decoder `seconds`; the eager one now decodes the same blocks. A compiled decoder
-    that loses most of the first _CPU_RACE_DECODES goes (one loss may be the compile of its second slice size)."""
+    """Drop a compiled decoder that loses most of its first decodes (one loss may be its second slice's compile)."""
     race = _CPU_RACES.setdefault((ggml_type, key), [0, 0])
     start = time.perf_counter()
     _eager(fn, blocks, dtype, None)

@@ -124,7 +124,6 @@ def test_compiles_only_after_eager_cost(fresh):
 
 @pytest.mark.parametrize("winner", ("eager", "compiled"))
 def test_the_faster_decoder_stays(fresh, winner):
-    """After the compile, both decoders run side by side for four decodes. The slower one is not used again."""
     ran = []
 
     def slow(
