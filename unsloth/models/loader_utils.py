@@ -2600,6 +2600,55 @@ def _cached_missing_adapter_error(
     return ValueError(f"Can't find '{CONFIG_NAME}' at '{model_name}'")
 
 
+def _probed_adapter_commit(
+    adapter_name,
+    revision,
+    token = None,
+    local_files_only = False,
+    cache_dir = None,
+):
+    """The commit the PeftConfig probe of this load just read, so the adapter's other files come from it and cached
+    ones need no request; `revision` when it is not certain. A caller's cache_dir keeps the ref: a download by commit
+    does not move that cache's refs, which a later offline load follows."""
+    if (
+        local_files_only
+        or cache_dir is not None
+        or not isinstance(adapter_name, str)
+        or _env_says_offline()
+        or os.path.exists(adapter_name)
+    ):
+        return revision
+    # The Hub refused the config probe's resolve: PeftConfig then read an old copy, and the load has to say why.
+    if _hub_resolve_revision is not None and not isinstance(
+        _resolved_revision(adapter_name, revision, token, local_files_only), _ResolvedRevision
+    ):
+        return revision
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        path = try_to_load_from_cache(adapter_name, "adapter_config.json", revision = revision)
+        commit = os.path.basename(os.path.dirname(path))
+    except Exception:
+        return revision
+    return commit if _COMMIT_HASH_RE.fullmatch(commit) else revision
+
+
+def _cached_as_missing(
+    repo_id,
+    filename,
+    revision,
+    cache_dir = None,
+):
+    """True if the cache records a 404 for the file at this full commit hash, which cannot gain it. Any other ref can."""
+    if not isinstance(revision, str) or not _COMMIT_HASH_RE.fullmatch(revision):
+        return False
+    try:
+        from huggingface_hub import try_to_load_from_cache, _CACHED_NO_EXIST
+        found = try_to_load_from_cache(repo_id, filename, revision = revision, cache_dir = cache_dir)
+    except Exception:
+        return False
+    return found is _CACHED_NO_EXIST
+
+
 _TOKEN_FROM_KWARGS = object()
 
 
