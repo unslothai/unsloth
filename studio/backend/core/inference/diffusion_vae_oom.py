@@ -1135,6 +1135,11 @@ def install(
 
         def _retrying(z: Any, args: tuple, kwargs: dict, holder: dict) -> Any:
             stats["calls"] += 1
+            from .rocm_card_room import ram_is_limited
+
+            if ram_is_limited():
+                # The steps leave PyTorch's cache cut up, and under this limit a 4.5 GiB block did not fit beside it.
+                _release_cache(z, vae)
             tiled_now = bool(getattr(vae, "use_tiling", False))
             one_tile = _one_tile(vae, z)
             steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)
