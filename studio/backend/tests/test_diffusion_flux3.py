@@ -1921,14 +1921,14 @@ def _seeded_snapshot(
 def test_only_the_snapshot_main_names_is_loaded_by_repo_id(tmp_path):
     # A load by repo id resolves refs/main: a commit-pinned snapshot (no refs/main) or one main no longer names keeps
     # its path, or the switch would load a different snapshot than the one the picker chose.
-    from core.inference.media_locality import flux3_seeded_cache_repo
+    from core.inference.media_locality import seeded_cache_repo
 
     snapshot = _seeded_snapshot(tmp_path)
-    assert flux3_seeded_cache_repo(snapshot) == "black-forest-labs/flux-3-image-klein"
+    assert seeded_cache_repo(snapshot) == "black-forest-labs/flux-3-image-klein"
     (snapshot.parent.parent / "refs" / "main").write_text("def456")
-    assert flux3_seeded_cache_repo(snapshot) is None
+    assert seeded_cache_repo(snapshot) is None
     (snapshot.parent.parent / "refs" / "main").unlink()
-    assert flux3_seeded_cache_repo(snapshot) is None
+    assert seeded_cache_repo(snapshot) is None
 
 
 def test_a_seeded_flux3_snapshot_is_planned_against_its_repo(tmp_path, monkeypatch):
@@ -1958,7 +1958,7 @@ def test_a_seeded_flux3_snapshot_is_planned_against_its_repo(tmp_path, monkeypat
         locality, "planners_for", lambda owner, p: [_Planner([{"repo_id": "unsloth/x"}])]
     )
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 5
-    assert locality.flux3_seeded_cache_repo(snapshot) == "black-forest-labs/flux-3-image-klein"
+    assert locality.seeded_cache_repo(snapshot) == "black-forest-labs/flux-3-image-klein"
 
 
 @pytest.mark.parametrize(
@@ -1990,25 +1990,25 @@ def test_a_seeded_snapshot_is_planned_with_its_manifest_family(tmp_path, monkeyp
 
 
 def test_only_a_seeded_flux3_snapshot_is_mapped_to_its_repo(tmp_path):
-    from core.inference.media_locality import flux3_seeded_cache_repo
+    from core.inference.media_locality import seeded_cache_repo
 
     snapshot = _seeded_snapshot(tmp_path)
     # a plain folder (not a cache snapshot) has no repo to load from
     plain = tmp_path / "plain"
     _official_layout(tmp_path, "base", False).rename(plain)
     (plain / "transformer" / "model.safetensors").unlink()
-    assert flux3_seeded_cache_repo(plain) is None
+    assert seeded_cache_repo(plain) is None
     # the transformer config is still read from the snapshot, so it must be there
     (snapshot / "transformer" / "config.json").unlink()
-    assert flux3_seeded_cache_repo(snapshot) is None
+    assert seeded_cache_repo(snapshot) is None
     other = _seeded_snapshot(tmp_path / "o")
     (other / "vae" / "model.safetensors").unlink()
-    assert flux3_seeded_cache_repo(other) is None
+    assert seeded_cache_repo(other) is None
     manifest = _seeded_snapshot(tmp_path / "m")
     (manifest / "modular_model_index.json").write_text(
         json.dumps({"_class_name": "QwenImagePipeline"})
     )
-    assert flux3_seeded_cache_repo(manifest) is None
+    assert seeded_cache_repo(manifest) is None
 
 
 def test_a_snapshot_staged_for_the_int8_encoder_seed_is_still_a_seeded_snapshot(
@@ -2023,7 +2023,7 @@ def test_a_snapshot_staged_for_the_int8_encoder_seed_is_still_a_seeded_snapshot(
 
     snapshot = _seeded_snapshot(tmp_path)
     (snapshot / "text_encoder" / "model.safetensors").unlink()
-    assert locality.flux3_seeded_cache_repo(snapshot) == "black-forest-labs/flux-3-image-klein"
+    assert locality.seeded_cache_repo(snapshot) == "black-forest-labs/flux-3-image-klein"
     seen = []
 
     class _Planner:
@@ -2038,11 +2038,11 @@ def test_a_snapshot_staged_for_the_int8_encoder_seed_is_still_a_seeded_snapshot(
     assert seen == ["black-forest-labs/flux-3-image-klein"]
     # the encoder config and the tokenizer are still read from the snapshot
     (snapshot / "text_encoder" / "tokenizer.json").unlink()
-    assert locality.flux3_seeded_cache_repo(snapshot) is None
+    assert locality.seeded_cache_repo(snapshot) is None
     other = _seeded_snapshot(tmp_path / "c")
     (other / "text_encoder" / "model.safetensors").unlink()
     (other / "text_encoder" / "config.json").unlink()
-    assert locality.flux3_seeded_cache_repo(other) is None
+    assert locality.seeded_cache_repo(other) is None
 
 
 def test_the_auto_switch_loads_a_seeded_flux3_snapshot_by_repo(tmp_path, monkeypatch):

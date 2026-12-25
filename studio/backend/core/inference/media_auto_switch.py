@@ -242,23 +242,22 @@ async def _start_load(
 ) -> None:
     """Run the load its own route would run, as an API load rather than a user one."""
     partition = expected_partition(pick)
+    from core.inference.diffusion_families import retired_copy_loads_from_disk
+    from core.inference.media_locality import seeded_cache_repo, seeded_family_override
+
+    # By path the load would open dense shards a seeded snapshot never held; by repo id it plans the cached seed.
+    seeded_repo = None if pick.gguf_filename else seeded_cache_repo(pick.model_path)
+    # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
+    if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
+        seeded_repo = None
+    model_path = seeded_repo or pick.model_path
     if owner == DIFFUSION:
-        from core.inference.diffusion_families import retired_copy_loads_from_disk
-        from core.inference.media_locality import flux3_seeded_cache_repo, seeded_family_override
         from models.inference import DiffusionLoadRequest
         from routes.inference import load_diffusion_model_gated
 
-        # A seeded FLUX.3 snapshot loads by its repo id (an API load is cache only), so the load plans the
-        # cached seed the locality check approved instead of opening dense shards the snapshot never held.
-        model_path = pick.model_path
         family_override = None
-        seeded_repo = None if pick.gguf_filename else flux3_seeded_cache_repo(pick.model_path)
-        # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
-        if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
-            seeded_repo = None
         if seeded_repo:
-            model_path = seeded_repo
-            # The listing named the family from the snapshot's modular_model_index.json; an opaquely named repo id
+            # The listing named the family from the snapshot's manifest; an opaquely named repo id
             # carries no such evidence, so the load is told the family the manifest declared.
             family_override = seeded_family_override(pick.model_path, seeded_repo)
         await load_diffusion_model_gated(
@@ -278,7 +277,7 @@ async def _start_load(
         from routes.video import load_video_model_gated
         await load_video_model_gated(
             VideoLoadRequest(
-                model_path = pick.model_path,
+                model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,

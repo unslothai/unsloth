@@ -335,9 +335,19 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
     return True
 
 
-def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
-    """Hub repo id of a FLUX.3 snapshot whose only gaps are dense transformer and text-encoder
-    weights, or None; all else the loader opens, configs and tokenizer included, must be there."""
+# Components a hosted pre-quantized seed can replace; their configs are still read from the snapshot.
+_SEEDED_COMPONENTS = (
+    "transformer",
+    "transformer_2",
+    "text_encoder",
+    "text_encoder_2",
+    "text_encoder_3",
+)
+
+
+def seeded_cache_repo(path: Any) -> Optional[str]:
+    """Hub repo id of a snapshot staged for a pre-quantized seed (only dense denoiser and/or
+    text-encoder weights missing), or None; all else the loader opens, configs and tokenizer included, must be there."""
     import json
     try:
         snapshot = Path(path)
@@ -347,21 +357,46 @@ def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
         # Only refs/main's snapshot may be rewritten; a pinned or other one would be swapped.
         if (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip() != snapshot.name:
             return None
-        index = json.loads((snapshot / "modular_model_index.json").read_text(encoding = "utf-8-sig"))
-        if not isinstance(index, dict) or not _is_flux3_manifest(index):
-            return None
-        from core.inference.diffusion_families import local_pipeline_components_are_complete
-        from core.inference.diffusion_flux3 import FLUX3_COMPONENT_FOLDERS
-
-        if not local_pipeline_components_are_complete(
-            snapshot,
-            "modular_model_index.json",
-            excluded_components = ("transformer", "text_encoder"),
-            fixed_component_folders = FLUX3_COMPONENT_FOLDERS,
-        ):
-            return None
         owner, _, name = repo_dir.name[len("models--") :].partition("--")
-        return f"{owner}/{name}" if owner and name else None
+        if not owner or not name:
+            return None
+        repo_id = f"{owner}/{name}"
+        from core.inference.diffusion_families import local_pipeline_components_are_complete
+
+        modular = snapshot / "modular_model_index.json"
+        if modular.is_file():
+            index = json.loads(modular.read_text(encoding = "utf-8-sig"))
+            if not isinstance(index, dict) or not _is_flux3_manifest(index):
+                return None
+            from core.inference.diffusion_flux3 import FLUX3_COMPONENT_FOLDERS
+
+            if not local_pipeline_components_are_complete(
+                snapshot,
+                "modular_model_index.json",
+                excluded_components = _SEEDED_COMPONENTS,
+                fixed_component_folders = FLUX3_COMPONENT_FOLDERS,
+            ):
+                return None
+        else:
+            index = json.loads((snapshot / "model_index.json").read_text(encoding = "utf-8-sig"))
+            # The snapshot folder is a commit hash, so the repo id tells an LTX-2.5 dev pack from a distilled one.
+            if not isinstance(index, dict) or _pipeline_components_present(
+                snapshot, display_repo_id = repo_id
+            ):
+                return None
+            seeded = tuple(c for c in _SEEDED_COMPONENTS if isinstance(index.get(c), list))
+            # Weights of the rest, then every config, the seeded ones included.
+            if (
+                not seeded
+                or not local_pipeline_components_are_complete(
+                    snapshot, "model_index.json", excluded_components = seeded
+                )
+                or not local_pipeline_components_are_complete(
+                    snapshot, "model_index.json", config_only_model_components = True
+                )
+            ):
+                return None
+        return repo_id
     except (OSError, ValueError):
         return None
 
@@ -515,11 +550,13 @@ def missing_download_bytes(
     if local_pipeline and not _pipeline_components_present(
         Path(target.model_path), display_repo_id = target.model_id
     ):
-        repo = flux3_seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
+        repo = seeded_cache_repo(target.model_path)
         if repo is None:
             return UNSIZED_MISSING
-        # FLUX.3 seed snapshots have no dense shards: plan the cached repo, not dense weights.
-        family_override = seeded_family_override(target.model_path, repo)
+        # Seed snapshots have no dense shards for what the seed replaces: plan the cached repo, not dense weights.
+        family_override = (
+            seeded_family_override(target.model_path, repo) if owner == DIFFUSION else None
+        )
         target = replace(target, model_path = repo)
         local_pipeline = False
     if owner == DIFFUSION:
@@ -567,7 +604,7 @@ __all__ = [
     "encoder_repo_complete",
     "hidden_ltx23_extras",
     "is_edit_only",
-    "flux3_seeded_cache_repo",
+    "seeded_cache_repo",
     "seeded_family_override",
     "missing_download_bytes",
     "normalized_pick",

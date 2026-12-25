@@ -245,14 +245,18 @@ def _add_gguf_picks(
     return True
 
 
+def _is_pipeline_dir(path: Path | str) -> bool:
+    return any(
+        (Path(path) / name).is_file() for name in ("model_index.json", "modular_model_index.json")
+    )
+
+
 def _loadable_directory(load_dir: Path) -> bool:
     """Only a full pipeline or one checkpoint is loadable: several with no index is ambiguous."""
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     try:
-        if any(
-            (load_dir / name).is_file() for name in ("model_index.json", "modular_model_index.json")
-        ):
+        if _is_pipeline_dir(load_dir):
             return True
     except OSError:
         return False
@@ -558,7 +562,17 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
     """The downloaded *task* model *name* refers to, or None."""
     if not isinstance(name, str) or not name.strip():
         return None
-    pick = _cached_index(task).get(name.strip().lower())
+    index = _cached_index(task)
+    pick = index.get(name.strip().lower())
+    if pick is None:
+        # Studio stores a mirrored vendor base under its unsloth mirror, which the listing shows
+        from core.inference.diffusion_families import mirror_repo
+
+        mirror = mirror_repo(name)
+        pick = index.get(mirror.lower()) if mirror else None
+        # Some mirrors are a -GGUF or -FP8 repo: a quantized file there is not the base that was named.
+        if pick is not None and (pick.gguf_filename or not _is_pipeline_dir(pick.model_path)):
+            return None
     return None if pick is _AMBIGUOUS else pick
 
 
