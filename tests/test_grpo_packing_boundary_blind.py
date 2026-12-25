@@ -277,7 +277,9 @@ def test_grpo_packing_off_leaves_the_model_unpatched(hybrid_opt_in, monkeypatch)
 
 def test_an_ordinary_model_keeps_packing():
     model = _Model(torch.nn.Linear(2, 2))
-    _helper()(_trainer(), model)
+    check = _helper()
+    check.__globals__["_unsloth_grpo_packing_leaks"] = lambda *_: False
+    check(_trainer(), model)
     assert not any(flag in model.__dict__ for flag in FLAGS)
 
 

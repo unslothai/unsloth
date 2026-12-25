@@ -374,12 +374,14 @@ def test_probe_runs_once_per_model(monkeypatch):
     assert model.__dict__["_unsloth_seq_packing_grad_ok"] is True
 
 
-def test_a_model_the_probe_cannot_run_keeps_packing():
+def test_a_model_the_probe_cannot_run_is_not_packed(capsys):
     model = torch.nn.Linear(2, 2)
     model.config = SimpleNamespace(model_type = "llama")
-    assert _namespace()[PROBE](_trainer(), model) is None
     _namespace()[HELPER](_trainer(), model)
-    assert not any(flag in model.__dict__ for flag in FLAGS)
+    assert model.__dict__["_unsloth_seq_packing_nograd_ok"] is False
+    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+    said = capsys.readouterr().out
+    assert "GRPO does not pack rows for Linear" in said and "AttributeError" in said
 
 
 def test_the_generated_trainer_carries_the_probe():

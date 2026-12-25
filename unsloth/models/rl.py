@@ -49,6 +49,7 @@ except ImportError:  # unsloth_zoo predates the scope
 
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
+from ._compute_device import compute_device
 from ._method_to_wrap import method_to_wrap
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
@@ -6496,7 +6497,7 @@ def _packing_honored(
     params = next(backbone.parameters(), None)
     if params is None:
         return False
-    device = params.device
+    device = compute_device(backbone)
     config = getattr(backbone, "config", None)
     text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
     vocab = int(getattr(text_config, "vocab_size", 0) or 0)
