@@ -2677,8 +2677,7 @@ class ResearchSupervisor:
             },
         ]
         local_marco = _uses_local_marco(run)
-        # `{}` satisfies JSON mode, so an unusable plan is asked for again with the schema (Marco always
-        # gets it). Some servers refuse json_schema, so it is not sent first and a refusal falls back.
+        # `{}` satisfies JSON mode, but some servers refuse json_schema, so the schema is only a retry.
         unusable: ValueError | None = None
         for plan_schema in (False, True, False):
             try:
