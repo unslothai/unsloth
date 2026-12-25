@@ -6093,6 +6093,7 @@ export const en = {
     dropFile: "Drop a file to translate its text",
     fileNotText: "This file has no text to translate.",
     truncated: "Only the first {max} characters were kept.",
+    textReplaced: "Your text was replaced.",
     copy: "Copy translation",
     copied: "Copied",
     // Moves the translation into the text box, to translate it onward into another language.
@@ -8275,6 +8276,7 @@ export const en = {
       clear: "Clear",
       changed: "The chat or prompt changed. Reopen the editor before saving.",
       characterChat: "Character replies don't use this prompt; View prompt shows what they use. Deep research still reads it.",
+      assistantChat: "Replies and Deep research here follow the assistant, not this prompt; View prompt shows what they use.",
     },
     sampling: {
       temperature: "Temperature",
@@ -9101,6 +9103,7 @@ export const en = {
         branchName: "Git doesn't allow that branch name",
         tooLarge: "These files are too large to undo later. Discard fewer at a time.",
         worktreeDirty: "This worktree has uncommitted files. Commit or discard them first.",
+        edits: "An edited attachment here couldn't be saved elsewhere, so the worktree was kept",
       },
     },
     projectFiles: {
@@ -9188,6 +9191,7 @@ export const en = {
         group: "Checked background tasks {count} times",
       },
       tool: { done: "Used {subject}", running: "Using {subject}…", group: "Used {subject} {count} times" },
+      denied: "Not allowed: {subject}",
       stopped: "stopped",
       side: "Answering in the side chat…",
       failed: {

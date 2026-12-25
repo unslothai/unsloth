@@ -1966,10 +1966,14 @@ def ep_full_adapter_state_dict(
     if adapter is None:
         adapter = _is_peft(model)
     group = _mesh(model).get_group()
-    if dst is not None and dst not in dist.get_process_group_ranks(group):
-        return None
     receives = dst is None or dist.get_rank() == dst
+    if not receives and dst not in dist.get_process_group_ranks(group):
+        _fsdp2_full_values(model, adapter, dst)  # FSDP2's gathers span every replica group
+        return None
     state = dict(model.state_dict()) if receives else None
+    shared = _fsdp2_full_values(model, adapter, dst)
+    if receives:
+        state.update(shared)
     lists = bool(_lists().list_blocks(model))  # every rank, also one holding none of the experts
     for n, p in model.named_parameters():
         layout = getattr(p, _EP, None)
@@ -1990,6 +1994,53 @@ def ep_full_adapter_state_dict(
                 gathered = {k: v.to(device) for k, v in gathered.items()}
             state.update(gathered)
     return state
+
+
+def _is_fsdp2(model):
+    from .fsdp2_native import is_native_fsdp2
+    return is_native_fsdp2(model)
+
+
+def _reshard_fsdp2(model):
+    """Every FSDP2 unit back to its shards (an eval forward may leave a unit gathered)."""
+    if _is_fsdp2(model):
+        from .fsdp2_save import _reshard_units, fsdp2_units
+        _reshard_units(fsdp2_units(model))
+
+
+def _fsdp2_full_values(
+    model,
+    adapter,
+    dst = None,
+):
+    import torch.distributed as dist
+
+    if not _is_fsdp2(model):
+        return {}
+    _reshard_fsdp2(model)
+    include = None
+    if adapter:
+        from ..save import _fsdp2_peft_saved_frozen
+        include = _fsdp2_peft_saved_frozen(model, {})
+    out, gathered = {}, {}
+    # Tied weights: one gather, under every name the state dict holds.
+    for name, p in model.named_parameters(remove_duplicate = False):
+        if not _tpn()._is_dtensor(p):
+            continue
+        if include is not None and not (p.requires_grad or include(name, p)):
+            continue
+        if id(p) not in gathered:
+            full = p.detach().full_tensor()
+            if dst is not None:
+                full = full.cpu() if dist.get_rank() == dst else None
+            gathered[id(p)] = full
+        if gathered[id(p)] is not None:
+            out[name] = gathered[id(p)]
+    return out
+
+
+def _held(p):
+    return p._local_tensor if _tpn()._is_dtensor(p) else p
 
 
 def ep_clip_grad_norm_(
@@ -2013,9 +2064,19 @@ def ep_clip_grad_norm_(
     else:
         device = parameters[0].device if parameters else _group_device(group)
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
-    shared = [p.grad for p in params if getattr(p, _EP, None) is None]
+    shared, shards = [], {}
+    for p in params:
+        if getattr(p, _EP, None) is not None:
+            continue
+        if _tpn()._is_dtensor(p.grad):
+            dims = tuple(i for i, pl in enumerate(p.grad.placements) if not pl.is_replicate())
+            shards.setdefault((p.grad.device_mesh, dims), []).append(p.grad._local_tensor)
+        else:
+            shared.append(p.grad)
 
     def one(g):
+        if not g.numel():  # an empty shard (fewer rows than ranks)
+            return torch.zeros((), device = device, dtype = torch.float32)
         # 2-norm via _square_sum: g.float() would copy each whole grad to fp32.
         if norm_type == 2.0:
             return _tpn()._square_sum(g).sqrt()
@@ -2031,14 +2092,24 @@ def ep_clip_grad_norm_(
             norm_type,
         )
 
-    a, b = norm(shared), norm(local)
+    parts = [(norm(local), [group])]
+    for (mesh, dims), grads in shards.items():
+        parts.append((norm(grads), [mesh.get_group(d) for d in dims]))
+    a = norm(shared)
     if norm_type == float("inf"):
-        dist.all_reduce(b, op = dist.ReduceOp.MAX, group = group)
-        total = torch.maximum(a, b)
+        total = a
+        for b, groups in parts:
+            for g in groups:
+                dist.all_reduce(b, op = dist.ReduceOp.MAX, group = g)
+            total = torch.maximum(total, b)
     else:
-        b = b**norm_type
-        dist.all_reduce(b, group = group)
-        total = (a**norm_type + b) ** (1.0 / norm_type)
+        total = a**norm_type
+        for b, groups in parts:
+            b = b**norm_type
+            for g in groups:
+                dist.all_reduce(b, group = g)
+            total = total + b
+        total = total ** (1.0 / norm_type)
     _tpn()._scale_grads_(params, total, max_norm, 1e-6)
     return total
 
@@ -2121,10 +2192,20 @@ def _sync_nonfinite(model, group):
             _PLACEHOLDER_GRADS.append((p, target))
             _PLACEHOLDER_HOOK.append(register_optimizer_step_pre_hook(_drop_placeholder_grads))
     if target is not None:
-        target.view(-1)[:1].masked_fill_(bad.to(target.device).bool(), float("inf"))
+        held = _held(target)
+        if held.numel():
+            held.view(-1)[:1].masked_fill_(bad.to(held.device).bool(), float("inf"))
 
 
 _CKPT_DIR = "unsloth_ep"
+
+
+def _fsdp2_layout(model):
+    return {
+        n: next((pl.dim for pl in p.placements if hasattr(pl, "dim")), None)
+        for n, p in model.named_parameters()
+        if p.requires_grad and _tpn()._is_dtensor(p)
+    }
 
 
 def _layout(model):
@@ -2138,6 +2219,8 @@ def _layout(model):
         "ep_rank": dist.get_rank(group),
         "ep_members": list(dist.get_process_group_ranks(group)),
         "replicas": rep.size() if rep is not None else 1,
+        # Only with native FSDP2, so older checkpoints keep their layout: every shared tensor is a shard then.
+        **({"fsdp2": _fsdp2_layout(model)} if _is_fsdp2(model) else {}),
         # rank_major and grouped_by_expert cut lora_B into same-shaped but different column sets per rank.
         "lora_b": {
             n: m.__dict__[_EP_LORA_B] for n, m in model.named_modules() if _EP_LORA_B in m.__dict__
@@ -2159,8 +2242,11 @@ def _save_rank_state(
     """Every rank: its trainable tensors as held (expert LoRA shards local) and its optimizer state. `scheduler`
     (the writer rank's, or None): its state is saved beside, in the same agreed write."""
     path = _rank_path(directory)
-    weights = {n: p.detach().cpu() for n, p in model.named_parameters() if p.requires_grad}
+    _reshard_fsdp2(model)
+    weights = {n: _held(p).detach().cpu() for n, p in model.named_parameters() if p.requires_grad}
     optim = optimizer.state_dict() if optimizer is not None else None
+    if optim is not None and _is_fsdp2(model):
+        optim = _tpn()._optimizer_local_state(optimizer, optim)
     payload = {"layout": _layout(model), "weights": weights, "optimizer": optim}
     tpn = _tpn()
 
@@ -2233,12 +2319,13 @@ def _read_rank_state(model, directory):
 def _check_rank_weights(model, directory, payload):
     """Runs before any copy: a refusal must not leave the model half overwritten, and a missing trainable
     tensor would silently keep this run's fresh init."""
-    params = dict(model.named_parameters())
+    _reshard_fsdp2(model)
+    params = {n: _held(p) for n, p in model.named_parameters()}
     saved = payload["weights"]
     unknown = sorted(
         n for n, v in saved.items() if n not in params or tuple(params[n].shape) != tuple(v.shape)
     )
-    missing = sorted(n for n, p in params.items() if p.requires_grad and n not in saved)
+    missing = sorted(n for n, p in model.named_parameters() if p.requires_grad and n not in saved)
     if unknown or missing:
         raise ValueError(
             f"Unsloth: the expert parallel checkpoint {directory} does not match this model: "
@@ -2265,7 +2352,7 @@ def _load_rank_weights(
         payload = _read_rank_state(model, directory)
         _check_rank_weights(model, directory, payload)
     _float32_lora_for(model, payload["weights"], collective = collective)
-    params = dict(model.named_parameters())
+    params = {n: _held(p) for n, p in model.named_parameters()}
     with torch.no_grad():
         for name, value in payload["weights"].items():
             params[name].copy_(value.to(params[name].device))
@@ -2324,6 +2411,10 @@ def _load_rank_optimizer(
         payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
         saved = payload["optimizer"]
+        if "dtensor" in saved:
+            if trainer is None:
+                return _tpn()._load_optimizer_local_state(optimizer, saved)
+            return _tpn()._load_regrouped_optimizer_state(trainer, optimizer, saved)
         inner = optimizer
         while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
             inner = inner.optimizer

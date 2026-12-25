@@ -506,6 +506,8 @@ def _gguf_tokenizer_scope(
             gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only, cache_dir)
         )
         scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+        # Both transformers readers and the overrides above ask for the metadata: parse it once, arrays whole.
+        scope.enter_context(gguf_packed._gguf_metadata_memo())
     except Exception:
         pass
     return scope
