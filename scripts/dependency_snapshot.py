@@ -1214,7 +1214,12 @@ class Resolver:
                 command += ["--no-header", "--no-annotate", "--override", str(override)]
                 command += ["--no-deps"] if no_deps else []
                 command += ["--constraint", str(constraints)] if constraints else []
-                env = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": "15.0"}
+                env = {
+                    **os.environ,
+                    "MACOSX_DEPLOYMENT_TARGET": "15.0",
+                    # Any Python can resolve for another one; the workflow's egress block refuses the download.
+                    "UV_PYTHON_DOWNLOADS": "never",
+                }
                 done = subprocess.run(command, capture_output = True, text = True, env = env, cwd = tmp)
             if done.returncode == 0:
                 return {**parse_pins(done.stdout), **dropped}
