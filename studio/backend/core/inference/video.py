@@ -21637,13 +21637,17 @@ class VideoBackend:
                     # Only while a visible page polls this render's progress for its preview.
                     watch = "video",
                 )
-                pipe_call = (
-                    ltx25_render_call
-                    if ltx25_render_call is not None
-                    else (
-                        lambda: _carried_call(pipe, kwargs, has_step_callback or carry_by_scheduler)
-                    )
-                )
+
+                def _plain_call() -> Any:
+                    if fam.name != "ltx-2":
+                        return _carried_call(pipe, kwargs, has_step_callback or carry_by_scheduler)
+                    from .video_ltx25 import reuse_connector_outputs
+
+                    # LTX-2.0 / 2.3 in one stage: a clip with the same prompt skips its streamed connectors.
+                    with reuse_connector_outputs(pipe, state.pipe, again = False):
+                        return _carried_call(pipe, kwargs, has_step_callback or carry_by_scheduler)
+
+                pipe_call = ltx25_render_call if ltx25_render_call is not None else _plain_call
 
                 def render_call() -> Any:
                     if fam.name == "minimax-h3" and not check_h3_boundaries:

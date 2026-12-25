@@ -30247,6 +30247,31 @@ def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     return None
 
 
+def _default_stt_engine(model: Optional[str]) -> str:
+    """The engine for a call that names none: the one whose copy of ``model`` is on the disk.
+
+    Whisper ids are shared, and the Audio page downloads for whisper.cpp by default. Transformers
+    serves when both copies are there, unless whisper.cpp already runs this model."""
+    engine = _stt_engine_for_model(model)
+    if engine is not None:
+        return engine
+    from core.inference import stt_ggml_sidecar, stt_sidecar
+
+    def usable(name: str, module) -> bool:
+        return module.is_model_downloaded(model) and account_access.model_visible(
+            _stt_repo_reference(model, name)
+        )
+
+    # is_available first: a broken whisper.cpp must not start the fallback's download.
+    if not stt_ggml_sidecar.is_available() or not usable("gguf", stt_ggml_sidecar):
+        return "transformers"
+    if _stt_resident_model("gguf") == stt_ggml_sidecar.resolve_ggml_model_id(model):
+        return "gguf"
+    if usable("transformers", stt_sidecar) and stt_sidecar.is_available(model):
+        return "transformers"
+    return "gguf"
+
+
 def _resolve_stt_engine(engine: Optional[str]) -> str:
     """Normalize the requested STT engine name; default is Transformers."""
     normalized = (engine or "transformers").strip().lower()
@@ -30508,9 +30533,7 @@ def _stt_repo_reference(model, engine):
 
     selected = _resolve_serving_stt_engine(engine)
     if selected == "gguf":
-        return stt_ggml_sidecar.GGML_STT_REPOS.get(
-            model or stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL, model
-        )
+        return stt_ggml_sidecar.GGML_STT_REPOS.get(_stt_resolved_model_id(model, "gguf"), model)
     if selected == "mtmd":
         spec = stt_mtmd_sidecar.MTMD_STT_MODELS.get(model)
         return spec.repo if spec else model
@@ -30625,7 +30648,7 @@ async def stt_status(
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
-        engine = _stt_engine_for_model(model) or "transformers"
+        engine = await asyncio.to_thread(_default_stt_engine, model)
         try:
             repo = _stt_repo_reference(model, engine)
         except Exception as exc:  # noqa: BLE001 - an id no engine accepts is not a server error
@@ -30667,8 +30690,14 @@ async def stt_status(
         gguf_ids = [
             model_id
             for model_id in stt_ggml_sidecar.GGML_STT_MODELS
-            if stt_ggml_sidecar._cached_model_path(model_id) is not None
+            if stt_ggml_sidecar.is_model_downloaded(model_id)
         ]
+        if (
+            model
+            and model not in stt_ggml_sidecar.GGML_STT_MODELS
+            and stt_ggml_sidecar.is_model_downloaded(model)
+        ):
+            gguf_ids.append(model)
         return transformers, mtmd_ids, gguf_ids
 
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
@@ -30826,6 +30855,8 @@ async def stt_load(
     current_subject: str = Depends(get_current_subject),
 ):
     """Load the selected STT model after the user starts local dictation."""
+    if not payload.engine:
+        payload.engine = await asyncio.to_thread(_default_stt_engine, payload.model)
     if account_access.managed_account():
         await asyncio.to_thread(
             account_access.require_model_access, _stt_repo_reference(payload.model, payload.engine)
@@ -31010,7 +31041,9 @@ async def _transcribe_audio_result(
     prompt: Optional[str] = None,
     options: Optional[dict[str, Any]] = None,
 ) -> dict:
-    """source_path is read in place by audio.cpp; translate is honoured only by the Transformers sidecar."""
+    """source_path is read in place by audio.cpp; translate is honoured only by the Whisper engines."""
+    if not engine:
+        engine = await asyncio.to_thread(_default_stt_engine, model)
     if account_access.managed_account():
         await asyncio.to_thread(
             account_access.require_model_access, _stt_repo_reference(model, engine)
@@ -45358,10 +45391,16 @@ def _downloaded_custom_stt_ids(catalog_at: Optional[float]) -> tuple[str, ...]:
 def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list[dict]:
     """Only lists STT models this route can serve, gating each engine on its own runtime availability."""
     try:
-        from core.inference import stt_audiocpp_sidecar, stt_mtmd_sidecar, stt_sidecar
+        from core.inference import (
+            stt_audiocpp_sidecar,
+            stt_ggml_sidecar,
+            stt_mtmd_sidecar,
+            stt_sidecar,
+        )
         from core.inference.stt_mlx import mlx_stt_available
 
         whisper_ready = stt_sidecar.is_available()
+        ggml_ready = stt_ggml_sidecar.is_available()
         mtmd_ready = stt_mtmd_sidecar.is_available()
         audiocpp_ready = stt_audiocpp_sidecar.is_available()
         loaded = set()
@@ -45370,6 +45409,12 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
             whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
             if whisper_ready or (whisper_loaded and stt_sidecar.is_available(whisper_loaded)):
                 loaded.add(stt_sidecar.STT_MODELS.get(whisper_loaded, whisper_loaded))
+        ggml_loaded = None
+        if ggml_ready:
+            ggml_loaded = stt_sidecar.STT_MODELS.get(
+                stt_ggml_sidecar.get_ggml_stt_sidecar().loaded_model
+            )
+            loaded.add(ggml_loaded)
         if mtmd_ready:
             loaded.add(stt_mtmd_sidecar.get_mtmd_stt_sidecar().loaded_model)
         if audiocpp_ready:
@@ -45383,12 +45428,17 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         loaded -= {None}
 
         ids: list[str] = []
-        if whisper_ready:
-            ids.extend(
-                repo_id
-                for model_id, repo_id in stt_sidecar.STT_MODELS.items()
-                if stt_sidecar.is_model_downloaded(model_id)
-            )
+        # One id for both engines; an account needs access to only one of the copies.
+        whisper_copies: dict[str, list[str]] = {}
+        for model_id, repo_id in stt_sidecar.STT_MODELS.items():
+            copies = []
+            if whisper_ready and stt_sidecar.is_model_downloaded(model_id):
+                copies.append(repo_id)
+            if ggml_ready and stt_ggml_sidecar.is_model_downloaded(model_id):
+                copies.append(stt_ggml_sidecar.GGML_STT_REPOS[model_id])
+            if copies:
+                ids.append(repo_id)
+                whisper_copies[repo_id] = copies
         if whisper_ready or mlx_only:
             ids.extend(
                 model_id
@@ -45437,15 +45487,23 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         if account_access.managed_account():
             if is_audio_cpp:
                 from core.inference.audio_cpp_models import repo_of
-                repo = repo_of(model_id) or model_id
+                repos = [repo_of(model_id) or model_id]
+            elif spec is not None:
+                repos = [spec.repo]
             else:
-                repo = spec.repo if spec is not None else model_id
-            if not account_access.model_visible(repo):
+                repos = whisper_copies.get(model_id, [model_id])
+            if not any(account_access.model_visible(repo) for repo in repos):
                 continue
             engine = (
                 "audiocpp" if is_audio_cpp else ("mtmd" if spec is not None else "transformers")
             )
-            if account_access.resident_hidden(f"stt:{engine}", model_id):
+            if model_id == ggml_loaded:
+                hidden = account_access.resident_hidden(
+                    "stt:gguf", stt_ggml_sidecar.resolve_ggml_model_id(model_id)
+                )
+            else:
+                hidden = account_access.resident_hidden(f"stt:{engine}", model_id)
+            if hidden:
                 obj["loaded"] = False
         objects.append(obj)
     return objects
