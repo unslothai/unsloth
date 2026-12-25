@@ -3753,6 +3753,22 @@ def system_ram_reserve_mib(available_mib: int) -> int:
     return max(4096, int(available_mib * 0.10))
 
 
+# What a PC may lose while a model downloads (the server's growth, a browser).
+_WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB = 2048
+
+
+def _windows_ram_for_download_mib() -> Optional[int]:
+    """RAM a load can count on after its download: what is free, and everything this server holds now. Not the PC's
+    size as on Linux: Windows itself needs more, and Z-Image-Turbo was refused only after its 20 GB were there."""
+    import psutil
+
+    available = _available_system_memory_mib()
+    if available is None:
+        return None
+    held = psutil.Process().memory_info().rss // (1024 * 1024)
+    return int(available) + held - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
+
+
 def _server_ram_mib() -> int:
     """Ordinary RAM this server holds. Windows counts the GPU memory it uses there too."""
     if sys.platform != "win32":
@@ -3768,8 +3784,7 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
     """Whether the RAM of a Ryzen AI PC holds a load that its GPU's pool does not.
 
     The GPU may use half of the RAM by default (Linux: ttm.pages_limit; Windows: ``windows_apu_share_mib``). Ordinary
-    memory does not count against that pool,
-    so weights kept there free room for the GPU, as on a discrete card."""
+    memory does not count against that pool, so weights kept there free room for the GPU, as on a discrete card."""
     if _env_off(APU_POOL_OFFLOAD_ENV):
         return False
     try:
@@ -3778,15 +3793,20 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         if weights is None or memory.total_mib is None:
             return False
         # free unset: the check before a download, which asks what the PC can hold, not what is free now.
-        ram = (
-            _host_ram_capacity_mib() if memory.free_mib is None else _available_system_memory_mib()
-        )
+        before_download = memory.free_mib is None
+        on_windows = windows_apu_share_mib() is not None
+        if not before_download:
+            ram = _available_system_memory_mib()
+        elif on_windows:
+            ram = _windows_ram_for_download_mib()
+        else:
+            ram = _host_ram_capacity_mib()
         if ram is None or not (
             _rocm_linux_apu_os_room_outside_pool(
                 replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory,
                 ram,
             )
-            or windows_apu_share_mib() is not None
+            or on_windows
         ):
             return False
         # The measured need with a tiled decode where the family has one; the flat estimate starts at 8 GiB.
@@ -3797,7 +3817,9 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
             else plan.estimates.get("runtime_headroom_mib")
         )
         # What the server itself grows by; after a first model it holds that already, and ``ram`` is lower by it.
-        overhead = int(plan.estimates.get("base_overhead_mib") or 0) - _server_ram_mib()
+        overhead = int(plan.estimates.get("base_overhead_mib") or 0)
+        if not (before_download and on_windows):  # that reading counts it as free
+            overhead -= _server_ram_mib()
         needed = int(weights) + int(working or 0) + max(0, overhead)
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands

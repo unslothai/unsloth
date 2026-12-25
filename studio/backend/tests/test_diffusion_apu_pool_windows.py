@@ -113,6 +113,32 @@ def test_the_servers_own_ram_counts_once(monkeypatch):
     assert dm.apu_pool_offload_fits(plan, "qwen-image-2.1")
 
 
+@pytest.mark.parametrize(
+    "weights_mib, family, fits",
+    [
+        (14410, "qwen-image-2.1", True),
+        (15224, "flux.2-klein", True),
+        (19571, "z-image", False),  # 16-bit, measured: refused after the download with 27.3 GB free
+        (23131, "qwen-image-2.1", False),
+    ],
+)
+@pytest.mark.parametrize("resident_mib", [0, 12000])
+def test_the_check_before_the_download_agrees_with_the_load(
+    monkeypatch, weights_mib, family, fits, resident_mib
+):
+    import psutil
+
+    _windows_pc(monkeypatch, ram_free_gib = (28267 - resident_mib) / GIB, server_mib = 500)
+    rss = (650 + resident_mib) << 20  # a model that is still loaded makes room first
+    process = types.SimpleNamespace(memory_info = lambda: types.SimpleNamespace(rss = rss))
+    monkeypatch.setattr(psutil, "Process", lambda *a: process)
+    plan = types.SimpleNamespace(
+        device_memory = DeviceMemory("rocm", "cuda", "unified_memory", None, HIP_TOTAL),
+        estimates = dict(model_dense_mib = weights_mib, base_overhead_mib = 2048),
+    )
+    assert dm.apu_pool_offload_fits(plan, family) is fits
+
+
 def test_a_request_is_checked_against_the_share(monkeypatch):
     _windows_pc(monkeypatch, share = (3000, SHARE))
     monkeypatch.setattr(dm, "cuda_reclaimable_bytes", lambda: 5000 << 20)
