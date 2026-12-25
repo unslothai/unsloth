@@ -82,6 +82,8 @@ def _unusual():
         "transform": rows.with_transform(
             lambda batch: {"input_ids": [x + [1] * (len(x) % 3) for x in batch["input_ids"]]}
         ),
+        "arrow": rows.with_format("arrow"),
+        "pandas": rows.with_format("pandas"),
         "iterable": rows.to_iterable_dataset(),
         "list": [{"input_ids": x} for x in ids],
         "text": Dataset.from_dict({"input_ids": ["abc", "a", "ab"]}),

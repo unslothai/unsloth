@@ -622,7 +622,8 @@ def _stored_lengths(dataset):
     """`_arrow_lengths` of a plain `datasets.Dataset` whose rows show the stored `input_ids`, else None."""
     from datasets import Dataset
 
-    if type(dataset) is not Dataset:
+    # Rows of a table format are not dicts, which Transformers refuses.
+    if type(dataset) is not Dataset or dataset._format_type in ("arrow", "pandas", "polars"):
         return None
     shown = getattr(dataset, "_format_columns", None)
     if shown is not None and "input_ids" not in shown:
