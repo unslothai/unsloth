@@ -279,7 +279,9 @@ def test_dataset_rows_render_as_they_were_written(fixed, name, tools_in_dataset)
 
 _ROWS = _tool("rows", ["table"], table = _TEXT, limit = _NULLABLE)
 _OPEN = _tool("rows", ["table"], table = _TEXT)
-_OPEN["function"]["parameters"]["additionalProperties"] = True
+_OPEN["function"]["parameters"]["additionalProperties"] = {}
+_FREE = {"type": "function", "function": {"name": "rows"}}
+_FREE["function"]["parameters"] = {"type": "object", "additionalProperties": True}
 
 
 @pytest.mark.parametrize(
@@ -291,9 +293,16 @@ _OPEN["function"]["parameters"]["additionalProperties"] = True
             _tool("weather", ["city"], table = None, limit = None, city = _TEXT),
         ],
         [_OPEN],
+        [_FREE, _tool("list", [], limit = _TEXT)],
         [_tool("weather", [], limit = _NULLABLE)],
     ],
-    ids = ["its own parameter", "arguments not from the dataset", "open schema", "unknown tool"],
+    ids = [
+        "its own parameter",
+        "arguments not from the dataset",
+        "open schema",
+        "open schema without properties",
+        "unknown tool",
+    ],
 )
 def test_nulls_the_author_wrote_stay(fixed, tools):
     # An SDK export has None in its definitions, and some templates print those fields unchecked.

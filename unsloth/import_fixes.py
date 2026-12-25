@@ -2119,14 +2119,17 @@ def _without_dataset_nulls(conversations, tools):
                     }
         if name not in schemas:
             return arguments
+        schema = schemas[name]
+        if isinstance(schema, dict) and schema.get("additionalProperties") not in (None, False):
+            return arguments
         nulls = {key for key, value in arguments.items() if value is None}
-        if not schemas[name]:
+        if not schema:
             foreign = nulls
         elif name not in declared:
             foreign = nulls & set().union(*declared.values())
         else:
-            foreign = not schemas[name].get("additionalProperties") and nulls - declared[name]
-        return _without_left_out(arguments, schemas[name]) if foreign else arguments
+            foreign = nulls - declared[name]
+        return _without_left_out(arguments, schema) if foreign else arguments
 
     conversations = _with_arguments(conversations, convert)
     for tool in tools:
