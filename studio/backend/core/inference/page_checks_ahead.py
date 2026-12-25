@@ -3,10 +3,10 @@
 
 """Radeon: the start checks of the first INT8 image load, run while the Images or Video page is open.
 
-A Radeon with its own memory gets the attention check alone. A new Studio folder, driver or PyTorch makes the first load check the INT8 kernels, the compiled blocks and the
+A new Studio folder, driver or PyTorch makes the first load check the INT8 kernels, the compiled blocks and the
 attention kernels (10 s on gfx1151) and store the answers. None of it needs a model, so an open page starts it beside its
 own imports. A load that comes meanwhile waits for the running check instead of starting its own; only the attention check,
-which it would otherwise start last, still begins here.
+which it would otherwise start last, still begins here. A Radeon with its own memory gets the attention check alone.
 Nothing starts while chat answers or a training runs; when one begins meanwhile, what has not started is skipped.
 
 ``UNSLOTH_DIFFUSION_PAGE_CHECKS=0`` leaves the checks to the load. Nothing here raises.
@@ -146,8 +146,8 @@ def start_checks(
             daemon = True,
         )
         attention.start()
-        # The other checks run in this process and hold about 0.75 GB of the card until Studio ends, also when no model
-        # is ever loaded: only where the card uses the PC's memory.
+        # The other checks run in this process, which then keeps about 0.75 GB of the card, also when no model is ever
+        # loaded: only where the card uses the PC's memory.
         if not _shares_the_pc_memory(index):
             return None
         fam = None if stop() else _local_family(rows)
