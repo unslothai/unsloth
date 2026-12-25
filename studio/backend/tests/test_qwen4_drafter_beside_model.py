@@ -43,6 +43,9 @@ PROFILES = {
     "d24": _card(24564, 18225, cuda_card = RTX_4090),
     "d20_large": _card(20475, 18225, cuda_card = RTX_4000, hide = ("dflash-*Q4_K_M*",)),
     "d24_large": _card(24564, 18225, cuda_card = RTX_4090, hide = ("dflash-*Q4_K_M*",)),
+    "d24_oom": _card(24564, 19249, cuda_card = RTX_4090, oom_headroom_mib = 1024.0),
+    "d24_win": _card(24564, 19800, cuda_card = RTX_4090),
+    "d24_win_large": _card(24564, 19800, cuda_card = RTX_4090, hide = ("dflash-*Q4_K_M*",)),
 }
 MODEL = "qwen4_35b_a3b_iq3xxs"
 CELLS = {
@@ -50,6 +53,9 @@ CELLS = {
     "24": f"cuda-linux|{MODEL}|v24|g4|r64|d24",
     "20_large": f"cuda-linux|{MODEL}|v20|g4|r64|d20_large",
     "24_large": f"cuda-linux|{MODEL}|v24|g4|r64|d24_large",
+    "24_oom": f"cuda-linux|{MODEL}|v24|g4|r64|d24_oom",
+    "24_win": f"cuda-win|{MODEL}|v24|g4|r64|d24_win",
+    "24_win_large": f"cuda-win|{MODEL}|v24|g4|r64|d24_win_large",
 }
 
 
@@ -90,6 +96,19 @@ def test_the_larger_file_goes_only_where_enough_stays_free(plans):
     assert H.flag(plans("20_large"), "--spec-type") == "ngram-mod"
     assert Path(H.flag(plans("24_large"), "--model-draft")).name == LARGE
     assert _shape(plans("20_large")) == _shape(plans("20_large", True))
+
+
+@linux_only
+def test_a_reload_after_out_of_memory_adds_no_drafter(plans):
+    # 1,024 MiB more free than "24" and as much held back: the same plan, without the drafter.
+    assert plans("24_oom") == plans("24_oom", True)
+    assert _shape(plans("24_oom")) == _shape(plans("24"))
+
+
+@linux_only
+def test_windows_keeps_more_memory_free(plans):
+    assert H.flag(plans("24_win"), "--spec-type") == "draft-dflash"
+    assert H.flag(plans("24_win_large"), "--spec-type") == "ngram-mod"
 
 
 REPO = "unsloth/Qwen4-35B-A3B-GGUF"

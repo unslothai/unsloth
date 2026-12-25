@@ -9757,6 +9757,8 @@ _DFLASH_BESIDE_ENV = "UNSLOTH_DFLASH_BESIDE_MODEL"
 # Elsewhere the 4-bit file is priced like the 8-bit one: no plan changes, and what it saves goes to the expert cache.
 _QWEN4_DFLASH_PRICED_BYTES = 431_124_544
 _DFLASH_BESIDE_MIN_FREE_MIB = 256
+# Windows does not fail an allocation past the card, it pages: a desktop program would slow every token.
+_DFLASH_BESIDE_MIN_FREE_WINDOWS_MIB = 512
 # The drafter keeps the target's layer inputs of one whole batch: 80 MiB with llama.cpp's 2,048, 20 MiB with 512.
 _DFLASH_BESIDE_BATCH = 512
 # Muse Glimmer 1.5 30B: DFlash2 beat ngram-mod on RTX 5090 and M5 Max; default on for measured archs only.
@@ -52918,6 +52920,8 @@ class LlamaCppBackend:
                         and self._is_qwen4_model(model_path)
                         and self._dflash_draft_gpu_backend(binary) == "cuda"
                         and _moe_switch(_DFLASH_BESIDE_ENV) != "off"
+                        # An OOM recovery keeps its memory free.
+                        and not _oom_headroom_mib
                     ):
                         _beside_batch = n_batch
                         if n_batch is None and not _user_named_batch:
@@ -52948,9 +52952,12 @@ class LlamaCppBackend:
                             + (_beside_bytes or 0)
                         ) / (1024 * 1024)
                         _mtp_will_engage = False
-                        _draft_beside = bool(
-                            _beside_bytes and _beside_free_mib >= _DFLASH_BESIDE_MIN_FREE_MIB
+                        _beside_min_free = (
+                            _DFLASH_BESIDE_MIN_FREE_WINDOWS_MIB
+                            if _sysmem_fallback
+                            else _DFLASH_BESIDE_MIN_FREE_MIB
                         )
+                        _draft_beside = bool(_beside_bytes and _beside_free_mib >= _beside_min_free)
                         if _draft_beside:
                             n_batch = _beside_batch
                         logger.info(
@@ -52959,7 +52966,7 @@ class LlamaCppBackend:
                             "goes" if _draft_beside else "does not fit",
                             effective_ctx,
                             _beside_free_mib,
-                            _DFLASH_BESIDE_MIN_FREE_MIB,
+                            _beside_min_free,
                             _DFLASH_BESIDE_ENV,
                         )
 
