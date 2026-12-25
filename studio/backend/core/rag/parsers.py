@@ -1457,6 +1457,9 @@ def _render_figure_tiles(
         doc.close()
 
 
+_RENDER_BATCH = 20
+
+
 def render_pdf_pages(
     path: str,
     page_numbers,
@@ -1464,10 +1467,13 @@ def render_pdf_pages(
     dpi: int = 150,
 ) -> dict[int, bytes]:
     """Renders whole 1-based pages to PNG for scanned-page OCR; failures skip the page, never raise."""
-    wanted = {int(n) for n in page_numbers}
-    if not wanted:
-        return {}
-    return _without_stopped_pages(lambda skip: _render_pages(path, wanted - skip, dpi), {})
+    wanted = sorted({int(n) for n in page_numbers})
+    out: dict[int, bytes] = {}
+    # In parts: the pictures of a long scan together would reach the reader's memory limit.
+    for start in range(0, len(wanted), _RENDER_BATCH):
+        part = set(wanted[start : start + _RENDER_BATCH])
+        out |= _without_stopped_pages(lambda skip: _render_pages(path, part - skip, dpi), {})
+    return out
 
 
 @mupdf_isolated()

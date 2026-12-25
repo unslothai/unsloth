@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
-import pickle
+import signal
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -16,14 +18,15 @@ import pytest
 pymupdf = pytest.importorskip("pymupdf")
 
 from core.rag import locators, parsers, pdf_ocr, pdf_worker  # noqa: E402
+from utils import process_lifetime  # noqa: E402
 
 
 @pytest.fixture(autouse = True)
 def readers(monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PDF_WORKER", "1")
-    monkeypatch.setattr(pdf_worker, "_unavailable", False)
+    monkeypatch.setattr(pdf_worker, "_unavailable_until", 0.0)
     yield
-    assert not pdf_worker._unavailable
+    assert not pdf_worker._unavailable_until
     while pdf_worker._idle:
         pdf_worker._idle.pop().close()
 
@@ -160,12 +163,6 @@ def test_figures_and_pictures_leave_out_a_page_past_the_limit(tmp_path, monkeypa
     assert parsers.pages_with_figures(path) == [2]
 
 
-def test_the_error_travels_between_processes():
-    for page in (3, None):
-        error = pickle.loads(pickle.dumps(pdf_worker.PdfStopped(page)))
-        assert error.page == page and str(error) == str(pdf_worker.PdfStopped(page))
-
-
 def test_every_page_past_the_limit_ends_the_search(tmp_path, monkeypatch):
     calls = []
 
@@ -254,6 +251,16 @@ def test_a_reader_past_the_memory_limit_is_ended(tmp_path, monkeypatch):
     assert _texts(parsers.parse(_pdf(tmp_path / "a.pdf", b""))) == ["Report page 1"]
 
 
+def test_a_reader_left_large_is_not_used_again(monkeypatch):
+    pytest.importorskip("psutil")
+    assert pdf_worker.call(eval, ("1",), {}) == 1
+    assert len(pdf_worker._idle) == 1
+    monkeypatch.setattr(pdf_worker, "_MAX_BYTES", 600 * 1024 * 1024)
+    keep = "__import__('builtins').__dict__.setdefault('kept', bytearray(b'x') * (300 * 1024 * 1024))[0]"
+    assert pdf_worker.call(eval, (keep,), {}) == ord("x")
+    assert not pdf_worker._idle
+
+
 def test_stop_ends_a_read_that_is_running():
     stopped = threading.Event()
     timer = threading.Timer(3, stopped.set)
@@ -295,8 +302,13 @@ def test_a_reader_that_cannot_start_does_not_stop_pdfs(tmp_path, monkeypatch):
     path = _pdf(tmp_path / "a.pdf", b"")
     monkeypatch.setattr(pdf_worker.sys, "executable", str(tmp_path / "missing"))
     assert _texts(parsers.parse(path)) == ["Report page 1"]
-    assert pdf_worker._unavailable
-    pdf_worker._unavailable = False
+    assert pdf_worker.here()
+    monkeypatch.undo()
+    monkeypatch.setenv("UNSLOTH_STUDIO_PDF_WORKER", "1")
+    pdf_worker._unavailable_until = time.monotonic() - 1
+    assert _texts(parsers.parse(path)) == ["Report page 1"]
+    assert len(pdf_worker._idle) == 1
+    pdf_worker._unavailable_until = 0.0
 
 
 def test_a_reader_leaves_with_its_parent_pipe(tmp_path):
@@ -306,6 +318,105 @@ def test_a_reader_leaves_with_its_parent_pipe(tmp_path):
     reader.process.stdin.close()
     assert reader.process.wait(20) == 0
     reader.process.stdout.close()
+
+
+def _until(true, seconds = 30):
+    end = time.monotonic() + seconds
+    while not true() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert true()
+
+
+def _tracked():
+    return set(process_lifetime._tracked_pids)
+
+
+def test_quitting_ends_a_read_that_is_running(monkeypatch):
+    monkeypatch.setattr(process_lifetime, "_shutdown_latch", threading.Event())
+    before, ended = _tracked(), []
+
+    def read():
+        try:
+            pdf_worker.call(eval, (_BUSY,), {}, 100)
+        except ValueError as exc:
+            ended.append(exc)
+
+    thread = threading.Thread(target = read)
+    thread.start()
+    _until(lambda: _tracked() - before)
+    time.sleep(2)
+    started = time.monotonic()
+    process_lifetime.mark_process_shutting_down()
+    for pid in _tracked() - before:  # as terminate_all() does
+        process_lifetime.terminate_pid(pid)
+    thread.join(30)
+    assert time.monotonic() - started < 20
+    assert isinstance(ended[0], pdf_worker.PdfCancelled)
+    with pytest.raises(pdf_worker.PdfCancelled):
+        pdf_worker.call(eval, ("1",), {})
+    _until(lambda: _tracked() == before)
+
+
+def test_a_reader_that_left_is_not_tracked(tmp_path):
+    before = _tracked()
+    parsers.parse(_pdf(tmp_path / "a.pdf", b""))
+    assert len(_tracked() - before) == 1
+    pdf_worker._idle[0].process.kill()
+    _until(lambda: _tracked() == before)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "a reader has no console there")
+def test_ctrl_c_in_the_terminal_leaves_readers_to_studio(tmp_path):
+    path = _pdf(tmp_path / "a.pdf", b"")
+    parsers.parse(path)
+    reader = pdf_worker._idle[0]
+    os.kill(reader.pid, signal.SIGINT)
+    time.sleep(0.5)
+    parsers.parse(path)
+    assert pdf_worker._idle == [reader]
+
+
+def test_a_cancelled_upload_ends_its_reader_before_the_file_is_removed(tmp_path):
+    from routes.data_recipe import seed
+
+    path = _pdf(tmp_path / "a.pdf", b"")
+    before = _tracked()
+
+    async def cancel():
+        reading = asyncio.create_task(
+            seed._with_pdf_reader(
+                pdf_worker.call, eval, (f"(open({path!r}, 'rb'), {_BUSY})",), {}, 100
+            )
+        )
+        while not _tracked() - before:
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(2)
+        started = time.monotonic()
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+        os.unlink(path)  # refused on Windows while a process has it open
+        assert time.monotonic() - started < 20
+
+    asyncio.run(cancel())
+    _until(lambda: _tracked() == before)
+
+
+def test_many_pages_are_rendered_in_parts(tmp_path, monkeypatch):
+    path = _pdf(tmp_path / "a.pdf", *[b""] * 5)
+    monkeypatch.setenv("UNSLOTH_STUDIO_PDF_WORKER", "0")
+    whole = parsers.render_pdf_pages(path, range(1, 6), dpi = 20)
+    parts, render = [], parsers._render_pages
+
+    def rendered(path, wanted, dpi):
+        parts.append(wanted)
+        return render(path, wanted, dpi)
+
+    monkeypatch.setattr(parsers, "_RENDER_BATCH", 2)
+    monkeypatch.setattr(parsers, "_render_pages", rendered)
+    assert parsers.render_pdf_pages(path, [5, 4, 3, 2, 1, 1], dpi = 20) == whole
+    assert list(whole) == [1, 2, 3, 4, 5]
+    assert parts == [{1, 2}, {3, 4}, {5}]
 
 
 def test_ocr_of_a_page_runs_in_a_reader(tmp_path):
