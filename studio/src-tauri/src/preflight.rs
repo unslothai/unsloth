@@ -267,11 +267,11 @@ pub async fn mutation_blocking_backend_ignoring(
 }
 
 /// Whether `port` still serves a backend the app would attach to; the probe sends no real secret.
-pub async fn attachable_backend_on(port: u16) -> bool {
-    backend::probe_backend_ports(&[])
-        .await
-        .iter()
-        .any(|probe| matches!(probe, BackendProbe::Ready { port: ready } if *ready == port))
+pub async fn attachable_backend_on(port: u16, timeout: std::time::Duration) -> bool {
+    matches!(
+        backend::probe_backend_port(port, timeout).await,
+        BackendProbe::Ready { .. }
+    )
 }
 
 /// The port `choose_preflight` would answer AttachedReady with. The managed install has no say in
