@@ -523,7 +523,7 @@ def gguf_lora_linear(
             N,
             A,
             B,
-            float(scale),
+            0.0 if A is None else float(scale),  # None without an active adapter
             bias,
             None if out is None else out[:, 0],
         )

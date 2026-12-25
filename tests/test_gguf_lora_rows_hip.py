@@ -91,8 +91,8 @@ def test_which_calls_it_takes(taken):
     state = _state(12, 64, 256)
     X, A, B = _tensors(64, 256, 16, 4)
     assert _call(state, X, A, B).shape == (4, 1, 64)
-    assert _call(state, X).shape == (4, 1, 64)  # no LoRA
-    assert taken == [((4, 256), 12, 16, 2.0), ((4, 256), 12, None, 2.0)]
+    assert _call(state, X, scale = None).shape == (4, 1, 64)  # no LoRA
+    assert taken == [((4, 256), 12, 16, 2.0), ((4, 256), 12, None, 0.0)]
     no = lambda **kw: _call(**{**dict(state = state, X = X, A = A, B = B), **kw}) is None
     assert no(scale = 0)  # BLAS never reads the adapters then
     assert no(scale = torch.tensor(2.0))
@@ -141,7 +141,7 @@ def test_the_decode_route_calls_it(monkeypatch):
     state = layer.mxfp4_quant_state()
     with torch.no_grad():
         for a, b in ((A, B), (None, None)):
-            now["p"] = (layer.weight_packed, state, a, b, 1.0, None)
+            now["p"] = (layer.weight_packed, state, a, b, None if a is None else 1.0, None)
             assert (U.fast_linear_forward(layer, X) == 0).all()
     assert seen == [(True, True), (True, False)]
     now["p"] = (layer.weight_packed, state, A.clone().requires_grad_(), B, 1.0, None)
@@ -211,7 +211,10 @@ def test_every_layer_of_a_chain_takes_it(monkeypatch, taken, rows):
 
     monkeypatch.setattr(U, "_gguf_lora_linear", on_card)
     monkeypatch.setattr(U, "_has_active_dora_adapter", lambda proj: False)
-    monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: proj.parts)
+    real = U.get_lora_parameters_bias  # gives the layers without LoRA no scale either
+    monkeypatch.setattr(
+        U, "get_lora_parameters_bias", lambda proj: getattr(proj, "parts", None) or real(proj)
+    )
     order = (12, 14, 13, 12, 8, 14)
     X, A, B = _tensors(256, 256, 16, rows)
     with torch.no_grad():
@@ -219,12 +222,13 @@ def test_every_layer_of_a_chain_takes_it(monkeypatch, taken, rows):
             layer = P.UnslothGGUFLinear.from_packed(
                 _packed(ggml_type, 256, 256), ggml_type, 256, 256
             )
-            lora = (A, B) if i % 3 else (None, None)
-            layer.parts = (layer.weight_packed, layer.mxfp4_quant_state(), *lora, 1.0, None)
+            if i % 3:
+                layer.parts = (layer.weight_packed, layer.mxfp4_quant_state(), A, B, 1.0, None)
             out = torch.zeros(rows, 1, 512 if i % 2 else 300, dtype = X.dtype)[:, :, :256]
             X = U.fast_linear_forward(layer, X, out = out).as_subclass(torch.Tensor)
             assert X.data_ptr() == out.data_ptr()
     assert [call[1] for call in taken] == list(order) and L.STATS["refused"] == 0
+    assert [call[2] for call in taken] == [None, 16, 16] * 2 and not L._FAILED
 
 
 def _radeon():
@@ -312,7 +316,8 @@ def test_a_layer_is_closer_to_float32_than_the_old_route(monkeypatch, lora):
     X, A, B = _tensors(1024, 1024, 16, 4, device = "cuda")
     A, B = (A, B) if lora else (None, None)
     monkeypatch.setattr(L, "_ENV", "all")
-    params = (layer.weight_packed, layer.mxfp4_quant_state(), A, B, 1.0, None)
+    scale = 1.0 if lora else None
+    params = (layer.weight_packed, layer.mxfp4_quant_state(), A, B, scale, None)
     monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: params)
     monkeypatch.setattr(U, "_has_active_dora_adapter", lambda proj: False)
     want = X.double() @ layer.dequantize_weight(torch.float32).double().t()
