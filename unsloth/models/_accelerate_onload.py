@@ -4,12 +4,14 @@
 """Onload accelerate-offloaded weights for fast paths; their hooks are disarmed while onloaded."""
 
 import contextlib
+import functools
 
 import torch
 
 __all__ = [
     "adapters_on_execution_device",
     "install_accelerate_onload",
+    "keep_loaded_adapters_on_execution_device",
     "onloaded_call",
     "onload_offloaded",
     "release_offloaded",
@@ -96,6 +98,59 @@ def adapters_on_execution_device(model):
         yield
     finally:
         LoraModel._create_and_replace = original
+
+
+def keep_loaded_adapters_on_execution_device():
+    """When a device_map leaves base layers on the CPU or disk, PEFT's load_adapter dispatches the whole model again:
+    the LoRA of those layers becomes placeholders that no save can read and no optimizer trains. Trainer calls it to
+    resume and for load_best_model_at_end. add_adapter (DPO's reference) loses its LoRA to the base's meta device."""
+    from peft import PeftModel
+
+    if getattr(PeftModel.load_adapter, "_unsloth_keeps_adapters", False):
+        return
+    load, add = PeftModel.load_adapter, PeftModel.add_adapter
+
+    @functools.wraps(load)
+    def load_adapter(self, model_id, adapter_name, *args, **kwargs):
+        device_map = getattr(self, "hf_device_map", None)
+        places = {str(d) for d in device_map.values()} if isinstance(device_map, dict) else ()
+        if not {"cpu", "disk"} & set(places):
+            return load(self, model_id, adapter_name, *args, **kwargs)
+        if _has_offloaded(self):
+            # Already dispatched (resume, best model, a second adapter): only the adapter is new.
+            own = {k: v for k, v in vars(self).items() if k == "hf_device_map"}
+            self.hf_device_map = None
+            try:
+                return load(self, model_id, adapter_name, *args, **kwargs)
+            finally:
+                del self.hf_device_map
+                vars(self).update(own)
+        try:
+            result = load(self, model_id, adapter_name, *args, **kwargs)
+        except KeyError as error:
+            if "disk" not in places:
+                raise
+            raise RuntimeError(
+                "Unsloth: PEFT cannot load an adapter onto a model with layers on disk, where they are because "
+                "neither the GPU nor the system RAM holds them. Free system RAM, or load with load_in_4bit = True "
+                'or offload_layers = "auto".'
+            ) from error
+        from accelerate.hooks import remove_hook_from_module
+
+        for name, module in self.named_modules():
+            if "lora_" in name or ".modules_to_save." in name:
+                for hook in filter(_is_offloading, _hooks_of(module)):
+                    remove_hook_from_module(module)
+                    module.to(hook.execution_device)
+        return result
+
+    @functools.wraps(add)
+    def add_adapter(self, *args, **kwargs):
+        with adapters_on_execution_device(self):
+            return add(self, *args, **kwargs)
+
+    load_adapter._unsloth_keeps_adapters = True
+    PeftModel.load_adapter, PeftModel.add_adapter = load_adapter, add_adapter
 
 
 def _onload(modules):
@@ -213,3 +268,6 @@ def install_accelerate_onload(model):
     embeddings = tuple(m for m in model.modules() if isinstance(m, torch.nn.Embedding))
     hooked += _attach(model, _offloaded_modules(model, skip = (*layers, *embeddings)))
     return hooked
+
+
+keep_loaded_adapters_on_execution_device()

@@ -12777,55 +12777,6 @@ def patch_peft_shared_active_adapter():
     layer_cls.set_adapter = set_adapter
 
 
-def _offload_hook_of(module):
-    hook = getattr(module, "_hf_hook", None)
-    for hook in getattr(hook, "hooks", (hook,)):
-        if getattr(hook, "offload", False) and getattr(hook, "weights_map", None) is not None:
-            return hook
-    return None
-
-
-def patch_peft_offloaded_adapter_load():
-    """A device_map can leave base layers on the CPU or disk. PEFT's load_adapter then dispatches the whole model
-    again, and the LoRA weights of those layers become placeholders: saves cannot read them and training does not
-    update them. Trainer calls it to resume and for load_best_model_at_end. Keep the LoRA where its layer runs."""
-    try:
-        from accelerate.hooks import remove_hook_from_module
-        from peft import PeftModel
-    except ImportError:
-        return
-    original = PeftModel.load_adapter
-    if getattr(original, "_unsloth_keeps_offloaded_lora", False):
-        return
-
-    @functools.wraps(original)
-    def load_adapter(self, model_id, adapter_name, *args, **kwargs):
-        device_map = getattr(self, "hf_device_map", None)
-        if not isinstance(device_map, dict) or not {"cpu", "disk"} & {
-            str(device) for device in device_map.values()
-        }:
-            return original(self, model_id, adapter_name, *args, **kwargs)
-        if adapter_name in self.peft_config and any(map(_offload_hook_of, self.modules())):
-            # Already dispatched: only the values are new.
-            own = {k: v for k, v in vars(self).items() if k == "hf_device_map"}
-            self.hf_device_map = None
-            try:
-                return original(self, model_id, adapter_name, *args, **kwargs)
-            finally:
-                del self.hf_device_map
-                vars(self).update(own)
-        result = original(self, model_id, adapter_name, *args, **kwargs)
-        for name, module in self.named_modules():
-            hook = _offload_hook_of(module)
-            if hook is not None and ("lora_" in name or ".modules_to_save." in name):
-                remove_hook_from_module(module)
-                module.to(hook.execution_device)
-        return result
-
-    load_adapter._unsloth_keeps_offloaded_lora = True
-    PeftModel.load_adapter = load_adapter
-
-
 def patch_peft_weight_converter_compatibility():
     """Allow PEFT converter rebuilds on legacy converter constructors."""
     try:

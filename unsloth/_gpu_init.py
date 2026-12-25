@@ -569,7 +569,6 @@ from .import_fixes import (
     fix_peft_transformers_weight_conversion_import,
     patch_peft_weight_converter_compatibility,
     patch_peft_float8_adapter_upcast,
-    patch_peft_offloaded_adapter_load,
     patch_peft_shared_active_adapter,
     patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
@@ -692,7 +691,6 @@ fix_peft_transformers_weight_conversion_import()
 patch_peft_weight_converter_compatibility()
 patch_peft_float8_adapter_upcast()
 patch_peft_shared_active_adapter()
-patch_peft_offloaded_adapter_load()
 patch_peft_lora_only_bias()
 # After peft is importable, so the already-bound is_torchao_available in peft.tuners.lora.torchao is
 # replaced too, not just import_utils'.
@@ -768,7 +766,6 @@ del fix_peft_transformers_weight_conversion_import
 del patch_peft_weight_converter_compatibility
 del patch_peft_float8_adapter_upcast
 del patch_peft_shared_active_adapter
-del patch_peft_offloaded_adapter_load
 del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass

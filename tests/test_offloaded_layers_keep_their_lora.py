@@ -16,7 +16,9 @@ save = pytest.importorskip("unsloth.save", exc_type = ImportError)
 
 from datasets import Dataset  # noqa: E402
 from safetensors.torch import load_file  # noqa: E402
-from unsloth.import_fixes import patch_peft_offloaded_adapter_load  # noqa: E402
+from unsloth.models._accelerate_onload import (  # noqa: E402
+    keep_loaded_adapters_on_execution_device,
+)
 
 zoo_saving = pytest.importorskip("unsloth_zoo.saving_utils", exc_type = ImportError)
 
@@ -33,11 +35,12 @@ def _offload(model):
 
 @pytest.fixture(autouse = True)
 def _patched(monkeypatch):
-    monkeypatch.setattr(peft.PeftModel, "load_adapter", peft.PeftModel.load_adapter)
+    for name in ("load_adapter", "add_adapter"):
+        monkeypatch.setattr(peft.PeftModel, name, getattr(peft.PeftModel, name))
     monkeypatch.setattr(peft.peft_model, "dispatch_model", lambda model, **kwargs: _offload(model))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "NoGPU")
     monkeypatch.setattr(zoo_saving, "_active_merge_device", lambda: "cpu")
-    patch_peft_offloaded_adapter_load()
+    keep_loaded_adapters_on_execution_device()
 
 
 def _base(folder):
@@ -124,13 +127,19 @@ def test_a_loaded_adapter_trains_and_saves_every_layer(folder, tmp_path):
     _check_saves(model, folder, str(tmp_path / "out"))
 
 
-def _trainer(folder, out, **options):
+def _new_lora(folder):
+    """As Unsloth's get_peft_model leaves it: base weights offloaded, LoRA on the device."""
     model = peft.get_peft_model(_base(folder), _config())
     base = model.base_model.model.model.layers[1]
     for name, module in base.named_modules():
         if "lora_" not in name and module._parameters:
             accelerate.cpu_offload(module, execution_device = CPU)
     _check_offloaded(model)
+    return model
+
+
+def _trainer(folder, out, **options):
+    model = _new_lora(folder)
     rows = Dataset.from_list(
         [{"input_ids": list(range(i, i + 12)), "labels": list(range(i, i + 12))} for i in range(8)]
     )
@@ -175,3 +184,30 @@ def test_a_model_without_offloaded_layers_is_loaded_by_peft_alone(folder, tmp_pa
     base.hf_device_map = {"": 0}
     model = peft.PeftModel.from_pretrained(base, str(tmp_path / "first"))
     assert not any(hasattr(m, "_hf_hook") for m in model.modules())
+
+
+def test_a_second_adapter_has_its_weights(folder, tmp_path):
+    """DPO copies a loaded adapter into a new one, "ref"."""
+    model = _new_lora(folder)
+    peft.get_peft_model(_base(folder), _config()).save_pretrained(str(tmp_path / "first"))
+    model.add_adapter("ref", _config())
+    model.load_adapter(str(tmp_path / "first"), "loaded")
+    saved = load_file(str(tmp_path / "first" / "adapter_model.safetensors"))
+    for name, param in model.base_model.model.model.layers[1].named_parameters():
+        assert param.device.type == ("cpu" if "lora_" in name else "meta"), name
+    for name, param in _lora(model).items():
+        if ".loaded." in name:
+            assert torch.equal(param, saved[name.replace(".loaded", "")]), name
+
+
+def test_layers_on_disk_name_the_reason(folder, tmp_path, monkeypatch):
+    peft.get_peft_model(_base(folder), _config()).save_pretrained(str(tmp_path / "first"))
+    base = _base(folder)
+    base.hf_device_map["model.layers.1"] = "disk"
+
+    def missing(model, **kwargs):
+        raise KeyError("base_model.model.model.embed_tokens")
+
+    monkeypatch.setattr(peft.peft_model, "dispatch_model", missing)
+    with pytest.raises(RuntimeError, match = "layers on disk"):
+        peft.PeftModel.from_pretrained(base, str(tmp_path / "first"))
