@@ -27,7 +27,7 @@ def _inkling2():
     return mod
 
 
-def _tiny(loop = True):
+def _tiny(loop = True, experts = 4):
     from transformers import AutoModelForImageTextToText
     from transformers.models.inkling2.configuration_inkling2 import Inkling2Config
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
@@ -46,7 +46,7 @@ def _tiny(loop = True):
         d_rel = 4,
         rel_extent = 8,
         sliding_window_size = 4,
-        n_routed_experts = 4,
+        n_routed_experts = experts,
         num_experts_per_tok = 2,
         moe_intermediate_size = 32,
     )
@@ -876,6 +876,49 @@ def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
         )
         got = deltas[f"{inkling2._peft_name(name)}.{module.parameter_name}"]()
         assert torch.allclose(got, expected), name
+
+
+def test_expert_merge_in_blocks(tmp_path, monkeypatch):
+    # Ten experts: the merge goes eight at a time, so the second block is shorter than the first.
+    import peft
+    from transformers import AutoModelForImageTextToText
+
+    _tiny(True, 10).to(torch.bfloat16).save_pretrained(tmp_path / "base")
+    base = AutoModelForImageTextToText.from_pretrained(tmp_path / "base", dtype = torch.float32)
+    stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj"], target_parameters = stacks)
+    model = peft.get_peft_model(base, config)
+    torch.manual_seed(6)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data.normal_(0, 0.1)
+    inkling2 = _inkling2()
+    deltas = {k: f for k, f in inkling2._inkling2_lora_deltas(model).items() if ".experts." in k}
+    assert deltas
+    whole, scratch = {k: f() for k, f in deltas.items()}, {}
+    copied, cpu = [], torch.Tensor.cpu
+    monkeypatch.setattr(torch.Tensor, "cpu", lambda t: (copied.append(t.shape), cpu(t))[1])
+    for key, delta in deltas.items():
+        for block in (slice(0, 8), slice(8, 16)):
+            copied.clear()
+            assert torch.equal(delta(block, scratch = scratch), whole[key][block]), key
+            # Only the factors of the asked experts leave the GPU.
+            assert [shape[0] for shape in copied] == [len(range(10)[block])] * 2
+        assert len(scratch) == 1
+    monkeypatch.undo()
+
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
+    load = AutoModelForImageTextToText.from_pretrained
+    before = load(tmp_path / "base", dtype = torch.float32).state_dict()
+    after = load(tmp_path / "merged", dtype = torch.float32).state_dict()
+    checked = 0
+    for key, value in after.items():
+        delta = next((d for k, d in whole.items() if k.endswith(key) or key.endswith(k)), None)
+        if delta is not None:
+            checked += 1
+            assert delta.abs().max() > 0.01
+            assert torch.equal(value, (before[key] + delta).to(torch.bfloat16).float()), key
+    assert checked == len(whole)
 
 
 def test_expert_delta_relative_to_residual_snapshot(tmp_path):
