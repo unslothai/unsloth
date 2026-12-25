@@ -25,6 +25,7 @@ CAPS = ((8, 9),)
 _CODES_RMS = 40.0
 CALLS = [0]
 _OFF_CARDS: set = set()
+# widened K -> the layer's own K, whose raced tile the GEMM keeps
 WIDE_K: dict = {}
 _WIDE_HELD: dict = {}
 
@@ -301,6 +302,7 @@ def quantize(
     aq = (a * (127.0 / top)[:, None]).round()
     s = max(abs(float(strength)), 1e-6)
     norm = a.norm(dim = 1).clamp_min(1e-30) * s
+    # alpha splits a product's 14 bits between p (room up to ``hi``) and q
     # p = 127 for a row of codes at 60 degrees to a. FLUX.3 klein's closest was at 74 (p 27 where parallel gave 127).
     hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
