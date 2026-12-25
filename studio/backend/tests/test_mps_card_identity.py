@@ -159,7 +159,11 @@ def test_mps_fingerprint_keys_chip_cores_memory_macos_and_torch(monkeypatch):
 
 @pytest.mark.parametrize(
     "name, value",
-    [("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION", "1"), ("UNSLOTH_MPS_ATTENTION_GUARD", "0")],
+    [
+        ("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION", "1"),
+        ("UNSLOTH_MPS_ATTENTION_GUARD", "0"),
+        ("UNSLOTH_MPS_MATMUL_ATTENTION", "0"),
+    ],
 )
 def test_mps_attention_switches_split_the_fingerprint(monkeypatch, name, value):
     _mps_on(monkeypatch)

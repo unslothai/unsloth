@@ -96,6 +96,26 @@ def _mul(a, b, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
 
 
 @triton.jit
+def _clip(
+    g,
+    CLIP_SCALE,
+    DTYPE: tl.constexpr,  # gradient dtype
+    EXACT: tl.constexpr,  # bnb-exact PTX rounding
+):
+    # clip_grad_norm_'s in place `grad.mul_(coef)` folded in: the coefficient in the gradient dtype (the in place
+    # multiply's result dtype), an fp32 product (torch's opmath, no flush to zero), rounded to the gradient dtype as
+    # torch stores it, then read back as the unscaled path reads the gradient
+    c = tl.load(CLIP_SCALE).to(DTYPE).to(tl.float32) + tl.zeros(g.shape, tl.float32)
+    if EXACT:
+        g = tl.inline_asm_elementwise(
+            "mul.rn.f32 $0, $1, $2;", "=r,r,r", [g, c], dtype = tl.float32, is_pure = True, pack = 1
+        )
+    else:
+        g = g * c
+    return g.to(DTYPE).to(tl.float32)
+
+
+@triton.jit
 def _add(a, b, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
     if EXACT:
         return tl.inline_asm_elementwise(
@@ -117,7 +137,19 @@ def _fma(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
             pack = 1,
         )
     else:
-        return a * b + c
+        # explicit: `a * b + c * d` left to LLVM may fuse either product, and the all-weights and per-weight kernels
+        # then round a float32 weight's decay + step differently
+        return tl.fma(a, b, c)
+
+
+@triton.jit
+def _fma_moment(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
+    # 8-bit moment updates: an explicit fma off NVIDIA too. LLVM may contract `a * b + c * d` on either product,
+    # and bitsandbytes' ROCm kernel fuses (1 - beta) * g for both moments (measured bitwise on gfx1151).
+    if EXACT:
+        return _fma(a, b, c, EXACT)
+    else:
+        return tl.fma(a, b, c)
 
 
 @triton.jit
@@ -277,6 +309,8 @@ def _adam8bit_blockwise_kernel(
     ROWS: tl.constexpr,  # 256-element blocks per program
     BLOCK: tl.constexpr,  # 256: one absmax per block
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
+    V_FLOOR: tl.constexpr = False,  # a positive second moment never encodes to zero (8-bit embedding state)
+    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE is a device pointer to the clipping scale, not a float
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -291,17 +325,21 @@ def _adam8bit_blockwise_kernel(
     c1 = tl.load(S1 + offs, valid, 128).to(tl.int32)
     c2 = tl.load(S2 + offs, valid, 0).to(tl.int32)
     finite = (g == g) & (tl.abs(g) != float("inf"))
-    g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
+    if SCALE_PTR:
+        gnorm_scale = tl.load(GNORM_SCALE)
+    else:
+        gnorm_scale = GNORM_SCALE
+    g = _mul(g, gnorm_scale + tl.zeros(g.shape, tl.float32), EXACT)
     a1 = tl.load(A1 + rows, row_valid, 0.0)[:, None]
     a2 = tl.load(A2 + rows, row_valid, 0.0)[:, None]
     s2 = _mul(tl.load(Q2 + c2), a2, EXACT)
     w2g = _mul(_add(one, -beta2, EXACT), g, EXACT)
     if S2_PRODUCT_FMA:
-        s2 = _fma(w2g, g, _mul(s2, beta2, EXACT), EXACT)
+        s2 = _fma_moment(w2g, g, _mul(s2, beta2, EXACT), EXACT)
     else:
         s2 = _fma(s2, beta2, _mul(g, w2g, EXACT), EXACT)
     s1 = _mul(tl.load(Q1 + c1), a1, EXACT)
-    s1 = _fma(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
+    s1 = _fma_moment(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
     s1 = tl.where(finite, s1, 0.0)
     s2 = tl.where(finite, s2, 0.0)
     new1 = tl.max(tl.abs(s1), axis = 1)
@@ -327,8 +365,14 @@ def _adam8bit_blockwise_kernel(
     # Keep the first moment's sign (bitsandbytes nudges the code one step towards it).
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
-    q1 = tl.where(code_neg != s1_neg, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
+    flip = code_neg != s1_neg
+    if V_FLOOR:
+        # As the multi-tensor kernel's OWN: a -0.0 moment keeps the zero code.
+        flip = flip & (s1 != 0.0)
+    q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if V_FLOOR:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S1 + offs, (q1 & 255).to(tl.uint8), valid)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
 
@@ -353,6 +397,7 @@ def _adam32bit_kernel(
     CAPTURABLE: tl.constexpr,  # STEP / LR are device pointers
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE points at device [gradient scale, step-size scale]
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = offs < N
@@ -360,8 +405,15 @@ def _adam32bit_kernel(
         STEP, LR, BETA1, BETA2, WEIGHT_DECAY, (BLOCK,), CAPTURABLE, EXACT
     )
     one = tl.full((BLOCK,), 1.0, tl.float32)
-    g = tl.load(G + offs, valid, 0.0).to(tl.float32)
-    g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
+    g_in = tl.load(G + offs, valid, 0.0)
+    g = g_in.to(tl.float32)
+    if SCALE_PTR:
+        # bitsandbytes' 32-bit kernel rounds the scaled gradient to its dtype
+        g = _mul(g, tl.load(GNORM_SCALE) + tl.zeros(g.shape, tl.float32), EXACT)
+        g = g.to(g_in.dtype).to(tl.float32)
+        step_size = _mul(tl.load(GNORM_SCALE + 1) + tl.zeros(g.shape, tl.float32), step_size, EXACT)
+    else:
+        g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
     s1 = tl.load(S1 + offs, valid, 0.0)
     s2 = tl.load(S2 + offs, valid, 0.0)
     s1 = _fma(s1, beta1, _mul(_add(one, -beta1, EXACT), g, EXACT), EXACT)
@@ -460,6 +512,7 @@ def _adam8bit_multi_kernel(
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
+    CLIP_SCALE,  # CLIP: device pointer to clip_grad_norm_'s clamped coefficient (any float dtype, 1 element)
     DTYPE: tl.constexpr,  # weight / gradient dtype of the whole launch
     STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
@@ -468,10 +521,17 @@ def _adam8bit_multi_kernel(
     ROWS: tl.constexpr,  # 256-element blocks per program, as the per-tensor kernel
     BLOCK: tl.constexpr,  # 256
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    OWN: tl.constexpr,  # adamw_4bit_unsloth (not bitsandbytes): positive v keeps a code, the weight rounds once
+    V_FLOOR: tl.constexpr = False,  # positive v keeps a code, bitsandbytes' weight rounding (8-bit embedding state)
+    CLIP: tl.constexpr = False,  # scale the gradient by CLIP_SCALE first, as clip_grad_norm_ would have in place
 ):  # fmt: skip
     b = tl.program_id(0)
-    t = tl.load(BLOCK_T + b)
-    j = tl.load(BLOCK_J + b).to(tl.int64)
+    if T == 1:
+        t = tl.full((), 0, tl.int32)
+        j = b.to(tl.int64)
+    else:
+        t = tl.load(BLOCK_T + b)
+        j = tl.load(BLOCK_J + b).to(tl.int64)
     n = tl.load(NUMELS + t)
     grp, step, lr, beta1, beta2, eps, wd = _tensor_args(
         t, GROUPS, STEPS, LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
@@ -498,6 +558,9 @@ def _adam8bit_multi_kernel(
     )
     one = tl.full((ROWS, 1), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
+    if CLIP:
+        # padding lanes stay 0 (0 * a non-finite coefficient would reach the block's reductions)
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     c1 = tl.load(S1 + offs, valid, 128).to(tl.int32)
     c2 = tl.load(S2 + offs, valid, 0).to(tl.int32)
     finite = (g == g) & (tl.abs(g) != float("inf"))
@@ -507,11 +570,11 @@ def _adam8bit_multi_kernel(
     s2 = _mul(tl.load(Q2 + c2), a2, EXACT)
     w2g = _mul(_add(one, -beta2, EXACT), g, EXACT)
     if S2_PRODUCT_FMA:
-        s2 = _fma(w2g, g, _mul(s2, beta2, EXACT), EXACT)
+        s2 = _fma_moment(w2g, g, _mul(s2, beta2, EXACT), EXACT)
     else:
         s2 = _fma(s2, beta2, _mul(g, w2g, EXACT), EXACT)
     s1 = _mul(tl.load(Q1 + c1), a1, EXACT)
-    s1 = _fma(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
+    s1 = _fma_moment(_add(one, -beta1, EXACT), g, _mul(s1, beta1, EXACT), EXACT)
     s1 = tl.where(finite, s1, 0.0)
     s2 = tl.where(finite, s2, 0.0)
     new1 = tl.max(tl.abs(s1), axis = 1)
@@ -527,14 +590,20 @@ def _adam8bit_multi_kernel(
         seed = -1
     p = _write_weight(
         p, p_in, offs, step_size, _div(s1, denom, EXACT), decay, wd, seed, DTYPE, STOCHASTIC, DECAY_FIRST,
-        False, EXACT,
+        OWN, EXACT,
     )  # fmt: skip
     tl.store(P + offs, tl.where(finite, p, p_in), valid)
     q1 = _quantize(Q1, _div(s1, new1[:, None], EXACT), True, EXACT)
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
-    q1 = tl.where(code_neg != s1_neg, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
+    flip = code_neg != s1_neg
+    if OWN or V_FLOOR:
+        # A -0.0 moment keeps the zero code (a negative code is momentum with v = 0).
+        flip = flip & (s1 != 0.0)
+    q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if OWN or V_FLOOR:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S1 + offs, (q1 & 255).to(tl.uint8), valid)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
 
@@ -552,6 +621,7 @@ def _adam32bit_multi_kernel(
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
+    CLIP_SCALE,  # CLIP: device pointer to clip_grad_norm_'s clamped coefficient
     DTYPE: tl.constexpr,  # weight / gradient dtype of the launch
     STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
@@ -559,6 +629,7 @@ def _adam32bit_multi_kernel(
     ALIGNED: tl.constexpr,  # every pointer 16 byte aligned
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    CLIP: tl.constexpr = False,  # scale the gradient by CLIP_SCALE first, as clip_grad_norm_ would have in place
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -584,6 +655,9 @@ def _adam32bit_multi_kernel(
     )
     one = tl.full((1,), 1.0, tl.float32)
     g = tl.load(G + offs, valid, 0.0).to(tl.float32)
+    if CLIP:
+        # padding lanes stay 0 (0 * a non-finite coefficient would reach the block's reductions)
+        g = tl.where(valid, _clip(g, CLIP_SCALE, DTYPE, EXACT), 0.0)
     g = _mul(g, GNORM_SCALE + tl.zeros(g.shape, tl.float32), EXACT)
     s1 = tl.load(S1 + offs, valid, 0.0)
     s2 = tl.load(S2 + offs, valid, 0.0)
@@ -618,9 +692,12 @@ _DIRECT = _raw_stream is not None and not is_rocm_torch(torch)
 _INT32 = 1 << 31
 
 
+_HIP = is_rocm_torch(torch)
+
+
 def _key(kernel, device, args, constexprs):
     # what Triton specializes on: tensor dtype + 16 byte alignment; int width, == 1, % 16
-    return (
+    key = (
         kernel,
         device,
         *constexprs.values(),
@@ -631,6 +708,15 @@ def _key(kernel, device, args, constexprs):
             for a in args
         ],
     )
+    if _HIP:
+        # HIP also specializes each tensor on storage < 2 GiB (32-bit buffer offsets): it cannot address a 2 GiB+ tail.
+        # Triton <= 3.9 uses size <= 2**31 - 1, newer Triton size <= 2**31 - 2: key on both.
+        key += tuple(
+            (a.untyped_storage().size() < _INT32 - 1) + (a.untyped_storage().size() < _INT32)
+            for a in args
+            if isinstance(a, torch.Tensor)
+        )
+    return key
 
 
 def _new_entry(kernel, grid, args, constexprs):
@@ -788,8 +874,9 @@ def _relaunch(plan, args):
 
 
 # Where nvcc fused s2 = s2 * beta2 + (1 - beta2) * g * g in the 8-bit kernel, per weight dtype:
-# float32 folds the g * g product into the fma, half / bfloat16 the s2 * beta2 one.
-_S2_PRODUCT_FMA = {torch.float32: True, torch.float16: False, torch.bfloat16: False}
+# float32 folds the g * g product into the fma, half / bfloat16 the s2 * beta2 one. bitsandbytes' ROCm build
+# folds the g * g product for every weight dtype.
+_S2_PRODUCT_FMA = {torch.float32: True, torch.float16: not _EXACT, torch.bfloat16: not _EXACT}
 
 
 def bump_versions(tensors):
@@ -865,13 +952,19 @@ def adam_8bit_blockwise_step(
     weight_decay,
     gnorm_scale = 1.0,
     s2_product_fma = None,
+    v_floor = False,
+    decay_before = None,
 ):
     """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. step / lr: Python
-    numbers, or device tensors (CUDA graph capture)."""
-    planned = s2_product_fma is None and type(step) is int and type(lr) is float
+    numbers, or device tensors (CUDA graph capture). v_floor: a positive second moment keeps a nonzero
+    code (embedding state that bitsandbytes keeps in 32-bit)."""
+    v_floor = bool(v_floor)
+    scale_ptr = torch.is_tensor(gnorm_scale)
+    first = decay_first() if decay_before is None else bool(decay_before)
+    planned = s2_product_fma is None and type(step) is int and type(lr) is float and not scale_ptr
     if planned:
         tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
-        mode = (float(weight_decay) > 0.0, decay_first())
+        mode = (float(weight_decay) > 0.0, first, v_floor)
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step,
@@ -912,15 +1005,17 @@ def adam_8bit_blockwise_step(
             float(beta2),
             float(eps),
             float(weight_decay),
-            float(gnorm_scale),
+            gnorm_scale if scale_ptr else float(gnorm_scale),
         ),
         HAS_DECAY = float(weight_decay) > 0.0,
-        DECAY_FIRST = decay_first(),
+        DECAY_FIRST = first,
         S2_PRODUCT_FMA = bool(s2_product_fma),
         CAPTURABLE = capturable,
         ROWS = _ROWS,
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
+        V_FLOOR = v_floor,
+        SCALE_PTR = scale_ptr,  # always passed: the launcher needs every trailing constexpr
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)
@@ -939,13 +1034,16 @@ def adam_32bit_step(
     eps,
     weight_decay,
     gnorm_scale = 1.0,
+    decay_before = None,
 ):
-    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no max_unorm, no skip_zeros)."""
-    planned = type(step) is int and type(lr) is float
+    """gnorm_scale: a number, or a float32 device tensor [gnorm_scale, update_scale], read with no host sync."""
+    scale_ptr = torch.is_tensor(gnorm_scale)
+    first = decay_first() if decay_before is None else bool(decay_before)
+    planned = type(step) is int and type(lr) is float and not scale_ptr
     if planned:
         tensors = (p, state1, state2)
         wd = float(weight_decay)
-        mode = (wd > 0.0, decay_first(), wd > 0.0 and _fused_decay(p.device, p.dtype))
+        mode = (wd > 0.0, first, wd > 0.0 and _fused_decay(p.device, p.dtype))
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, plan.n, step, lr, float(beta1), float(beta2),
@@ -977,14 +1075,15 @@ def adam_32bit_step(
             float(beta2),
             float(eps),
             float(weight_decay),
-            float(gnorm_scale),
+            gnorm_scale if scale_ptr else float(gnorm_scale),
         ),
         HAS_DECAY = float(weight_decay) > 0.0,
-        DECAY_FIRST = decay_first(),
+        DECAY_FIRST = first,
         FUSED_DECAY = float(weight_decay) > 0.0 and _fused_decay(p.device, p.dtype),
         CAPTURABLE = capturable,
         BLOCK = _ELEMS_32,
         EXACT = _EXACT,
+        SCALE_PTR = scale_ptr,
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, None)
@@ -1017,7 +1116,6 @@ class MultiTensorPlan:
             numels = torch.tensor([p.numel() for p in params], dtype = torch.int64, device = "cpu")
             nblocks = -(numels // -block)
             self.blocks = int(nblocks.sum())
-            starts = torch.cumsum(nblocks, 0) - nblocks
             self.numels = numels.to(device)
             self.groups = torch.tensor(groups, dtype = torch.int32, device = "cpu").to(device)
             self.steps = torch.tensor(
@@ -1025,13 +1123,18 @@ class MultiTensorPlan:
             ).to(device)
             self.seeds = torch.full((self.T,), -1, dtype = torch.int64, device = device)
             self.stochastic = False
-            ids = torch.arange(self.T, dtype = torch.int64, device = device)
-            nb = nblocks.to(device)
-            self.block_t = torch.repeat_interleave(ids, nb).to(torch.int32)
-            self.block_j = (
-                torch.arange(self.blocks, dtype = torch.int64, device = device)
-                - torch.repeat_interleave(starts.to(device), nb)
-            ).to(torch.int32)
+            if eight and self.T == 1:
+                # The T == 1 8-bit kernel never reads these tables; any int32 tensor fills them.
+                self.block_t = self.block_j = self.groups
+            else:
+                starts = torch.cumsum(nblocks, 0) - nblocks
+                ids = torch.arange(self.T, dtype = torch.int64, device = device)
+                nb = nblocks.to(device)
+                self.block_t = torch.repeat_interleave(ids, nb).to(torch.int32)
+                self.block_j = (
+                    torch.arange(self.blocks, dtype = torch.int64, device = device)
+                    - torch.repeat_interleave(starts.to(device), nb)
+                ).to(torch.int32)
         self.qmap1 = states[0].get("qmap1") if eight else None
         self.qmap2 = states[0].get("qmap2") if eight else None
 
@@ -1058,9 +1161,17 @@ class MultiTensorPlan:
         group_scalars,
         gnorm_scale = 1.0,
         decay_before = None,
+        own = False,
+        v_floor = False,
+        clip_scale = None,
     ):
         """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
-        decay_first() (bitsandbytes' installed order), True / False pins it."""
+        decay_first() (bitsandbytes' installed order), True / False pins it. own (adamw_4bit_unsloth): a positive
+        second moment never encodes to zero (m / eps would jump the weight), decay and update round to the weight
+        dtype once. v_floor: the same second-moment floor with bitsandbytes' weight rounding (8-bit embedding
+        state, as adam_8bit_blockwise_step's v_floor). clip_scale: a one element float tensor on this plan's device,
+        clip_grad_norm_'s clamped coefficient, applied to each gradient as its in place multiply would have been
+        (read on the device, no host sync); None: the gradients are used as they are."""
         if self.blocks == 0:
             return
         first = decay_first() if decay_before is None else bool(decay_before)
@@ -1071,13 +1182,15 @@ class MultiTensorPlan:
             scalars += pad(col)
         self.steps.add_(1)
         aligned = self.aligned and self.aligned_grads
+        # unread unless CLIP; any device tensor fills the pointer argument
+        clip = self.numels if clip_scale is None else clip_scale
         with torch.cuda.device(self.device):
             if self.eight:
                 _run(
                     _adam8bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale)),
+                     self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale), clip),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
                     DECAY_FIRST = first,
@@ -1086,13 +1199,16 @@ class MultiTensorPlan:
                     ROWS = _ROWS,
                     BLOCK = BLOCKSIZE,
                     EXACT = _EXACT,
+                    OWN = bool(own),
+                    V_FLOOR = bool(v_floor) and not own,
+                    CLIP = clip_scale is not None,
                 )  # fmt: skip
             else:
                 _run(
                     _adam32bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, self.seeds, *scalars, float(gnorm_scale)),
+                     self.T, self.seeds, *scalars, float(gnorm_scale), clip),
                     DTYPE = _TL_DTYPE[self.dtype],
                     STOCHASTIC = self.stochastic,
                     DECAY_FIRST = first,
@@ -1100,6 +1216,7 @@ class MultiTensorPlan:
                     ALIGNED = aligned,
                     BLOCK = _MULTI_BLOCK_32,
                     EXACT = _EXACT,
+                    CLIP = clip_scale is not None,
                 )  # fmt: skip
 
 
@@ -1139,10 +1256,11 @@ def _register_ops():
         beta2: float,
         eps: float,
         weight_decay: float,
+        v_floor: bool = False,
     ) -> None:
         adam_8bit_blockwise_step(
             p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, step, lr, beta1, beta2, eps,
-            weight_decay,
+            weight_decay, v_floor = v_floor,
         )  # fmt: skip
 
     @_adam8bit_op.register_fake
@@ -1161,6 +1279,7 @@ def _register_ops():
         beta2,
         eps,
         weight_decay,
+        v_floor = False,
     ):
         return None
 
@@ -1194,13 +1313,14 @@ except Exception:  # an older torch without custom_op support: compiled callers 
     pass
 
 
-def compiled_safe_8bit_step(*args):
+def compiled_safe_8bit_step(*args, v_floor = False):
     """adam_8bit_blockwise_step through the opaque op when traced (scalar step / lr only)."""
+    v_floor = bool(v_floor)
     if torch.compiler.is_compiling() and not (torch.is_tensor(args[8]) or torch.is_tensor(args[9])):
         ops = getattr(torch.ops, _OPS_NS, None)
         if ops is not None and hasattr(ops, "adam8bit_blockwise_step"):
-            return ops.adam8bit_blockwise_step(*args)
-    return adam_8bit_blockwise_step(*args)
+            return ops.adam8bit_blockwise_step(*args, v_floor = v_floor)
+    return adam_8bit_blockwise_step(*args, v_floor = v_floor)
 
 
 def compiled_safe_32bit_step(*args):

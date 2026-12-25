@@ -64,8 +64,7 @@ def _group_alive(pgid):
                 fields = stat.read_text().rsplit(")", 1)[1].split()
             except (OSError, IndexError):
                 continue
-            # A reparented zombie is harmless; only a running member counts.
-            if int(fields[2]) == pgid and fields[0] != "Z":
+            if int(fields[2]) == pgid and fields[0] not in ("Z", "X", "x"):
                 return True
         return False
     try:

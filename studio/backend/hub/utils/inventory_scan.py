@@ -17,6 +17,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
 
 from loggers import get_logger
+from utils.checkpoint_config import (
+    RELEASE_WEIGHTS,
+    has_checkpoint_config,
+    holds_mistral_release,
+)
 from utils.scan_memo import in_scan_memo, invalidate_scan_memos
 
 logger = get_logger(__name__)
@@ -247,7 +252,8 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     if refs_dir.is_file():
         return None
     try:
-        entries = sorted(refs_dir.rglob("*"))
+        # exFAT holds a binary ._main beside refs/main; decoding it as a ref would lose the repo.
+        entries = drop_appledouble_metadata(sorted(refs_dir.rglob("*")))
     except OSError:
         return None
     for ref_path in entries:
@@ -260,6 +266,14 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
         # Ref names keep the platform-native separator huggingface_hub stores.
         refs_by_commit.setdefault(commit, set()).add(str(ref_path.relative_to(refs_dir)))
     return refs_by_commit
+
+
+def _refs_metadata_count(refs_dir: Path) -> int:
+    try:
+        entries = list(refs_dir.rglob("*")) if refs_dir.is_dir() else []
+    except OSError:
+        return 0
+    return len(entries) - len(drop_appledouble_metadata(entries))
 
 
 def _recover_repo_dropped_by_scan(
@@ -284,8 +298,8 @@ def _recover_repo_dropped_by_scan(
     blob_stats: dict[Path, object] = {}
     revisions: set[_RecoveredRevisionInfo] = set()
     dangling = dict(refs_by_commit)
-    # Entries that explain why upstream dropped the repo.
-    skipped = 0
+    # Entries that explain why upstream dropped the repo; refs/ Finder metadata read as a ref counts.
+    skipped = _refs_metadata_count(repo_dir / "refs")
     for snapshot in snapshot_entries:
         if snapshot.name in _CACHE_ENTRIES_TO_IGNORE:
             continue
@@ -502,6 +516,35 @@ def resolve_hf_cache_realpath(repo_dir: Path) -> Optional[str]:
         return str(repo_dir.resolve())
     except Exception:
         return None
+
+
+def main_or_newest_checkpoint(repo_dir: Path, newest: Optional[Path]) -> Optional[Path]:
+    """*newest*, unless both it and refs/main's snapshot hold a whole safetensors checkpoint and *newest* no
+    GGUF quant (which only it may hold): a later fetch into an older revision bumps its mtime, and a
+    row then describes the copy an update left."""
+    main = default_ref_snapshot(repo_dir)
+    if main is None or newest is None:
+        return newest
+
+    def whole(snapshot: Path) -> bool:
+        weights = any(
+            p.suffix == ".safetensors"
+            and _weight_family_kind(p.name) == "base"
+            and not p.name.startswith("._")
+            for p in snapshot.iterdir()
+        )
+        return (
+            weights
+            and has_checkpoint_config(snapshot)
+            and snapshot_holds_a_complete_payload(snapshot, quants = False)
+        )
+
+    try:
+        if main == newest.resolve() or _offered_gguf_quants(newest):
+            return newest
+        return main if whole(main) and whole(newest) else newest
+    except OSError:
+        return newest
 
 
 def resolve_snapshot_dir_for_scan(
@@ -1055,6 +1098,10 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
         flags["has_config" if config_name == "config.json" else "has_adapter_config"] = True
         if _required_config_is_unreadable(snapshot_dir / config_name, config_empty):
             unreadable.update(formats)
+    base_weights = _LOADER_WEIGHT_NAMES["base"]
+    if holds_mistral_release(snapshot_dir):
+        flags["has_config"] = True
+        base_weights = {".safetensors": RELEASE_WEIGHTS}
     model_format = _classify_non_gguf_model_format(**flags, trusted_hf_cache_repo = False)
     # from_pretrained never globs, so shards with no index are invisible and neither serve nor veto; an unusable index is picked and failed on instead.
     unloadable: set = set()
@@ -1069,7 +1116,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
             parsed[index_path] = _read_index_shards(index_path)
         return parsed[index_path]
 
-    for suffix, canonical in _LOADER_WEIGHT_NAMES["base"].items():
+    for suffix, canonical in base_weights.items():
         index_path = snapshot_dir / f"{canonical}.index.json"
         try:
             if not index_path.is_file():
@@ -1081,11 +1128,10 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
             unusable_root_indexes.add(suffix)
     for family in groups["base"]:
         # Only the canonical index is probed, so a set behind any other name is one it never opens.
-        index_path = (
-            snapshot_dir / family[0] / f"{_LOADER_WEIGHT_NAMES['base'][family[3]]}.index.json"
-        )
+        canonical = base_weights.get(family[3])
+        index_path = snapshot_dir / family[0] / f"{canonical}.index.json"
         try:
-            present = index_path.is_file()
+            present = canonical is not None and index_path.is_file()
         except OSError:
             present = False
         if not present:

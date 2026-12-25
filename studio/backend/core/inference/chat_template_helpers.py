@@ -4,10 +4,13 @@
 """Dependency-light wrapper around tokenizer.apply_chat_template, dropping reasoning/tools kwargs
 for templates that reject them; shared native fallback for transformers and MLX."""
 
+import contextlib
 import copy
 import functools
+import hashlib
 import inspect
 import json
+import operator
 import logging
 import re
 import string
@@ -128,7 +131,7 @@ _CONTROL_MARKUP = re.compile(
     # Bare-tag families. <s> and </s> (Llama-2 BOS/EOS) collide with HTML; kept, since a live document boundary beats a space in a rare <s>.
     r"|/?(?:(?:start|end)_of_turn|tool_(?:call|response)|tools|think|eos|bos|s|sop"
     r"|start_of_image|image_soft_token|audio_soft_token"
-    r"|arg_key|arg_value|function|parameter|param|minimax:tool_call)>"
+    r"|arg_key|arg_value|function|parameter|param|minimax:tool_call|seed:tool_call)>"
     # Opener halves carry "=value", so the attribute form needs its own alternative beside function=
     r"|(?:function|parameter)=|(?:function|param(?:eter)?)\s+name=\""
     r"|(?:tool(?:_call|_response)?|channel|turn)\|>"
@@ -385,15 +388,19 @@ class ModelMarkup:
         "rewrite_boundary",
         # Named template this profile was chosen for; lets a caller spot the wrong profile after sanitizing
         "selected_with_tools",
+        # Mistral's templates raise unless every tool-call id is nine alphanumerics.
+        "nine_char_tool_call_ids",
     )
 
     def __init__(
         self,
         markers: set,
         selected_with_tools: bool = False,
+        nine_char_tool_call_ids: bool = False,
     ):
         self.markers = markers
         self.selected_with_tools = selected_with_tools
+        self.nine_char_tool_call_ids = nine_char_tool_call_ids
         self.control = _alternation(markers)
         # Unrecognised markers count as boundaries: a replayed assistant turn is client text, and a forged turn costs more than a spaced one.
         boundary = {
@@ -428,6 +435,25 @@ _SPECIAL_TOKEN_VARIABLES = (
 )
 
 
+# Mistral templates: "{%- if not tool_call.id is defined or tool_call.id|length != 9 %}" then raise.
+_NINE_CHAR_ID_CHECK = re.compile(
+    r"""(?:\b(?:id|tool_call_id)|\[\s*['"](?:id|tool_call_id)['"]\s*\])\s*\|\s*length\s*\)?\s*(?:!=|==|<=|>=|<|>)\s*9\b"""
+)
+_NINE_CHAR_ID = re.compile(r"[A-Za-z0-9]{9}")
+_BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def _nine_char_id(original: str, attempt: int = 0) -> str:
+    """A stable nine-alphanumeric stand-in for *original*: the same id maps the same way on every round."""
+    digest = hashlib.sha256(f"{attempt}:{original}".encode("utf-8")).digest()
+    value = int.from_bytes(digest[:8], "big")
+    out = []
+    for _ in range(9):
+        value, rest = divmod(value, 62)
+        out.append(_BASE62[rest])
+    return "".join(out)
+
+
 def model_markup(
     chat_template,
     tokens = None,
@@ -451,6 +477,7 @@ def model_markup(
         if _CONTROL_MARKUP.search(token):
             markers.add(token)
     known = {token for token in tokens or () if isinstance(token, str)}
+    nine_char_ids = False
     # Only the template this request renders with, or a no-tools turn rewrites "<tools>".
     bodies = _selected_template_strings_from_value(
         chat_template, tools, prefer_tool_use = prefer_tool_use
@@ -458,6 +485,7 @@ def model_markup(
     for body in bodies or _template_strings(chat_template):
         # Blanked rather than removed, so every offset the index check relies on survives.
         body = _JINJA_COMMENT.sub(lambda m: " " * len(m.group(0)), body)
+        nine_char_ids = nine_char_ids or bool(_NINE_CHAR_ID_CHECK.search(body))
         expressions = _jinja_expression_spans(body)
         for match in _TEMPLATE_DELIMITERS.finditer(body):
             marker = match.group(0)
@@ -486,7 +514,7 @@ def model_markup(
         # The example spelling lets the dynamic rule match any render-time name.
         for built in _CONCATENATED_OPENER.findall(body):
             markers.add(f"<{built}=example>")
-    return ModelMarkup(markers, bool(tools)) if markers else None
+    return ModelMarkup(markers, bool(tools), nine_char_ids) if markers else None
 
 
 def _spaced_out(pattern, text: str) -> str:
@@ -786,7 +814,7 @@ def _replayed_ids(msg: dict):
 
 
 def _injective_id_map(messages: list, markup = None) -> dict:
-    """Gives colliding tool-call ids a numeric suffix, since Gemma matches results to calls by id."""
+    """Remaps replayed tool-call ids so each call keeps its result: suffixes collisions (Gemma), or nine alphanumerics for Mistral."""
     originals: list = []
     seen: set = set()
     for msg in messages:
@@ -796,6 +824,8 @@ def _injective_id_map(messages: list, markup = None) -> dict:
             if value not in seen:
                 seen.add(value)
                 originals.append(value)
+    if markup is not None and markup.nine_char_tool_call_ids:
+        return _nine_char_id_map(originals)
     swept = {original: neutralize_control_markup(original, markup) for original in originals}
     # Reserved first: a rewritten id must never be handed an untouched id's value.
     taken = {original for original in originals if swept[original] == original}
@@ -814,6 +844,23 @@ def _injective_id_map(messages: list, markup = None) -> dict:
                 "as %r so each call keeps its own result.",
                 candidate,
             )
+        taken.add(candidate)
+        mapping[original] = candidate
+    return mapping
+
+
+def _nine_char_id_map(originals: list) -> dict:
+    """Ids that aren't nine alphanumerics get distinct ones that are."""
+    taken = {original for original in originals if _NINE_CHAR_ID.fullmatch(original)}
+    mapping: dict = {}
+    for original in originals:
+        if _NINE_CHAR_ID.fullmatch(original):
+            continue
+        attempt = 0
+        candidate = _nine_char_id(original)
+        while candidate in taken:
+            attempt += 1
+            candidate = _nine_char_id(original, attempt)
         taken.add(candidate)
         mapping[original] = candidate
     return mapping
@@ -1331,6 +1378,52 @@ def renderer_reasoning_flags(target) -> Optional[dict]:
     return flags
 
 
+_RENDERER_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "studio_probe",
+        "description": "probe",
+        "parameters": {"type": "object", "properties": {"arg": {"type": "string"}}},
+    },
+}
+_RENDERER_PROBE_TOOL_TURNS = (
+    {"role": "user", "content": "hi"},
+    {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "probe_thought",
+        "tool_calls": [
+            {
+                "id": "probe_call",
+                "type": "function",
+                "function": {"name": "studio_probe", "arguments": {"arg": "probe_value"}},
+            }
+        ],
+    },
+    {"role": "tool", "tool_call_id": "probe_call", "content": "probe_result"},
+)
+
+
+def renderer_tool_flags(target) -> Optional[dict]:
+    """Tool support of a renderer with no template text; only the XML call format the loop parses counts."""
+    try:
+        out = target.apply_chat_template(
+            [dict(m) for m in _RENDERER_PROBE_TOOL_TURNS],
+            tools = [_RENDERER_PROBE_TOOL],
+            tokenize = False,
+            add_generation_prompt = True,
+        )
+    except Exception:
+        return None
+    if not isinstance(out, str):
+        return None
+    call = "<tool_call>\n<function=studio_probe>\n<parameter=arg>\nprobe_value\n</parameter>"
+    if call not in out or '"studio_probe"' not in out or "probe_result" not in out:
+        return None
+    # Thoughts the renderer reads from the field; in content they render as a second think block.
+    return {"supports_tools": True, "replays_reasoning_content": "probe_thought" in out}
+
+
 def mapped_chat_template(model_info: dict, active_model_name):
     """Resolved on a copy, since get_chat_template mutates the tokenizer and other requests render it."""
     if not isinstance(model_info, dict):
@@ -1560,6 +1653,36 @@ def _evaluated_spans(template: str) -> tuple:
 
 
 _NUMERIC_MEMBER = re.compile(r"([A-Za-z_]\w*|\)|\])((?:\s*\.\s*\d+)+)")
+
+
+# The GGUF copy has no generation prefix; the safetensors repo's ends with the bare model header.
+_INKLING_EFFORT_MACRO = "emit_thinking_effort()"
+_INKLING_HEADER_PREFIX = re.compile(
+    r"\{%-?\s*if add_generation_prompt\s*-?%\}\s*\{\{-?\s*\""
+    + re.escape(_INKLING_ROLE_OPEN)
+    + r"\"\s*-?\}\}\s*\{%-?\s*endif\s*-?%\}\s*\Z"
+)
+
+
+def open_inkling_answer_without_thinking(template: Optional[str]) -> Optional[str]:
+    """Inkling 2 Mini's template with the answer opened at effort "none", else None. Not with tools: the model then says it can call one instead of calling it."""
+    if not template or not (
+        _INKLING_EFFORT_MACRO in template and _INKLING_THOUGHT_OPEN in template
+    ):
+        return None
+    if _INKLING_HEADER_PREFIX.search(template):
+        opening = _INKLING_TEXT_OPEN
+    elif "add_generation_prompt" not in template:
+        opening = _INKLING_ROLE_OPEN + _INKLING_TEXT_OPEN
+    else:
+        return None
+    return (
+        template.rstrip()
+        + '\n{%- if add_generation_prompt and not tools and reasoning_effort is defined and reasoning_effort == "none" -%}'
+        + '{{- "'
+        + opening
+        + '" -}}{%- endif -%}'
+    )
 
 
 def repair_numeric_member_access(template) -> Optional[str]:
@@ -1871,9 +1994,14 @@ def replays_reasoning_content(
     tools = None,
     template = None,
 ) -> bool:
-    """Inkling's thought replays as a field; read the rendering template, not the cached native one an override hides."""
-    if template is None and tokenizer is None and isinstance(model_info, dict):
-        template = (model_info.get("chat_template_info") or {}).get("template")
+    """Inkling's thought, and a Python renderer's, replays as a field; read the rendering template, not the cached native one an override hides."""
+    info = (model_info.get("chat_template_info") or {}) if isinstance(model_info, dict) else {}
+    if template is None and tokenizer is None:
+        template = info.get("template")
+    if template is None and info.get("template") is None:
+        # A Python renderer has no template text; the worker probed its tool turns.
+        if (info.get("renderer_tools") or {}).get("replays_reasoning_content") is True:
+            return True
     if template is not None:
         markers = detect_reasoning_channel_markers_from_template(template, tools)
     else:
@@ -2827,6 +2955,7 @@ def last_user_text(messages: list) -> str:
 
 _STRUCTURED_IMAGE_TYPES = ("image", "image_url", "input_image")
 _STRUCTURED_VIDEO_TYPES = ("video", "video_url", "input_video")
+_STRUCTURED_AUDIO_TYPES = ("audio",)
 
 
 def _count_structured_parts(content, types) -> int:
@@ -2843,9 +2972,13 @@ def count_structured_images(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_IMAGE_TYPES)
 
 
-def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Optional[list]:
+def flatten_part_lists(
+    messages: list,
+    image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
+) -> Optional[list]:
     """String content for a template that concatenates ``message['content']``: parts in order, an
-    image as ``image_marker``. None when nothing is a part list or a part has nowhere to go."""
+    image as ``image_marker``, a clip as ``audio_marker``. None when a part has nowhere to go."""
 
     def typed(text):
         # The template never names the marker, so the sweep left a typed one; only images may mark.
@@ -2871,6 +3004,8 @@ def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Op
                 text = typed(part.get("text"))
             elif str(part.get("type", "")).lower() in _STRUCTURED_IMAGE_TYPES and image_marker:
                 text = image_marker
+            elif str(part.get("type", "")).lower() in _STRUCTURED_AUDIO_TYPES and audio_marker:
+                text = audio_marker
             else:
                 return None
             if isinstance(text, str) and text:
@@ -2884,8 +3019,12 @@ def count_structured_videos(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_VIDEO_TYPES)
 
 
+def count_structured_audios(content) -> int:
+    return _count_structured_parts(content, _STRUCTURED_AUDIO_TYPES)
+
+
 def structured_media_reprs(content) -> set:
-    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES
+    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES + _STRUCTURED_AUDIO_TYPES
     if isinstance(content, list):
         values = (
             {str(content), json.dumps(content, ensure_ascii = False)}
@@ -2941,8 +3080,9 @@ def messages_have_tool_history(messages) -> bool:
     )
 
 
-def alternating_turns(messages: list) -> list:
-    """Alternating user/assistant text turns ending on the newest user; same-role: later kept."""
+def alternating_turns(messages: list, keep_reasoning: bool = False) -> list:
+    """Alternating user/assistant text turns ending on the newest user; same-role: later kept.
+    ``keep_reasoning`` carries an assistant turn's ``reasoning_content`` for templates that replay it."""
     from core.inference.message_content import content_to_text, named_turn
 
     messages = list(messages or [])
@@ -2957,10 +3097,23 @@ def alternating_turns(messages: list) -> list:
             if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
                 continue
             text = content_to_text(message.get("content")).strip()
+            reasoning = (
+                message.get("reasoning_content")
+                if keep_reasoning and message["role"] == "assistant"
+                else None
+            )
             # Kept even empty: an earlier recording or picture replays as a user turn with no text.
-            if not text and message["role"] == "assistant":
+            # A reply cut inside its thought keeps that thought only between two user turns, which
+            # would otherwise merge, never in place of the answer before it.
+            if (
+                not text
+                and message["role"] == "assistant"
+                and not (reasoning and turns and turns[-1]["role"] == "user")
+            ):
                 continue
             turn = named_turn({"role": message["role"], "content": text}, message)
+            if reasoning:
+                turn["reasoning_content"] = reasoning
         if turns and turns[-1]["role"] == turn["role"]:
             turns[-1] = turn
         elif turns or turn["role"] == "user":
@@ -3027,6 +3180,123 @@ def coalesce_consecutive_user_turns(
             continue
         out.append(m)
     return out
+
+
+def _with_joined_replies(messages: list, into_calls: bool = True) -> list:
+    """Adjacent replies as one, and an empty question before a chat that opens with a reply. A reply whose
+    calls wait for their results stays. Without ``into_calls`` an empty question parts a reply from calls."""
+    out: list = []
+    for message in messages:
+        assistant = message.get("role") == "assistant"
+        last = out[-1] if out else {}
+        in_a_row = assistant and last.get("role") == "assistant" and not last.get("tool_calls")
+        parted = in_a_row and not into_calls and last.get("content") and message.get("tool_calls")
+        if in_a_row and not parted:
+            joined = {**last, **message}
+            if not joined.get("tool_calls"):
+                joined.pop("tool_calls", None)
+            before, after = last.get("content"), message.get("content")
+            joined["content"] = (
+                merge_user_content(before, after, join_text_seam = True)
+                if before and after
+                else before or after or ""
+            )
+            thoughts = [
+                m["reasoning_content"] for m in (last, message) if m.get("reasoning_content")
+            ]
+            if thoughts:
+                joined["reasoning_content"] = "\n\n".join(thoughts)
+            if last.get("name") != message.get("name"):
+                joined.pop("name", None)
+            out[-1] = joined
+            continue
+        if parted or assistant and all(m.get("role") in ("system", "developer") for m in out):
+            out.append({"role": "user", "content": ""})
+        out.append(message)
+    return out
+
+
+def _with_parted_users(messages: list) -> list:
+    """A short reply between a tool result and a user turn, and two user turns in a row as one."""
+    out: list = []
+    for message in messages:
+        if message.get("role") == "user" and out and out[-1].get("role") == "tool":
+            out.append({"role": "assistant", "content": "I have the result."})
+        out.append(message)
+    return coalesce_consecutive_user_turns(out, join_text_seam = True)
+
+
+@functools.lru_cache(maxsize = 256)
+def _template_takes(template: str, turns: tuple) -> Optional[bool]:
+    """None when ``template`` refuses the turns, else whether it shows the text beside every call."""
+    for parts, arguments in ((False, {}), (False, "{}"), (True, {})):
+        call = {
+            "id": "probecall",
+            "type": "function",
+            "function": {"name": "probe", "arguments": arguments},
+        }
+        messages = []
+        for i, (role, calls) in enumerate(turns):
+            text = f"turn {i}."
+            message = {"role": role, "content": [{"type": "text", "text": text}] if parts else text}
+            if calls is not None:
+                message["tool_calls"] = [call] * calls
+            elif role == "tool":
+                message.update(tool_call_id = "probecall", name = "probe")
+            messages.append(message)
+        try:
+            prompt = compile_runtime_chat_template(template, trim_blocks = True).render(
+                messages = messages, bos_token = "", eos_token = "", add_generation_prompt = True
+            )
+        except Exception:
+            continue
+        return all(f"turn {i}." in prompt for i, (_role, calls) in enumerate(turns) if calls)
+    return None
+
+
+_BEFORE_A_USER_TURN = {
+    ("tool", "user"): (("user", None), ("assistant", 1), ("tool", None), ("user", None)),
+    ("user", "user"): (("user", None), ("user", None)),
+}
+
+
+def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
+    """Changes the turns only where ``template`` refuses them, so other chats pass unchanged."""
+    from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
+
+    messages = date_as_own_turns(prepare_image_turn_boundaries(messages, template), template)
+    if not isinstance(template, str) or not all(isinstance(m, dict) for m in messages):
+        return messages
+    joined = _with_joined_replies(messages)
+    refused = any(
+        _template_takes(template, turns) is None
+        for pair, turns in _BEFORE_A_USER_TURN.items()
+        if pair in {(a.get("role"), b.get("role")) for a, b in zip(messages, messages[1:])}
+    )
+    if not refused and len(joined) == len(messages) and all(map(operator.is_, joined, messages)):
+        return messages
+
+    def takes(chat):
+        # An empty list of calls is not a missing one: some templates only test that it is there.
+        calls = (m.get("tool_calls") for m in chat)
+        return _template_takes(
+            template,
+            tuple(
+                (m.get("role"), None if c is None else int(bool(c))) for m, c in zip(chat, calls)
+            ),
+        )
+
+    if takes(messages) is not None:
+        return messages
+    parted = _with_joined_replies(messages, into_calls = False)
+    for whole, split in ((joined, parted), map(_with_parted_users, (joined, parted))):
+        if takes(whole):
+            return whole
+        chat = next((chat for chat in (split, whole) if takes(chat) is not None), None)
+        if chat is not None:
+            return chat
+    return messages
 
 
 def messages_with_attached_image(
@@ -3099,7 +3369,8 @@ def messages_with_attached_image(
             content = [*content, {"type": "text", "text": fallback_user_text}]
         conversation[index] = {**message, "content": parts + list(content)}
         return conversation
-    if parts and fallback_user_text:
+    # A clip is the question itself, so it opens a turn even with no text to go with it.
+    if parts and (fallback_user_text or audio is not None):
         conversation.append(
             {"role": "user", "content": parts + [{"type": "text", "text": fallback_user_text}]}
         )
@@ -3144,6 +3415,21 @@ def append_assistant_turn(
     conversation.append(assistant_msg)
 
 
+def joined_to_partial(stream, messages: list, continue_final_message: bool):
+    partial = trailing_assistant_text(messages) if continue_final_message else None
+    # An indentation that is no multiple of four may be cut inside: the reply's space completes it.
+    if not re.search(r"(?:\S |(?:\A|\n)(?: {4})+)\Z", partial or ""):
+        yield from stream
+        return
+    with contextlib.closing(stream):
+        for item in stream:
+            row = isinstance(item, tuple)
+            text = item[1] if row else item
+            if type(text) is str and text[:1] == " " and not text[1:2].isspace():
+                item = (item[0], text[1:]) if row else text[1:]
+            yield item
+
+
 def strip_open_reasoning_prefill(prefix: str) -> str:
     """Drops an unclosed think opener the prompt ends on, else a spliced answer resumes as reasoning; a bare think tag in an earlier turn is kept."""
     open_at = prefix.rfind(_THINK_OPEN)
@@ -3181,6 +3467,12 @@ def splice_resumed_thought(prefix: str, thought: str) -> str:
     return f"{prefix}{_THINK_OPEN}{thought}"
 
 
+def _keep_partial_ending(prompt: str, partial: str) -> str:
+    """A template that trims its turns drops this whitespace, so the reply would write it a second time."""
+    ending = partial[len(partial.rstrip()) :]
+    return prompt if not ending or prompt[-1:].isspace() else f"{prompt}{ending}"
+
+
 def render_prompt_with_boundary(
     processor,
     messages: list,
@@ -3188,10 +3480,8 @@ def render_prompt_with_boundary(
     tools: Optional[list] = None,
 ) -> str:
     """Processors lacking the kwarg get a manual splice, using the already-swept partial from messages."""
-    from core.inference.mcp_images import prepare_image_turn_boundaries
-
     for template in _selected_chat_template_strings(processor, tools):
-        messages = prepare_image_turn_boundaries(messages, template)
+        messages = turns_the_template_takes(messages, template)
     extra = {"tools": tools} if tools else {}
     partial = trailing_assistant_text(messages) if continue_final_message else None
     if not partial:
@@ -3199,13 +3489,14 @@ def render_prompt_with_boundary(
             messages, add_generation_prompt = True, tokenize = False, **extra
         )
     try:
-        return processor.apply_chat_template(
+        prompt = processor.apply_chat_template(
             messages,
             add_generation_prompt = False,
             continue_final_message = True,
             tokenize = False,
             **extra,
         )
+        return _keep_partial_ending(prompt, partial)
     except TypeError:
         prefix = processor.apply_chat_template(
             messages[:-1], add_generation_prompt = True, tokenize = False, **extra
@@ -3223,6 +3514,33 @@ def neutralize_for_render(tokenizer, messages: list, tools: Optional[list]):
     return neutralize_control_markup_in_messages(messages, None, markup), tools, markup
 
 
+def fit_reasoning_kwargs(tokenizer, kwargs: dict) -> dict:
+    """One render's kwargs as the template it selects reads them: thinking off sent as effort "none"
+    where that is the template's only off switch, and an effort it does not list fitted to one it does."""
+    if "enable_thinking" not in kwargs and "reasoning_effort" not in kwargs:
+        return kwargs
+    template = "\n".join(_selected_chat_template_strings(tokenizer, kwargs.get("tools")))
+    if kwargs.get("enable_thinking") is False and "reasoning_effort" not in kwargs:
+        from core.inference.llama_cpp import _thinking_off_effort
+
+        # Swapped, not added: a processor rejecting enable_thinking would otherwise drop "none" with it.
+        if _thinking_off_effort(template) == "none":
+            kwargs = {
+                **{k: v for k, v in kwargs.items() if k != "enable_thinking"},
+                "reasoning_effort": "none",
+            }
+    if "reasoning_effort" in kwargs:
+        from core.inference.llama_cpp import _fit_reasoning_effort_to_template
+
+        requested = kwargs["reasoning_effort"]
+        fitted = _fit_reasoning_effort_to_template(template, requested)
+        kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+        # None means the template's validator would likely reject the level, so leave it unset.
+        if fitted is not None or requested is None:
+            kwargs["reasoning_effort"] = fitted
+    return kwargs
+
+
 def apply_chat_template_for_generation(
     tokenizer,
     messages: list,
@@ -3233,13 +3551,12 @@ def apply_chat_template_for_generation(
     preserve_thinking: Optional[bool] = None,
     continue_final_message: bool = False,
     image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
 ) -> str:
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
-    A template that cannot take part lists is retried on flattened content, images as ``image_marker``."""
-    from core.inference.mcp_images import prepare_image_turn_boundaries
-
+    A template that cannot take part lists is retried on flattened content, media as the markers."""
     for template in _selected_chat_template_strings(tokenizer, tools):
-        messages = prepare_image_turn_boundaries(messages, template)
+        messages = turns_the_template_takes(messages, template)
     messages, tools, _markup = neutralize_for_render(tokenizer, messages, tools)
     reasoning_kwargs: dict = {}
     if enable_thinking is not None:
@@ -3257,36 +3574,8 @@ def apply_chat_template_for_generation(
     if reasoning_kwargs:
         attempts.append(dict(reasoning_kwargs))
     attempts.append({})
-    if enable_thinking is False and reasoning_effort is None:
-        from core.inference.llama_cpp import _thinking_off_effort
-
-        # Swapped, not added: a processor rejecting enable_thinking would otherwise drop "none" with it.
-        def _off(kw: dict) -> dict:
-            template = "\n".join(_selected_chat_template_strings(tokenizer, kw.get("tools")))
-            if "enable_thinking" not in kw or _thinking_off_effort(template) != "none":
-                return kw
-            return {
-                **{k: v for k, v in kw.items() if k != "enable_thinking"},
-                "reasoning_effort": "none",
-            }
-
-        attempts = [_off(kw) for kw in attempts]
-    if any("reasoning_effort" in kw for kw in attempts):
-        from core.inference.llama_cpp import _fit_reasoning_effort_to_template
-
-        # Fit per attempt: sanitizing or a tools-less retry can switch tool_use to default.
-        attempts = [
-            {
-                **kw,
-                "reasoning_effort": _fit_reasoning_effort_to_template(
-                    "\n".join(_selected_chat_template_strings(tokenizer, kw.get("tools"))),
-                    kw["reasoning_effort"],
-                ),
-            }
-            if "reasoning_effort" in kw
-            else kw
-            for kw in attempts
-        ]
+    # Fit per attempt: sanitizing or a tools-less retry can switch tool_use to default.
+    attempts = [fit_reasoning_kwargs(tokenizer, kw) for kw in attempts]
 
     # A tools=-less retry selects "default", so its messages need that template's profile.
     _fallback_markup = _UNPARSED
@@ -3399,7 +3688,8 @@ def apply_chat_template_for_generation(
         if _resumes_thought:
             return _render_thought_continuation(msgs, typeerror_fallback)
         try:
-            return _render(msgs, typeerror_fallback = typeerror_fallback)
+            prompt = _render(msgs, typeerror_fallback = typeerror_fallback)
+            return _keep_partial_ending(prompt, _continue_text) if _continuing else prompt
         except TypeError:
             if not _continuing:
                 raise
@@ -3429,7 +3719,7 @@ def apply_chat_template_for_generation(
                 return _render_with_fallback(_split_parallel_tool_calls(repaired))
             except Exception:
                 pass
-        flattened = flatten_part_lists(normalized, image_marker)
+        flattened = flatten_part_lists(normalized, image_marker, audio_marker)
         if flattened is not None:
             try:
                 return _render_with_fallback(flattened)
@@ -3492,14 +3782,16 @@ def resolve_native_chat_template(
     trust_remote_code = bool(model_info.get("trust_remote_code", False))
     pin_kwargs = reviewed_code_pin(model_info, template_source) if trust_remote_code else {}
     try:
+        from core.inference.template_capabilities import show_tools
         from transformers import AutoTokenizer
+
         nt = AutoTokenizer.from_pretrained(
             template_source,
             token = hf_token if hf_token and hf_token.strip() else None,
             trust_remote_code = trust_remote_code,
             **pin_kwargs,
         )
-        native_tpl = nt.chat_template or False
+        native_tpl = show_tools(nt.chat_template) or nt.chat_template or False
     except Exception as exc:
         logger.warning("Could not load native chat template for '%s': %s", template_source, exc)
         # Do not cache False on a failed fetch: it would pin the tool-dropping override.

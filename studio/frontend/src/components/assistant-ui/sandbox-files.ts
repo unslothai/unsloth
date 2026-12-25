@@ -4,12 +4,19 @@
 export type SandboxFile = {
   name: string;
   size: number | null;
+  modified?: number;
 };
 
 const FILES_MARKER = "\n__FILES__:";
 
 /** The tools that run code in the sandbox. Their result is always wrapped: the session is the only record of where it ran. */
 export const SANDBOX_RUN_TOOLS = new Set(["python", "terminal"]);
+
+/** The backend's successful edit receipt carries the resolved ./path (older versions used the basename). */
+export function editedSandboxReceiptPath(toolName: unknown, text: unknown): string | undefined {
+  if (toolName !== "edit_file" || typeof text !== "string") return undefined;
+  return /^Edited ([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)/.exec(text)?.[1];
+}
 
 /**
  * The chat tools that render on the image or video model loaded in Unsloth. They
@@ -129,6 +136,24 @@ export function sandboxRoutePrefix(sessionId: string): {
     prefix: "/api/inference/sandbox/_",
     query: `?session=${encodeURIComponent(sessionId)}`,
   };
+}
+
+export function replySandboxSession(message: {
+  metadata?: { custom?: Record<string, unknown> };
+  parts: readonly unknown[];
+}): string | undefined {
+  const details = message.metadata?.custom?.responseDetails as { sessionId?: unknown } | undefined;
+  if (typeof details?.sessionId === "string") return details.sessionId;
+  for (const part of message.parts as readonly { toolName?: unknown; result?: unknown }[]) {
+    if (
+      typeof part.toolName === "string" &&
+      SANDBOX_FILE_TOOLS.has(part.toolName) &&
+      isSandboxToolResult(part.result)
+    ) {
+      return part.result.sessionId;
+    }
+  }
+  return undefined;
 }
 
 /** Threads inside a project share the project's workspace. */

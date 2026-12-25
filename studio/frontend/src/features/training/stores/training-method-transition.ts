@@ -7,6 +7,8 @@ import {
   LR_DEFAULT_CPT,
   LR_DEFAULT_DECISION_FULL,
   LR_DEFAULT_FULL,
+  LR_DEFAULT_GRPO,
+  LR_DEFAULT_PREFERENCE,
   LR_DEFAULT_LORA,
   TARGET_MODULES,
   resolveCptTargetModules,
@@ -84,7 +86,16 @@ function resolveTrainingMethodLearningRate(
   if (nextMethod === "cpt") {
     return LR_DEFAULT_CPT;
   }
-  if (wasCpt && nowAdapter) {
+  if (nextMethod === "grpo") {
+    return LR_DEFAULT_GRPO;
+  }
+  if (nextMethod === "preference") {
+    return LR_DEFAULT_PREFERENCE;
+  }
+  if (
+    (wasCpt || prevMethod === "grpo" || prevMethod === "preference") &&
+    nowAdapter
+  ) {
     return modelAdapterLearningRate ?? LR_DEFAULT_LORA;
   }
   if (wasAdapter && nowAdapter) {

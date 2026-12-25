@@ -13,7 +13,6 @@ step reads them), then reshards. Two gloo ranks on CPU, a real fully_shard tree.
 import importlib.util
 import os
 import subprocess
-import sys
 import textwrap
 from pathlib import Path
 
@@ -133,6 +132,8 @@ def _free_port():
 
 
 def test_generate_gathers_every_fsdp2_unit_and_reshards_after(tmp_path):
+    from spawned_exit import rank_command
+
     script = tmp_path / "worker.py"
     script.write_text(_WORKER)
     env = dict(
@@ -141,7 +142,7 @@ def test_generate_gathers_every_fsdp2_unit_and_reshards_after(tmp_path):
     out = tmp_path / "r"
     procs = [
         subprocess.Popen(
-            [sys.executable, str(script), str(rank), str(out), str(_FSDP2)],
+            rank_command(str(script), str(rank), str(out), str(_FSDP2)),
             env = env,
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,

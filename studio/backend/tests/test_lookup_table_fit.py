@@ -168,7 +168,8 @@ def _spy_fit_load_mode(monkeypatch):
     return _spy(
         monkeypatch,
         "_fit_derived_load_mode",
-        lambda _ans, _a, k: k if k.get("announce", True) else None,
+        # announce None: the launch's own pricing, logged once the pin is kept.
+        lambda _ans, _a, k: k if k.get("announce", True) is not False else None,
     )
 
 
@@ -1069,7 +1070,9 @@ def test_a_failed_probe_apu_guard_ignores_a_split_mode_the_launch_drops(tmp_path
 
     assert res["env"].get("LLAMA_ARG_SPLIT_MODE") is None
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert not placement._unmapped_tokens(res["cmd"]), res["cmd"]
+    # The user's own mode stays, with a warning (#25752).
+    assert placement._unmapped_tokens(res["cmd"]) == ["--load-mode", "none"], res["cmd"]
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def test_the_metal_discount_sees_the_split_mode_the_child_gets(tmp_path, monkeypatch):
@@ -1113,7 +1116,9 @@ def test_a_compact_device_names_the_card_the_child_mask_puts_first(
     previews = [s for s in seen if s[0] in ("load_model", "_fitter_vram_shortfall")]
     assert previews and all(answer for _c, answer in previews), seen
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert not placement._unmapped_tokens(res["cmd"]), res["cmd"]
+    asked = extra_args[-2:] if "--load-mode" in extra_args else []
+    assert placement._unmapped_tokens(res["cmd"]) == asked, res["cmd"]
+    assert ("kept the load mode you chose" in (backend.last_load_warning or "")) is bool(asked)
 
 
 @pytest.mark.parametrize("ram_gib", [58, 256])

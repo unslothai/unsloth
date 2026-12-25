@@ -1165,3 +1165,45 @@ class TestARoundStopsPayingForAnEvictedClip:
             [{"role": "user", "content": "text only"}],
         )
         assert evicted == no_video_at_all
+
+
+@pytest.mark.parametrize("server_count", [221, None])
+def test_an_audio_chat_prices_its_clip_at_the_servers_count(monkeypatch, server_count):
+    from .llama_backend_double import FakeLlamaCppBackend
+
+    sent = []
+
+    class _AudioGguf(FakeLlamaCppBackend):
+        is_vision = _has_audio_input = True
+        _kv_cache_context_total = context_length = 32768
+
+        def audio_tokens(self, b64, audio_format):
+            return server_count if (b64, audio_format) == (clip, "wav") else 0
+
+        def generate_chat_completion(self, **kwargs):
+            sent.append(kwargs["messages"])
+            yield "ok"
+
+        def count_chat_tokens(self, *_args, **_kwargs):
+            return 12
+
+        def _request_reasoning_kwargs(self, *_args):
+            return None
+
+    clip = base64.b64encode(inference_route._mono_f32_to_wav_bytes(np.zeros(16000), 16000)).decode()
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", _AudioGguf)
+    app = FastAPI()
+    app.include_router(inference_route.router, prefix = "/v1")
+    app.dependency_overrides[get_current_subject] = lambda: "tester"
+    body = {"max_tokens": 64, "messages": [{"role": "user", "content": "hi"}], "audio_base64": clip}
+
+    response = TestClient(app).post("/v1/chat/completions", json = body)
+
+    assert response.status_code == 200, response.text
+    (part,) = [p for p in sent[0][-1]["content"] if p.get("type") == "input_audio"]
+    assert part.get("studio_audio_tokens") == server_count
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    (countable,) = LlamaCppBackend()._countable_messages(sent[0][-1:])
+    stand_ins = [p["text"] for p in countable["content"] if p["text"] != "hi"]
+    assert stand_ins == ([" the" * 221] if server_count else [])

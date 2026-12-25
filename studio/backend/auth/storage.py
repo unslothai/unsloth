@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
@@ -260,22 +261,30 @@ _BUSY_TIMEOUT_MS = 5000
 def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
     ensure_dir(DB_PATH.parent)
     conn = sqlite_gate.connect(DB_PATH, check_same_thread = check_same_thread)
+    file_stat = DB_PATH.stat()
     # sqlite3.connect would create the DB 0644 under a 022 umask, exposing identity secrets and password hashes.
+    # Checked on every connection, but chmod only on a wrong mode: chmod is a journaled metadata write even
+    # when nothing changes, and every authenticated poll lands here.
     for _path, _mode in ((DB_PATH.parent, 0o700), (DB_PATH, 0o600)):
         try:
+            if sqlite_gate.setup_once_enabled() and os.name != "nt":
+                _st = file_stat if _path == DB_PATH else os.stat(_path)
+                if stat.S_IMODE(_st.st_mode) == _mode:
+                    continue
             os.chmod(_path, _mode)
         except OSError:
             pass
+    file_key = sqlite_gate.file_identity(DB_PATH, file_stat)
     conn.row_factory = sqlite3.Row
     # busy_timeout before journal_mode=WAL, else the mode switch raises SQLITE_BUSY.
     try:
         conn.execute(f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_MS)}")
-        conn.execute("PRAGMA journal_mode=WAL")
+        if not sqlite_gate.is_set_up(file_key, "wal"):
+            conn.execute("PRAGMA journal_mode=WAL")
     except sqlite3.Error:
         pass
     # Per connection, so before the schema-cache return below.
-    sqlite_gate.apply_wal_synchronous(conn)
-    file_stat = DB_PATH.stat()
+    sqlite_gate.apply_wal_synchronous(conn, file_key)
     schema_key = (
         str(DB_PATH),
         file_stat.st_dev,
@@ -339,6 +348,13 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
         # NULL is full access, so rows predating the column keep what they had.
         try:
             conn.execute("ALTER TABLE api_keys ADD COLUMN access TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+    if "connection_models" not in api_key_columns:
+        # Owner keys only. Never copy grants to managed accounts or replacement keys.
+        try:
+            conn.execute("ALTER TABLE api_keys ADD COLUMN connection_models TEXT")
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
@@ -408,6 +424,9 @@ _ACCOUNT_COLUMNS = (
 
 
 _owner_id_repaired: set[str] = set()
+
+
+_get_connection = get_connection  # the real factory: only its connections are reused
 
 
 # Without a keeper each close is the last WAL participant and checkpoints under sqlite_gate's
@@ -619,10 +638,106 @@ def _fence_managed_credentials(conn: sqlite3.Connection) -> None:
     )
 
 
-def get_user_record(username: str) -> Optional[dict]:
-    conn = get_connection()
+# Idle read connections for get_user_record, which every authenticated request runs. Opening a connection
+# is disk work even on a warm database: SQLite opens the -wal file per connection and, running as root
+# (Colab, containers), fchowns it, a journaled metadata write that stalls behind a saturated disk. Reusing a
+# connection is not a cache: each call is its own autocommit read transaction and sees every committed write.
+_AUTH_READERS_MAX = 4
+_auth_readers: list[sqlite3.Connection] = []
+_auth_readers_key: Optional[tuple] = None
+_auth_readers_lock = threading.Lock()
+
+
+def _reset_auth_readers_after_fork() -> None:
+    # Never reuse or close the parent's handles in a child.
+    global _auth_readers, _auth_readers_key, _auth_readers_lock
+    _auth_readers = []
+    _auth_readers_key = None
+    _auth_readers_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child = _reset_auth_readers_after_fork)
+
+
+def _close_quietly(conns) -> None:
+    for conn in conns:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def close_auth_readers() -> None:
+    global _auth_readers_key
+    with _auth_readers_lock:
+        stale = list(_auth_readers)
+        _auth_readers.clear()
+        _auth_readers_key = None
+    _close_quietly(stale)
+
+
+def _auth_reader_key() -> Optional[tuple]:
+    """(path, dev, ino) of auth.db, with its modes enforced as get_connection does; None = no reuse."""
+    if not sqlite_gate.setup_once_enabled() or get_connection is not _get_connection:
+        return None
     try:
-        row = conn.execute(
+        file_stat = os.stat(DB_PATH)
+    except OSError:
+        return None
+    if not file_stat.st_ino:
+        return None  # no file id: a replaced database could not be told apart
+    if os.name != "nt":
+        # Same guarantee as a fresh connection: a widened mode is narrowed before the read.
+        for _path, _mode, _st in (
+            (DB_PATH, 0o600, file_stat),
+            (DB_PATH.parent, 0o700, None),
+        ):
+            try:
+                if _st is None:
+                    _st = os.stat(_path)
+                if stat.S_IMODE(_st.st_mode) != _mode:
+                    os.chmod(_path, _mode)
+            except OSError:
+                pass
+    return (str(DB_PATH), file_stat.st_dev, file_stat.st_ino)
+
+
+def _borrow_auth_reader() -> tuple[sqlite3.Connection, Optional[tuple]]:
+    global _auth_readers_key
+    key = _auth_reader_key()
+    stale: list = []
+    conn = None
+    if key is not None:
+        with _auth_readers_lock:
+            if _auth_readers_key != key:
+                stale = list(_auth_readers)
+                _auth_readers.clear()
+                _auth_readers_key = key
+            if _auth_readers:
+                conn = _auth_readers.pop()
+    _close_quietly(stale)
+    if conn is None:
+        # A substituted factory (key None) is called exactly as before.
+        conn = get_connection() if key is None else get_connection(check_same_thread = False)
+    return conn, key
+
+
+def _return_auth_reader(conn: sqlite3.Connection, key: Optional[tuple], healthy: bool) -> None:
+    if key is not None and healthy and not conn.in_transaction:
+        with _auth_readers_lock:
+            if _auth_readers_key == key and len(_auth_readers) < _AUTH_READERS_MAX:
+                _auth_readers.append(conn)
+                return
+    _close_quietly([conn])
+
+
+def get_user_record(username: str) -> Optional[dict]:
+    conn, key = _borrow_auth_reader()
+    healthy = False
+    try:
+        # fetchall: a pooled connection must not keep the statement, and so a read snapshot, open.
+        rows = conn.execute(
             f"""
             SELECT username, {_PASSWORD_SALT_SQL} AS password_salt,
                    {_PASSWORD_HASH_SQL} AS password_hash, {_SECRET_SQL} AS jwt_secret,
@@ -630,10 +745,11 @@ def get_user_record(username: str) -> Optional[dict]:
             FROM auth_user WHERE username = ?
             """,
             (username,),
-        ).fetchone()
-        return dict(row) if row else None
+        ).fetchall()
+        healthy = True
+        return dict(rows[0]) if rows else None
     finally:
-        conn.close()
+        _return_auth_reader(conn, key, healthy)
 
 
 def get_account(username: str):
@@ -732,6 +848,16 @@ def _decode_model_allowlist(raw) -> Optional[list[str]]:
     return [entry for entry in value if isinstance(entry, str)]
 
 
+def _setup_status(row) -> Optional[str]:
+    if row["role"] == "owner" or not row["must_change_password"]:
+        return None
+    if not row["setup_code_hash"]:
+        return "password_not_set"
+    if row["setup_code_expires_at"] <= datetime.now(timezone.utc).isoformat():
+        return "expired"
+    return "pending"
+
+
 def _public_account(row) -> dict:
     return {
         "account_id": row["account_id"],
@@ -740,6 +866,7 @@ def _public_account(row) -> dict:
         "is_active": bool(row["is_active"]),
         "created_at": row["created_at"],
         "setup_code_pending": bool(row["setup_code_hash"]),
+        "setup_status": _setup_status(row),
         "model_allowlist": (
             _decode_model_allowlist(row["model_allowlist"])
             if "model_allowlist" in row.keys()
@@ -1862,6 +1989,13 @@ def clear_desktop_secret() -> None:
 API_KEY_PREFIX = "sk-unsloth-"
 API_KEY_ACCESS_FULL = "full"
 API_KEY_ACCESS_INFERENCE = "inference"
+# Inference only, plus "Switch model by request" between downloaded models. Older builds read it as inference only.
+API_KEY_ACCESS_INFERENCE_SWITCH = "inference_switch"
+API_KEY_ACCESS_LEVELS = (
+    API_KEY_ACCESS_FULL,
+    API_KEY_ACCESS_INFERENCE,
+    API_KEY_ACCESS_INFERENCE_SWITCH,
+)
 
 # Name sets authority: Deep Research keys reach the saved connection, data-recipe keys only local /v1.
 DEEP_RESEARCH_WORKFLOW_KEY_NAME = "deep-research workflow"
@@ -1870,6 +2004,7 @@ DEEP_RESEARCH_WORKFLOW_KEY_NAME = "deep-research workflow"
 UNSLOTH_START_API_KEY_NAME = "Coding agents (unsloth start)"
 # Authority follows this mint stamp, not the name: older Studios let any caller pick the name.
 UNSLOTH_START_API_KEY_PURPOSE = "unsloth_start"
+CLAUDE_DESKTOP_API_KEY_PURPOSE = "claude_desktop"
 STUDIO_CHAT_TOOLS_KEY_NAME = "Unsloth Studio chat tools"
 # The same key minted for a chat an API key started: it never gets the owner's load-beside pass.
 STUDIO_CHAT_TOOLS_API_KEY_NAME = "Unsloth Studio chat tools (API)"
@@ -1886,7 +2021,7 @@ def create_api_key(
     access: Optional[str] = None,
 ) -> Tuple[str, dict]:
     """``expect_gen`` fences the insert so a password reset cannot mint a key that outlives it."""
-    if access not in (None, API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
+    if access is not None and access not in API_KEY_ACCESS_LEVELS:
         raise ValueError(f"unknown API key access {access!r}")
     access = None if access == API_KEY_ACCESS_FULL else access
     raw_key = API_KEY_PREFIX + secrets.token_hex(16)
@@ -1967,6 +2102,63 @@ def list_api_keys(
         conn.close()
 
 
+# Only active, ordinary owner keys are eligible. Desktop agents and internal
+# workflows already have their own credential policies.
+_CONNECTION_KEYS = """
+    SELECT id, name, key_prefix, connection_models, expires_at FROM api_keys
+    WHERE username = ? AND account_id IS NULL AND is_active = 1
+      AND is_internal = 0 AND purpose IS NULL
+"""
+
+
+def _connection_key(row: sqlite3.Row) -> Optional[dict]:
+    if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) <= datetime.now(
+        timezone.utc
+    ):
+        return None
+    try:
+        models = json.loads(row["connection_models"] or "[]")
+    except ValueError:
+        models = []
+    if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+        models = []
+    return dict(id = row["id"], name = row["name"], key_prefix = row["key_prefix"], models = models)
+
+
+def connection_api_keys(username: str, key_id: Optional[int] = None) -> list[dict]:
+    with contextlib.closing(get_connection()) as conn:
+        rows = (
+            conn.execute(_CONNECTION_KEYS + " ORDER BY id DESC", (username,))
+            if key_id is None
+            else conn.execute(_CONNECTION_KEYS + " AND id = ?", (username, key_id))
+        )
+        return [key for row in rows if (key := _connection_key(row)) is not None]
+
+
+def set_connection_model_access(
+    username: str, generation: Optional[str], key_id: int, model: str, enabled: bool
+) -> bool:
+    """Change just one grant so concurrent edits to other models survive."""
+    with contextlib.closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if generation is not None and _current_generation(conn, username) != generation:
+            raise CredentialRotated("The credential used to change model access was revoked.")
+        row = conn.execute(_CONNECTION_KEYS + " AND id = ?", (username, key_id)).fetchone()
+        key = _connection_key(row) if row else None
+        if key is None:
+            return False
+        models = set(key["models"])
+        if enabled:
+            models.add(model)
+        else:
+            models.discard(model)
+        conn.execute(
+            "UPDATE api_keys SET connection_models = ? WHERE id = ?",
+            (json.dumps(sorted(models)) if models else None, key_id),
+        )
+        return True
+
+
 def _managed_account_id(conn: sqlite3.Connection, username: str) -> Optional[str]:
     row = conn.execute(
         "SELECT account_id, role FROM auth_user WHERE username = ?", (username,)
@@ -2011,31 +2203,113 @@ def revoke_api_key(
         conn.close()
 
 
-def set_api_key_access(
+def desktop_key_proof(key_id: int, raw_key: str) -> str:
+    message = f"claude-desktop:{key_id}:{raw_key}".encode()
+    return hmac.new(get_or_create_identity_secret(), message, hashlib.sha256).hexdigest()
+
+
+def revoke_matching_api_key(
+    key_id: int,
+    raw_key: str,
+    proof: Optional[str] = None,
+) -> bool:
+    """A desktop profile is shared across installations. Row IDs alone are local to one DB."""
+    candidates = _hash_candidates(_pbkdf2_api_key(raw_key))
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            f"UPDATE api_keys SET is_active = 0 WHERE id = ? AND is_internal = 0 "
+            f"AND key_hash {_FENCED_HASH_SQL}",
+            (key_id, *candidates),
+        )
+        if cursor.rowcount:
+            _revoke_key_copy(conn, key_id)
+        missing = (
+            not cursor.rowcount
+            and conn.execute("SELECT 1 FROM api_keys WHERE id = ?", (key_id,)).fetchone() is None
+        )
+        conn.commit()
+        if missing and isinstance(proof, str):
+            return hmac.compare_digest(proof.encode(), desktop_key_proof(key_id, raw_key).encode())
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def desktop_key_active(key_id: int, created_at: Optional[str]) -> bool:
+    conn = get_connection()
+    try:
+        return (
+            conn.execute(
+                "SELECT 1 FROM api_keys WHERE id = ? AND created_at = ? AND is_active = 1",
+                (key_id, created_at),
+            ).fetchone()
+            is not None
+        )
+    finally:
+        conn.close()
+
+
+def revoke_desktop_key(
+    key_id: int,
+    created_at: Optional[str],
+    proof: Optional[str] = None,
+) -> bool:
+    """For a key Claude Desktop sealed in its profile: the creation time ties the row to this DB,
+    and its proof does so once a password reset has deleted the row."""
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            "UPDATE api_keys SET is_active = 0 WHERE id = ? AND created_at = ? AND is_internal = 0",
+            (key_id, created_at),
+        )
+        if cursor.rowcount:
+            _revoke_key_copy(conn, key_id)
+        conn.commit()
+        if not cursor.rowcount and created_at and isinstance(proof, str):
+            return hmac.compare_digest(
+                proof.encode(), desktop_key_proof(key_id, created_at).encode()
+            )
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def update_api_key(
     username: str,
     key_id: int,
-    access: str,
+    *,
+    access: Optional[str] = None,
+    name: Optional[str] = None,
     account_id: Optional[str] = None,
 ) -> Optional[dict]:
-    """Change a user key's access; the updated row, or None when no active user key matched."""
-    if access not in (API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
-        raise ValueError(f"unknown API key access {access!r}")
-    stored = None if access == API_KEY_ACCESS_FULL else access
+    """Update an active user key and its account copy without rotating its credential."""
+    updates = {}
+    if access is not None:
+        if access not in API_KEY_ACCESS_LEVELS:
+            raise ValueError(f"unknown API key access {access!r}")
+        updates["access"] = None if access == API_KEY_ACCESS_FULL else access
+    if name is not None:
+        updates["name"] = name
+    if not updates:
+        raise ValueError("No API key update provided")
+    assignments = ", ".join(f"{column} = ?" for column in updates)
+    values = tuple(updates.values())
     conn = get_connection()
     try:
         scope, params = _key_scope(username, account_id)
-        # Internal keys are never widened or narrowed from outside their workflow.
+        # Internal keys' names and access belong to their workflow.
         cursor = conn.execute(
-            f"UPDATE api_keys SET access = ? WHERE id = ? AND is_active = 1 AND is_internal = 0 AND {scope}",
-            (stored, key_id, *params),
+            f"UPDATE api_keys SET {assignments} WHERE id = ? AND is_active = 1 AND is_internal = 0 AND {scope}",
+            (*values, key_id, *params),
         )
         if not cursor.rowcount:
             conn.rollback()
             return None
         conn.execute(
-            "UPDATE account_api_keys SET access = ? "
+            f"UPDATE account_api_keys SET {assignments} "
             "WHERE key_hash = (SELECT key_hash FROM api_keys WHERE id = ?)",
-            (stored, key_id),
+            (*values, key_id),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (key_id,)).fetchone()
@@ -2208,6 +2482,7 @@ def validate_api_key_account(raw_key: str, *, touch: bool = True) -> Optional[Tu
             "key_access": API_KEY_ACCESS_FULL
             if row["access"] in (None, API_KEY_ACCESS_FULL)
             else API_KEY_ACCESS_INFERENCE,
+            "key_model_switch": row["access"] == API_KEY_ACCESS_INFERENCE_SWITCH,
             "key_id": row["id"],
         }
         return record, secret

@@ -50,6 +50,8 @@ _NS = _load_functions(
     "_decompress_compressed_tensors_model",
     "_remove_same_device_compressed_tensors_offload",
     "_note_fp8_decompressed_for_lora",
+    "_is_packed_int8_embedding",
+    "_raise_out_of_memory",
 )
 _prepare_compressed_tensors_model = _NS["_prepare_compressed_tensors_model"]
 

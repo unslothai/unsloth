@@ -85,7 +85,7 @@ test("the thread fades out under the see-through header of a background or macOS
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(
 		css,
-		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, transparent var\(--thread-header-offset, -1\.5rem\), #000 calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)\),/,
+		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, transparent var\(--thread-header-offset, -1\.5rem\), #000 calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)\),/,
 	);
 });
 
@@ -196,14 +196,14 @@ test("the pinned caption strip stops at docked Run settings, whose glass runs to
 	assert.ok(frame.includes("--studio-run-settings-fillet: min(var(--radius-md), var(--studio-chat-settings-docked-width, 0px));"), frame);
 	assert.ok(css.includes('html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame]:not(.webkit-legacy-compositor[data-glass])[data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] > [data-chat-settings-content] {\n  border-left-color: transparent;'));
 	assert.ok(sheet.includes('"var(--chat-settings-top, var(--studio-custom-titlebar-height, 0px))"'));
-	assert.match(sheet, /marginTop: CHAT_SETTINGS_TOP,/);
+	assert.match(sheet, /marginTop: dockSlot \? 0 : CHAT_SETTINGS_TOP,/);
 	assert.match(sheet, /'\[data-slot="sidebar-container"\]\[data-windows-glass-frame\]'/);
 	assert.match(sheet, /frame\?\.style\.setProperty\(\n\s*CHAT_SETTINGS_DOCKED_WIDTH_VAR,\n\s*`\$\{panel\.getBoundingClientRect\(\)\.width\}px`,/);
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
 	assert.match(lens, /if \(el\.matches\(STRIP_PANEL\)\) return true;/);
 	assert.match(lens, /const source = glassSource\(host\);/);
 	assert.match(lens, /'html\[data-glass\]\[data-sidebar-glass-frame\]/);
-	assert.match(sheet, /data-chat-settings-content=""\n\s*className=\{cn\(\n\s*"h-full w-full overflow-hidden",\n\s*open && "border-l border-panel-edge"/);
+	assert.match(sheet, /data-chat-settings-content=""\n\s*className=\{cn\(\n\s*"h-full w-full overflow-hidden",\n\s*open && !dockSlot && "border-l border-panel-edge"/);
 	assert.doesNotMatch(css, /chat-settings-panel"\] > div:last-child/);
 	assert.match(sheet, /attributeFilter: \["data-sidebar-glass-frame"\]/);
 	assert.doesNotMatch(sheet, /documentElement\.style\.setProperty\(CHAT_SETTINGS_DOCKED_WIDTH_VAR/);
@@ -328,7 +328,7 @@ test("glass gives the chat header's icon buttons the model picker's glass, not a
 	assert.match(page, /data-wallpaper-chrome-controls="" data-chat-header-actions="" className="pointer-events-auto ml-auto/);
 	const titlebar = readFileSync(new URL("../src/components/tauri/window-titlebar.tsx", import.meta.url), "utf8");
 	assert.match(titlebar, /role="toolbar"\n\s*aria-label=\{t\("desktopShell\.navigation"\)\}\n\s*data-titlebar-nav=""/);
-	assert.match(page, /aria-label="New chat"\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
+	assert.match(page, /aria-label=\{t\("chatPage\.newChat"\)\}\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
 });
 
 test("docked Run settings rounds its top corner only while no pinned sidebar strip meets it", () => {
@@ -349,7 +349,7 @@ test("glass tints the user's bubble and thread code blocks like the composer, wi
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const host = String.raw`html\[data-glass\] :is\(\[data-wallpaper-workspace\], \[data-chat-content-root\]\)\[data-wallpaper-ready\]\[data-wallpaper-ready\]`;
 	const rule = (target: string) => new RegExp(`${host} ${target} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-	const bubble = rule(String.raw`\.aui-user-message-content`);
+	const bubble = rule(String.raw`\.aui-user-message-content:not\(\.character-user \*\)`);
 	const code = rule(String.raw`\.aui-thread-root \[data-streamdown="code-block"\]`);
 	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
 	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
@@ -526,7 +526,7 @@ test("light glass pages keep the borders of boxed panels and select triggers", (
 
 test("light glass border clearing leaves focused and invalid fields their ring border", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	const cleared = [...css.matchAll(/([^{}]*)\{\n  border-color: transparent;\n\}/g)].map(([, sel]) => sel).filter((sel) => sel.includes('[data-wallpaper-route="page"]') && sel.includes(":not(.dark)"));
+	const cleared = [...css.matchAll(/(?<![^{}])([^{}]*)\{\n  border-color: transparent;\n\}/g)].map(([, sel]) => sel).filter((sel) => sel.includes('[data-wallpaper-route="page"]') && sel.includes(":not(.dark)"));
 	assert.ok(cleared.length >= 1);
 	for (const sel of cleared) assert.match(sel, /:focus-visible, \[aria-invalid="true"\]\)/, sel);
 });
@@ -640,8 +640,9 @@ test("the glass lens draws into every glass surface, not only the composer", asy
 	// A host that was only moving drops its lens when the motion flag clears.
 	assert.match(lens, /motion\.observe\(preview \? workspace : document\.body, \{ attributes: true, subtree: true, attributeFilter: \[GLASS_MOVING_ATTR\] \}\);/);
 	// The Desktop sidebar frame and layered panels draw their glass (and fill) on ::before.
-	assert.match(lens, /for \(const pseudo of \[null, "::before"\]\)/);
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	const still = readFileSync(new URL("../src/features/chat-background/static-glass.ts", import.meta.url), "utf8");
+	assert.match(still, /for \(const pseudo of \[null, "::before"\]\)/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	// The copy blurs as much as the surface it sits in, not the shared --glass-blur.
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
 	assert.match(lens, /node && node !== document\.body && !node\.contains\(workspace\);/);
@@ -771,7 +772,7 @@ test("each lens portal is keyed by its host, so a host joining the list does not
 
 test("the lens tint copies the host's fill when only its ::before carries the blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(css, /:not\(\[data-glass-layers\]\) \[data-slot="dialog-content"\]\[data-settings-dialog\] \{\s*-webkit-backdrop-filter: none;/);
 });
@@ -813,7 +814,7 @@ test("the Appearance preview composers wrap their prompt, so a lens can mount in
 test("a lens copy drops its blur while its host is moving, instead of falling back to the CSS blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
-	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, "style"\] \}\);/);
+	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, STATIC_GLASS_ATTR, "style"\] \}\);/);
 	assert.match(lens, /for \(let node = host\.parentElement; node && node !== document\.body; node = node\.parentElement\)\s*motion\.observe\(node, \{ attributes: true, attributeFilter: \["style"\] \}\);/);
 	assert.match(lens, /motion\.disconnect\(\);/);
 });

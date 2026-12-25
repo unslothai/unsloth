@@ -24,8 +24,9 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
+from core.inference.diffusion_prequant import cached_prequant_stands_in
 from core.inference.model_ids import display_model_name
-from hub.schemas.inventory import LocalArtifactKind
+from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
 from hub.services.models import catalog_classification as _catalog_classification
 from utils import gguf_archs as _gguf_archs
@@ -210,6 +211,7 @@ from hub.utils.hf_tokens import (
     normalize_token,
 )
 from hub.utils.host_paths import (
+    host_paths_visible,
     redact_host_paths,
     redact_inventory_host_paths,
     resolve_host_path_reference,
@@ -262,6 +264,7 @@ try:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -296,6 +299,7 @@ except ImportError:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -323,15 +327,13 @@ from models import (
     ModelListResponse,
 )
 from models.models import (
+    AddScanFolderRequest,
     BrowseEntry,
     BrowseFoldersResponse,
     BrowsePlace,
     ExportSizeResponse,
-    GgufVariantDetail,
     GgufVariantsResponse,
     ModelType,
-    ScanFolderInfo,
-    AddScanFolderRequest,
 )
 from models.responses import (
     LoRABaseModelResponse,
@@ -948,6 +950,10 @@ def _normalize_browse_request_path(path: Optional[str]) -> str:
         return os.path.normpath(str(Path.home()))
 
     expanded = os.path.expanduser(path.strip())
+    drive, tail = os.path.splitdrive(expanded)
+    if drive.endswith(":") and not tail:
+        # Windows reads a bare "C:" as the folder the server last used on that drive.
+        expanded = drive + os.sep
     if not os.path.isabs(expanded):
         expanded = os.path.join(str(Path.cwd()), expanded)
     return os.path.normpath(expanded)
@@ -1762,7 +1768,13 @@ async def get_model_config(
                 model_name = resolved
 
             logger.info(f"Getting model config for: {model_name}")
-            from utils.models.model_config import detect_audio_type_checked
+            from utils.models.model_config import (
+                _offline_metadata_target,
+                detect_audio_type_checked,
+            )
+            from core.training.training import should_use_mlx_training_backend
+            from utils.models.unsloth_mirror import unsloth_public_mirror
+            from utils.utils import hf_env_offline
 
             inspection_target = _model_config_inspection_target(
                 model_name,
@@ -1770,6 +1782,11 @@ async def get_model_config(
                 local_path,
                 hf_token,
             )
+            offline_copy = False
+            if inspection_target == model_name and hf_env_offline():
+                # Only the copy Unsloth loads for this name is downloaded: describe the model from that one.
+                inspection_target = _offline_metadata_target(model_name, hf_token)
+                offline_copy = inspection_target != model_name
             config_dict = load_model_defaults(model_name)
             training_gguf_file, training_gguf_quant = _training_gguf_choice(
                 model_name, prefer_local_cache, local_path
@@ -1824,18 +1841,33 @@ async def get_model_config(
             except Exception:
                 pass
 
-            selected_snapshot = prefer_local_cache and inspection_target != model_name
+            selected_snapshot = (
+                prefer_local_cache and inspection_target != model_name and not offline_copy
+            )
             bnb_4bit = False
+            config_read = False
+            num_params = None
             # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
             try:
+                from utils.models.training_defaults import language_model_params
                 from utils.transformers_version import _load_config_json
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
+                if _cfg is None:
+                    # The reader above also picks a transformers version, and transformers opens no Mistral release.
+                    from utils.models.model_config import read_mistral_release_config
+                    _cfg = read_mistral_release_config(
+                        inspection_target, hf_token, probe_local_only
+                    )
                 if isinstance(_cfg, dict):
+                    config_read = True
+                    num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
+                    # The picked name is not a 4-bit repo when only its copy is: both load modes stay open.
                     bnb_4bit = (
-                        isinstance(quant, dict)
+                        not offline_copy
+                        and isinstance(quant, dict)
                         and quant.get("quant_method") == "bitsandbytes"
                         and quant.get("load_in_4bit", quant.get("_load_in_4bit")) is True
                     )
@@ -1859,15 +1891,28 @@ async def get_model_config(
                 is_decision, layout = True, "llm"
                 config_dict = load_llm_decision_defaults()
 
-            from utils.models.training_defaults import model_training_recommendations
+            from utils.models.training_defaults import (
+                model_training_recommendations,
+                non_text_fallback_defaults,
+            )
 
+            if config_dict == load_model_defaults("default"):
+                config_dict = non_text_fallback_defaults(
+                    config_dict,
+                    is_vision = is_vision,
+                    is_audio = audio_type is not None,
+                    is_embedding = is_embedding,
+                    modality_known = config_read,
+                )
             config_dict = model_training_recommendations(
                 config_dict,
                 is_vision = is_vision,
                 is_audio = audio_type is not None,
                 is_embedding = is_embedding,
                 is_decision = is_decision,
+                num_params = num_params,
             )
+            loads_mapped = not (is_embedding or is_decision or should_use_mlx_training_backend())
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"
             )
@@ -1895,6 +1940,8 @@ async def get_model_config(
                     else _get_model_size_bytes(model_name, hf_token)
                 ),
                 bnb_4bit = bnb_4bit,
+                load_repo_4bit = unsloth_public_mirror(model_name, True) if loads_mapped else None,
+                load_repo_16bit = unsloth_public_mirror(model_name, False) if loads_mapped else None,
                 training_gguf_file = training_gguf_file,
                 training_gguf_quant = training_gguf_quant,
             )
@@ -1945,6 +1992,7 @@ async def scan_model_remote_code(
     model_snapshot_repo_id: Optional[str] = Body(None, embed = True),
     allow_ambient_token: bool = Depends(allow_ambient_hf_token),
     current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Scan a model's ``auto_map`` custom code so the UI can show findings before
     the user enables ``trust_remote_code``. Code-free: reads ``config.json`` and
@@ -1984,8 +2032,21 @@ async def scan_model_remote_code(
             model_snapshot_repo_id = model_snapshot_repo_id,
             allow_ambient_token = allow_ambient_token,
             current_subject = current_subject,
+            show_host_paths = host_paths_visible(via_api_key),
         ),
     )
+
+
+def _shorten_local_sources(payload: dict) -> None:
+    for entry in payload["code_sources"]:
+        source = entry["source"]
+        if not is_local_path(source):
+            continue
+        # Normalized first: on POSIX, Path.name keeps a Windows path whole.
+        entry["source"] = name = Path(normalize_path(source)).name
+        for finding in payload["findings"]:
+            if finding["file"].startswith(f"{source}/"):
+                finding["file"] = name + finding["file"][len(source) :]
 
 
 _remote_code_scan_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "remote-code-scan")
@@ -2001,6 +2062,7 @@ def _scan_model_remote_code_sync(
     model_snapshot_repo_id: Optional[str],
     allow_ambient_token: bool,
     current_subject: str,
+    show_host_paths: bool,
 ):
     # An absent token would read as ambient-authorized and leak private cached source.
     hf_token = hf_token_arg(hf_token, allow_ambient_token = allow_ambient_token)
@@ -2201,6 +2263,9 @@ def _scan_model_remote_code_sync(
             else []
         )
         payload["model_name"] = exact_snapshot_repo_id if exact_snapshot_path else model_name
+        payload["code_sources"] = getattr(decision, "code_sources", [])
+        if not show_host_paths:
+            _shorten_local_sources(payload)
         payload["requires_trust_remote_code"] = decision.has_remote_code
         # Prior approval lets the dialog be skipped; the scan still ran, so this is a real match.
         payload["already_approved"] = (
@@ -2647,6 +2712,8 @@ async def scan_diffusion_controlnets(
                 "families": list(e.families),
                 "control_types": list(e.control_types),
                 "is_union": e.is_union,
+                "size_bytes": e.size_bytes,
+                "downloaded": diffusion_controlnet.is_downloaded(e),
             }
             for e in entries
         ],
@@ -3057,6 +3124,11 @@ async def delete_finetuned_model(
         if target_path.is_symlink() or target_path.is_file():
             target_path.unlink()
         else:
+            if source == "exported" and has_nested_export(target_path):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "This folder holds another exported model; delete that one first",
+                )
             shutil.rmtree(target_path)
 
         if target_path.exists() or target_path.is_symlink():
@@ -3569,6 +3641,7 @@ async def get_kv_cache_estimate(
                 "_ssm_inner_size",
                 "_full_attention_interval",
                 "_key_length_mla",
+                "_value_length_mla",
                 "_n_kv_heads_by_layer",
                 "_kv_key_length_swa",
                 "_kv_value_length_swa",
@@ -3613,6 +3686,22 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"inherited context unavailable: {e}")
                     n_ctx = be._context_length
+            if not _context_is_pinned and n_ctx:
+                # Auto launches a mean/CLS pooled model at the batch ceiling, not the header (#22358).
+                try:
+                    from core.inference.llama_cpp import _pooled_auto_ctx_cap
+                    n_ctx = (
+                        _pooled_auto_ctx_cap(
+                            getattr(be, "_pooling_type", None),
+                            n_ctx,
+                            n_batch if isinstance(n_batch, int) else None,
+                            n_ubatch if isinstance(n_ubatch, int) else None,
+                            None,
+                        )
+                        or n_ctx
+                    )
+                except Exception as e:
+                    logger.debug(f"pooled Auto context ceiling unavailable for '{repo_id}': {e}")
             if not n_ctx or n_ctx < 1:
                 return null
 
@@ -3738,14 +3827,14 @@ async def get_kv_cache_estimate(
                     # Import here: these names are local to _resolve_mtp_drafter.
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
-                        _is_dflash_drafter_path,
+                        _pick_dflash_sidecar,
                         _pick_dspark,
                         _snapshot_dir_of,
                     )
 
+                    # Same pick as the launch (root, or MTP/ for Qwen4, Q8_0 first), so estimate and load agree.
                     def _pick_dflash(candidates: list[str]) -> Optional[str]:
-                        hits = sorted(f for f in candidates if _is_dflash_drafter_path(f))
-                        return hits[0] if hits else None
+                        return _pick_dflash_sidecar(candidates, Path(path).name, [repo_id, path])
 
                     _caps = be.probe_server_capabilities() or {}
                     if _snapshot_dir_of(path) is not None:
@@ -3782,11 +3871,15 @@ async def get_kv_cache_estimate(
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
                         _mmproj_picker,
+                        _resolved_mmproj_offload,
                         _snapshot_dir_of,
                     )
 
                     if _snapshot_dir_of(path) is not None:
-                        mmproj = _companion_snapshot_sibling(path, _mmproj_picker(repo_id, path))
+                        _on_cpu = _resolved_mmproj_offload(_planner_extras) is False
+                        mmproj = _companion_snapshot_sibling(
+                            path, _mmproj_picker(repo_id, path, _on_cpu)
+                        )
                     else:
                         mmproj = detect_mmproj_file(path, search_root = repo_id if is_local else None)
                         if not mmproj and is_local:
@@ -3844,6 +3937,7 @@ async def get_kv_cache_estimate(
                         _binary_lacks_mtp
                         or _auto_drops_mla
                         or _not_an_mtp_model
+                        or (_mode == "auto" and be._auto_mtp_crashes_prebuilt())
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),
@@ -4082,7 +4176,6 @@ async def get_gguf_variants(
             include_cache_locations = include_cache_locations,
             hf_token = hf_token,
         )
-        response = answer.response
         # The copy the listing answered from, else the pin; both beat a repo-wide walk.
         context_model = (
             answer.context_source
@@ -4107,54 +4200,15 @@ async def get_gguf_variants(
         )
         context_lengths = dict(zip(read_models, context_values))
 
+        response = GgufVariantsResponse.model_validate(answer.response, from_attributes = True)
+        response.context_length = context_lengths.get(context_model)
+        for v in response.variants:
+            v.context_length = context_lengths.get(
+                variant_sources.get(v.quant.lower(), context_model)
+            )
+            v.download_size_bytes = v.download_size_bytes or v.size_bytes
         # The identifier is resolved on the way in, so it is referenced again on the way out, as in /hub.
-        return redact_host_paths(
-            GgufVariantsResponse(
-                repo_id = response.repo_id,
-                variants = [
-                    GgufVariantDetail(
-                        filename = v.filename,
-                        quant = v.quant,
-                        cache_path = getattr(v, "cache_path", None),
-                        context_length = context_lengths.get(
-                            variant_sources.get(v.quant.lower(), context_model)
-                        ),
-                        # Path-qualified keys are not pickable labels; without display_label the row reads as its whole path.
-                        display_label = getattr(v, "display_label", None),
-                        size_bytes = v.size_bytes,
-                        download_size_bytes = int(
-                            getattr(v, "download_size_bytes", v.size_bytes) or v.size_bytes
-                        ),
-                        estimated_resident_gb = getattr(v, "estimated_resident_gb", None),
-                        lookup_table_bytes = int(getattr(v, "lookup_table_bytes", 0) or 0),
-                        pending_drafter_filename = getattr(v, "pending_drafter_filename", None),
-                        pending_drafter_size_bytes = int(
-                            getattr(v, "pending_drafter_size_bytes", 0) or 0
-                        ),
-                        downloaded = bool(v.downloaded),
-                        update_available = bool(getattr(v, "update_available", False)),
-                        partial = bool(getattr(v, "partial", False)),
-                        cleanable = bool(getattr(v, "cleanable", False)),
-                        engram_precision = getattr(v, "engram_precision", None),
-                        engram_ready = list(getattr(v, "engram_ready", None) or ()),
-                    )
-                    for v in response.variants
-                ],
-                has_vision = response.has_vision,
-                default_variant = response.default_variant,
-                context_length = context_lengths.get(context_model),
-                resolved_locally = bool(getattr(response, "resolved_locally", False)),
-                dependencies_resolved = bool(getattr(response, "dependencies_resolved", False)),
-                loadable_variants = getattr(response, "loadable_variants", None),
-                loadable = getattr(response, "loadable", None),
-                variant_format = getattr(response, "variant_format", None),
-                engram_tables = [
-                    table.model_dump() for table in getattr(response, "engram_tables", None) or ()
-                ],
-                engram_supported = getattr(response, "engram_supported", None),
-            ),
-            via_api_key = via_api_key,
-        )
+        return redact_host_paths(response, via_api_key = via_api_key)
     except HTTPException:
         raise
     except Exception as e:
@@ -4849,7 +4903,11 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                 # belong to the BASE pick, and a pipeline pick of the repo itself is refused.
                 artifact_checkpoint = _repo_hosts_artifacts(repo_id) and not cross_root_folders
                 is_partial = _cached_repo_partial(repo_id, Path(repo_info.repo_path), selected) or (
-                    not artifact_checkpoint and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    not artifact_checkpoint
+                    and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                    # a pinned snapshot path is validated as a local pipeline and refused.
+                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
                 )
                 # Prefer the most COMPLETE snapshot, then largest: a partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (
@@ -5166,6 +5224,7 @@ async def list_checkpoints(
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
                 gguf_base = metadata.get("gguf_base"),
+                qat_scheme = metadata.get("qat_scheme"),
             )
             for model_name, checkpoints, metadata in raw_models
         ]

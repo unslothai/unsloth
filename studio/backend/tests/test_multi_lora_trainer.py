@@ -470,6 +470,30 @@ def test_gradients_are_clipped_per_member_every_step(monkeypatch, tmp_path):
     assert b == pytest.approx([float(n[1]) for _, n in seen])
 
 
+def test_max_grad_norm_zero_turns_batched_clipping_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    clipped, measured = [], []
+    real_norm = ml.per_adapter_grad_norm
+
+    def norm_spy(model, *a, **k):
+        norms = real_norm(model, *a, **k)
+        measured.append(norms)
+        return torch.full_like(norms, float("inf"))
+
+    real_clip = ml.clip_grad_norm_per_adapter_
+
+    def clip_spy(*a, **k):
+        clipped.append(a)
+        return real_clip(*a, **k)
+
+    monkeypatch.setattr(ml, "clip_grad_norm_per_adapter_", clip_spy)
+    monkeypatch.setattr(ml, "per_adapter_grad_norm", norm_spy)
+    events, base, _ = _run(monkeypatch, MEMBERS[:2], max_grad_norm = 0.0)
+    assert measured and not clipped
+    for p in base.parameters():
+        assert torch.isfinite(p).all()
+
+
 def test_each_member_keeps_its_own_weight_decay_and_warmup(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     members = [
@@ -645,13 +669,17 @@ def test_batched_member_trains_as_it_would_alone(batched_run, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["dense", "hybrid", "moe"])
 def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind):
-    """Job B batched beside A, then beside a different A (data, rate, rank, seed): B's losses and adapter match."""
+    """Job B batched beside A, then beside a different A (data, rate, rank, seed): B's losses and adapter match.
+    float64: in float32 one rounding step in the start weights already moves the adapter by up to 4e-3 (hybrid)."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     other = dict(MEMBERS[0], rows = 10, lr = 3e-2, r = 2, alpha = 2, seed = 99)
     runs = []
     for neighbour in (MEMBERS[0], other):
         events, _, _ = _run(
-            monkeypatch, [neighbour, MEMBERS[1]], base = _kind_base(kind), **_kind_targets(kind)
+            monkeypatch,
+            [neighbour, MEMBERS[1]],
+            base = _kind_base(kind).double(),
+            **_kind_targets(kind),
         )
         mine = _member_events(events, "job_b")
         losses = [e["loss"] for e in mine if e["type"] == "progress"]
@@ -669,8 +697,12 @@ def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind)
 @pytest.mark.parametrize("kind", ["hybrid", "moe"])
 def test_a_hybrid_or_moe_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), **_kind_targets(kind))
-    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **_kind_targets(kind))
+    batched, _, _ = _run(
+        monkeypatch, MEMBERS[:2], base = _kind_base(kind).double(), **_kind_targets(kind)
+    )
+    alone, _, _ = _run(
+        monkeypatch, [MEMBERS[1]], base = _kind_base(kind).double(), **_kind_targets(kind)
+    )
     out = {}
     for name, events in (("batched", batched), ("alone", alone)):
         mine = _member_events(events, "job_b")
@@ -879,6 +911,30 @@ def test_a_hybrid_packs_only_with_the_varlen_kernels(monkeypatch, varlen):
     monkeypatch.setattr(unsloth_trainer, "patch_hybrid_linear_attention_varlen", patch)
     assert mlt._packs(model) is varlen and calls == [model]
     assert mlt._packs(_base()) is True
+
+
+def test_a_mask_builder_without_position_ids_packs_with_the_hook():
+    # OPT builds its causal mask without position_ids: unhooked, the probe sees the whole row leak.
+    transformers = pytest.importorskip("transformers")
+    from unsloth.utils import packing
+
+    if not hasattr(packing, "install_packed_mask_position_ids"):
+        pytest.skip("this unsloth has no packed mask position_ids hook")
+    config = transformers.OPTConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        ffn_dim = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        word_embed_proj_dim = 32,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    model = transformers.OPTForCausalLM(config)
+    if not packing._blind_mask_builder_calls(type(model.model.decoder)):
+        pytest.skip("this transformers passes position_ids to OPT's mask builder")
+    assert mlt._packs(model) is True
+    assert model.model.decoder._unsloth_mask_position_ids_hooked
 
 
 def test_pack_rows_keeps_each_documents_labels_with_its_tokens():
@@ -1204,11 +1260,12 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     from unsloth.optimizers import muon
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    steps = []
+    steps, scales = [], set()
     original = muon.UnslothMuon._muon_group
 
     def counted(self, group):
         steps.append(len(self.param_groups))
+        scales.add(group["adjust_lr_fn"])
         return original(self, group)
 
     monkeypatch.setattr(muon.UnslothMuon, "_muon_group", counted)
@@ -1216,6 +1273,7 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), optim = "muon", **targets)
     # One Muon group per member, so each member's schedule still writes only its own rate.
     assert steps and set(steps) == {2}
+    assert scales == {"match_rms_adamw"}
     alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), optim = "muon", **targets)
     adamw, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **targets)
     out = {}

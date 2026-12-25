@@ -6,12 +6,15 @@
 No torch / transformers import at module level: the MLX branch of `unsloth/__init__.py` uses this too.
 """
 
+import functools
 import importlib.util
 import os
 
 __all__ = [
     "is_gguf_path",
     "require_gguf_package",
+    "drop_padded_dims",
+    "read_padded_ggufs",
     "refuse_gguf_on_mlx",
     "refuse_gguf_fast_inference",
     "has_tokenizer_files",
@@ -21,6 +24,7 @@ __all__ = [
     "recorded_gguf_retry_kwargs",
     "ADAPTER_GGUF_FILE_KEY",
     "ADAPTER_GGUF_RECORD",
+    "cache_original_tokenizer",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -64,6 +68,7 @@ def require_gguf_package(gguf_file):
         try:
             from packaging.version import Version
             if Version(installed) >= Version(GGUF_MIN_VERSION):
+                read_padded_ggufs()
                 return
         except Exception:
             return
@@ -73,6 +78,80 @@ def require_gguf_package(gguf_file):
         f'which {found}. Install it with `pip install "gguf>={GGUF_MIN_VERSION}"` '
         f'(or `pip install "unsloth[gguf]"`), then load again.'
     )
+
+
+# GGML_MAX_DIMS: since December 2026 llama.cpp (llama-quantize, llama-gguf-split) writes this many dimensions for
+# every tensor, so a weight of (4096, 2048) is stored as (4096, 2048, 1, 1). It used to leave the ones out.
+_GGML_MAX_DIMS = 4
+
+
+def drop_padded_dims(shapes):
+    """One file's tensor shapes, ggml order (columns first), without the ones llama.cpp pads them with. A file with
+    any shorter shape was not written that way and is returned as it is."""
+    shapes = [tuple(int(d) for d in shape) for shape in shapes]
+    if any(len(shape) != _GGML_MAX_DIMS for shape in shapes):
+        return shapes
+    dropped = []
+    for shape in shapes:
+        while len(shape) > 1 and shape[-1] == 1:
+            shape = shape[:-1]
+        dropped.append(shape)
+    return dropped
+
+
+def _reads_padded_dims(original, patched):
+    functools.update_wrapper(patched, original)
+    patched._unsloth_padded_dims = True
+    return patched
+
+
+def _patch_gguf_package_reader(reader_class):
+    original = reader_class._build_tensors
+    if getattr(original, "_unsloth_padded_dims", False):
+        return
+
+    def _build_tensors(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        shapes = drop_padded_dims([tensor.shape for tensor in self.tensors])
+        self.tensors = [
+            tensor
+            if len(shape) == len(tensor.shape)
+            else tensor._replace(
+                shape = tensor.shape[: len(shape)],
+                data = tensor.data.reshape(tensor.data.shape[_GGML_MAX_DIMS - len(shape) :]),
+            )
+            for tensor, shape in zip(self.tensors, shapes)
+        ]
+
+    reader_class._build_tensors = _reads_padded_dims(original, _build_tensors)
+
+
+def _patch_transformers_reader(module):
+    original = module._read_tensor_table
+    if getattr(original, "_unsloth_padded_dims", False):
+        return
+
+    def _read_tensor_table(*args, **kwargs):
+        entries, end = original(*args, **kwargs)
+        shapes = drop_padded_dims([entry[1][::-1] for entry in entries])  # transformers: rows first
+        return [(entry[0], shape[::-1], *entry[2:]) for entry, shape in zip(entries, shapes)], end
+
+    module._read_tensor_table = _reads_padded_dims(original, _read_tensor_table)
+
+
+def read_padded_ggufs():
+    """transformers and the `gguf` package take the padded shapes literally, so a GGUF quantized by a current llama.cpp
+    fails to load ("cannot reshape array", size mismatches). Make both read it like every older file."""
+    try:
+        from gguf.gguf_reader import GGUFReader
+        _patch_gguf_package_reader(GGUFReader)
+    except Exception:
+        pass
+    try:
+        from transformers.integrations.gguf import reader  # transformers >= 5.18
+        _patch_transformers_reader(reader)
+    except Exception:
+        pass
 
 
 def refuse_gguf_on_mlx(model_name, gguf_file):
@@ -315,20 +394,24 @@ def gguf_only_base_hint(
     """A message naming `gguf_file` when `model_name`, or its adapter's base, holds only GGUF weights; else None."""
     adapter = adapter_base(model_name, token, revision, cache_dir, local_files_only)
     base = adapter or model_name
+    # `revision` is the adapter's when `model_name` is an adapter; else it is this repo's.
+    base_revision = None if adapter else revision
     try:
-        if os.path.isdir(base):
+        folder = base if os.path.isdir(base) else None
+        if folder is None and local_files_only:
+            from huggingface_hub import snapshot_download
+            folder = snapshot_download(
+                base, revision = base_revision, cache_dir = cache_dir, local_files_only = True
+            )
+        if folder is not None:
             # Recursive like the Hub listing: quantizations often sit in subfolders (UD-IQ1_S/...).
             files = []
-            for root, dirs, names in os.walk(base):
+            for root, dirs, names in os.walk(folder):
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
-                files += [os.path.relpath(os.path.join(root, f), base) for f in names]
+                files += [os.path.relpath(os.path.join(root, f), folder) for f in names]
         else:
             from huggingface_hub import HfApi
-
-            # `revision` is the adapter's when `model_name` is an adapter; else it is this repo's.
-            files = HfApi().list_repo_files(
-                base, token = token, revision = None if adapter else revision
-            )
+            files = HfApi().list_repo_files(base, token = token, revision = base_revision)
     except Exception:
         return None
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
@@ -373,30 +456,102 @@ def load_gguf_tokenizer_if_missing(
     if local_files_only:
         hub_kwargs["local_files_only"] = True
     try:
-        tokenizer = AutoTokenizer.from_pretrained(
-            model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-        )
-    except Exception as error:
-        # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
-        scope = _packed_only_arch_scope(error)
-        if scope is None:
-            raise
-        with scope:
+        with _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
             tokenizer = AutoTokenizer.from_pretrained(
                 model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
             )
-    return _drop_tokens_outside_the_gguf(tokenizer)
+    except Exception as error:
+        # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
+        # transformers' own reader also builds configs its model class refuses (Gemma 4 E2B: per-layer feed forward
+        # widths become a list intermediate_size), which the packed scope's mapping reads: retry there once.
+        packed_only = _packed_only_arch(error)
+        scope = _packed_config_scope()
+        if scope is None:
+            raise
+        try:
+            with scope, _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
+                tokenizer = AutoTokenizer.from_pretrained(
+                    model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+                )
+        except Exception:
+            if packed_only:
+                raise
+        else:
+            return _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs)
+        # Bare raise keeps the first error's cause chain (offline detection walks it).
+        raise
+    return _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs)
 
 
-def _packed_only_arch_scope(error):
-    """The packed loader's GGUF config scope if `error` refuses a packed-only architecture, else None."""
+def cache_original_tokenizer(gguf_path, token = None):
+    """Before a local-files-only load of `gguf_path`, caches the original tokenizer.json it may need; errors are ignored."""
     try:
-        from .models import gguf_packed
+        _gguf_packed()._cache_original_tokenizer(gguf_path, token)
+    except Exception:
+        pass
+
+
+def _gguf_tokenizer_scope(
+    repo,
+    token,
+    local_files_only,
+    cache_dir = None,
+):
+    import contextlib
+
+    scope = contextlib.ExitStack()
+    try:
+        gguf_packed = _gguf_packed()
+        scope.enter_context(
+            gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only, cache_dir)
+        )
+        scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+    except Exception:
+        pass
+    return scope
+
+
+def _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs):
+    tokenizer = _drop_tokens_outside_the_gguf(tokenizer)
+    try:
+        gguf_packed = _gguf_packed()
+        options = {**hub_kwargs, "local_files_only": True}
+        path = gguf_packed._gguf_first_shard(model_name, gguf_file, options)
+        gguf_packed._set_gguf_sentencepiece_source(tokenizer, path)
+    except Exception:
+        pass
+    return tokenizer
+
+
+def _gguf_packed():
+    # The CPU backend imports it without Triton (unsloth.models' __init__ needs Triton).
+    import sys
+
+    cpu_init = sys.modules.get(f"{__package__}._cpu_init")
+    if cpu_init is not None:
+        return cpu_init._gguf_packed_module()
+    from .models import gguf_packed
+
+    return gguf_packed
+
+
+def _packed_config_scope():
+    """The packed loader's GGUF config scope, or None on a transformers it cannot use."""
+    try:
+        gguf_packed = _gguf_packed()
+        if gguf_packed.gguf_packed_supported() is not None:
+            return None
     except Exception:
         return None
-    if gguf_packed.packed_only_gguf_arch(error) is None:
-        return None
     return gguf_packed._extra_gguf_config_archs()
+
+
+def _packed_only_arch(error):
+    try:
+        gguf_packed = _gguf_packed()
+    except Exception:
+        return False
+    return gguf_packed.packed_only_gguf_arch(error) is not None
 
 
 def _drop_tokens_outside_the_gguf(tokenizer):
@@ -407,13 +562,23 @@ def _drop_tokens_outside_the_gguf(tokenizer):
     try:
         backend = tokenizer.backend_tokenizer
         size = backend.get_vocab_size(with_added_tokens = False)
+        unknown = tokenizer.unk_token
+        if unknown is not None and tokenizer.unk_token_id >= size:
+            # Phi-4's GGUF spells its unknown token U+FFFD; the vocabulary holds it byte by byte.
+            from transformers.convert_slow_tokenizer import bytes_to_unicode
+            spelled = "".join(map(bytes_to_unicode().get, unknown.encode("utf-8")))
+            if backend.token_to_id(spelled) is not None:
+                tokenizer.unk_token = spelled
         state = json.loads(backend.to_str())
         special = set(getattr(tokenizer, "all_special_tokens", None) or ())
         drop = {t["content"] for t in state["added_tokens"] if t["id"] >= size} - special
         if not drop:
             return tokenizer
         state["added_tokens"] = [t for t in state["added_tokens"] if t["content"] not in drop]
-        tokenizer._tokenizer = type(backend).from_str(json.dumps(state))
+        # tokenizers' own from_str: transformers may wrap the backend in an object without one.
+        from tokenizers import Tokenizer
+
+        tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
     except Exception:
         pass
     return tokenizer

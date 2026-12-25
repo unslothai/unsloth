@@ -31,3 +31,6 @@ export function ggufSelectionOverrideMatchesIntent(
       selectedPreferredFileIntent === preferredFileIntent)
   );
 }
+
+export const STRATA_PLE_DESCRIPTION =
+  "Companion lookup table for a Qwen4 Strata model. It cannot run on its own.";

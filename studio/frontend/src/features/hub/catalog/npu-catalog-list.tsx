@@ -3,15 +3,18 @@
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { translate } from "@/i18n";
 import {
   NPU_CATALOG_TAG,
   NPU_TAG_TEXT,
   type NpuCatalog,
   type NpuModel,
   NpuSetupNotice,
+  isNpuOnnxModel,
   npuCapabilities,
   npuDisplayName,
   npuDownloadLabel,
+  npuEngineLabel,
   npuMemoryWarning,
   npuRepoLabel,
   npuResumeLabel,
@@ -97,10 +100,14 @@ function NpuCatalogRow({
 }) {
   const name = npuDisplayName(model);
   const repo = npuRepoLabel(model);
+  const onnx = isNpuOnnxModel(model);
   const details = [
-    NPU_TAG_TEXT[NPU_CATALOG_TAG],
+    onnx
+      ? `Runs on ${npuEngineLabel(model)}`
+      : translate(NPU_TAG_TEXT[NPU_CATALOG_TAG]),
     repo.includes("/") ? repo.slice(0, repo.indexOf("/")) : null,
-    model.checkpoint,
+    // An ONNX model's checkpoint is its Hugging Face repo, already named above.
+    onnx ? null : model.checkpoint,
     npuSizeLabel(model.size_gb),
     ...npuCapabilities(model).map((capability) => capability.label),
     model.id in catalog.downloads ? null : npuResumeLabel(model),

@@ -21,6 +21,7 @@ FRONTEND = REPO / "studio/frontend/src"
 NATIVE_FILES = FRONTEND / "lib/native-files.ts"
 CHAT_EXPORT = FRONTEND / "features/chat/utils/export-chat-history.ts"
 DATA_TAB = FRONTEND / "features/settings/tabs/data-tab.tsx"
+IMPORT_EXPORT_TAB = FRONTEND / "features/settings/tabs/import-export-tab.tsx"
 PROMPT_STORAGE = FRONTEND / "features/chat/prompt-storage/prompt-storage-dialog.tsx"
 
 APP_SIDEBAR = FRONTEND / "components/app-sidebar.tsx"
@@ -66,6 +67,7 @@ CLIPBOARD_FILES = FRONTEND / "features/chat/utils/clipboard-files.ts"
 CLIPBOARD_PAYLOAD = FRONTEND / "features/chat/utils/clipboard-payload.ts"
 TAURI_CAPABILITIES = REPO / "studio/src-tauri/capabilities/default.json"
 CHAT_PAGE = FRONTEND / "features/chat/chat-page.tsx"
+API_PAGE = FRONTEND / "features/api-monitor/api-monitor-page.tsx"
 CHAT_HEADER_MENU = FRONTEND / "features/chat/components/chat-header-menu.tsx"
 BROWSER_TOGGLE = FRONTEND / "features/browser/browser-toggle.tsx"
 TRAINING_CONFIG_ACTIONS = FRONTEND / "features/studio/wizard/config-actions.tsx"
@@ -210,7 +212,8 @@ def test_desktop_update_check_failures_are_retryable():
 def test_file_actions_route_through_native_commands_only_in_tauri():
     helper = _ui_source(NATIVE_FILES)
     history = _ui_source(CHAT_EXPORT)
-    data_tab = _ui_source(DATA_TAB)
+    # Chat import moved from the Data page to Import & export (#21956), as a file or folder batch.
+    import_tab = _ui_source(IMPORT_EXPORT_TAB)
     prompt_storage = _ui_source(PROMPT_STORAGE)
 
     projects = _ui_source(FRONTEND / "features/chat/projects-page.tsx")
@@ -231,25 +234,24 @@ def test_file_actions_route_through_native_commands_only_in_tauri():
     assert "downloadFile(" in history or "downloadBlobStreaming(" in history
     assert 'invoke<string | null>("begin_native_file_save"' in helper
     assert "downloadFile(" in prompt_storage
-    assert "pickNativeChatImport" in data_tab
-    assert "if (!isTauri)" in data_tab
+    assert "pickNativeChatImportBatch(" in import_tab
+    assert 'invoke<NativeChatImportBatch | null>("pick_native_chat_import_batch"' in helper
+    assert "if (!isTauri)" in import_tab
 
     assert "pickNativeChatImport" in projects
     assert "if (!isTauri)" in projects
-    assert 'type="file"' in data_tab
-    assert "accept={CHAT_IMPORT_ACCEPT}" in data_tab
+    assert 'type="file"' in import_tab
+    assert "accept={CHAT_IMPORT_ACCEPT}" in import_tab
     assert "accept={CHAT_IMPORT_ACCEPT}" in projects
     import_chats = _ui_source(FRONTEND / "features/chat/utils/import-chats.ts")
-    assert (
-        'export const CHAT_IMPORT_ACCEPT = ".json,.jsonl,.ndjson,.csv,.md,.markdown";'
-        in import_chats
-    )
-
+    web = re.search(r'export const CHAT_IMPORT_ACCEPT = "([^"]+)";', import_chats)
     native_dialogs = _ui_source(NATIVE_DIALOGS)
-    assert (
-        'CHAT_IMPORT_EXTENSIONS: &[&str] = &["json", "jsonl", "ndjson", "csv", "md", "markdown"]'
-        in native_dialogs
-    )
+    native = re.search(r"CHAT_IMPORT_EXTENSIONS: &\[&str\] =\s*&\[([^\]]+)\]", native_dialogs)
+    assert web and native
+    web_exts = {ext.lstrip(".") for ext in web.group(1).split(",")}
+    # The browser picker and the native dialog accept the same files; #21957 added .zip to both.
+    assert web_exts == set(re.findall(r'"([a-z0-9]+)"', native.group(1)))
+    assert {"json", "jsonl", "ndjson", "csv", "md", "markdown"} <= web_exts
     assert "InvokeBody::Raw" in native_dialogs
 
     assert ".tempfile_in(parent)" in native_dialogs
@@ -688,7 +690,7 @@ def test_desktop_titlebar_separates_navigation_from_sidebar_brand():
 
 
 def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
-    label = chat_page.index('aria-label="New chat"')
+    label = chat_page.index('aria-label={t("chatPage.newChat")}')
     start = chat_page.rindex("<Button", 0, label)
     # First `>` outside braces and quotes: arrow functions in props hold `>`.
     depth, quote, end = 0, "", start
@@ -704,7 +706,7 @@ def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
             depth -= 1
         elif ch == ">" and depth == 0:
             break
-    assert label < end, 'aria-label="New chat" is not on the <Button> opening tag'
+    assert label < end, "the New chat aria-label is not on the <Button> opening tag"
     match = re.search(r'className="([^"]*)"', chat_page[start:end])
     assert match, "the New chat button has no static className"
     return match.group(1).split()
@@ -752,18 +754,18 @@ def test_collapsed_tauri_keeps_history_arrows_and_adds_new_chat_by_model_picker(
     assert 'isTauri && !isMobile && !pinned && view.mode !== "compare"' in chat_page
 
     assert "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]" in chat_page
-    # 188 is the number, not the spelling: it ships as calc(110px + ...78px).
+    # 78 (traffic lights) + 6 + three 30px buttons, each followed by the 4px gap.
     insets = {
         name: _px(values["--studio-collapsed-chat-controls-inset"])
         for name, values in _chrome_style_blocks(_ui_source(APP_PROVIDER)).items()
         if "--studio-mac-traffic-light-inset" in values
     }
     assert insets, "no style block sets both the traffic-light and collapsed-controls insets"
-    assert set(insets.values()) == {188}, insets
-    assert 'aria-label="New chat"' in chat_page
+    assert set(insets.values()) == {186}, insets
+    assert 'aria-label={t("chatPage.newChat")}' in chat_page
     new_chat_tokens = _new_chat_button_class_tokens(chat_page)
     assert "!size-[30px]" in new_chat_tokens, new_chat_tokens
-    assert "rounded-[10px]" in new_chat_tokens, new_chat_tokens
+    assert "rounded-full" in new_chat_tokens, new_chat_tokens
     assert "text-muted-foreground" in new_chat_tokens, new_chat_tokens
     # The model picker moved into the composer; New chat leads the header's model controls.
     new_chat_click = chat_page.index("onClick={handleDesktopNewChat}")
@@ -785,7 +787,7 @@ def test_tauri_collapse_removes_the_icon_rail_but_web_keeps_it():
     assert "<DesktopTitlebarNavigation" in navbar
 
     assert "top-px z-[60]" in navbar
-    assert "z-40 h-[48px]" in navbar
+    assert f"z-40 {_BAR_HEIGHT}" in navbar
 
     assert "windowFocused" not in navbar
     assert "bg-[#d0d0d0]" not in navbar
@@ -2109,7 +2111,7 @@ def test_image_page_structural_panes_share_the_container_breakpoint():
 
 def test_audio_page_matches_the_image_rail_header_and_action_footer():
     source = _ui_source(AUDIO_PAGE)
-    before, marker, after = source.partition("h-[48px] shrink-0")
+    before, marker, after = source.partition(f"{_BAR_HEIGHT} shrink-0")
     assert marker
     header_opening = before.rsplit('<div className="', 1)[1] + marker + after.split(">", 1)[0]
     header = header_opening + after.split("Below 50rem", 1)[0]
@@ -2232,12 +2234,12 @@ def test_media_page_link_tooltip_drops_below_titlebar_controls():
 
 
 def test_media_page_headers_out_stack_the_mac_drag_region():
-    """macOS insets the media pages 0px, so their 48px header overlaps the navbar's 34px drag
+    """macOS insets the media pages 0px, so their 44px header overlaps the navbar's 34px drag
     strip: the band must out-stack it yet stay click-through (controls click, gaps drag)."""
     navbar = _ui_source(NAVBAR)
 
     # The strip to beat: same z-40, but earlier in DOM order.
-    assert "pointer-events-none absolute inset-x-0 top-0 z-40 h-[48px]" in navbar
+    assert f"pointer-events-none absolute inset-x-0 top-0 z-40 {_BAR_HEIGHT}" in navbar
     assert "data-tauri-drag-region" in navbar
 
     for page, band_end, min_groups in (
@@ -2247,7 +2249,7 @@ def test_media_page_headers_out_stack_the_mac_drag_region():
     ):
         source = _ui_source(page)
         # Matched on size alone: Images uses a grid and Video a flex row.
-        before, marker, band = source.partition("h-[48px] shrink-0")
+        before, marker, band = source.partition(f"{_BAR_HEIGHT} shrink-0")
         assert marker, page.name
         opening = before.rsplit('<div className="', 1)[1]
         for token in ("pointer-events-none", "relative", "z-40"):
@@ -2265,7 +2267,7 @@ def test_media_page_headers_out_stack_the_mac_drag_region():
 
 def test_images_header_tracks_preview_and_preserves_titlebar_controls():
     source = _ui_source(IMAGES_PAGE)
-    before, marker, after = source.partition("h-[48px] shrink-0")
+    before, marker, after = source.partition(f"{_BAR_HEIGHT} shrink-0")
     assert marker
     opening = before.rsplit("<div", 1)[1] + marker + after.split(">", 1)[0]
     header = (
@@ -2310,30 +2312,24 @@ _MEDIA_PICKER_CLASS = (
     '!h-[var(--studio-chat-control-height,34px)]"'
 )
 
+# The top bar's height on every page; test_the_top_bar_height_follows_the_ui_scale checks the token.
+_BAR_HEIGHT = "h-[var(--studio-chat-header-height,48px)]"
+
 _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
-    (NAVBAR, "", "h", "48px", 2),
-    (IMAGES_PAGE, "", "h", "48px", 1),
-    (AUDIO_PAGE, "", "h", "48px", 1),
-    (VIDEO_PAGE, "", "h", "48px", 1),
-    (CHAT_PAGE, "", "h", "48px", 1),
     (IMAGES_PAGE, "@[50rem]:", "pt", "60px", 1),
     (DIFFUSION_TRAIN_PANEL, "@[50rem]:", "pt", "42px", 1),
     (DIFFUSION_TRAIN_PANEL, "", "pt", "42px", 1),
-    # Hand-set sidebar lengths stay put as labels grow, so rows clip their text; seven 30px rows
-    # (ref 11589 drop-cue row, ref 12016 second section header, ref 12927 pinned-pages label) and
-    # ref 13575 removed the inline rename input (one 30px, one 39px indent).
     (APP_SIDEBAR, "", "h", "30px", 7),
+    (APP_SIDEBAR, "", "min-h", "30px", 1),
     (APP_SIDEBAR, "", "gap", "8.5px", 6),
     (APP_SIDEBAR, "", "pl", "39px", 1),
     # The 34px pill controls in the media headers are checked in all three spellings, since a
     # control left fixed would not scale with the band and would crowd its label.
-    (IMAGES_PAGE, "!", "h", "34px", 1),
     (IMAGES_PAGE, "", "h", "34px", 1),
     (IMAGES_PAGE, "[&>button]:", "h", "34px", 1),
     (AUDIO_PAGE, "!", "h", "34px", 0),
     (AUDIO_PAGE, "", "h", "34px", 1),
     (AUDIO_PAGE, "[&>button]:", "h", "34px", 1),
-    (VIDEO_PAGE, "!", "h", "34px", 1),
     (CHAT_PAGE, "!", "size", "30px", 1),
     (CHAT_PAGE, "", "size", "30px", 2),
     (CHAT_HEADER_MENU, "", "size", "30px", 2),
@@ -2445,10 +2441,30 @@ def test_the_lengths_these_contracts_measure_still_follow_the_ui_scale():
                 source,
             )
         )
-        assert scaled == expected, f"{path.name} states {scaled} scaled {named}, not {expected}"
+        # One more scaled control is fine; the check below refuses a fixed one.
+        assert scaled >= expected, f"{path.name} states {scaled} scaled {named}, not {expected}"
         assert not re.search(
             _CLASS_STARTS + re.escape(f"{variant}{utility}-[{length}]") + _CLASS_ENDS, source
         ), f"{path.name} has a bare {named}, which stays put while its text grows"
+
+
+def test_the_top_bar_height_follows_the_ui_scale():
+    """Every page takes the bar's height from one token, which has to be set and scaled on web, Mac and custom chrome."""
+    scaled = r"calc\(\d+px \* var\(--ui-space-scale, 1\)\)"
+    css = INDEX_CSS.read_text(encoding = "utf-8")
+    web = re.search(r"--studio-chat-header-height:\s*([^;]+);", css)
+    assert web and re.fullmatch(scaled, web.group(1)), web
+    provider = APP_PROVIDER.read_text(encoding = "utf-8")
+    for chrome in ("MAC_NATIVE_CHROME_STYLE", "CUSTOM_CHROME_STYLE"):
+        body = provider.split(f"const {chrome} = {{", 1)[1].split("} as CSSProperties", 1)[0]
+        stated = re.findall(r'"--studio-chat-header-height":\s*"([^"]+)"', body)
+        assert len(stated) == 1 and re.fullmatch(scaled, stated[0]), (chrome, stated)
+    for page in (NAVBAR, IMAGES_PAGE, AUDIO_PAGE, VIDEO_PAGE, CHAT_PAGE, API_PAGE):
+        source = page.read_text(encoding = "utf-8")
+        assert _BAR_HEIGHT in source, page.name
+        assert not re.search(
+            r"(?<![\w-])h-\[(?:calc\()?4[48]px", source
+        ), f"{page.name} fixes the bar's height"
 
 
 def test_the_media_pickers_take_chats_scaled_control_height():
@@ -2459,7 +2475,10 @@ def test_the_media_pickers_take_chats_scaled_control_height():
         r"--studio-chat-control-height:\s*calc\(\d+px \* var\(--ui-space-scale, 1\)\);", css
     )
     for page in (IMAGES_PAGE, AUDIO_PAGE, VIDEO_PAGE):
-        assert _MEDIA_PICKER_CLASS in page.read_text(encoding = "utf-8"), page
+        source = page.read_text(encoding = "utf-8")
+        assert _MEDIA_PICKER_CLASS in source, page
+        # The Load button beside the picker takes the same token.
+        assert not re.search(r"!h-\[(?:calc\()?34px", source), page
 
 
 def test_the_media_rail_fallback_is_the_width_hook_fallback():

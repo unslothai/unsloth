@@ -135,12 +135,13 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         return NOT_LOADED_MSG
 
     fields: dict = {"prompt": prompt}
-    if arguments.get("seconds") is not None:
+    # Some models write 0 for what they leave out; a seed of 0 is one.
+    if arguments.get("seconds"):
         fields["seconds"] = _number_text(arguments["seconds"])
     width, height = arguments.get("width"), arguments.get("height")
-    if width is not None and height is not None:
+    if width and height:
         fields["size"] = f"{_number_text(width)}x{_number_text(height)}"
-    if arguments.get("seed") is not None and _seed_supported():
+    if arguments.get("seed") not in (None, "") and _seed_supported():
         fields["seed"] = arguments["seed"]
     body = VideoJobCreateRequest(**fields)
 
@@ -246,6 +247,7 @@ def _await_job(
     loop = None,
 ) -> str:
     from core.inference import video_gallery
+    from core.library import chat_copy_name
     from routes.video import _lookup_video
     from utils.account_context import run_as
 
@@ -286,7 +288,7 @@ def _await_job(
         return "Error: the finished video is missing from the Video page."
     root = os.path.realpath(workdir)
     os.makedirs(root, exist_ok = True)
-    name = f"generated-video-{video_id.removeprefix('video_')[:8]}.mp4"
+    name = chat_copy_name("video", video_id)
     target = os.path.join(root, name)
     shutil.copyfile(source, target)
     shown = " ".join(prompt.split())

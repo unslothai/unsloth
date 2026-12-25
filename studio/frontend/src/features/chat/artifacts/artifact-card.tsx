@@ -218,7 +218,11 @@ export function ArtifactCard({
     void openInDefaultBrowser(isReact ? reactPage(artifact.code, lang, pageTitle) : artifact.code);
 
   return (
-    <div className={cn("my-2 w-full max-w-xl", className)}>
+    <div
+      data-chat-tool-call={sourceToolCallId ?? undefined}
+      data-chat-snippet={source === "fence" ? "" : undefined}
+      className={cn("my-2 w-full max-w-xl", className)}
+    >
       <div
         className={cn(
           ARTIFACT_CARD_SURFACE_CLASS,

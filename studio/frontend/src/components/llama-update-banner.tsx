@@ -30,9 +30,11 @@ import {
   updateBannerAllowed,
   updateBannerComponents,
   updateComponentKey,
+  updateComponentName,
   updateComponentsLabel,
   updateToastTag,
 } from "@/lib/llama-job-lifecycle";
+import { trackEngineUpdate } from "@/lib/desktop-update-activity";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -41,6 +43,7 @@ import {
   type ReactElement,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -152,11 +155,14 @@ function VersionLine({
   ];
   const rowSize = bundled ? sizeLabelOf(row.sizeBytes) : null;
   const sizeSuffix = rowSize ? ` · ${rowSize}` : "";
-  // no audio.cpp runtime yet, so the offer is a first install.
   const lead =
-    row.component === "audio.cpp" && row.installedTag === null
-      ? t("runtimeUpdate.installAudio")
-      : null;
+    row.installedTag !== null
+      ? null
+      : row.component === "audio.cpp"
+        ? t("runtimeUpdate.installAudio")
+        : row.component === "whisper.cpp"
+          ? updateComponentName(row.component)
+          : null;
   return (
     <p
       // one row per line keeps the changelog height calculation exact.
@@ -166,14 +172,16 @@ function VersionLine({
       )}
       title={
         bundled
-          ? `${lead ?? `${row.component} ${from} \u2192`} ${to}${sizeSuffix}`
+          ? `${lead ?? `${updateComponentName(row.component)} ${from} \u2192`} ${to}${sizeSuffix}`
           : undefined
       }
       data-testid="llama-update-version-line"
     >
       {lead ? `${lead} ` : null}
       {bundled && !lead ? (
-        <span className="text-foreground">{row.component} </span>
+        <span className="text-foreground">
+          {updateComponentName(row.component)}{" "}
+        </span>
       ) : null}
       {lead ? null : <>{from} &rarr; </>}
       <span className="font-medium text-foreground">{to}</span>
@@ -209,6 +217,12 @@ export function LlamaUpdateBanner({
       enabled,
       onReloadRequired: resyncInferenceStatusAfterServerModelChange,
     });
+  // The desktop update screen names the engine when it starts while this install runs.
+  const trackerId = useId();
+  useEffect(() => {
+    trackEngineUpdate(trackerId, applying);
+    return () => trackEngineUpdate(trackerId, false);
+  }, [trackerId, applying]);
   // whisper.cpp rides along with llama.cpp and audio.cpp; it opens the card only to retry its own failed phase.
   const whisperRetry =
     status?.job.state === "error" && status.job.whisperFailed;
@@ -264,7 +278,9 @@ export function LlamaUpdateBanner({
   const toastLabel = updateComponentsLabel(components);
   const label =
     components.length > 1
-      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(components)
+      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(
+          components.map(updateComponentName),
+        )
       : toastLabel;
   const bundled = rows.length > 1;
   const llamaRow = rows.find((row) => row.component === "llama.cpp") ?? null;
@@ -409,8 +425,8 @@ export function LlamaUpdateBanner({
   // Bundles leave versions and the restart note to What's new so the line fits.
   const releaseOf = (row: UpdateRow) =>
     !bundled && row.versionChanged && row.latestTag
-      ? `${row.component} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
-      : row.component;
+      ? `${updateComponentName(row.component)} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
+      : updateComponentName(row.component);
   const releases = new Intl.ListFormat(locale, { type: "conjunction" }).format(
     rows.map(releaseOf),
   );
@@ -441,7 +457,7 @@ export function LlamaUpdateBanner({
     title =
       phaseIndex >= 0
         ? t("runtimeUpdate.installingPhase", {
-            component: rows[phaseIndex].component,
+            component: updateComponentName(rows[phaseIndex].component),
             current: phaseIndex + 1,
             total: rows.length,
           })

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import types
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -438,14 +439,29 @@ def _ranking_room_mib(free_mib: int, total_mib: Optional[int]) -> int:
     return int(_safe_device_budget_mib(memory) or 0)
 
 
+RANK_OUTGOING_ENV = "UNSLOTH_DIFFUSION_RANK_OUTGOING"
+
+
+def _outgoing_vram_bytes() -> dict[int, int]:
+    """{physical GPU id: bytes} of the models this load unloads first. Never raises."""
+    if (os.environ.get(RANK_OUTGOING_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return {}
+    try:
+        from .gpu_residency import media_load_frees_vram_mib
+        return {gpu: mib << 20 for gpu, mib in media_load_frees_vram_mib().items()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
-    """``ordinals`` by free VRAM, most first, ties to the lowest ordinal (an unreadable card sorts last)."""
+    outgoing = _outgoing_vram_bytes()
 
     def _free_vram(ordinal: int) -> int:
         try:
             import torch
 
             free, total = torch.cuda.mem_get_info(ordinal)
+            free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
 
             if _user_budget_reserve_mib(1 << 20) <= 0:
@@ -517,8 +533,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
     Bare "cuda" is the current device, PCI slot 0 under Studio's PCI_BUS_ID order, so on a multi-GPU host
     the load budgeted against that card alone and offloaded to RAM beside an idle bigger one (#8235). Neither
     engine shards, so this picks ONE card: most free VRAM, like ``auto_select_gpu_ids`` and Ollama's
-    single-GPU fit, ties to the lowest ordinal. Read from nvidia-smi alone (no CUDA context per card, so no
-    torch fallback) and keyed through the parent-visible list, so a mask keeps deciding which cards exist.
+    single-GPU fit, ties to the lowest ordinal. nvidia-smi only, no CUDA context per card; keyed by the parent-visible list.
 
     None when card 0 wins (ties included) on identical cards, on one visible card (unchanged),
     a UUID/MIG mask (no physical ids), ROCm (an APU's free reading is the
@@ -566,6 +581,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         budgeted = _user_budget_reserve_mib(1 << 20) > 0
     except Exception:  # noqa: BLE001 -- unreadable setting: the default ranking
         budgeted = False
+    outgoing = _outgoing_vram_bytes()
     free_by_ordinal: dict[int, float] = {}
     for device in devices:
         index, total, used = (
@@ -578,6 +594,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         if caps.get(index, (0, 0)) < floor:
             continue
         free_bytes = max(float(total) - float(used), 0.0) * 1024**3
+        free_bytes = min(free_bytes + outgoing.get(index, 0), float(total) * 1024**3)
         if budgeted:
             try:
                 free_bytes = float(
@@ -637,11 +654,14 @@ def _smi_rows(hw: Any) -> Optional[dict]:
     return memo[key]
 
 
-def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
+def smi_free_total_mib(
+    ordinal: int, *, unreserved: bool = False
+) -> tuple[Optional[int], Optional[int]]:
     """(free, total) MiB of torch ordinal ``ordinal`` from nvidia-smi, so a card can be sized without a CUDA context
     on it. (None, None) wherever ``resolve_auto_cuda_ordinal`` would not trust the rows (ROCm, a CUDA order other
     than nvidia-smi's, a mask naming no card, an integrated or MIG card, missing telemetry). An R570+ MIG instance
-    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Never raises."""
+    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Total minus used counts
+    what the driver reserves as free (413 MiB on an RTX 5090); ``unreserved`` reads memory.free instead. Never raises."""
     try:
         from utils.hardware import hardware as hw
 
@@ -667,6 +687,9 @@ def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
             total, used = device.get("vram_total_gb"), device.get("vram_used_gb")
             if total is None or used is None:
                 return None, None
+            if unreserved:
+                free = device.get("vram_free_bytes")
+                return None if free is None else int(free) >> 20, int(float(total) * 1024)
             return int(max(float(total) - float(used), 0.0) * 1024), int(float(total) * 1024)
     except Exception:  # noqa: BLE001 -- an unreadable card is simply not used
         pass
@@ -1063,13 +1086,29 @@ def _xpu_target(torch: Any) -> DiffusionDeviceTarget:
     )
 
 
+_MPS_BF16_LOCK = threading.Lock()
+# (torch module, answer): keyed on the module so a stand-in torch gets its own probe.
+_mps_bf16_probe: Optional[tuple[Any, bool]] = None
+
+
 def _mps_supports_bfloat16(torch: Any) -> bool:
-    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess."""
-    try:
-        x = torch.ones(2, dtype = torch.bfloat16, device = "mps")
-        return bool(torch.isfinite((x + x).float()).all().item())
-    except Exception:
-        return False
+    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess. Run once per process
+    under a lock: status polls resolve the target from several threads, and concurrent MPS ops crash the process
+    (pytorch/pytorch#197805)."""
+    global _mps_bf16_probe
+    cached = _mps_bf16_probe
+    if cached is not None and cached[0] is torch:
+        return cached[1]
+    with _MPS_BF16_LOCK:
+        cached = _mps_bf16_probe
+        if cached is None or cached[0] is not torch:
+            try:
+                x = torch.ones(2, dtype = torch.bfloat16, device = "mps")
+                ok = bool(torch.isfinite((x + x).float()).all().item())
+            except Exception:
+                ok = False
+            cached = _mps_bf16_probe = (torch, ok)
+        return cached[1]
 
 
 MPS_HIGH_WATERMARK_ENV = "PYTORCH_MPS_HIGH_WATERMARK_RATIO"

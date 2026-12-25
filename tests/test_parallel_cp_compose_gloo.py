@@ -17,13 +17,15 @@ if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     multiprocessing.parent_process() is not None
     or getattr(multiprocessing.current_process(), "_inheriting", False)
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import dataclasses  # noqa: E402
 import importlib.metadata  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 import types  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -32,7 +34,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_tp_native_gloo import (  # noqa: E402
     _free_port,
     _import_checkout_unsloth,
-    _raised,
     _save_checkpoint,
 )
 
@@ -52,6 +53,16 @@ _ENV_KEYS = (
 _ADAM_EPS = 1e-4  # as test_tp_env_gloo
 SEQ = 16
 N_LAYERS = 4
+
+
+def _shared_card_backend(device):
+    """Process-group backend when every rank shares one card: gloo takes CUDA tensors but not XPU ones."""
+    import torch.distributed as dist
+
+    override = os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND")
+    if override:
+        return override
+    return "gloo" if device == "cuda" else dist.get_default_backend_for_device(device)
 
 
 _LINEAR_HYBRID = dict(
@@ -243,7 +254,9 @@ def _padded_rows(batch, kind, rows):
 def _packed_oracle(model, batch):
     """The one-process reference itself keeps documents apart: each document's logits in the packed row equal
     the same document alone (eager, so no compiled graph is added to the reference's counters)."""
-    ids, lengths = batch["input_ids"], batch["packed_seq_lengths"].tolist()
+    lengths = batch["packed_seq_lengths"].tolist()
+    batch = {k: v.to(next(model.parameters()).device) for k, v in batch.items()}
+    ids = batch["input_ids"]
     was = model.training
     model.eval()
     with torch.no_grad(), torch.compiler.set_stance("force_eager"):
@@ -501,6 +514,7 @@ def _case_train(
     optim = "adamw_torch",
     lr = 1e-2,
     weights_changed = False,
+    fp32 = False,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -519,15 +533,15 @@ def _case_train(
     cpm.patch_sft_trainer()
     if device == "cpu":
         cpm.DEVICE_TYPE_TORCH = "cpu"
-    else:  # NCCL ranks under torchrun (scripts/local_correctness.py): one GPU each
-        if torch.cuda.device_count() < world:
+    else:  # UNSLOTH_TEST_RANKS_ON_GPU=1: NCCL / XCCL ranks, one card each
+        if torch.get_device_module(device).device_count() < world:
             # Correctness only: every rank shares the one card (a one-GPU cloud VM). NCCL >= 2.32 takes that with
-            # NCCL_MULTI_RANK_GPU_ENABLE=1 (the driver probes it), else gloo on CUDA tensors.
+            # NCCL_MULTI_RANK_GPU_ENABLE=1 (the driver probes it), else gloo on CUDA tensors; XCCL on XPU.
             os.environ["LOCAL_RANK"], os.environ["LOCAL_WORLD_SIZE"] = "0", "1"
             import torch.distributed as dist
             if world > 1 and not dist.is_initialized():
-                dist.init_process_group(os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", "gloo"))
-        torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+                dist.init_process_group(_shared_card_backend(device))
+        torch.get_device_module(device).set_device(int(os.environ.get("LOCAL_RANK", "0")))
         # fp32 like the CPU reference: no TF32 matmuls / convolutions (Unsloth may have allowed them).
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
@@ -570,7 +584,7 @@ def _case_train(
                     bnb_4bit_quant_type = "nf4",
                     bnb_4bit_compute_dtype = torch.float32,
                 ),
-                device_map = {"": torch.cuda.current_device()},
+                device_map = {"": torch.get_device_module(device).current_device()},
             )
         return AutoModelForCausalLM.from_pretrained(
             model_name, torch_dtype = getattr(torch, dtype), attn_implementation = attn, **extra
@@ -722,6 +736,8 @@ def _case_train(
         disable_tqdm = True,
         dataset_kwargs = {"skip_prepare_dataset": True},
         gradient_checkpointing = False,
+        # Not only below: the config fixes accelerate's precision when it is created.
+        **({"bf16": False} if fp32 else {}),
     )
     if eval_only:
         args.loss_type = "nll"
@@ -729,8 +745,8 @@ def _case_train(
         # What the registry reads for a packed run (query_from): SFTConfig.padding_free; the rows come from the
         # collator above, so TRL's own padding-free collator is not involved.
         args.padding_free = True
-    if device != "cpu" and torch.cuda.device_count() < world:
-        args.ddp_backend = os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", "gloo")
+    if device != "cpu" and torch.get_device_module(device).device_count() < world:
+        args.ddp_backend = _shared_card_backend(device)
     if hasattr(args, "router_aux_loss_coef"):
         # TRL turns the MoE load balancing loss on from the architecture's coefficient unless this is 0.0
         # (it then sets output_router_logits on the config itself): aux off unless the case asks for it.
@@ -740,7 +756,7 @@ def _case_train(
     if sft_cp:
         args.context_parallel_size = cp
         args.context_parallel_backend = "ulysses"
-    if device != "cpu":
+    if device != "cpu" or fp32:
         # Pure fp32 like the CPU reference. SFTConfig defaults to bf16 = True, and Unsloth's trainer turns
         # bf16 = fp16 = False on a float32 model into bf16 autocast on a bf16 GPU, so both flags alone are not
         # enough: the stamp below is the per-model "train this one in float32" switch the trainer honours.
@@ -821,6 +837,7 @@ def _case_train(
         manager = getattr(trainer, "_context_parallel_manager", None)
         return {
             "eval_loss": metrics["eval_loss"],
+            "mixed_precision": trainer.accelerator.mixed_precision,
             "cp_aux_calls": len(eval_aux_calls),
             "router_aux_scale": getattr(manager, "router_aux_scale", None),
             "rows_read": rows_read,
@@ -837,7 +854,7 @@ def _case_train(
     autocast_seen = (
         set()
     )  # autocast state inside every training forward (pure fp32 cells: {False} only)
-    autocast_device = "cpu" if device == "cpu" else "cuda"
+    autocast_device = device
     embed.register_forward_pre_hook(
         lambda m, a: autocast_seen.add(bool(torch.is_autocast_enabled(autocast_device)))
     )
@@ -885,7 +902,7 @@ def _case_train(
         from torch.profiler import ProfilerActivity, profile
         with profile(activities = [ProfilerActivity.CPU]) as prof:
             trainer.train()
-        exchanges = sum(1 for e in prof.events() if e.name == "gloo:all_to_all")
+        exchanges = sum(1 for e in prof.events() if e.name.endswith(":all_to_all"))
     else:
         trainer.train()
     compile_used = compile_counters.since(before)
@@ -961,7 +978,9 @@ def _case_train(
         "compile": compile_used,
         "moe_calls": None if moe_calls is None else dict(moe_calls),
         "moe_backend": _selected_moe_backend(),
-        "device_name": torch.cuda.get_device_name() if device != "cpu" else "cpu",
+        "device_name": torch.get_device_module(device).get_device_name()
+        if device != "cpu"
+        else "cpu",
         "dist_backend": dist.get_backend() if dist.is_initialized() else None,
         "gc": dict(gc_stats),
         "memory": __import__("unsloth.parallel_capabilities", fromlist = ["x"])._memory(
@@ -983,6 +1002,9 @@ def _case_train(
         if hasattr(cpm, "_forward_functions")
         else None,
         "router_aux_scale": getattr(manager, "router_aux_scale", None),
+        # The optimizer tier auto_fit picked (optimizers/auto_fit.py), and whether it steps inside backward.
+        "auto_fit_tier": trainer.__dict__.get("_unsloth_auto_fit_tier"),
+        "in_backward": bool(trainer.__dict__.get("_unsloth_updates_in_backward", False)),
     }
     if weights_changed:
         res.update(_weights_changed(trainer, ckpt, dtype))
@@ -1045,6 +1067,8 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
         os.environ.pop(key, None)
     os.environ.update(env)
     torch.set_num_threads(1)
+    import datetime
+
     import torch.distributed as dist
 
     try:
@@ -1057,6 +1081,12 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
     finally:
         if dist.is_initialized():
             try:
+                # A refused case never talks: a rank that leaves first can cut off a joining peer. Bounded, as after
+                # an error on one rank the other may never come.
+                dist.monitored_barrier(timeout = datetime.timedelta(seconds = 60))
+            except Exception:
+                pass
+            try:
                 dist.destroy_process_group()
             except Exception:
                 pass
@@ -1068,16 +1098,30 @@ def _spawn(
     env = None,
     **kwargs,
 ):
+    if (
+        os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") == "1"
+        and os.environ.get("UNSLOTH_FORCE_CPU") != "1"
+    ):
+        kwargs.setdefault("device", getattr(torch.accelerator.current_accelerator(), "type", "cpu"))
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
         kwargs["ckpt"] = _checkpoint(tmp, kwargs.get("arch", "llama"))
+        env = dict(env or {})
+        if kwargs.get("compile"):
+            env.setdefault("UNSLOTH_COMPILE_DISABLE", "0")  # CI sets 1 for the whole run
         procs = [
-            ctx.Process(target = _worker, args = (r, world, port, case, tmp, env or {}, kwargs))
+            ctx.Process(target = _worker, args = (r, world, port, case, tmp, env, kwargs))
             for r in range(world)
         ]
-        for p in procs:
-            p.start()
+        with mock.patch.dict(os.environ):
+            if kwargs.get(
+                "compile"
+            ):  # another test file of the same run can have switched Dynamo off
+                os.environ.pop("TORCHDYNAMO_DISABLE", None)
+                os.environ.pop("TORCH_COMPILE_DISABLE", None)
+            for p in procs:
+                p.start()
         for p in procs:
             p.join(900)
         for p in procs:
@@ -1227,6 +1271,13 @@ def test_cp_from_the_config_beside_a_tp_launch_is_refused_with_the_layout_hint()
         )
 
 
+_CP_TP_ARCHES = pytest.mark.parametrize("arch", ["llama", "qwen3"])
+_DECODER = {"llama": ("LlamaDecoderLayer", N_LAYERS), "qwen3": ("Qwen3DecoderLayer", 2)}
+# Qwen3 with dp 2: gradients agree to 3e-8, and two Adam steps (lr 1e-2, eps 1e-4) turn that into 4e-6 on a weight.
+_STATE_ATOL = {"llama": 1e-6, "qwen3": 1e-5}
+
+
+@_CP_TP_ARCHES
 @pytest.mark.parametrize(
     "world, flag, bs, ref_bs, layout",
     [
@@ -1243,13 +1294,13 @@ def test_cp_from_the_config_beside_a_tp_launch_is_refused_with_the_layout_hint()
     ],
     ids = ["cp2_tp2", "dp2_cp2_tp2", "fsdp2_cp2_tp2", "launcher_form"],
 )
-def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_bs, layout):
-    ref = _ref(ref_bs)
+def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_bs, layout, arch):
+    ref = _ref(ref_bs, arch = arch)
     env = {"UNSLOTH_PARALLEL": flag}
     if flag.startswith("dp=2,tp=2,pp=1"):
         # What the notebooks launcher exports: every axis, plus agreeing single-axis variables.
         env.update(UNSLOTH_FSDP2 = "1", UNSLOTH_TP_SIZE = "2", UNSLOTH_CP_SIZE = "2", UNSLOTH_PP_SIZE = "1")
-    results = _spawn("train", world, env, bs = bs, cp = 2, sft_cp = False)
+    results = _spawn("train", world, env, bs = bs, cp = 2, sft_cp = False, arch = arch)
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("trace"))
         assert res["layout"] == layout and res["is_tp"], res["layout"]
@@ -1262,7 +1313,7 @@ def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_
             "seen_lengths"
         ]
         assert res["ulysses_calls"] >= N_LAYERS, res["ulysses_calls"]
-        _close(res, ref, what = (flag, rank))
+        _close(res, ref, what = (flag, rank), state_atol = _STATE_ATOL[arch])
 
 
 @pytest.mark.parametrize("flag", ["pp=2,cp=2", "pp=2,tp=2,cp=2"])
@@ -1283,33 +1334,44 @@ needs_block_compile_torch = pytest.mark.skipif(
 )
 
 
+@_CP_TP_ARCHES
 @needs_block_compile_torch
 @pytest.mark.parametrize(
     "world, flag, ref_bs",
     [(4, "tp=2,cp=2", 2), (8, "dp=2,tp=2,cp=2,fsdp=1", 4)],
     ids = ["cp2_tp2", "fsdp2_cp2_tp2"],
 )
-def test_block_compile_composes_like_one_process(world, flag, ref_bs):
+def test_block_compile_composes_like_one_process(world, flag, ref_bs, arch):
     """Unsloth's block compile under cp x tp: the same numbers as one eager process, every decoder layer compiled,
     and no more graph breaks / recompiles than the same compiled script in one process (Dynamo's counters)."""
     from unsloth.utils.compile_counters import not_above
 
-    eager = _ref(ref_bs)
-    single = _ref(ref_bs, compile = True)
+    layer, layers = _DECODER[arch]
+    eager = _ref(ref_bs, arch = arch)
+    single = _ref(ref_bs, compile = True, arch = arch)
     assert (
-        single["compiled_classes"] == ["LlamaDecoderLayer"]
+        single["compiled_classes"] == [layer]
         and single["compile"]["unique_graphs"] > 0
-        and single["blocks_compiled"] == N_LAYERS
+        and single["blocks_compiled"] == layers
     ), single["blocks_compiled"]
-    _close(single, eager, what = "one process compiled")
+    _close(single, eager, what = "one process compiled", state_atol = _STATE_ATOL[arch])
     for rank, res in enumerate(
-        _spawn("train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, compile = True)
+        _spawn(
+            "train",
+            world,
+            {"UNSLOTH_PARALLEL": flag},
+            bs = 2,
+            cp = 2,
+            sft_cp = False,
+            compile = True,
+            arch = arch,
+        )
     ):
         assert "error" not in res, (rank, res.get("trace"))
         assert (
-            res["compiled_classes"] == ["LlamaDecoderLayer"]
+            res["compiled_classes"] == [layer]
             and res["compile"]["unique_graphs"] > 0
-            and res["blocks_compiled"] == N_LAYERS
+            and res["blocks_compiled"] == layers
         ), (rank, res["blocks_compiled"])
         assert res["cp_backend"] == "ulysses" and res["seen_lengths"] == [SEQ // 2], res[
             "seen_lengths"
@@ -1319,7 +1381,7 @@ def test_block_compile_composes_like_one_process(world, flag, ref_bs):
             res["compile"],
             single["compile"],
         )
-        _close(res, eager, what = (flag, "compiled", rank))
+        _close(res, eager, what = (flag, "compiled", rank), state_atol = _STATE_ATOL[arch])
 
 
 @needs_block_compile_torch
@@ -1585,6 +1647,7 @@ def _checkpoint_engaged(res, gc):
         ]
 
 
+@_CP_TP_ARCHES
 @_UNSLOTH_GC
 @pytest.mark.parametrize(
     "world, flag, ref_bs, layout",
@@ -1595,18 +1658,23 @@ def _checkpoint_engaged(res, gc):
     ],
     ids = ["cp2_tp2", "dp2_cp2_tp2", "fsdp2_cp2_tp2"],
 )
-def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(world, flag, ref_bs, layout, gc):
-    ref = _ref(ref_bs)
-    results = _spawn("train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, gc = gc)
+def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(
+    world, flag, ref_bs, layout, gc, arch
+):
+    ref = _ref(ref_bs, arch = arch)
+    results = _spawn(
+        "train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, gc = gc, arch = arch
+    )
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("error"), res.get("trace"))
         assert res["layout"] == layout and res["is_tp"], res["layout"]
         assert res["cp_backend"] == "ulysses" and res["seen_lengths"] == [SEQ // 2]
         assert res["ulysses_calls"] >= N_LAYERS, res["ulysses_calls"]
         _checkpoint_engaged(res, gc)
-        _close(res, ref, what = (flag, gc, rank))
+        _close(res, ref, what = (flag, gc, rank), state_atol = _STATE_ATOL[arch])
 
 
+@_CP_TP_ARCHES
 @needs_block_compile_torch
 @_UNSLOTH_GC
 @pytest.mark.parametrize(
@@ -1615,36 +1683,43 @@ def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(world, flag, ref
     ids = ["cp2_tp2", "fsdp2_cp2_tp2"],
 )
 def test_block_compile_with_unsloth_checkpointing_composes_like_one_process(
-    world, flag, ref_bs, gc
+    world, flag, ref_bs, gc, arch
 ):
     from unsloth.utils.compile_counters import not_above
 
-    eager = _ref(ref_bs)
+    layer, layers = _DECODER[arch]
+    eager = _ref(ref_bs, arch = arch)
     # The baseline runs under 1-rank DDP, which refuses reentrant checkpointing ("marked ready twice"), so
     # path A is compared to the compiled run without checkpointing.
-    single = _ref(ref_bs, compile = True, gc = "none" if gc == "unsloth" else gc)
-    assert single["compile"]["unique_graphs"] > 0 and single["blocks_compiled"] == N_LAYERS, single[
+    single = _ref(ref_bs, compile = True, gc = "none" if gc == "unsloth" else gc, arch = arch)
+    assert single["compile"]["unique_graphs"] > 0 and single["blocks_compiled"] == layers, single[
         "blocks_compiled"
     ]
     if gc != "unsloth":
         _checkpoint_engaged(single, gc)
-    _close(single, eager, what = ("one process compiled", gc))
+    _close(single, eager, what = ("one process compiled", gc), state_atol = _STATE_ATOL[arch])
     results = _spawn(
-        "train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, compile = True, gc = gc
+        "train",
+        world,
+        {"UNSLOTH_PARALLEL": flag},
+        bs = 2,
+        cp = 2,
+        sft_cp = False,
+        compile = True,
+        gc = gc,
+        arch = arch,
     )
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("error"), res.get("trace"))
-        assert res["compiled_classes"] == ["LlamaDecoderLayer"] and res["seen_lengths"] == [
-            SEQ // 2
-        ]
-        assert res["blocks_compiled"] == N_LAYERS, (rank, res["blocks_compiled"])
+        assert res["compiled_classes"] == [layer] and res["seen_lengths"] == [SEQ // 2]
+        assert res["blocks_compiled"] == layers, (rank, res["blocks_compiled"])
         _checkpoint_engaged(res, gc)
         assert not not_above(res["compile"], single["compile"]), (
             rank,
             res["compile"],
             single["compile"],
         )
-        _close(res, eager, what = (flag, "compiled", gc, rank))
+        _close(res, eager, what = (flag, "compiled", gc, rank), state_atol = _STATE_ATOL[arch])
 
 
 @_UNSLOTH_GC

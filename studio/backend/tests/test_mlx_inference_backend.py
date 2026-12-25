@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import builtins
 import contextlib
+import contextvars
 import copy
 import json
 import os
@@ -140,6 +141,7 @@ PLAIN_HELPERS = {
     "_MarkovTreeDrafter": type(
         "_MarkovTreeDrafter", (), {"__init__": lambda self, *_args, **_kwargs: None}
     ),
+    "_AttentionTreeUnavailable": type("_AttentionTreeUnavailable", (RuntimeError,), {}),
     "_VERIFY_GDN_MAX_ROWS": 16,
     "_FIRST_USE_WORK": [0],
     # Read by zoo's speculative.py head replay (unsloth_zoo #2474); the stub holds no QSA cache trims.
@@ -147,6 +149,18 @@ PLAIN_HELPERS = {
     # zoo's speculative.py tree-width filter (unsloth_zoo #2729); zoo's default when
     # UNSLOTH_MLX_FAST_VERIFY_LOW_ROWS is unset.
     "_LANE_LOW_ROWS": 4,
+    # zoo's generate.py and ane.py read the int8 prefill check list; None (zoo's default) means no
+    # prefill is collecting checks.
+    "_INT8_PREFILL_CHECKS": contextvars.ContextVar("int8_prefill_checks", default = None),
+    # unsloth_zoo #3731: generate.py reads a model's kept-entered scopes under this attribute name (zoo's value);
+    # no stub model carries one, so every generation enters its scopes as before.
+    "_RESIDENT_SCOPES": "_unsloth_resident_scopes",
+    # unsloth_zoo #3845: generate.py reads and trims the QSA prefill verdict tables under their lock and
+    # checks the fast-index switch. zoo's empty defaults: no QSA geometry has been verified here.
+    "_QSA_LOCK": threading.RLock(),
+    "_QSA_VERDICTS": {},
+    "_QSA_FUSED_VERDICTS": {},
+    "_QSA_FAST_INDEX": [0],
 }
 
 
@@ -178,10 +192,52 @@ NEUTRAL_PLAIN_HELPERS = {
     "_verify_with_lazy_replay": _no_replay,
     # unsloth_zoo #3040: materializes the GDN replays a tree round deferred.
     "_materialize_all_deferred": _no_replay,
+    # Imported by zoo's speculative.py, generate.py, ane.py and nax.py (int8 NAX kernels, sparse lm_head
+    # shortlist, tree verify): the stub has no NAX GPU, no int8 result to check, no repacked head and no
+    # row-invariant attention.
+    "_verify_nax_gpu": lambda *_args, **_kwargs: False,
+    "_checked_int8_result": _no_replay,
+    "_int8_checks_pass": lambda *_args, **_kwargs: True,
+    "_sparse_head_shape": _no_replay,
+    "_sparse_head_candidates": _no_replay,
+    "_tree_rows_exact": lambda *_args, **_kwargs: False,
+    # zoo's SpeculativePrefill reads the recorded layer taps and assigns a non-None answer to
+    # output.hidden_states: the generic scope would hand it a nullcontext. No taps are recorded here.
+    "request_layer_taps": _no_replay,
+    "release_layer_taps": _no_replay,
+    "recorded_layer_taps": _no_replay,
+    "layer_taps_served": lambda *_args, **_kwargs: False,
+    # zoo's speculative.py chain acceptance (unsloth_zoo #3510) answers None off the GPU, so the plain
+    # acceptance runs; matmul.py and repack.py read staged disk rows first and settle a verdict after.
+    "_checked_draft_chain_accept": _no_replay,
+    "_staged_ready": _no_replay,
+    "_settled": lambda verdict, *_args, **_kwargs: verdict,
+    # speculative.py's SIMD-group round width check: the stub has no Metal GPU.
+    "_simd_matrix_gpu": lambda *_args, **_kwargs: False,
+    # unsloth_zoo #3731: None (no resident scopes) sends generate.py back to mlx-vlm's own wired_limit.
+    "_sized_wired_limit": _no_replay,
+    # unsloth_zoo #3766: generate.py and repack.py rebuild a function from a rewritten AST.
+    "_function_from_ast": lambda original, *_args, **_kwargs: original,
+    # unsloth_zoo #3842: generate.py's cache-only prefill step looks up loaded mlx-vlm modules and the
+    # live layer-tap request. None (no module resolved, no taps recorded) keeps mlx-vlm's own step.
+    "_loaded_module": _no_replay,
+    "_live_tap_request": _no_replay,
+    # unsloth_zoo #3839: speculative.py's sharded greedy draw needs Fast Verify held and a Metal kernel;
+    # None sends it back to the plain argmax.
+    "_fast_verify_held": lambda *_args, **_kwargs: False,
+    # unsloth_zoo #4095: the switch _fast_verify_held rests on, so it has the same answer.
+    "_fast_verify_decision": lambda *_args, **_kwargs: False,
+    "attention_tree_fits": lambda *_args, **_kwargs: False,
+    "split_tree_widths": lambda *_args, **_kwargs: (),
+    "_normalized_tree_argmax": _no_replay,
+    # unsloth_zoo #4028: attention.py keeps mlx's own attention when the arrays are inside a function
+    # transform. True is that answer, so the split verify kernel, which needs Metal, stays out.
+    "_transformed": lambda *_args, **_kwargs: True,
 }
 
-# Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`).
-PRIVATE_SCOPES = {"_defer_gdn_replay": _neutral_scope}
+# Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`; generate.py's
+# deferred-flush drain enters `_on_stream(stream)` to evaluate on the stream that queued the work).
+PRIVATE_SCOPES = {"_defer_gdn_replay": _neutral_scope, "_on_stream": _neutral_scope}
 
 
 def _neutral_zoo_helper(name):
@@ -357,8 +413,50 @@ def test_mlx_fusion_failure_at_load_still_loads_the_model(monkeypatch, mlx_moe):
     assert (backend._template_reasons, backend._thought_close) == (False, "")
 
 
+def test_a_loaded_model_is_frozen_out_of_full_collections_until_it_is_released(
+    monkeypatch, mlx_moe
+):
+    import gc
+
+    backend = _install_fake_text_stack(monkeypatch, {"p": [1, 2], "generated": [7, 8]}, [])
+    _install_fake_fast_mlx(monkeypatch, [])
+    sys.modules["mlx.core"].clear_cache = lambda: None
+    events = []
+    monkeypatch.setattr(gc, "freeze", lambda: events.append(("freeze", backend._model)))
+    monkeypatch.setattr(gc, "unfreeze", lambda: events.append(("unfreeze", backend._model)))
+    collect = gc.collect
+    monkeypatch.setattr(
+        gc, "collect", lambda *a: events.append(("collect", backend._model)) or collect(*a)
+    )
+    mlx_moe.serve_inference_only = lambda model, **pins: events.append(("serve", model))
+    mlx_moe.release_inference_only = lambda model: events.append(("release", model))
+    config = SimpleNamespace(identifier = "fake/text", is_vision = False, is_lora = False)
+    held = backend._model
+    assert backend.load_model(config)
+    first = backend._model
+    assert backend.load_model(config)
+    second = backend._model
+    assert backend.unload_model("fake/text")
+    served = [e for e in events if e[0] in ("serve", "release")]
+    assert served == [("serve", first), ("release", first), ("serve", second), ("release", second)]
+    events[:] = [e for e in events if e not in served]
+    assert [e for e in events if e[0] != "collect"] == [
+        ("unfreeze", held),
+        ("freeze", first),
+        ("unfreeze", first),
+        ("freeze", second),
+        ("unfreeze", None),
+    ]
+    assert [events[i - 1][0] for i, e in enumerate(events) if e[0] == "freeze"] == [
+        "collect",
+        "collect",
+    ]
+    assert events[-2:] == [("unfreeze", None), ("collect", None)]
+
+
 @pytest.mark.parametrize(
-    "outcome", ["warmed", "int8", "ane", "failed", "dead_queue", "distributed"]
+    "outcome",
+    ["warmed", "int8", "ane", "ane_kept", "failed", "dead_queue", "distributed", "old_zoo"],
 )
 def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, outcome):
     from core.inference import mlx_inference
@@ -406,17 +504,28 @@ def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, o
         int8,
         warm,
     )
+    served = outcome not in ("old_zoo", "dead_queue")
+    mlx_moe.serve_inference_only = (
+        (lambda model, **pins: events.append(("serve", pins["int8_prefill"], pins["ane_prefill"])))
+        if served
+        else None
+    )
     monkeypatch.setattr(mlx_inference, "mlx_rng_preserved", rng)
-    if outcome == "int8":
+    if outcome in ("int8", "old_zoo"):
         status = {"requested": True, "active": True, "reason": "", "scope": int8}
         monkeypatch.setattr(mlx_inference, "_int8_prefill_status", lambda *_: status)
-    if outcome == "ane":
-        # Calibration in the warm-up's first prepare rejects the split the static check allowed.
+    if outcome in ("ane", "ane_kept"):
         ane = lambda model, on: (events.append(("ane", on)), contextlib.nullcontext())[1]
+        kept = outcome == "ane_kept"
         reads = iter(
             [
                 {"requested": True, "active": True, "reason": "", "scope": ane},
-                {"requested": True, "active": False, "reason": "no_gain", "scope": None},
+                {
+                    "requested": True,
+                    "active": kept,
+                    "reason": "" if kept else "no_gain",
+                    "scope": ane if kept else None,
+                },
             ]
         )
         monkeypatch.setattr(mlx_inference, "_ane_prefill_status", lambda *_: next(reads))
@@ -431,19 +540,21 @@ def test_a_load_warms_zoo_scopes_under_its_int8_decision(monkeypatch, mlx_moe, o
         else contextlib.nullcontext()
     ):
         assert backend.load_model(config, **kwargs) is True
-    active = outcome == "int8"
+    active = outcome in ("int8", "old_zoo")
     warmed = (
         []
         if outcome == "distributed"
         else [
             "rng",
             ("int8", active),
-            *[("ane", True)] * (outcome == "ane"),
+            *[("ane", True)] * (outcome in ("ane", "ane_kept")),
             ("warm", True, active),
             "/int8",
             "/rng",
+            *[("serve", active, outcome in ("ane", "ane_kept"))] * served,
             # The resident batch warms in its own block, unless the first warm-up lost the queue.
             *["rng", "/rng"] * (outcome != "dead_queue"),
+            *[("serve", False, False)] * (outcome == "ane"),
         ]
     )
     assert events == ["gate_up", *warmed]
@@ -1074,6 +1185,7 @@ class _AdapterTree:
 
 
 def test_temporary_mlx_adapter_state_bypasses_and_restores_wrappers(monkeypatch):
+    from core.inference import mlx_inference
     from core.inference.mlx_inference import _temporary_mlx_adapter_state
 
     _install_fake_mlx(monkeypatch)
@@ -1081,11 +1193,29 @@ def test_temporary_mlx_adapter_state_bypasses_and_restores_wrappers(monkeypatch)
     base = object()
     wrapper = SimpleNamespace(lora_a = object(), lora_b = object(), linear = base, m = object())
     model = _AdapterTree({"model.layers.0.proj": wrapper})
+    # Kept Zoo scopes are left before each swap, so no generation reuses them over other modules.
+    seen = []
+    monkeypatch.setattr(
+        mlx_inference,
+        "_mlx_invalidate_inference_scopes",
+        lambda m: seen.append(m.modules["model.layers.0.proj"]),
+    )
 
     with pytest.raises(RuntimeError, match = "generation failed"):
         with _temporary_mlx_adapter_state(model, False):
             assert model.modules["model.layers.0.proj"] is base
             raise RuntimeError("generation failed")
+    assert model.modules["model.layers.0.proj"] is wrapper
+    assert seen == [wrapper, base]
+
+    def leave(m):
+        if m.modules["model.layers.0.proj"] is base:
+            raise RuntimeError("scope exit failed")
+
+    monkeypatch.setattr(mlx_inference, "_mlx_invalidate_inference_scopes", leave)
+    with pytest.raises(RuntimeError, match = "scope exit failed"):
+        with _temporary_mlx_adapter_state(model, False):
+            pass
     assert model.modules["model.layers.0.proj"] is wrapper
 
 
@@ -1192,6 +1322,19 @@ def test_mlx_inference_text_load_forwards_studio_settings(monkeypatch):
     assert backend._is_vlm is False
     assert isinstance(backend._tokenizer, _DummyTokenizer)
     assert backend.models["fake/text"]["base_model"] is None
+
+
+def test_a_bare_load_opens_the_root_a_precision_folder_download_left_behind(monkeypatch, tmp_path):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    _install_fake_mlx(monkeypatch)
+    calls = []
+    _install_fake_fast_mlx(monkeypatch, calls)
+    config = SimpleNamespace(
+        identifier = "fake/text", config_dir = str(tmp_path), is_vision = False, is_lora = False
+    )
+    assert MLXInferenceBackend().load_model(config)
+    assert calls[0][0] == (str(tmp_path),)
 
 
 def test_the_mlx_lm_retry_resolves_saved_dtype_from_its_own_shards(monkeypatch, tmp_path):
@@ -2441,6 +2584,162 @@ def test_mlx_vlm_image_injection_reuses_media_aliases(monkeypatch):
     messages = [{"role": "user", "content": [{"type": "image_url"}]}]
     list(backend.generate_chat_response(messages, image = object()))
     assert captured[0][0]["content"] == [{"type": "image_url"}]
+
+
+def test_mlx_audio_turns_start_at_the_first_user_turn():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, captured = MLXInferenceBackend(), []
+    backend._model, backend._is_vlm, backend._reads_audio = object(), True, lambda: True
+    backend._generate_vlm = lambda messages, *_a, **_kw: captured.append(messages) or iter(())
+    clip = {"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "audio"}]}
+    sent = [{"role": "system", "content": "s"}, {"role": "assistant", "content": "Hello"}, clip]
+    list(backend.generate_chat_response(sent, audios = [[0.0]]))
+    assert captured == [[sent[0], clip]]
+    backend._reads_vision, backend._processor = True, None
+    list(backend.generate_chat_response(sent, image = object(), audios = [[0.0]]))
+    assert [m["role"] for m in captured[-1]] == ["system", "user"]
+    assert backend._conversation_to_render(sent, "", None, audios = [[0.0]]) == [sent[0], clip]
+
+
+def _clips_the_model_gets(
+    processor,
+    turns,
+    clips,
+    model_type = None,
+):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, seen = MLXInferenceBackend(), []
+    backend._model = SimpleNamespace(config = SimpleNamespace(model_type = model_type))
+    backend._is_vlm, backend._reads_audio = True, lambda: True
+    backend._processor = processor
+    backend._generate_vlm = (
+        lambda messages, *_a, audios, **_kw: seen.append((messages, audios)) or ()
+    )
+    backend._render_vlm_prompt = lambda messages, _i, audios, **_kw: (
+        seen.append((messages, audios)) or ("p", None, None)
+    )
+    backend._count_prompt_tokens = lambda *_a, **_k: 1
+    list(backend.generate_chat_response(turns, audios = clips))
+    backend.count_chat_tokens(turns, audios = clips)
+    return seen
+
+
+def _cuts_at_30_s(
+    raw_speech,
+    max_length = 480_000,
+    truncation = True,
+): ...
+
+
+def _reads_it_all(
+    raw_speech,
+    max_length = None,
+    truncation = True,
+): ...
+
+
+@pytest.mark.parametrize(
+    "processor",
+    [
+        dict(feature_extractor = _cuts_at_30_s, audio_seq_length = 750, audio_ms_per_token = 40),
+        dict(feature_extractor = _reads_it_all, audio_seq_length = 750, audio_ms_per_token = 40),
+    ],
+    ids = ["gemma4", "gemma4_unified"],
+)
+def test_a_long_clip_reaches_the_model_whole_on_its_own_turn(processor):
+    import numpy as np
+
+    second = 16_000
+    speech = np.sin(np.arange(75 * second, dtype = np.float32))
+    speech[29 * second : 29 * second + second // 2] = 0
+    short, tiny = np.ones(3 * second + 100, np.float32), np.ones(320, np.float32)
+    clip, text = {"type": "audio"}, {"type": "text", "text": "listen"}
+    turns = [
+        {"role": "user", "content": [text, clip]},
+        {"role": "assistant", "content": "OK"},
+        {"role": "user", "content": [text, {"type": "image"}, clip, clip]},
+    ]
+
+    seen = _clips_the_model_gets(SimpleNamespace(**processor), turns, [speech, short, tiny])
+    assert len(seen) == 2
+    for messages, parts in seen:
+        *of_speech, heard_short, heard_tiny = parts
+        assert messages[0]["content"] == [text] + [clip] * len(of_speech)
+        assert messages[1:] == turns[1:]
+        assert max(map(len, parts)) <= 30 * second
+        assert all(len(part) % 640 == 639 for part in parts)
+        starts = np.cumsum([0] + [len(part) + 1 for part in of_speech])
+        assert starts[-1] == len(speech)
+        assert all(np.array_equal(p, speech[s : s + len(p)]) for s, p in zip(starts, of_speech))
+        assert 29 * second < len(of_speech[0]) < 29.5 * second
+        assert np.array_equal(heard_short[: len(short)], short)
+        assert len(heard_tiny) == 639 and heard_tiny.sum() == 320
+
+
+def test_a_clip_gets_one_placeholder_a_step_at_every_length():
+    import math
+
+    import numpy as np
+
+    from core.inference.mlx_inference import _clip_parts
+
+    for steps in range(1, 751):
+        (part,) = _clip_parts(np.ones(steps * 640, np.float32), 480_000)
+        # mlx-vlm's _compute_audio_num_tokens, which counts 404 for 403 whole steps.
+        assert math.ceil(len(part) / 16_000 * 1000.0 / 40) == steps
+
+
+def test_gemma3n_gets_a_long_clip_as_sent_and_a_tiny_one_padded():
+    import numpy as np
+
+    processor = SimpleNamespace(feature_extractor = _cuts_at_30_s, audio_seq_length = 188)
+    turns = [
+        {"role": "user", "content": [{"type": "text", "text": "listen"}] + [{"type": "audio"}] * 2}
+    ]
+    speech, tiny = np.ones(75 * 16_000 + 100, np.float32), np.ones(320, np.float32)
+    for messages, clips in _clips_the_model_gets(processor, turns, [speech, tiny], "gemma3n"):
+        assert messages == turns
+        assert np.array_equal(clips[0], speech)
+        assert len(clips[1]) == 639 and clips[1].sum() == 320
+
+
+def test_gemma4_reads_each_clip_of_a_turn_from_its_own_rows():
+    mx = pytest.importorskip("mlx.core")
+    audio = pytest.importorskip("mlx_vlm.models.gemma4.audio")
+    from mlx_vlm.models.gemma4.config import AudioConfig
+
+    from core.inference.mlx_inference import _drop_clip_padding
+
+    config = AudioConfig(hidden_size = 32, num_hidden_layers = 1, output_proj_dims = 16)
+    tower = audio.AudioEncoder(config)
+    frames = mx.random.normal((3, 40, 128))
+    padded = mx.arange(40)[None] >= mx.array([[8], [40], [20]])
+    each, _ = tower(frames, padded)
+
+    _drop_clip_padding(SimpleNamespace(audio_tower = tower))
+    rows, still_padded = tower(frames, padded)
+    assert rows.shape == (1, 2 + 10 + 5, 16) and not still_padded.any()
+    assert mx.allclose(rows[0], mx.concatenate([each[0, :2], each[1], each[2, :5]]))
+
+
+def test_a_loaded_gemma4_reads_each_clip_from_its_own_rows(monkeypatch):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    _install_fake_mlx(monkeypatch)
+    _install_fake_fast_mlx(monkeypatch, [])
+    tower = type("AudioEncoder", (), {"__module__": "mlx_vlm.models.gemma4.audio"})
+    monkeypatch.setattr(_DummyModel, "audio_tower", tower(), raising = False)
+    config = SimpleNamespace(identifier = "fake/gemma4", is_vision = True, is_lora = False)
+    assert MLXInferenceBackend().load_model(config)
+    assert type(_DummyModel.audio_tower) is not tower
+
+
+def test_a_model_that_reads_a_long_clip_whole_gets_it_as_sent():
+    turns, clips = [{"role": "user", "content": [{"type": "audio"}]}], [[0.0] * 600_000]
+    for processor in (SimpleNamespace(feature_extractor = _reads_it_all), SimpleNamespace()):
+        assert _clips_the_model_gets(processor, turns, clips) == [(turns, clips)] * 2
 
 
 def test_mlx_vlm_model_config_prefers_config_with_model_type():
@@ -4469,7 +4768,9 @@ def test_mlx_batch_rows_plan_a_raw_completion_prompt_untemplated(monkeypatch):
     backend._make_row_cache = lambda: None
     assert backend._batch_prompt_row(plan.prompt, None)[1] == [1, 2, 3]
     kwargs = []
-    monkeypatch.setattr(type(backend._tokenizer), "decode", lambda _t, _i, **kw: kwargs.append(kw))
+    monkeypatch.setattr(
+        type(backend._tokenizer), "decode", lambda _t, _i, **kw: kwargs.append(kw) or ""
+    )
     plan.stream._decode([7])
     assert kwargs[-1]["clean_up_tokenization_spaces"] is False
     monkeypatch.setattr(backend, "_render_vlm_prompt", lambda *_a, **_k: pytest.fail("templated"))
@@ -4677,7 +4978,7 @@ def test_mlx_batch_releases_an_over_budget_cache_while_another_row_decodes(monke
         _bank_row_cache = lambda key, *_: history.insert("key", *banked[key]),
     )
     session._settled = {}
-    stream = SimpleNamespace(settle = lambda: [], drain = lambda cancelled: [])
+    stream = SimpleNamespace(settle = lambda: [], drain = lambda cancelled: [], stop_sequence = None)
 
     def feed(row, event):
         if event.finish_reason is not None:
@@ -5345,21 +5646,58 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     args = dict(messages = turn, system_prompt = "", audio_array = audio, max_new_tokens = 64)
 
     assert list(backend.generate_audio_input_response(**args)) == ["H", "e", "l"]
-    assert calls["kwargs"]["audio"] == [audio] and calls["kwargs"]["temperature"] == 0.0
+    assert calls["kwargs"]["audio"] == [audio] and calls["kwargs"]["temperature"] == 0.7
     assert calls["audios"] == 1 and backend.last_generation_stats is not None
     assert "prefill_step_size" not in calls["kwargs"] and "logits_processors" not in calls["kwargs"]
+    assert "".join(backend.generate_audio_input_response(**args, stop = ["x", "el"])) == "H"
+    stopped = backend.last_generation_stats
+    assert (stopped["finish_reason"], stopped["stop_sequence"]) == ("stop", "el")
     backend._prefill_step = 8192
     list(backend.generate_audio_input_response(**args))
     assert calls["kwargs"]["prefill_step_size"] == 8192
-    backend._prefill_step, backend._reasoning_budget_processor = None, lambda prompt, _m: prompt
+    backend._prefill_step = None
+    backend._reasoning_budget_processor = lambda prompt, _m, **_kw: prompt
     list(backend.generate_audio_input_response(**args))
     assert calls["kwargs"]["logits_processors"] == ["P<audio>"]
     assert calls["messages"][-1]["content"][1:] == [{"type": "text", "text": "what is said?"}]
+    # Sampled as the chat path samples, not greedily: a seed carries the whole chain.
+    knobs = dict(temperature = 1.0, top_p = 0.95, top_k = 64, min_p = 0.05)
+    seeded = []
+    monkeypatch.setattr(
+        mlx_inference, "_make_seeded_mlx_sampler", lambda *a, **k: seeded.append((a, k)) or "S"
+    )
+    penalties = dict(repetition_penalty = 1.1, presence_penalty = 0.5, frequency_penalty = 0.2)
+    sample_utils = types.ModuleType("mlx_lm.sample_utils")
+    sample_utils.make_logits_processors = lambda **_k: [SimpleNamespace()]
+    monkeypatch.setitem(sys.modules, "mlx_lm", types.ModuleType("mlx_lm"))
+    monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", sample_utils)
+    list(
+        backend.generate_audio_input_response(
+            **args, **knobs, **penalties, seed = 7, logit_bias = {1: 1.0}
+        )
+    )
+    assert {k: calls["kwargs"][k] for k in knobs} == knobs and calls["kwargs"]["sampler"] == "S"
+    assert seeded == [((7,), dict(temp = 1.0, top_p = 0.95, top_k = 64, min_p = 0.05))]
+    # Bias and the three penalties run before the budget, which forces its token last.
+    assert calls["kwargs"]["logits_processors"][-1] == "P<audio>"
+    assert len(calls["kwargs"]["logits_processors"]) == 5
 
+    # With no user turn the clip still opens one.
+    args["messages"] = [{"role": "assistant", "content": "hi"}]
+    list(backend.generate_audio_input_response(**args))
+    assert calls["messages"][-1] == {
+        "role": "user",
+        "content": [{"type": "audio", "audio": audio}, {"type": "text", "text": ""}],
+    }
+
+    # No transcription default: an audio-only turn is answered as sent, as on GGUF.
     args["messages"] = [{"role": "user", "content": "  "}]
     list(backend.generate_audio_input_response(**args))
-    assert calls["messages"][-1]["content"][1:] == [
-        {"type": "text", "text": "Please transcribe this audio."}
+    assert calls["messages"] == [
+        {
+            "role": "user",
+            "content": [{"type": "audio", "audio": audio}, {"type": "text", "text": "  "}],
+        }
     ]
 
     args["messages"] = [
@@ -5368,14 +5706,14 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
         {"role": "user", "content": ""},
     ]
     list(backend.generate_audio_input_response(**args))
-    assert calls["messages"][1:] == [
+    assert calls["messages"] == [
         {"role": "user", "content": "old unrelated question"},
         {"role": "assistant", "content": "old answer"},
         {
             "role": "user",
             "content": [
                 {"type": "audio", "audio": audio},
-                {"type": "text", "text": "Please transcribe this audio."},
+                {"type": "text", "text": ""},
             ],
         },
     ]
@@ -5384,7 +5722,7 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
         "role": "user",
         "content": [
             {"type": "audio", "audio": audio},
-            {"type": "text", "text": "Please transcribe this audio."},
+            {"type": "text", "text": ""},
         ],
     }
     for history, expected in (
@@ -5424,11 +5762,127 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     ):
         args["messages"] = [*history, {"role": "user", "content": ""}]
         list(backend.generate_audio_input_response(**args))
-        assert calls["messages"][1:] == expected
+        assert calls["messages"] == expected
 
     backend.models["m"]["audio_type"] = None
     with pytest.raises(RuntimeError, match = "not supported .* MLX"):
         next(backend.generate_audio_input_response(**args))
+
+
+def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget(monkeypatch):
+    from core.inference import mlx_inference
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    seen, rendered, streamed, replayed, opens, texts = [], [], {}, [], [""], ["ok"]
+    stats = dict(prompt_tokens = 5, prompt_tps = 1.0, generation_tokens = 1, generation_tps = 1.0)
+
+    def _fake_stream(model, processor, prompt, **kwargs):
+        streamed.update(kwargs)
+        for text in texts:
+            yield SimpleNamespace(text = text, **stats)
+
+    def _apply_chat_template(_processor, _config, messages, **kwargs):
+        controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
+        rendered.append({k: v for k, v in kwargs.items() if k in controls})
+        replayed.append([(m.get("reasoning_content"), m.get("thinking")) for m in messages])
+        return "P<audio>" + opens[0]
+
+    prompt_utils = types.ModuleType("mlx_vlm.prompt_utils")
+    prompt_utils.MODEL_CONFIG = {"gemma3n": object()}
+    prompt_utils.apply_chat_template = _apply_chat_template
+    fake_vlm = types.ModuleType("mlx_vlm")
+    fake_vlm.stream_generate, fake_vlm.prompt_utils = _fake_stream, prompt_utils
+    monkeypatch.setitem(sys.modules, "mlx_vlm", fake_vlm)
+    monkeypatch.setitem(sys.modules, "mlx_vlm.prompt_utils", prompt_utils)
+    backend = MLXInferenceBackend.__new__(MLXInferenceBackend)
+    backend._generation_lock = threading.Lock()
+    backend._model, backend._processor = _audio_model(), _audio_processor()
+    backend.active_model_name, backend.last_generation_stats = "m", None
+    backend.models = {"m": {"audio_type": "audio_vlm"}}
+    budget = lambda _tokens, logits: logits
+    backend._reasoning_budget_processor = lambda _p, _m, **kw: seen.append(kw) or budget
+    # Unset, the media default stops the reply before the window does.
+    sized = {None: (2048, 5), 64: (64, 5)}
+    backend._sized_generation = lambda _p, limit, *_a, **_kw: sized[limit]
+    backend._count_media_prompt_tokens = lambda *_a, **_k: None
+    args = dict(messages = [{"role": "user", "content": "hi"}], system_prompt = "", audio_array = [0.0])
+
+    list(backend.generate_audio_input_response(**args, max_new_tokens = None, enable_thinking = True))
+    # A follow-up keeps the earlier thought for a template that replays it, as chat does.
+    args["messages"] = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "A", "reasoning_content": "because"},
+        *args["messages"],
+    ]
+    controls = dict(reasoning_effort = "low", preserve_thinking = True)
+    list(backend.generate_audio_input_response(**args, max_new_tokens = 64, **controls))
+    assert seen == [
+        dict(prompt_n = 5, max_tokens = None, limit = 2048, enable_thinking = True),
+        dict(prompt_n = 5, max_tokens = 64, limit = 64, enable_thinking = None),
+    ]
+    assert rendered == [{"enable_thinking": True}, controls]
+    # Also as `thinking`, the only field LFM3-Audio's template replays a thought from.
+    assert replayed[-1][-3:] == [(None, None), ("because", "because"), (None, None)]
+    assert streamed["max_tokens"] == 64 and streamed["logits_processors"] == [budget]
+
+    # An effort the rendering template rejects is fitted as chat fits it; here that template is the
+    # nested tokenizer's, as on LFM3-Audio.
+    backend._processor.tokenizer.chat_template = (
+        "{%- if reasoning_effort not in ['low', 'xhigh'] %}{{- raise_exception('no') }}{%- endif %}"
+    )
+    list(backend.generate_audio_input_response(**args, max_new_tokens = 64, reasoning_effort = "high"))
+    assert rendered[-1]["reasoning_effort"] in ("low", "xhigh")
+    # A prompt that opens the thought starts the reply with its opener, as the chat path does.
+    opens[0] = "<think>\n"
+    assert list(backend.generate_audio_input_response(**args, max_new_tokens = 64)) == [
+        "<think>\n",
+        "ok",
+    ]
+    # A prompt ending in a channel opener (Gemma 4 after a tool result) starts inside the thought.
+    started = []
+    channel = ("<|channel>thought\n", "<channel|>")
+    monkeypatch.setattr(
+        mlx_inference, "detect_reasoning_channel_markers", lambda *_a, **_k: channel
+    )
+    monkeypatch.setattr(
+        mlx_inference,
+        "make_reasoning_normalizer",
+        lambda _m, in_reasoning = False: started.append(in_reasoning)
+        or SimpleNamespace(feed = str, finish = str, drain = str),
+    )
+    for opens[0] in ("<|channel>thought\n", ""):
+        list(backend.generate_audio_input_response(**args, max_new_tokens = 64))
+    assert started == [True, False]
+    # A stop string matches the answer only, not the thought's opener or body.
+    texts[:] = ["<|channel>thought\n", "a\nb", "<channel|>", "A\nB"]
+    reply = "".join(backend.generate_audio_input_response(**args, max_new_tokens = 64, stop = "\n"))
+    assert reply == "<|channel>thought\na\nb<channel|>A"
+
+
+def test_an_audio_reply_is_sized_from_the_clip_frames_without_a_context_budget(monkeypatch):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    fake_vlm = types.ModuleType("mlx_vlm")
+    fake_vlm.stream_generate = lambda *_a, **_k: iter(())
+    monkeypatch.setitem(sys.modules, "mlx_vlm", fake_vlm)
+    backend, seen, counted = MLXInferenceBackend.__new__(MLXInferenceBackend), [], []
+    backend._generation_lock = threading.Lock()
+    backend._model, backend._processor = _audio_model(), _audio_processor()
+    backend.active_model_name, backend.last_generation_stats = "m", None
+    backend.models, backend._kv_context_budget = {"m": {"audio_type": "audio_vlm"}}, None
+    # An audio-only load reads no images, which must not leave the clip uncounted.
+    backend._reads_vision_input = lambda: False
+    monkeypatch.setattr(
+        "core.inference.mlx_inference._render_registered_vlm_prompt", lambda *_a, **_k: "P<audio>"
+    )
+    backend._count_media_prompt_tokens = lambda _p, audio = None: counted.append(audio) or 90
+    backend._count_prompt_tokens = lambda *_a: pytest.fail("the placeholder count was used")
+    backend._prompt_within_window = lambda _p, tokens, *_a: len(tokens)
+    backend._reasoning_budget_processor = lambda _p, _m, **kw: seen.append(kw["prompt_n"])
+    args = dict(messages = [{"role": "user", "content": "hi"}], system_prompt = "", audio_array = [0.0])
+
+    list(backend.generate_audio_input_response(**args, max_new_tokens = 64))
+    assert seen == [90] and counted == [[[0.0]]]
 
 
 @pytest.mark.parametrize(
@@ -5466,7 +5920,10 @@ def test_mlx_spoken_reply(monkeypatch, samples, cancel_at, reply):
 
         return _Result()
 
-    render = lambda processor, model, messages, **kwargs: messages[0]["content"]
+    def render(processor, model, messages, **kwargs):
+        seen["messages"] = messages
+        return messages[0]["content"]
+
     monkeypatch.setattr(mlx_inference, "_render_registered_vlm_prompt", render)
     generate = SimpleNamespace(generate_audio = _generate_audio)
     monkeypatch.setitem(sys.modules, "mlx_vlm.generate", generate)
@@ -5483,6 +5940,73 @@ def test_mlx_spoken_reply(monkeypatch, samples, cancel_at, reply):
     assert "stream_slots" not in vars(backend._model)
     assert (seen["generation_mode"], seen["audio"]) == ("interleaved", [[0.1]])
     assert seen["prompt"] == "Respond with interleaved text and audio.\n\nBe brief."
+    # With no user turn the clip still opens one rather than going unheard.
+    cancel.clear()
+    args["messages"] = [{"role": "assistant", "content": "Hi."}]
+    list(backend.generate_audio_input_response(**args))
+    assert seen["messages"][-1] == {
+        "role": "user",
+        "content": [{"type": "audio", "audio": [0.1]}, {"type": "text", "text": ""}],
+    }
+
+
+@pytest.mark.parametrize("stop, samples", [(False, 4), (False, 0), (True, 4)])
+def test_mlx_reads_text_without_an_input_clip(monkeypatch, stop, samples):
+    from core.inference import mlx_inference
+    from core.inference.audio_errors import (
+        AudioBackendUnsupportedError,
+        AudioGenerationCancelledError,
+    )
+
+    cancel = threading.Event()
+    backend = mlx_inference.MLXInferenceBackend()
+    backend._model, backend._processor = SimpleNamespace(), _audio_processor()
+    backend.active_model_name = "m"
+    backend.models = {"m": {"audio_type": "audio_vlm", "speaks": True}}
+    with pytest.raises(AudioBackendUnsupportedError):
+        backend.generate_audio_response("Bonjour")
+    backend.models["m"]["audio_workflows"] = ["speak"]
+
+    def render(processor, model, messages, num_images):
+        assert num_images == 0
+        assert messages == [
+            {"role": "system", "content": "Perform TTS in French using a male voice."},
+            {"role": "user", "content": "Bonjour"},
+        ]
+        return "rendered"
+
+    def generate(model, processor, prompt, audio, generation_mode, max_tokens):
+        assert (prompt, audio, generation_mode, max_tokens) == ("rendered", None, "audio", 64)
+        if stop:
+            cancel.set()
+        return SimpleNamespace(
+            audio = SimpleNamespace(size = samples),
+            sample_rate = 24000,
+            prompt_tokens = 1,
+            prompt_tps = 1,
+            generation_tokens = 1,
+            generation_tps = 1,
+            finish_reason = "length",
+            to_wav_bytes = lambda: pytest.fail("unexpected WAV")
+            if stop or not samples
+            else b"RIFFwav",
+        )
+
+    monkeypatch.setattr(mlx_inference, "_render_registered_vlm_prompt", render)
+    monkeypatch.setitem(sys.modules, "mlx_vlm.generate", SimpleNamespace(generate_audio = generate))
+    args = dict(
+        text = "Bonjour",
+        language = "fr",
+        audio_options = {"voice": "male"},
+        max_new_tokens = 64,
+        cancel_event = cancel,
+    )
+    if stop or not samples:
+        with pytest.raises(AudioGenerationCancelledError if stop else RuntimeError):
+            backend.generate_audio_response(**args)
+    else:
+        assert backend.generate_audio_response(**args) == (b"RIFFwav", 24000)
+        assert backend.last_generation_stats["truncated"] is True
 
 
 @pytest.mark.parametrize(
@@ -6237,6 +6761,53 @@ def test_a_vision_checkpoint_served_through_mlx_lm_reads_images_only_where_zoo_p
     assert backend._prompt_cache_bytes() == 0
 
 
+def test_a_drafters_kept_prompt_features_come_out_of_the_prompt_cache_budget():
+    from core.inference import mlx_inference
+
+    backend = object.__new__(mlx_inference.MLXInferenceBackend)
+    backend._memory_limits_applied, backend._prompt_cache_room, backend._speculative_draft = (
+        {},
+        None,
+        None,
+    )
+    for mib, features in ((1024, 128), (4096, 256), (0, 0)):
+        backend._prompt_cache_mib, draft = (
+            mib,
+            SimpleNamespace(context_bytes = 1, context_window = 2047),
+        )
+        for keeps_none in (
+            None,
+            SimpleNamespace(context_bytes = 1, context_window = 0),
+        ):
+            backend._speculative_draft = keeps_none
+            assert backend._prompt_cache_bytes() == mib * 1024**2
+        backend._speculative_draft = draft
+        assert (
+            backend._prompt_cache_bytes() == (mib - features) * 1024**2
+            and draft.context_bytes == features * 1024**2
+        )
+        backend._clear_prompt_cache()
+        assert draft.context_bytes == 0
+
+
+def test_a_drafters_prompt_features_are_scoped_by_the_prompt_cache_key():
+    from core.inference import mlx_inference
+
+    draft, keeps_none = (
+        SimpleNamespace(context_window = 2047),
+        SimpleNamespace(context_window = 0),
+    )
+    for state in (
+        mlx_inference.VLMBatchRowCache(None, "m|True|digest", None),
+        mlx_inference.VLMPromptCacheSession(None, "m|False", None, list),
+    ):
+        for target in (draft, keeps_none):
+            mlx_inference._scope_draft_context(target, state)
+        assert draft.context_scope == state._key and not hasattr(keeps_none, "context_scope")
+    mlx_inference._scope_draft_context(draft, None)
+    assert draft.context_scope is None
+
+
 def test_a_uniformly_quantized_text_load_goes_through_mlx_vlm_only_when_that_batches(monkeypatch):
     pytest.importorskip("mlx.core")
     from core.inference import mlx_inference
@@ -6538,6 +7109,29 @@ def test_ane_prefill_is_pinned_inside_int8_released_on_unload_and_reloads_on_cha
         assert events == [("int8", False), ("int8_exit", False)]
     else:
         pytest.fail("the Neural Engine scope's error was swallowed")
+
+
+def test_an_inference_only_load_skips_the_outer_decision_scopes_and_releases_on_unload(
+    monkeypatch, mlx_inference_patches
+):
+    from core.inference import mlx_inference
+
+    _install_fake_mlx(monkeypatch)
+    events = _int8_zoo(mlx_inference_patches)
+    mlx_inference_patches.serve_inference_only = lambda model, **pins: events.append(
+        ("serve", pins)
+    )
+    mlx_inference_patches.release_inference_only = lambda model: events.append(("release", model))
+    backend = mlx_inference.MLXInferenceBackend()
+    model = backend._model = object()
+    backend.models["m"] = {}
+    backend._int8_prefill = mlx_inference._int8_prefill_status(True, model)
+    backend._inference_only = mlx_inference._mlx_serve_inference_only(model, True, False)
+    with backend._prefill_decision_scopes():
+        pass
+    backend.unload_model("m")
+    assert events == [("serve", {"int8_prefill": True, "ane_prefill": False}), ("release", model)]
+    assert not backend._inference_only
 
 
 def _fast_verify_zoo(module, *verdict):
@@ -6953,7 +7547,7 @@ def test_a_vision_reply_cuts_at_its_own_stop_sequence(monkeypatch):
     """The row carries the request's stop sequences, matched on the sampled text."""
     row = _vlm_row(_vlm_backend(monkeypatch, markers = None), stop = ["HALT"])
     assert row.feed(text = "some text HALT and more") == ["some text "]
-    assert row.stopped
+    assert row.stopped and row.stop_sequence == "HALT"
 
 
 def test_the_audio_refusal_puts_the_native_template_back(monkeypatch):
@@ -7654,6 +8248,14 @@ def test_stop_sequences_cut_the_reply_and_never_show_a_partial_match():
     assert _mlx_stop_cut("a\ufffdb", ["\ufffd"]) == (1, True)
 
 
+def test_a_stop_names_the_first_listed_sequence_at_its_cut():
+    from core.inference.mlx_inference import _mlx_stop_match
+
+    assert _mlx_stop_match("early late", 0, ["late", "early"]) == "early"
+    assert _mlx_stop_match("say abc", 4, ["ab", "abc"]) == "ab"
+    assert _mlx_stop_match("say END\ufffd", 4, ["END\ufffd", "END"]) == "END"
+
+
 def _fake_rng_state(monkeypatch, words):
     from core.inference import mlx_inference
 
@@ -8309,6 +8911,57 @@ def _drive_vlm_generation(
     return seen
 
 
+@pytest.mark.parametrize(
+    "partial", [{"content": "for cell"}, {"content": "", "reasoning_content": "for"}]
+)
+@pytest.mark.parametrize("vision", [False, True])
+def test_a_continued_reply_or_thought_keeps_its_first_space(monkeypatch, vision, partial):
+    from core.inference import mlx_inference
+
+    pieces = {1: "a", 2: " in", 3: " rows", 9: "<end>"}
+
+    class _Pieces:
+        eos_token_id = 9
+        chat_template = "x"
+        bos_token = None
+        all_special_tokens = ()
+
+        def encode(
+            self,
+            text,
+            add_special_tokens = True,
+        ):
+            return [1]
+
+        def decode(self, ids, **_kwargs):
+            return "".join(pieces[int(i)] for i in ids).removeprefix(" ")
+
+    def reply(messages, **request):
+        if vision:
+            backend = mlx_inference.MLXInferenceBackend()
+            _drive_vlm_generation(backend, monkeypatch)
+            backend._tokenizer = _Pieces()
+            stream = [
+                SimpleNamespace(text = text, token = token, generation_tokens = n, prompt_tokens = 3)
+                for n, (token, text) in enumerate([(2, "in"), (3, " rows"), (9, "")], 1)
+            ]
+            monkeypatch.setattr(
+                sys.modules["mlx_vlm"], "stream_generate", lambda *_a, **_k: iter(stream)
+            )
+        else:
+            backend = _install_fake_text_stack(monkeypatch, {"generated": [2, 3], "hi": [1]}, [])
+            backend._tokenizer = _Pieces()
+        monkeypatch.setattr(mlx_inference, "_think_prefix", lambda *_a, **_k: "")
+        return list(backend.generate_chat_response(messages = messages, max_new_tokens = 9, **request))[
+            -1
+        ]
+
+    asked = [{"role": "user", "content": "hi"}]
+    assert reply(asked) == "in rows"
+    resumed = [*asked, {"role": "assistant", **partial}]
+    assert reply(resumed, continue_final_message = True) == " in rows"
+
+
 def test_a_speculative_load_drafts_eligible_single_replies(monkeypatch):
     pytest.importorskip("mlx_lm")
     import sys
@@ -8632,6 +9285,19 @@ def test_media_is_prepared_only_under_a_budget_and_only_once(monkeypatch):
     assert calls == [1]
     assert unbudgeted._sized_generation(prompt, 16, images = [object()]) == (16, 4)
     assert budgeted._sized_generation(prompt, None, images = [object()]) == (1024 - 524, 524)
+
+
+def test_a_turn_with_a_clip_is_held_to_the_context_window(monkeypatch):
+    from core.inference import context_refusal
+
+    _stub_prepare_inputs(monkeypatch)
+    backend = _vision_backend(budget = None, window = 1024)
+    prompt = "placeholder describe this recording"
+
+    assert backend._sized_generation(prompt, 16, audio = [[0.0]]) == (16, 524)
+    assert backend._sized_generation(prompt, None, audio = [[0.0]]) == (1024 - 524, 524)
+    with pytest.raises(context_refusal.ContextBudgetExceeded):
+        backend._sized_generation(prompt, 16, images = [object()], audio = [[0.0]])
 
 
 @pytest.mark.parametrize("spliced", [0, 255])
@@ -9383,13 +10049,31 @@ def test_the_mlx_mcp_snapshot_is_taken_under_the_same_guard_the_gguf_count_uses(
     """The MCP handlers hold this guard across the row change and the schema-cache
     invalidation, so a snapshot outside it can pair a new row with a stale schema."""
     from routes import inference as route
+    import ast
     import inspect
 
-    body = inspect.getsource(route._mlx_count_chat_tokens)
-    assert "mcp_server_snapshot_guard" in body, "the MLX snapshot is unguarded"
-    guard = body.index("async with mcp_server_snapshot_guard():")
-    snapshot = body.index("asyncio.to_thread(cached_mcp_tools)")
-    assert guard < snapshot, "the guard must be held across the snapshot, not after it"
+    for fn in (route._mlx_count_chat_tokens, route.chat_count_tokens):
+        tree = ast.parse(inspect.getsource(fn))
+        (guard,) = (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncWith)
+            and any(
+                ast.unparse(item.context_expr) == "mcp_server_snapshot_guard()"
+                for item in node.items
+            )
+        )
+        (snapshot,) = (
+            call
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) == "asyncio.to_thread"
+            and call.args
+            and ast.unparse(call.args[0]) == "cached_mcp_tools"
+        )
+        assert snapshot in ast.walk(
+            guard
+        ), "read scoped rows and the cached catalog under the same guard"
 
 
 @pytest.fixture(autouse = True)
@@ -9850,6 +10534,7 @@ def test_a_vision_row_cut_by_its_stop_sequence_leaves_the_batch(monkeypatch, sto
 
     assert (handles[stopping], None) in reported, "the stopped row is reported finished"
     assert session._settled[handles[stopping]]["finish_reason"] == "stop"
+    assert session._settled[handles[stopping]]["stop_sequence"] == "HALT"
     timings = session._settled[handles[stopping]]["timings"]
     assert (timings["draft_n"], timings["draft_n_accepted"]) == (8, 3)
     assert handles[stopping] not in session._rows, "and it has left the batch"
@@ -10256,6 +10941,14 @@ def test_a_resident_vision_row_resumes_from_the_snapshot_store_and_reports_it(mo
         session.admit({"images": [object()], "generation_progress": True}, gap)
         assert added[-1].prompt_cache_state._store is None
         assert hasattr(added[-1], "prompt_progress") == (gap is None)
+    assert not any(hasattr(row, "logprobs") for row in added)
+    monkeypatch.setattr(
+        engine,
+        "GenerationRequest",
+        type("R", (SimpleNamespace,), {"__dataclass_fields__": ("logprobs",)}),
+    )
+    session.admit({}, "no logprobs")
+    assert added[-1].logprobs is False
 
 
 def _batch_engine(monkeypatch):
@@ -10294,6 +10987,8 @@ def test_a_text_load_whose_engine_cannot_batch_says_so_before_it_commits(monkeyp
         {"images_base64": ["AAAA"]},
         {"videos": ["AAAAGGZ0eXBtcDQy"]},
         {"videos_base64": ["AAAAGGZ0eXBtcDQy"]},
+        {"audios": [object()]},
+        {"audio_clips": [b"\0\0\0\0"]},
     ),
 )
 def test_a_reply_the_batch_cannot_serve_decodes_alone(monkeypatch, extra):
@@ -10930,6 +11625,165 @@ def test_prelude_is_bounded_so_an_unclosed_think_block_cannot_eat_the_budget(
     )
 
 
+@pytest.mark.parametrize("in_reasoning", [False, True])
+def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer, in_reasoning):
+    gbnf = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": 'root ::= "yes" | "no"'}
+    prompt = "chat\n<think>\n" if in_reasoning else "chat\n"
+    constraint = build_constraint(gbnf, tiny_tokenizer, prompt, reasoning_is_extracted = True)
+    width = len(tiny_tokenizer)
+    first = {tiny_tokenizer.encode(word, add_special_tokens = False)[0] for word in ("yes", "no")}
+    brace = tiny_tokenizer.encode("{", add_special_tokens = False)[0]
+    if in_reasoning:
+        assert brace in _allowed(constraint, width)
+        for token_id in tiny_tokenizer.encode("abc</think>", add_special_tokens = False):
+            constraint.advance(int(token_id))
+    legal = _allowed(constraint, width)
+    assert first <= legal and brace not in legal
+
+
+def _constraint_accepts(response_format, text, partial):
+    tokenizer = _char_tokenizer("<t>", extra_chars = "&$#/<>TZ\\\u010a")
+    constraint = build_constraint(response_format, tokenizer, "chat\n")
+    constraint.resume(partial)
+    width = len(tokenizer)
+    for token_id in tokenizer.encode(text, add_special_tokens = False):
+        if token_id not in _allowed(constraint, width):
+            return False
+        constraint.advance(token_id)
+    return tokenizer.eos_token_id in _allowed(constraint, width)
+
+
+@pytest.mark.parametrize(
+    "grammar, text, accepted",
+    [
+        ('root ::= "a\\n" . [\\n] | "\\x7f" | "\\ud83d\\udc4d"', "a\n\n\n", True),
+        ("root ::= [^a&&b]", "&", False),
+        ('root ::= "\\x61" [\\u0061] "\\U00000061" [--a] [\\-a] [a-]', "aaa0--", True),
+        ('root ::= start A a\nstart ::= ("x"{2})?\nA ::= "y"\na ::= "z"', "xxyz", True),
+        ("root ::= [^a--]", "q", True),
+    ],
+)
+def test_a_gbnf_grammar_matches_what_llama_cpp_matches(grammar, text, accepted):
+    gbnf = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": grammar}
+    assert _constraint_accepts(gbnf, text, "") == accepted
+
+
+_OBJECT_N = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
+_ROWS_N = {"$defs": {"R": {"items": _OBJECT_N}}, "$ref": "#/$defs/R"}
+_DRAFT_07 = "http://json-schema.org/draft-07/schema#"
+_A_N, _REF_A, _REQ_B = {"properties": {"n": {}}}, {"$ref": "#/$defs/A"}, {"required": ["b"]}
+_B_A = {"properties": {"b": {}, "a": {}}, "required": ["a"]}
+_TAIL_A = {"items": [{}], "minItems": 2, "additionalItems": _REF_A}
+_PATTERNS = {"patternProperties": {"g": {"patternProperties": {"x": _REF_A}}}}
+_N_B, _REF_N = {"properties": {"n": {}, "b": {}}, **_REQ_B}, {"$ref": "#/$defs/N"}
+_PATTERN_B = {"patternProperties": {"x": {**_REF_A, **_REQ_B}}}
+_ANCHOR_B = {"$anchor": "B", "anyOf": [{**_REF_A, **_REQ_B}, {"type": "null"}]}
+_CONST_A = {"const": {"b": {"c": 1}, "x": 1}, "properties": {"b": _A_N}}
+
+
+def _beside_shared_a(a, **defs):
+    return {"$defs": {"A": _A_N, **defs}, "properties": {"s": _REF_A, "a": a}}
+
+
+_INTO_A = {"$defs": {"A": {"$ref": "#/$defs/B", "properties": {"b": {}}}, "B": {}}}
+
+
+@pytest.mark.parametrize(
+    "schema, text, accepted",
+    [
+        (_OBJECT_N, '{"n":1,"x":2}', False),
+        ({"type": "array", "items": _OBJECT_N}, '[{"n":1,"x":2}]', False),
+        ({"allOf": [_OBJECT_N, {"properties": {"b": {"type": "integer"}}}]}, '{"n":1,"b":2}', True),
+        ({"not": {"type": "string"}, "type": "integer"}, "7", True),
+        ({"properties": {"n": {"type": "integer"}}}, "5", False),
+        ({"maxLength": 3}, "5", False),
+        ({"anyOf": [{"$ref": "#/c/B"}], "c": {"B": _OBJECT_N}}, '{"n":1,"z":2}', False),
+        ({"prefixItems": [{}, {}], "items": False, "maxItems": 1}, "[1]", True),
+        ({"const": {"b": 1, "a": 2}}, '{"b":1,"a":2}', True),
+        ({"const": {"b": 1, "a": 2}}, '{"a":2,"b":1}', False),
+        (
+            {"properties": {"c": {"const": {"$ref": "#/properties/c"}}}},
+            '{"c":{"$ref":"#/properties/c"}}',
+            True,
+        ),
+        ({"$defs": {"u": {"allOf": [{}, {}]}}, "properties": {"n": {}}}, '{"n":1,"x":1}', False),
+        ({"type": "string", "format": "uuid4"}, '"bad"', False),
+        ({"type": "string", "format": "uuid4"}, '"123e4567-e89b-42d3-a456-426614174000"', True),
+        (_beside_shared_a(_PATTERN_B), '{"a":{"x":{"b":1}}}', True),
+        (_beside_shared_a(_PATTERNS, A = _B_A), '{"a":{"g":{"x":{"b":1,"a":2,"z":1}}}}', True),
+        ({"patternProperties": {"x": True}}, '{"x":1}', True),
+        ({**_beside_shared_a(_TAIL_A), "$schema": _DRAFT_07}, '{"a":[0,{"z":1}]}', True),
+        ({"allOf": [{"prefixItems": [{}, {}]}], "maxItems": 1}, "[1]", True),
+        ({"anyOf": [{"minLength": 1}], "type": ["string", "null"]}, "null", True),
+        ({"properties": {"c": {"type": "string", "enum": ["a"]}}}, '{"c":"a","x":1}', False),
+        (
+            {"$defs": {"a": {"allOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}]}}}
+            | {"properties": {"x": {"$ref": "#/$defs/a"}}},
+            '{"x":{"a":1,"b":1}}',
+            True,
+        ),
+        ({"format": "uuid4", "pattern": "^0"}, '"123e4567-e89b-42d3-a456-426614174000"', False),
+        ({"format": "uuid4", "minLength": 40}, '"' + "x" * 40 + '"', True),
+        ({**_INTO_A, "$ref": "#/$defs/A/properties/b"}, "1", True),
+        ({"prefixItems": [{"type": "integer"}, {"type": "string"}]}, "[1]", False),
+        (_B_A, '{"a":2,"b":1}', True),
+        (_B_A, '{"b":1,"a":2}', False),
+        ({"properties": {"p": _B_A, "s": {"allOf": [{}, {}]}}}, '{"p":{"a":2,"b":1}}', True),
+        ({"allOf": [_OBJECT_N, {"anyOf": [_B_A]}]}, '{"n":1,"b":1,"a":2}', True),
+        ({"format": "date-time"}, '"2026-02-28T18:00:00Z"', True),
+        ({**_OBJECT_N, "required": [], "anyOf": [{"properties": {"b": {}}}]}, '{"b":2}', True),
+        ({"prefixItems": [{"type": "integer"}], "minItems": 2}, "[1]", False),
+        ({**_ROWS_N, "items": {"required": ["a"]}}, '[{"n":1,"a":2}]', True),
+        ({**_ROWS_N, "anyOf": [{"items": {"required": ["a"]}}]}, '[{"n":1,"a":2}]', True),
+        ({**_OBJECT_N, "additionalProperties": {"type": "string"}}, '{"n":1,"x":"q"}', True),
+        ({"properties": {"a": _CONST_A}}, '{"a":{"b":{"c":1},"x":1}}', True),
+        ({"properties": {"v": {"prefixItems": [_A_N], "items": {}}}}, '{"v":[{"x":2}]}', True),
+        ({"$schema": _DRAFT_07, "properties": {"v": {"prefixItems": [{}]}}}, '{"v":[1]}', True),
+        ({"$schema": _DRAFT_07, "prefixItems": [{}], "items": False}, "[1]", False),
+        ({"$schema": _DRAFT_07, "prefixItems": [{}], "items": False}, "[]", True),
+        ({"$ref": "#/x%2Fy", "x": {"y": {"const": 1}}, "x/y": {"const": 2}}, "2", False),
+        ({"$ref": "#/x%2Fy", "x": {"y": {"const": 1}}, "x/y": {"const": 2}}, "1", True),
+        ({"anyOf": [{"enum": [[1]], "prefixItems": [{}, {}]}, {"type": "null"}]}, "[1]", True),
+        ({"anyOf": [{**_A_N, **_REQ_B}, {"type": "null"}]}, '{"b":1}', True),
+        ({"properties": {"a": {**_OBJECT_N, "minProperties": 2}}}, '{"a":{"n":1,"b":1}}', True),
+        (_beside_shared_a({"$ref": "#B"}, B = _ANCHOR_B), '{"a":{"b":1}}', True),
+        ({"properties": {"x": _A_N}, "patternProperties": {"x": _REQ_B}}, '{"x":{"b":1}}', True),
+        ({"properties": {"i": {"enum": ["auto"], "format": "uuid4"}}}, '{"i":"auto"}', True),
+        ({"properties": {"i": {"anyOf": [{"const": "a"}], "format": "uuid4"}}}, '{"i":"a"}', True),
+        ({"$defs": {"N": _N_B}, "allOf": [_REF_N, _OBJECT_N]}, '{"n":1,"b":1}', True),
+        (_beside_shared_a({**_REF_A, "const": {"b": 2}}), '{"a":{"b":2}}', True),
+        (_beside_shared_a({**_REF_A, "enum": [{"b": 2}]}), '{"a":{"b":2}}', True),
+        ({"$schema": _DRAFT_07, "anyOf": [{"type": "null"}, {"items": [{}, {}]}]}, "[1,2]", True),
+        ({"format": "email"}, "5", True),
+        ({"properties": {"a": {}}, "maxProperties": 1}, '{"a":1,"b":2}', False),
+    ],
+)
+def test_a_json_schema_takes_the_llama_cpp_shape_without_loosening(schema, text, accepted):
+    response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+    assert _constraint_accepts(response_format, text, "") == accepted
+
+
+def test_a_continued_reply_resumes_the_document_its_partial_began():
+    response_format = {"type": "json_schema", "json_schema": {"schema": _OBJECT_N}}
+    assert _constraint_accepts(response_format, "1}", '\n{"n":')
+    assert not _constraint_accepts(response_format, '{"n":1}', '{"n":')
+    with pytest.raises(gc.ResponseFormatError):
+        _constraint_accepts(response_format, '{"n":1}', "the answer is ")
+    assert _constraint_accepts({"type": "grammar", "grammar": 'root ::= "ab"'}, "ab", "a")
+    string = {"type": "json_schema", "json_schema": {"schema": {"type": "string"}}}
+    assert _constraint_accepts(string, '"', '"<t>')
+    assert _constraint_accepts(string, '"', '"\\u0054')
+    assert _constraint_accepts(string, '"', '"\\u0054\\u0022')
+
+
+def test_a_document_only_reply_matches_its_stops_in_any_text_it_spells():
+    from core.inference.mlx_inference import _mlx_guided_thought as thought
+
+    assert thought(SimpleNamespace(allows_reasoning = False), "<think>") is None
+    assert thought(SimpleNamespace(allows_reasoning = True), "<think>")[2]
+    assert thought(None, "<think>")[2]
+
+
 def test_reasoning_cannot_spell_the_closer_as_text_and_forge_the_document_boundary():
     tokenizer = _char_tokenizer(extra_chars = "</>")
 
@@ -11096,6 +11950,149 @@ def test_a_scalar_end_token_does_not_hide_the_runtime_stop_set():
     tokenizer.stopping_criteria = criteria
     for target in (tokenizer, SimpleNamespace(tokenizer = tokenizer)):
         assert _stop_offered_after_the_document(target, tokenizer) == set(criteria.eos_token_ids)
+
+
+def _fn(name, **properties):
+    return {
+        "type": "function",
+        "function": {"name": name, "parameters": {"properties": properties}},
+    }
+
+
+_LOOKUP = _fn("lookup", q = {"type": ["string", "null"]}, n = {"type": "integer"})
+_NOTE = _fn("note", v = {"oneOf": [{}, {"type": "object"}]})
+_EACH_CALL = "{# tools #}{% for m in messages %}{% for c in m.tool_calls or [] %}<tool_call>\n"
+_END = "{% endfor %}{% endfor %}"
+_FORCED_CALLS = {
+    "hermes": (
+        _EACH_CALL
+        + '{"name": "{{ c.function.name }}", "arguments": {{ c.function.arguments | tojson }}}'
+        "\n</tool_call>\n" + _END,
+        '<tool_call>\n{"name": "lookup", "arguments": {"q": "x", "n": 1}}\n</tool_call>',
+    ),
+    "qwen_xml_token": (
+        "{# <think> #}"
+        + _EACH_CALL
+        + "<function={{ c.function.name }}>\n{% for k, v in c.function.arguments.items() %}"
+        "<parameter={{ k }}>\n{{ v }}\n</parameter>\n{% endfor %}</function>\n</tool_call>" + _END,
+        "<tool_call>\n<function=lookup>\n<parameter=q>\nx\n</parameter>\n"
+        "<parameter=n>\n1\n</parameter>\n</function>\n</tool_call>",
+    ),
+}
+_FORCED_CALLS["qwen_xml_text"] = _FORCED_CALLS["qwen_xml_token"]
+
+
+@pytest.mark.parametrize("fmt", list(_FORCED_CALLS))
+@pytest.mark.parametrize(
+    "prompt, reply, names, parallel, accepted",
+    [
+        ("p", "<think>\nhm\n</think>\n\n{call}", {"lookup"}, True, None),
+        ("p", "a word first. {call}", {"lookup"}, True, False),
+        ("p", "{call}\n{call}", {"lookup"}, True, True),
+        ("p", "{call}\n{call}", {"lookup"}, False, False),
+        ("p", "{call}\n", {"lookup"}, False, True),
+        ("p", "<think>\nhm\n</think>\n\n\n\n\n{call}", {"lookup"}, True, False),
+        ("p", "no call at all.", {"lookup"}, True, False),
+        ("p", "{mistyped}", {"lookup"}, True, False),
+        ("p", "{mistyped}", {"note", "lookup"}, True, False),
+        ("p", "{call}", {"note"}, True, False),
+        ("p", "{call}", {"note", "lookup"}, True, True),
+        ("p<think>", "plan\n</think>\n\n{call}", {"lookup"}, True, True),
+        ("p<think>", "{call}", {"lookup"}, True, False),
+        ("p<think>\n\n</think>\n\n", "<think>\n</think>\n{call}", {"lookup"}, True, False),
+        ("p<think>\n\n</think>\n\n", "{call}", {"lookup"}, True, True),
+    ],
+)
+def test_a_forced_turn_is_decoded_to_a_call_to_an_offered_tool(
+    fmt, prompt, reply, names, parallel, accepted
+):
+    from core.inference.forced_tool_call import pick_forced_tools
+    from core.inference.mlx_inference import _build_grammar_constraint
+
+    specials = ("<think>", "<tool_call>", "</tool_call>") + ("</parameter>",) * (
+        fmt == "qwen_xml_token"
+    )
+    tokenizer = _char_tokenizer(*specials, extra_chars = "_=</>ĠĊ")
+    tokenizer.chat_template, call = _FORCED_CALLS[fmt]
+    forced = pick_forced_tools(names, [_LOOKUP, _NOTE], parallel)
+    constraint = _build_grammar_constraint(
+        forced, tokenizer, prompt, reply_keeps_special_tokens = True
+    )
+    assert constraint.allows_reasoning
+    accepted = "<think>" in tokenizer.chat_template if accepted is None else accepted
+    _metal_mx()
+    constraint._bind(len(tokenizer))
+    matcher = constraint._matcher
+    reply = reply.replace("{mistyped}", call.replace("1", '"o"'))
+    ids = tokenizer.encode(reply.replace("{call}", call), add_special_tokens = False)
+    assert (all(matcher.consume_token(i) for i in ids) and matcher.is_accepting()) is accepted
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "<invoke>{{ c.function.arguments }}</invoke></tool_call>",
+        "{{ raise_exception(c.function.arguments) }}",
+        "bind",
+    ],
+)
+def test_a_model_the_call_grammar_cannot_serve_gets_no_forced_constraint(monkeypatch, broken):
+    from core.inference import grammar_constraint
+    from core.inference.forced_tool_call import build_forced_call_constraint, pick_forced_tools
+
+    tokenizer = _char_tokenizer("<tool_call>", "</tool_call>", extra_chars = "_=</>ĠĊ")
+    tokenizer.chat_template = _EACH_CALL + broken + _END
+    if broken == "bind":
+        tokenizer.chat_template = _FORCED_CALLS["hermes"][0]
+        monkeypatch.setattr(grammar_constraint, "_cached_ll_tokenizer", None)
+    forced = pick_forced_tools({"lookup"}, [_LOOKUP])
+    assert build_forced_call_constraint(forced, tokenizer, "p") is None
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {
+            "$ref": "#/$defs/Args",
+            "$defs": {"Args": {"type": "object", "properties": {"path": {"type": "string"}}}},
+        },
+        {"type": "object", "additionalProperties": {"type": "string"}, "minProperties": 1},
+        {"type": "object", "properties": {}, "patternProperties": {"^x": {"type": "string"}}},
+    ],
+)
+def test_a_qwen_xml_tool_with_unlisted_arguments_gets_no_forced_constraint(params):
+    from core.inference.forced_tool_call import build_forced_call_constraint, pick_forced_tools
+
+    tokenizer = _char_tokenizer("<tool_call>", "</tool_call>", extra_chars = "_=</>ĠĊ")
+    tokenizer.chat_template = _FORCED_CALLS["qwen_xml_text"][0]
+    tool = {"type": "function", "function": {"name": "read", "parameters": params}}
+    forced = pick_forced_tools({"read"}, [tool])
+    assert build_forced_call_constraint(forced, tokenizer, "p") is None
+    assert build_forced_call_constraint(pick_forced_tools({"lookup"}, [_LOOKUP]), tokenizer, "p")
+
+
+def test_forced_tools_reach_a_declaring_backend_and_its_one_at_a_time_decode():
+    from core.inference import worker
+    from core.inference.forced_tool_call import ForcedToolCall
+    from core.inference.mlx_inference import MLXInferenceBackend, _request_batch_gap
+
+    forced = {"names": ["lookup"], "parallel": False}
+    seen = {}
+    stub = SimpleNamespace(
+        _model = object(),
+        _is_vlm = False,
+        _with_system_prompt = lambda messages, _system: messages,
+        _reads_vision_input = lambda: False,
+        _generate_text = lambda *_a, **kw: seen.update(kw) or iter(()),
+        _screenshot_processor = lambda _on: contextlib.nullcontext(),
+    )
+    generate = MLXInferenceBackend.generate_chat_response
+    list(generate(stub, [], tools = [_LOOKUP, _NOTE], forced_tools = forced))
+    assert seen["response_format"] == ForcedToolCall((_LOOKUP,), False)
+    assert _request_batch_gap({"forced_tools": forced}) and _request_batch_gap({}) is None
+    cmd = {"messages": [], "forced_tools": forced}
+    declaring = MLXInferenceBackend.__new__(MLXInferenceBackend)
+    assert worker._generation_kwargs(declaring, cmd, None)["forced_tools"] == forced
 
 
 def test_advance_before_the_first_mask_raises_rather_than_dropping_the_token(tiny_tokenizer):
@@ -11659,7 +12656,7 @@ def _fake_image(
     )
 
 
-def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees():
+def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees(monkeypatch):
     from core.inference.mlx_inference import MLXInferenceBackend as backend
 
     digest = backend._vlm_image_digest
@@ -11668,6 +12665,13 @@ def test_mlx_vlm_snapshots_are_keyed_by_what_the_vision_tower_sees():
     assert digest([_fake_image(b"red!", raw = b"idx")]) != digest([_fake_image(b"blue", raw = b"idx")])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa", orientation = 6)])
     assert digest([_fake_image(b"aaaa")]) != digest([_fake_image(b"aaaa"), _fake_image(b"bbbb")])
+    monkeypatch.setitem(
+        sys.modules, "mlx_vlm.models.cache", SimpleNamespace(make_prompt_cache = None)
+    )
+    scope = backend()
+    scope._model, scope.active_model_name, scope._kv_cache_window = object(), "m", None
+    key = lambda *clips: scope._vlm_snapshot_scope(None, None, list(clips) or None)[1]  # noqa: E731
+    assert key(z := np.zeros(4)) == key(z.astype("f4")) != key(z, z + 1) != key(z + 1, z) != key(z)
 
 
 def test_vlm_add_special_tokens_falls_back_to_the_inline_rule(monkeypatch):
@@ -11679,6 +12683,59 @@ def test_vlm_add_special_tokens_falls_back_to_the_inline_rule(monkeypatch):
     assert rule("qwen2_vl", template) is True
     sys.modules["mlx_vlm.utils"].should_add_special_tokens = lambda *_: "mlx-vlm's answer"
     assert rule("gemma4", template) == "mlx-vlm's answer"
+
+
+def test_speculative_vlm_reuses_the_ids_that_sized_its_text_prompt(monkeypatch):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+    from core.inference import mlx_inference
+
+    lexicon = {"[UNK]": 0, "one": 1, "two": 2, "three": 3}
+    words = Tokenizer(models.WordLevel(lexicon, unk_token = "[UNK]"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = words)
+    encode, calls = tokenizer.encode, []
+
+    def counted(text, **kwargs):
+        calls.append(text)
+        return encode(text, **kwargs)
+
+    monkeypatch.setattr(tokenizer, "encode", counted)
+    generate = types.ModuleType("unsloth_zoo.mlx.generate")
+    generate.vlm_batch_adds_special_tokens = (
+        lambda model, processor: mlx_inference._vlm_add_special_tokens(
+            model.config.model_type, processor
+        )
+    )
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.generate", generate)
+    backend = mlx_inference.MLXInferenceBackend()
+    backend._reads_vision, backend._speculative_draft = True, object()
+    backend._tokenizer = backend._processor = tokenizer
+    backend._model = SimpleNamespace(config = SimpleNamespace(model_type = "qwen4_exp"))
+    backend._render_vlm_prompt = lambda messages, *_a, **_k: (
+        messages[0]["content"],
+        tokenizer,
+        None,
+    )
+
+    def plan(text):
+        return backend._plan_vlm_row(
+            [{"role": "user", "content": text}], None, **mlx_inference._row_kwargs({})
+        )
+
+    first = plan("one two")
+    assert backend._vlm_batch_prompt(first.prompt) == {"prompt_token_ids": [1, 2]}
+    first.prompt[1] = 3
+    assert plan("one two").prompt == [1, 2]
+    assert plan("two one").prompt == [2, 1]
+    assert calls == ["one two", "two one"]
+
+    backend._clear_prompt_cache()
+    backend._prompt_cache_mib = 0
+    assert plan("two one").prompt == plan("two one").prompt == [2, 1]
+    assert calls == ["one two", "two one", "two one", "two one"]
+    explicit = backend._plan_vlm_request({"prompt_ids": (3, 2)})
+    assert backend._vlm_batch_prompt(explicit.prompt) == {"prompt_token_ids": [3, 2]}
 
 
 def test_mlx_vlm_pixels_follow_the_order_the_markers_appear_in():
@@ -12534,6 +13591,13 @@ def test_mlx_vlm_a_video_turn_never_resumes_a_prompt_cache_snapshot(monkeypatch)
 
     assert backend._vlm_prompt_cache_session(False, None, "prompt") is not None
     assert backend._vlm_prompt_cache_session(False, None, "prompt", has_video = True) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(type(backend), "_vlm_bidirectional_vision", staticmethod(lambda _m: True))
+        patch.setattr(type(backend), "_vlm_snapshot_scope", lambda *_a: pytest.fail("cached"))
+        patch.setattr(backend._model, "config", {"model_type": "gemma4"}, raising = False)
+        assert backend._vlm_prompt_cache_session(False, [object()], "p", audios = [[0.0]]) is None
+        patch.setattr(backend._model, "config", {"model_type": "NemotronH_Nano_Omni_Reasoning_V3"})
+        assert backend._vlm_prompt_cache_session(False, None, "p", audios = [[0.0]]) is None
 
     turn = [
         {"role": "user", "content": [{"type": "video"}, {"type": "text", "text": "what moves"}]}
@@ -12569,6 +13633,12 @@ def test_mlx_vlm_a_video_turn_releases_retained_snapshots(monkeypatch):
 
     assert list(backend._generate_vlm(*args, _adapter_state = False, videos = [_CLIP_B64])) == ["ok"]
     assert released == [True]
+    backend._reads_vision = False
+    heard = [{"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "audio"}]}]
+    assert list(backend._generate_vlm(heard, *args[1:], _adapter_state = False, audios = [[0.0]]))
+    assert "input_ids" not in streams[-1][1] and streams[-1][1]["audio"] == [[0.0]]
+    backend._count_media_prompt_tokens = lambda *_a: 99
+    assert backend._count_prompt_tokens("p", audio = [[0.0]]) == 99
 
 
 def test_mlx_vlm_an_unset_budget_is_capped_for_a_video_turn(monkeypatch):
@@ -13052,6 +14122,40 @@ _PART_LIST_TEMPLATE = (
 )
 
 
+def test_audio_probe_requires_a_rendered_clip():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend = MLXInferenceBackend()
+    backend._processor = _JinjaImageProcessor(_PART_LIST_TEMPLATE)
+    assert not backend._renders_chat_audio()
+    backend._processor = _JinjaImageProcessor(
+        _PART_LIST_TEMPLATE.replace("== 'image'", "== 'audio'").replace("<image>", "<clip>")
+    )
+    assert backend._renders_chat_audio()
+
+
+def test_chat_audio_replays_thinking_without_mutating_history():
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend = MLXInferenceBackend()
+    backend._processor = _JinjaImageProcessor(
+        _PART_LIST_TEMPLATE.replace("== 'image'", "== 'audio'").replace(
+            "{{ m['content'] }}", "{{ m.thinking }}{{ m['content'] }}"
+        )
+    )
+    reply = {"role": "assistant", "content": "answer", "reasoning_content": "past"}
+    turns = [
+        {"role": "user", "content": "first"},
+        reply,
+        {"role": "user", "content": [{"type": "audio"}]},
+    ]
+    prompt, _, _ = backend._render_vlm_prompt(
+        turns, None, audios = [object()], preserve_thinking = True
+    )
+    assert "pastanswer" in prompt
+    assert "thinking" not in reply
+
+
 def test_a_string_only_template_renders_image_turns_with_the_image_token():
     from core.inference.mlx_inference import MLXInferenceBackend
 
@@ -13082,6 +14186,18 @@ def test_a_string_only_template_renders_image_turns_with_the_image_token():
     backend._processor = _JinjaImageProcessor(_STRING_ONLY_TEMPLATE, image_token = None)
     with pytest.raises(TypeError):
         backend._render_vlm_prompt(turns, [object()])
+
+    backend._processor = _JinjaImageProcessor(_STRING_ONLY_TEMPLATE)
+    backend._processor.audio_token = "<|audio|>"
+    heard = [{"role": "user", "content": [{"type": "text", "text": "Hear"}, {"type": "audio"}]}]
+    prompt, _, _ = backend._render_vlm_prompt([*heard, *turns[1:]], None, audios = [object()])
+    assert prompt == "[INST] Hear\n<|audio|> [/INST]Red.</s>[INST] Sure? [/INST]"
+    assert backend._renders_chat_audio()
+    backend._processor.audio_token = None
+    assert not backend._renders_chat_audio()
+    backend._processor.audio_token = "<|audio|>"
+    with pytest.raises(RuntimeError, match = "1 structured audio item"):
+        backend._render_vlm_prompt(heard, None)
 
 
 def _sampling_release(monkeypatch, **utils_fields):
@@ -14070,6 +15186,10 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
         {"max_new_tokens": 9, "enable_thinking": False, "continue_final_message": True},
     ):
         row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
+        if "continue_final_message" in request:
+            with pytest.raises(mlx_inference.RowRefused):
+                vision._plan_vlm_row(resumed, None, **row)
+            continue
         plan = vision._plan_vlm_row(resumed, None, **row)
         assert plan.processors[-1] == "B"
     expected = [
@@ -14077,6 +15197,7 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
         dict(prompt_n = 11, limit = 9, max_tokens = 9, enable_thinking = False),
     ]
     expected[0]["resumes_thought"], expected[1]["resumes_thought"] = False, True
+    expected = [dict(kw, goes_on = False) for kw in expected]
     assert seen == (expected if rows_take_processors else [{}, {}])
 
     seen.clear()
@@ -14086,7 +15207,7 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     plan = text._plan_text_row([], **row)
     assert mlx_inference._with_budget(plan, list(range(30)))[-1] == "B"
     expected = dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)
-    assert seen == [dict(expected, resumes_thought = False)]
+    assert seen == [dict(expected, resumes_thought = False, goes_on = False)]
     seen.clear()
     row = mlx_inference._row_kwargs({"max_new_tokens": 9, "continue_final_message": True})
     mlx_inference._with_budget(text._plan_text_row(resumed, **row), list(range(30)))
@@ -14130,7 +15251,7 @@ def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monk
     kwargs = _drive_vlm_generation(backend, monkeypatch, max_new_tokens = None, enable_thinking = True)
     assert kwargs["logits_processors"][-1] is budget
     expected = dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)
-    assert seen == [dict(expected, resumes_thought = False)]
+    assert seen == [dict(expected, resumes_thought = False, goes_on = False)]
     pytest.importorskip("mlx.core")
     assert list(backend.generate_completion([1, 2, 3], max_new_tokens = 4))
     assert seen[1]["prompt_n"] is None

@@ -140,3 +140,12 @@ def split_listing_is_complete(names: Iterable[str], name: str) -> bool:
         if 1 <= index <= total:
             seen.add(index)
     return len(seen) == total
+
+
+def is_qwen4_dflash_target(*names: Optional[str]) -> bool:
+    """Whether the MTP/ DFlash lookup applies: the target's repo id / file name is Qwen4 by _is_qwen4_family (Flash-Next shares qwen4exp, so never by architecture). Off on any doubt."""
+    try:
+        from core.inference.llama_cpp import _is_qwen4_family
+    except Exception:
+        return False
+    return _is_qwen4_family(names)

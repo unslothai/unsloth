@@ -8,6 +8,7 @@ import {
 } from "../api/chat-api";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { applyTemporaryChatDefault } from "../utils/temporary-chat-default";
 import type { ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
@@ -45,6 +46,16 @@ export interface SidebarItem {
   /** Made by a scheduled task's run. */
   isScheduled?: boolean;
   projectId?: string | null;
+  sleepUntil?: number | null;
+  sleepEvent?: string | null;
+  wokeAt?: number | null;
+}
+
+function sleepOf(thread: ThreadRecord): Pick<SidebarItem, "sleepUntil" | "sleepEvent"> {
+  return {
+    ...(thread.sleepUntil ? { sleepUntil: thread.sleepUntil } : {}),
+    ...(thread.sleepEvent ? { sleepEvent: thread.sleepEvent } : {}),
+  };
 }
 
 function lastActivityAt(thread: ThreadRecord): number {
@@ -73,6 +84,8 @@ export function groupThreads(
           existing.modelIds = [...(existing.modelIds ?? []), t.modelId];
         }
         existing.threadIds?.push(t.id);
+        if (t.sleepUntil) existing.sleepUntil = Math.max(existing.sleepUntil ?? 0, t.sleepUntil);
+        if (t.sleepEvent) existing.sleepEvent = t.sleepEvent;
         continue;
       }
       const item: SidebarItem = {
@@ -85,6 +98,7 @@ export function groupThreads(
         ...(t.modifiedAt ? { modifiedAt: t.modifiedAt } : {}),
         ...(t.modelId ? { modelIds: [t.modelId] } : {}),
         projectId: t.projectId ?? null,
+        ...sleepOf(t),
       };
       pairItems.set(t.pairId, item);
       items.push(item);
@@ -101,6 +115,7 @@ export function groupThreads(
         isFork: Boolean(t.forkedFromThreadId),
         ...(t.scheduledTaskId ? { isScheduled: true } : {}),
         projectId: t.projectId ?? null,
+        ...sleepOf(t),
       });
     }
   }
@@ -245,6 +260,7 @@ export async function archiveChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
@@ -292,11 +308,52 @@ export async function archiveAllChatItems(
     );
   if (archivedActive) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect?.({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
   notifyChatHistoryUpdated();
   return groupThreads(toArchive).length;
+}
+
+export type ChatSleepTarget = { until: number } | { event: "run" };
+
+export async function sleepChatItems(
+  items: SidebarItem[],
+  target: ChatSleepTarget,
+  activeId: string | undefined,
+  onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
+): Promise<void> {
+  const threadIds = await collectItemThreadIds(items, { includeArchived: false });
+  const patch =
+    "until" in target
+      ? { sleepUntil: target.until, sleepEvent: null }
+      : { sleepUntil: null, sleepEvent: target.event };
+  await Promise.all(
+    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  );
+  if (activeId !== undefined && items.some((item) => item.id === activeId)) {
+    useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
+    onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
+  }
+  notifyChatHistoryUpdated();
+}
+
+export async function wakeChatItems(
+  items: SidebarItem[],
+  args: { arrivedAt?: number } = {},
+): Promise<void> {
+  const threadIds = await collectItemThreadIds(items, { includeArchived: false });
+  const patch = {
+    sleepUntil: null,
+    sleepEvent: null,
+    ...(args.arrivedAt !== undefined ? { updatedAt: args.arrivedAt } : {}),
+  };
+  await Promise.all(
+    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  );
+  notifyChatHistoryUpdated();
 }
 
 export async function unarchiveChatItem(item: SidebarItem): Promise<void> {
@@ -341,6 +398,7 @@ export async function deleteChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 

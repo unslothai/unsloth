@@ -123,9 +123,10 @@ def _fast_base_model():
     stubbed = {
         "_pipeline_keeps_replica": lambda model: False,
         "enable_fp8_lora": lambda model: [],
-        "restore_fp8_lora_for_inference": lambda model: None,
+        "restore_fp8_lora_for_inference": lambda model, **kwargs: None,
         # for_training frees kept decode graphs and their cache; none exist for these fakes.
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
+        "demote_for_training": lambda model: (0, 0),
     }
     # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
     relative = {("kernels.dequant_cache", "clear_dequant_cache"): lambda: None}
@@ -176,7 +177,10 @@ def fbm(monkeypatch):
     utils.disable_use_cache = lambda model: None
     monkeypatch.setitem(sys.modules, "unsloth_zoo", zoo)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.training_utils", utils)
-    monkeypatch.delenv(FLAG, raising = False)
+    # Set, then deleted: delenv of an unset variable records nothing to undo, so what the tests write would stay.
+    for name in (FLAG, "UNSLOTH_RETURN_HIDDEN_STATES"):
+        monkeypatch.setenv(name, "0")
+        monkeypatch.delenv(name)
     monkeypatch.delenv("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", raising = False)
     return _fast_base_model()
 
@@ -232,6 +236,7 @@ def _fast_llama_for_training():
         _decode_graphs = types.SimpleNamespace(
             release_for_training = lambda model: None
         ),  # no graphs held here
+        demote_for_training = lambda model: (0, 0),
     )
     module = ast.fix_missing_locations(ast.Module(body = [fn], type_ignores = []))
     exec(compile(module, str(MODELS / "llama.py"), "exec"), namespace)

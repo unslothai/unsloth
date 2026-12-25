@@ -75,6 +75,9 @@ def _fake_rocm_kernels(monkeypatch, rocm = True):
 
     cls = native_linear_class()
     monkeypatch.setattr(S, "_on_rocm", lambda device: rocm)
+    from core.inference import video_minimax_h3_qknorm as Q
+
+    monkeypatch.setattr(Q, "rocm_qk_rope_enabled", lambda: False)
     monkeypatch.setitem(rdna._STATE, "rotq", rdna.reference_rotq)
     monkeypatch.setitem(rdna._STATE, "mm", rdna.reference_mm)
     monkeypatch.setattr(cls, "_rdna_on", lambda self, x: x.dtype in (torch.bfloat16, torch.float16))

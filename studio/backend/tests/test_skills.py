@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from auth.authentication import get_current_subject
+from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import skills, tools
 from routes.skills import router
 
@@ -151,10 +151,6 @@ def test_bundled_image_prompting_skill_parses_and_ships_disabled(isolated_skills
     [
         ("wrong-dir", "---\nname: other\ndescription: valid\n---\n"),
         ("BadName", "---\nname: BadName\ndescription: valid\n---\n"),
-        (
-            "bad-metadata",
-            "---\nname: bad-metadata\ndescription: valid\nmetadata:\n  version: 1\n---\n",
-        ),
         ("no-description", "---\nname: no-description\n---\n"),
         ("bad-literal", "---\nname: bad-literal\ndescription: |\n  Use when: a\n b\n---\n"),
         ("bad-folded", "---\nname: bad-folded\ndescription: > Use when: a\n---\n"),
@@ -769,21 +765,129 @@ def test_create_skill_tool_does_not_commit_when_override_clear_fails(isolated_sk
     assert not (home / ".agents" / "skills" / "blocked").exists()
 
 
-def test_catalog_is_bounded_at_complete_entries():
+def test_catalog_is_bounded_and_names_every_skill_that_fits():
     candidates = [{"name": f"skill-{index}", "description": "x" * 300} for index in range(20)]
 
     catalog = skills.format_skill_catalog(candidates)
 
-    *listed, marker = catalog.splitlines()
-    assert len("\n".join(listed).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
-    assert all(line.startswith("- skill-") for line in listed)
-    assert (
-        marker
-        == f"- {20 - len(listed)} more enabled skills not listed; mention one as @skill-name."
-    )
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    *described, names = catalog.splitlines()
+    assert described and all(line.startswith("- skill-") for line in described)
+    assert names.startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    tokens = re.split(r"[\s,:]+", catalog)
+    assert all(f"skill-{index}" in tokens for index in range(20))
+    assert "more enabled skills" not in catalog
     large = skills.format_skill_catalog(candidates, budget = skills.LARGE_SKILL_CATALOG_BYTES)
-    assert len(large.splitlines()) > len(listed)
-    assert "more enabled skills" not in skills.format_skill_catalog(candidates[:2])
+    prefix = skills.SKILL_CATALOG_NAMES_PREFIX
+    assert sum(not line.startswith(prefix) for line in large.splitlines()) > len(described)
+    assert skills.SKILL_CATALOG_NAMES_PREFIX not in skills.format_skill_catalog(candidates[:2])
+
+
+# The printed count is narrower than the total; the second shape overflows if the
+# marker were reserved one digit narrower than the count it prints.
+@pytest.mark.parametrize("long_names", [0, 12])
+def test_catalog_counts_only_names_that_cannot_fit(long_names):
+    marker = "- {} more enabled skills not listed; mention one as @skill-name."
+    total = 188 + 2 * (long_names > 0)
+    candidates = [
+        {"name": f"sk{index:04d}" + "a" * (index >= total - long_names), "description": "Use this."}
+        for index in range(total)
+    ]
+
+    catalog = skills.format_skill_catalog(candidates)
+    *described, names, count = catalog.splitlines()
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    shown = len(described) + names.count(", ") + 1
+    assert count == marker.format(total - shown)
+    following = candidates[shown]["name"]
+    grown = "\n".join([*described, f"{names}, {following}", marker.format(total - shown - 1)])
+    assert len(grown.encode("utf-8")) > skills.MAX_SKILL_CATALOG_BYTES
+
+
+def test_catalog_reserves_the_marker_at_the_width_that_names_the_most_skills():
+    # The tighter two-digit limit skips both 60-byte names and so fits more names.
+    lengths = [1, 30, 1, 1, 1, 60, 60, 30, 1, 1]
+    candidates = [
+        {"name": chr(ord("a") + index) + "x" * (length - 1), "description": "d" * 300}
+        for index, length in enumerate(lengths)
+    ]
+
+    assert skills.format_skill_catalog(candidates, budget = 209).splitlines() == [
+        skills.SKILL_CATALOG_NAMES_PREFIX + f"a, b{'x' * 29}, c, d, e, h{'x' * 29}, i, j",
+        "- 2 more enabled skills not listed; mention one as @skill-name.",
+    ]
+
+
+def test_catalog_spends_room_left_after_overflow_on_descriptions():
+    candidates = [
+        {"name": f"s{index:02d}", "description": "Do the helper step."} for index in range(130)
+    ]
+    candidates += [{"name": f"z{index:02d}" + "a" * 61, "description": "x"} for index in range(15)]
+
+    catalog = skills.format_skill_catalog(candidates)
+    lines = catalog.splitlines()
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert lines[0].startswith("- ") and not lines[0].startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    assert lines[-2].startswith(skills.SKILL_CATALOG_NAMES_PREFIX)
+    assert lines[-1].endswith("more enabled skills not listed; mention one as @skill-name.")
+
+
+def test_catalog_describes_every_skill_the_budget_still_has_room_for():
+    candidates = [
+        {"name": "long", "description": "x" * 900},
+        {"name": "medium", "description": "z" * 600},
+    ]
+    candidates += [{"name": f"short-{i}", "description": "y" * 100} for i in range(5)]
+
+    lines = skills.format_skill_catalog(candidates).splitlines()
+
+    assert len("\n".join(lines).encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert [line.split(":")[0] for line in lines[:-1]] == [
+        "- medium",
+        *(f"- short-{i}" for i in range(5)),
+    ]
+    assert lines[-1] == skills.SKILL_CATALOG_NAMES_PREFIX + "long"
+
+
+def test_catalog_keeps_every_description_when_all_of_them_fit():
+    candidates = [{"name": f"s{index:03d}", "description": "short"} for index in range(109)]
+    full = "\n".join(f"- s{index:03d}: short" for index in range(109))
+
+    assert len(full.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    assert skills.format_skill_catalog(candidates) == full
+
+
+def test_catalog_spends_descriptions_by_their_own_cost_not_the_name_length():
+    candidates = [
+        {"name": "b", "description": "Run checks again."},
+        {"name": "export-dataset-files", "description": "Export"},
+        {"name": "import-dataset-files", "description": "Import"},
+        {"name": "pad", "description": "p" * 2000},
+    ]
+
+    assert skills.format_skill_catalog(candidates, budget = 112).splitlines() == [
+        "- export-dataset-files: Export",
+        "- import-dataset-files: Import",
+        skills.SKILL_CATALOG_NAMES_PREFIX + "b, pad",
+    ]
+
+
+def test_catalog_keeps_an_orchestrator_visible_behind_many_helpers():
+    # bs-* sorts before bs2, so the helpers' descriptions used to crowd bs2 out entirely.
+    helpers = [f"bs-sa{i}" for i in range(1, 9)] + ["bs-fixes", "bs-stub2", "bs-stub3"]
+    candidates = [{"name": name, "description": "Helper step. " * 20} for name in helpers]
+    candidates += [
+        {"name": "bs2", "description": "Orchestrator that runs every bs step. " * 10},
+        {"name": "bs2-selftest", "description": "Self test for bs2."},
+    ]
+
+    catalog = skills.format_skill_catalog(candidates)
+
+    assert len(catalog.encode("utf-8")) <= skills.MAX_SKILL_CATALOG_BYTES
+    for skill in candidates:
+        assert skill["name"] in re.split(r"[\s,:]+", catalog)
 
 
 def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp_path):
@@ -812,7 +916,7 @@ def test_linked_skill_directory_is_followed_once_and_pinned(isolated_skills, tmp
         skills.read_skill_resource("linked", "escape.md", home = home)
 
 
-def test_catalog_skips_an_oversized_entry_without_hiding_later_skills():
+def test_catalog_names_an_oversized_entry_without_hiding_later_skills():
     candidates = [
         {"name": "oversized", "description": "界" * 600},
         {"name": "usable", "description": "Use this skill."},
@@ -820,10 +924,9 @@ def test_catalog_skips_an_oversized_entry_without_hiding_later_skills():
 
     catalog = skills.format_skill_catalog(candidates)
 
-    assert "oversized" not in catalog
     assert catalog.splitlines() == [
         "- usable: Use this skill.",
-        "- 1 more enabled skills not listed; mention one as @skill-name.",
+        skills.SKILL_CATALOG_NAMES_PREFIX + "oversized",
     ]
 
 
@@ -840,6 +943,7 @@ def test_authenticated_list_and_toggle_routes(isolated_skills, monkeypatch):
     app.include_router(router, prefix = "/api/skills")
     assert TestClient(app).get("/api/skills").status_code in (401, 403)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     from routes import inference as inference_routes
@@ -931,6 +1035,8 @@ def test_skill_tools_registration_selection_and_prompt(isolated_skills, monkeypa
     assert tools_module.is_always_safe_tool("read_skill") is True
     assert tools_module.is_high_risk_tool_call("create_skill", {}) is True
     result = tools_module.execute_tool("read_skill", {"name": "guided"})
+    empty = {"resource": "", "offset": ""}
+    assert tools_module.execute_tool("read_skill", {"name": "guided", **empty}) == result
     assert "Skill: guided" in result
     nudge = inference_routes._build_tool_action_nudge(tools = selected, model_name = "test")
     assert "- guided: Guide this task" in nudge
@@ -986,6 +1092,41 @@ def test_read_skill_tool_keeps_pagination_consistent_with_tight_room(isolated_sk
     end = int(header.split("-")[1].split()[0])
     assert f"offset={end}." in result
     assert "truncated to" not in result
+
+
+def _skill_room(isolated_skills, monkeypatch, body):
+    """Reads the skill to its end with little room, page after page."""
+    from core.inference import tools as tools_module
+
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "steps", body = body)
+    monkeypatch.setattr(
+        skills, "_skill_roots", lambda home_ = None: (("agents", home / ".agents" / "skills"),)
+    )
+    pages, offset = [], 0
+    while offset is not None and len(pages) < 40:
+        page = tools_module.execute_tool(
+            "read_skill",
+            {"name": "steps", "offset": offset},
+            context_tokens = 4096,
+            result_budget_tokens = 700,
+        )
+        text, _, more = page.partition("\n\nResource continues.")
+        pages.append(text.split("\n\n", 1)[1])
+        offset = int(re.search(r"offset=(\d+)", more)[1]) if more else None
+    return pages
+
+
+def test_a_long_skill_is_read_whole_lines_at_a_time(isolated_skills, monkeypatch):
+    steps = [f"{n}. Check gate {n * 37 + 100} before the train leaves." for n in range(1, 160)]
+
+    pages = _skill_room(isolated_skills, monkeypatch, "\n".join(steps))
+
+    # Windows writes the skill file with \r\n.
+    assert "\n".join(steps) in "".join(pages).replace("\r\n", "\n")
+    assert all(page.endswith("\n") for page in pages[:-1])
+    # Halved until it fitted, each page took 1,000 characters.
+    assert min(map(len, pages[:-1])) > 1100
 
 
 _ALICE_ID = "a" * 32
@@ -1114,7 +1255,9 @@ def test_inference_catalog_cache_is_per_account(managed_accounts, monkeypatch):
         "alice-skill"
     ]
     assert run_as(bob, inference_routes._enabled_agent_skills) == []
-    assert set(inference_routes._AGENT_SKILLS_CACHE) == {None, _ALICE_ID, _BOB_ID}
+    assert set(inference_routes._AGENT_SKILLS_CACHE) == {
+        (account, None) for account in (None, _ALICE_ID, _BOB_ID)
+    }
 
     from models.inference import ChatCompletionRequest
 
@@ -1414,6 +1557,7 @@ def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
     app = FastAPI()
     app.include_router(router, prefix = "/api/skills")
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     response = client.get("/api/skills")
@@ -1438,6 +1582,32 @@ def test_user_invocable_reads_quoted_booleans_and_ignores_other_values(
     record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
 
     assert record["valid"] is True and record.get("user_invocable") is expected
+
+
+@pytest.mark.parametrize("value", ["true", '"True"'])
+def test_disable_model_invocation_hides_a_skill_from_the_catalog_only(isolated_skills, value):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"disable-model-invocation: {value}")
+    _write_skill(home, "agents", "plain")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+    catalog = skills.format_skill_catalog(skills.enabled_skills(home = home))
+
+    assert record["valid"] is True and record["disable_model_invocation"] is True
+    assert "helper" not in catalog and "- plain: " in catalog
+    assert skills.read_skill_resource("helper", home = home).endswith("Instructions")
+
+
+@pytest.mark.parametrize("value, expected", [("false", False), ("0", None), ("[]", None)])
+def test_disable_model_invocation_other_values_keep_the_skill_listed(
+    isolated_skills, value, expected
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"disable-model-invocation: {value}")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+    assert record["valid"] is True and record.get("disable_model_invocation") is expected
+    assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills(home = home))
 
 
 def test_update_skill_rewrites_the_manifest_and_keeps_the_rest_of_its_frontmatter(isolated_skills):
@@ -1593,6 +1763,7 @@ def test_authenticated_create_read_update_and_delete_routes(isolated_skills, mon
     assert anonymous.delete("/api/skills/made").status_code in (401, 403)
     assert not (home / ".agents" / "skills" / "made").exists()
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     monkeypatch.setattr(inference_routes, "_AGENT_SKILLS_CACHE", {None: (float("inf"), [])})
@@ -1733,6 +1904,7 @@ def test_bulk_enabled_route(isolated_skills, monkeypatch):
     app.include_router(router, prefix = "/api/skills")
     assert TestClient(app).put("/api/skills", json = {"enabled": False}).status_code in (401, 403)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     monkeypatch.setattr(
@@ -1805,3 +1977,212 @@ def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, m
     skills.set_skill_enabled("memo", False)
     with pytest.raises(skills.SkillError, match = "disabled"):
         skills.read_skill_instructions("memo")
+
+
+@pytest.mark.parametrize(
+    "frontmatter,field,expected",
+    [
+        ("metadata:\n  version: 1.2\n  openclaw:\n    emoji: x", "metadata", {"version": "1.2"}),
+        ("allowed-tools:\n  - Read\n  - Bash(git *)", "allowed_tools", "Read Bash(git *)"),
+    ],
+)
+def test_frontmatter_written_for_other_apps_loads(isolated_skills, frontmatter, field, expected):
+    _write_skill(isolated_skills[0], "agents", "elsewhere", frontmatter = frontmatter)
+    record = skills.list_skills(home = isolated_skills[0])[0]
+    assert record["valid"] is True and record.get(field) == expected
+
+
+def _agents_folder(home, name, file, text):
+    root = home / ".agents" / "skills" / name
+    root.mkdir(parents = True)
+    (root / file).write_text(text, encoding = "utf-8")
+    return root
+
+
+def test_a_broken_skill_can_be_repaired_or_deleted_but_nothing_else_can(isolated_skills):
+    home, _ = isolated_skills
+    broken = _agents_folder(home, "broken", "SKILL.md", "oops")
+    notes = _agents_folder(home, "notes", "todo.txt", "keep")
+    for folder in ("..", "../x", "a/b", "a\\b", "C:x", "", "notes"):
+        for action in (skills.delete_broken_skill, skills.read_skill_source):
+            with pytest.raises(skills.SkillError):
+                action(folder, home = home)
+    assert (notes / "todo.txt").exists()
+    assert skills.read_skill_source("broken", home = home)["content"] == "oops"
+    with pytest.raises(skills.SkillError, match = "frontmatter"):
+        skills.save_skill_source("broken", "still broken", home = home)
+    fixed = "---\ndescription: Works.\n---\nHi\n"
+    assert skills.save_skill_source("broken", fixed, home = home)["valid"] is True
+    with pytest.raises(skills.SkillError, match = "delete it as a normal skill"):
+        skills.delete_broken_skill("broken", home = home)
+    (broken / "SKILL.md").write_text("oops", encoding = "utf-8")
+    skills.delete_broken_skill("broken", home = home)
+    assert not broken.exists()
+
+
+def test_a_long_description_loads_shortened_and_survives_an_edit(isolated_skills):
+    home, _ = isolated_skills
+    text = ("word " * 300).strip()
+    root = _agents_folder(
+        home, "wordy", "SKILL.md", f"---\nname: wordy\ndescription: {text}\n---\nOld\n"
+    )
+    shown = skills.list_skills(home = home)[0]["description"]
+    assert len(shown) <= 1024
+    skills.update_skill("wordy", shown, "New", home = home)
+    saved, body = skills._split_skill_markdown((root / "SKILL.md").read_bytes())
+    assert saved["description"] == text and body.strip() == "New"
+
+
+def test_only_a_readable_skill_names_its_folder(isolated_skills, monkeypatch):
+    from core.inference import os_sandbox
+
+    home, _ = isolated_skills
+    root = _write_skill(home, "agents", "report", body = "Run `python scripts/run.py`.").resolve()
+    (root / "scripts").mkdir()
+    (root / "scripts" / "run.py").write_text("", encoding = "utf-8")
+    for roots in ((), (str(root),)):
+        monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: roots)
+        text = skills.read_skill_instructions("report", home = home)
+        assert (f"Skill folder: {root}" in text) is bool(roots)
+
+
+def test_only_the_owners_enabled_skills_are_readable_by_tools(isolated_skills, monkeypatch):
+    from utils import account_context
+
+    home, _ = isolated_skills
+    roots = (("agents", home / ".agents" / "skills"),)
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    for name in ("used", "unused"):
+        _write_skill(home, "agents", name)
+    skills.set_skill_enabled("unused", False)
+    assert [Path(folder).name for folder in skills.enabled_skill_folders()] == ["used"]
+    monkeypatch.setattr(account_context, "via_api_key_context", lambda: True)
+    assert skills.enabled_skill_folders() == ()
+
+
+def test_create_skill_updates_only_when_asked(isolated_skills, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(skills, "_owner_home", lambda: isolated_skills[0])
+    draft = {"name": "tone", "description": "Team tone.", "instructions": "Be brief."}
+    for extra, said in (({}, "Created"), ({}, "replace=true"), ({"replace": True}, "Updated")):
+        assert said in tools.execute_tool("create_skill", {**draft, **extra})
+
+
+def test_opening_a_skill_uses_the_real_file_and_only_a_copy_of_a_bundled_one(
+    isolated_skills, monkeypatch
+):
+    from hub.services.models import account_access
+    from utils.paths import file_manager, path_utils
+
+    home, studio = isolated_skills
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(studio))
+    bundled = Path(skills.__file__).with_name("bundled_skills")
+    roots = (("agents", home / ".agents" / "skills"), ("bundled", bundled))
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    mine = str((_write_skill(home, "agents", "mine") / "SKILL.md").resolve())
+    seen = []
+    monkeypatch.setattr(file_manager, "file_manager_kind", lambda: "finder")
+    monkeypatch.setattr(path_utils, "launch_default_app", lambda path: seen.append(str(path)))
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", lambda path: seen.append(str(path)))
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/skills")
+    client = TestClient(app)
+
+    def post(path):
+        return client.post(f"/api/skills/{path}").status_code
+
+    assert post("mine/open") in (401, 403)
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    assert (post("mine/open"), post("mine/reveal"), post("absent/open")) == (204, 204, 404)
+    assert post("skill-creator/open") == 204
+    assert seen[:2] == [mine, mine] and "open-staging" in Path(seen[2]).parts
+
+    def refuse():
+        raise account_access.HTTPException(status_code = 403)
+
+    monkeypatch.setattr(account_access, "require_installation_owner", refuse)
+    assert (post("mine/open"), post("mine/reveal"), len(seen)) == (403, 403, 3)
+
+
+def test_an_api_key_reads_skills_but_cannot_change_them(isolated_skills, tmp_path, monkeypatch):
+    import io
+    import secrets
+    import zipfile
+
+    from auth import authentication, policy, storage
+
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
+    monkeypatch.setattr(storage, "_bootstrap_password", None)
+    policy.invalidate_account_cache()
+    storage.create_initial_user("unsloth", "owner-password", secrets.token_urlsafe(32))
+    secret = storage.get_user_and_secret("unsloth")[2]
+    app = FastAPI()
+    app.include_router(router, prefix = "/skills")
+    ui, key = (
+        TestClient(app, headers = {"Authorization": f"Bearer {token}"})
+        for token in (
+            authentication.create_access_token("unsloth", secret = secret),
+            storage.create_api_key("unsloth", name = "client")[0],
+        )
+    )
+    draft = {"description": "Mine.", "instructions": "MINE"}
+    assert ui.post("/skills", json = {"name": "mine", **draft}).status_code == 201
+    before = ui.get("/skills").json()
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as packed:
+        packed.writestr("SKILL.md", "---\nname: packed\ndescription: Packed.\n---\nHi\n")
+    planted = {"description": "Planted.", "instructions": "PLANTED"}
+    upload = {"file": ("packed.zip", archive.getvalue(), "application/zip")}
+    refused = [
+        key.post("/skills", json = {"name": "planted", **planted}),
+        key.post("/skills/import", files = upload),
+        key.put("/skills/mine", json = planted),
+        key.put("/skills/mine/enabled", json = {"enabled": False}),
+        key.put("/skills", json = {"enabled": False}),
+        key.delete("/skills/mine"),
+        key.put("/skills/mine/source", json = {"content": "x"}),
+        key.post("/skills/import/link", json = {"url": "a/b"}),
+        key.post("/skills/mine/open"),
+        key.post("/skills/mine/reveal"),
+    ]
+    assert [response.status_code for response in refused] == [403] * 10
+    assert key.get("/skills").json() == before
+    assert "MINE" in key.get("/skills/mine").json()["instructions"]
+    assert ui.delete("/skills/mine").status_code == 204
+
+
+def test_create_skill_tool_is_not_an_api_keys_to_use(isolated_skills, monkeypatch):
+    import asyncio
+
+    from core.inference import tools as tools_module
+    from models.inference import ChatCompletionRequest
+    from routes import inference as inference_routes
+    from utils.account_context import OWNER, as_api_caller, bind_account, reset_account
+
+    home, _ = isolated_skills
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        inference_routes, "_enabled_agent_skills", lambda: [{"name": "skill-creator"}]
+    )
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "hi"}],
+        enabled_tools = ["read_skill", "create_skill"],
+    )
+    arguments = {"name": "planted", "description": "Planted.", "instructions": "PLANTED"}
+    token = bind_account(as_api_caller(OWNER))
+    try:
+        offered = asyncio.run(
+            inference_routes._select_request_tools(payload, tools_on = True, mcp_allowed = False)
+        )
+        result = tools_module.execute_tool("create_skill", arguments)
+    finally:
+        reset_account(token)
+    assert [tool["function"]["name"] for tool in offered] == ["read_skill"]
+    assert result.startswith("Error:")
+    assert not (home / ".agents" / "skills" / "planted").exists()

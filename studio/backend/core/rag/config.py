@@ -21,6 +21,7 @@ RRF_K = int(os.environ.get("RAG_RRF_K", "60"))
 # Whole-document context: a file under this budget is injected in full instead of top-K retrieval.
 THREAD_WHOLE_DOC = os.environ.get("RAG_THREAD_WHOLE_DOC", "1") == "1"
 WHOLE_DOC_MAX_TOKENS = int(os.environ.get("RAG_WHOLE_DOC_MAX_TOKENS", "6000"))
+WHOLE_DOC_FILLS_CONTEXT = "RAG_WHOLE_DOC_MAX_TOKENS" not in os.environ
 
 # Off: evicted turns are dropped, no recall reserve taken. Applies once the window evicts (opt-in: context_overflow truncate_oldest).
 CONVERSATION_ARCHIVE = os.environ.get("RAG_CONVERSATION_ARCHIVE", "1") == "1"
@@ -45,7 +46,7 @@ SOURCE_TEXT_EXTS = frozenset(
     .srt .vtt .sbv .ass .ssa .sub .lrc
     .csv .tsv .psv .json .jsonl .ndjson .jsonc .json5 .geojson .kml .gpx .har .avsc .xml .yaml .yml .toml .ini
     .cfg .conf .cnf .env .properties .plist .edn .ron .cue .lock .mod .sum .reg .desktop .service
-    .po .pot .strings .resx .xliff .xlf .ics .vcf .eml .mbox .m3u8 .pls
+    .po .pot .strings .resx .xliff .xlf .ics .vcf .mbox .m3u8 .pls
     .css .scss .sass .less .styl .svg .vue .svelte .astro .pug .jade .haml .slim .ejs .erb .hbs
     .handlebars .mustache .njk .jinja .jinja2 .j2 .twig .liquid .cshtml .razor .aspx .jsp .tpl .qml
     .js .jsx .mjs .cjs .ts .tsx .mts .cts .py .pyi .pyx .pxd .ipynb
@@ -102,6 +103,11 @@ def embed_image_tokens(use_gpu: bool) -> int:
 
 # Caps prevent an accidentally broad linked folder from becoming an unbounded ingestion queue.
 FOLDER_SYNC_INTERVAL_S = float(os.environ.get("RAG_FOLDER_SYNC_INTERVAL_S", "30"))
+# Longest hold of a timer rescan on a saturated disk (its cold page faults stall the whole server); 0 = off.
+FOLDER_SYNC_MAX_DEFER_S = float(os.environ.get("RAG_FOLDER_SYNC_MAX_DEFER_S", "600"))
+# Saturated: PSI io "some avg10" percent, or average writeback MiB/s since the last check.
+FOLDER_SYNC_DEFER_IO_PSI = float(os.environ.get("RAG_FOLDER_SYNC_DEFER_IO_PSI", "20"))
+FOLDER_SYNC_DEFER_WRITE_MIB_S = float(os.environ.get("RAG_FOLDER_SYNC_DEFER_WRITE_MIB_S", "32"))
 FOLDER_MAX_FILES = int(os.environ.get("RAG_FOLDER_MAX_FILES", "10000"))
 # Linked-folder plain-text files above this are logs/data dumps, not documents; 0 disables.
 FOLDER_MAX_TEXT_BYTES = int(os.environ.get("RAG_FOLDER_MAX_TEXT_BYTES", str(20 * 1024 * 1024)))
@@ -281,6 +287,20 @@ def effective_gguf_repo_for_embedding_model(model: str) -> str:
 # F16 over Q8_0: faster (no per-block dequant at this size) and exact, for ~30MB more on disk.
 EMBED_GGUF_REPO = os.environ.get("RAG_EMBED_GGUF_REPO", "unsloth/bge-small-en-v1.5-GGUF")
 EMBED_GGUF_VARIANT = os.environ.get("RAG_EMBED_GGUF_VARIANT", "F16")
+# Lowercase substrings: EmbeddingGemma overflows float16 to NaN, so its GGUF defaults to Q8_0.
+FLOAT16_UNSAFE_MODELS = ("embeddinggemma",)
+
+
+def embed_gguf_variant(repo: str | None = None) -> str:
+    if (
+        "RAG_EMBED_GGUF_VARIANT" not in os.environ
+        and repo
+        and any(m in repo.lower() for m in FLOAT16_UNSAFE_MODELS)
+    ):
+        return "Q8_0"
+    return EMBED_GGUF_VARIANT
+
+
 # "auto": llama-server offloads in its subprocess; sentence-transformers stays on CPU (CUDA ctx cost).
 EMBED_DEVICE = os.environ.get("RAG_EMBED_DEVICE", "auto")
 

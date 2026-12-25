@@ -17,6 +17,7 @@ import threading
 from typing import Any, Iterable, Iterator, Optional
 
 PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
+MEMINFO = "/proc/meminfo"
 FADVISE_ENV = "UNSLOTH_SAFETENSORS_FADVISE"
 GiB = 1 << 30
 # ROCm iGPU: pread when MemAvailable - checkpoint bytes < max(16 GiB, 25% RAM) (gfx1151 mmap peak RSS 30.3 vs 17.5 GiB)
@@ -59,11 +60,28 @@ def pread_wanted(integrated_cuda: bool = False) -> bool:
 
 
 def host_memory() -> Optional[tuple[int, int]]:
-    """(available, total) bytes: /proc/meminfo MemAvailable / MemTotal on Linux, psutil elsewhere. None if unknown."""
+    memory = _system_memory()
+    if memory is None:
+        return None
+    available, total = memory
+    try:
+        from .diffusion_memory import _cgroup_available_memory_mib, _cgroup_memory_limit_mib
+        headroom_mib = _cgroup_available_memory_mib()
+        limit_mib = _cgroup_memory_limit_mib()
+    except Exception:  # noqa: BLE001
+        return available, total
+    if headroom_mib is not None:
+        available = min(available, int(headroom_mib) * 1024 * 1024)
+    if limit_mib is not None:
+        total = min(total, int(limit_mib) * 1024 * 1024)
+    return available, total
+
+
+def _system_memory() -> Optional[tuple[int, int]]:
     try:
         if sys.platform.startswith("linux"):
             fields = {}
-            with open("/proc/meminfo", encoding = "ascii") as fh:
+            with open(MEMINFO, encoding = "ascii") as fh:
                 for line in fh:
                     name, _, rest = line.partition(":")
                     if name in ("MemAvailable", "MemTotal"):
@@ -80,13 +98,15 @@ def host_memory() -> Optional[tuple[int, int]]:
 
 def checkpoint_bytes(shard: Any) -> int:
     """Bytes of every ``.safetensors`` file in the checkpoint holding ``shard``: the snapshot root (the dir with
-    ``model_index.json`` above a component dir) or the shard's own dir. Variants count too (errs towards pread)."""
+    ``model_index.json`` or ``modular_model_index.json`` above a component dir) or the shard's own dir. Variants count (errs towards pread)."""
     from pathlib import Path
 
     path = Path(shard)
     root = path.parent
     patterns = ["*.safetensors"]
-    if (root.parent / "model_index.json").exists():
+    if any(
+        (root.parent / index).exists() for index in ("model_index.json", "modular_model_index.json")
+    ):
         root = root.parent
         patterns.append(
             "*/*.safetensors"
@@ -114,7 +134,7 @@ def pressure_decision(
     available, total = memory
     headroom = max(PRESSURE_FLOOR_BYTES, int(total * PRESSURE_FRACTION))
     left = available - int(load_bytes)
-    numbers = f"MemAvailable {available / GiB:.1f} GiB - load {load_bytes / GiB:.1f} GiB = {left / GiB:.1f} GiB"
+    numbers = f"available {available / GiB:.1f} GiB - load {load_bytes / GiB:.1f} GiB = {left / GiB:.1f} GiB"
     if left < headroom:
         return True, f"{numbers} < headroom {headroom / GiB:.1f} GiB"
     return False, f"{numbers} >= headroom {headroom / GiB:.1f} GiB"
@@ -354,27 +374,43 @@ def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[s
     return out
 
 
+def _import_diffusers_loaders() -> None:
+    """Import the diffusers loaders now: a scope entered before they are imported reads its shards via ``mmap``."""
+    import importlib
+    for name in _DIFFUSERS_LOADERS:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _install_diffusers() -> None:
-    # under _lock, first scope only: diffusers already imported (a media load), safetensors with the backend keyword
+    # caller holds _lock; modules imported later are wrapped by a later scope
     try:
         from safetensors import safe_open
         if not _supports_backend(safe_open):
             return
     except Exception:  # noqa: BLE001
         return
+    ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
     for name in _DIFFUSERS_LOADERS:
         module = sys.modules.get(name)
         current = getattr(module, "load_state_dict", None)
-        if module is None or not callable(current):
+        if module is None or module in _diffusers_original or not callable(current):
             continue
-        _diffusers_original[module] = current
-        module.load_state_dict = _with_pread_state_dict(current)
+        # imported inside a scope, it copied its sibling's wrapper
+        original = ours.get(id(current), current)
+        wrapper = _with_pread_state_dict(original)
+        _diffusers_original[module] = (original, wrapper)
+        module.load_state_dict = wrapper
 
 
 def _restore_diffusers() -> None:
-    for module, original in _diffusers_original.items():
-        if getattr(getattr(module, "load_state_dict", None), "__wrapped__", None) is original:
-            module.load_state_dict = original
+    ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
+    for module in {*_diffusers_original, *map(sys.modules.get, _DIFFUSERS_LOADERS)}:
+        current = getattr(module, "load_state_dict", None)
+        if id(current) in ours:
+            module.load_state_dict = ours[id(current)]
     _diffusers_original.clear()
 
 
@@ -400,6 +436,8 @@ def pread_safetensors(
     if pread_wanted(integrated_cuda) or (integrated_rocm and reader_mode() == "auto"):
         try:
             import transformers.modeling_utils as modeling_utils
+            if integrated_cuda or integrated_rocm:
+                _import_diffusers_loaders()
             with _lock:
                 current = getattr(modeling_utils, "safe_open", None)
                 if _depth:
@@ -407,9 +445,9 @@ def pread_safetensors(
                 elif current is not None and _supports_backend(current):
                     _original = current
                     modeling_utils.safe_open = _with_pread(current)
-                    _install_diffusers()
                     installed = True
                 if installed:
+                    _install_diffusers()
                     _depth += 1
         except Exception:  # noqa: BLE001 - the mmap backend still loads wherever commit allows
             installed = False

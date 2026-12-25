@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -202,7 +203,14 @@ def test_places_and_etas_count_down_and_never_increase(client, backend, monkeypa
             if j["queue_position"] is not None
         }
 
-    first = _places()
+    # Compare all three positions at one instant. Each GET otherwise counts down
+    # the time spent serving the preceding GETs. Keep real time for the countdown below.
+    now = time.monotonic()
+    snapshot = SimpleNamespace(monotonic = lambda: now, time = time.time)
+    with monkeypatch.context() as frozen:
+        frozen.setattr(video_queue, "time", snapshot)
+        frozen.setattr(video_routes, "_time", snapshot)
+        first = _places()
     etas = [eta for _, eta in first.values()]
     assert all(eta is not None for eta in etas)
     assert etas[1] - etas[0] == pytest.approx(clip, abs = 0.2)
@@ -261,6 +269,86 @@ def test_the_page_route_never_jumps_a_waiting_video(client, backend, prompts):
     _drain()
     _wait_idle(backend)
     assert [row["prompt"] for row in prompts] == ["running", "waiting", "page"]
+
+
+def test_a_queued_ltx25_page_clip_with_a_start_frame_takes_the_frames_canvas(
+    client, backend, monkeypatch
+):
+    """No size given: LTX-2.5 renders a start frame on a canvas matching its aspect, so the queued clip's size and
+    batch key are that canvas (as /v1/videos computes it), not the first preset."""
+    import base64
+    import io
+    import types
+
+    from PIL import Image
+
+    from core.inference.video_families import detect_video_family
+    from core.inference.video_ltx25 import ltx25_canvas_for_aspect
+
+    running = _busy(client, backend)
+    fam = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+    backend._state = types.SimpleNamespace(
+        family = fam, h3_task = None, engine = "diffusers", repo_id = "unsloth/LTX-2.3-GGUF"
+    )
+    monkeypatch.setattr(video_routes, "_refuse_page_request_for", lambda *a, **k: None)
+    buf = io.BytesIO()
+    Image.new("RGB", (900, 1600), (40, 90, 200)).save(buf, format = "PNG")
+    frame = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    tall = client.post(PAGE, json = {"prompt": "tall", "first_frame": frame})
+    sized = client.post(
+        PAGE, json = {"prompt": "sized", "first_frame": frame, "width": 768, "height": 512}
+    )
+    assert tall.status_code == 200 and sized.status_code == 200, (tall.json(), sized.json())
+    by_id = {entry.id: entry for entry in video_routes._ordered_queue()}
+    width, height = ltx25_canvas_for_aspect(900, 1600)
+    assert height > width
+    assert by_id[tall.json()["video_id"]].clip_key[1:3] == (width, height)
+    assert by_id[tall.json()["video_id"]].size == f"{width}x{height}"
+    # A size the request gives is kept.
+    assert by_id[sized.json()["video_id"]].clip_key[1:3] == (768, 512)
+
+
+def test_page_and_api_clips_admitted_on_one_resident_share_a_batch_shape(
+    client, backend, monkeypatch
+):
+    import types
+
+    from core.inference import video_batch
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    running = _busy(client, backend)
+    fam = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+    assert fam.name in video_batch.BATCH_FAMILIES
+    backend._state = types.SimpleNamespace(
+        family = fam, h3_task = None, engine = "diffusers", repo_id = "unsloth/LTX-2.3-GGUF"
+    )
+    page = client.post(PAGE, json = {"prompt": "page"})
+    assert page.status_code == 200, page.json()
+    blank = _queue(client, "blank")
+    named = _queue(client, "named", model = "unsloth/LTX-2.3-GGUF")
+    # Rebuilt at another precision: a clip admitted on it is judged on that build.
+    backend._state = types.SimpleNamespace(
+        family = fam,
+        h3_task = None,
+        engine = "diffusers",
+        repo_id = "unsloth/LTX-2.3-GGUF",
+        transformer_quant = "fp8",
+    )
+    other_build = _queue(client, "other build")
+    ordered = video_routes._ordered_queue()
+    by_id = {entry.id: entry for entry in ordered}
+    head = by_id[page.json()["video_id"]]
+    assert head.kind == "page" and head.pinned_model is not None
+    shapes = {routes_id: video_routes._batch_shape(by_id[routes_id]) for routes_id in by_id}
+    assert shapes[blank["id"]] == shapes[named["id"]] == shapes[head.id] is not None
+    assert shapes[other_build["id"]] not in (None, shapes[head.id])
+    rows = video_batch.admitted_rows(fam.name, 3, backend._state)
+    assert rows >= 2
+    mates = video_routes._batch_mates(head, ordered)
+    assert [e.id for e in mates] == [blank["id"], named["id"]][: rows - 1]
+    backend.loaded = True
+    _finish_running(client, backend, running)
 
 
 def test_a_busy_engine_queues_the_page_clip_instead_of_a_409(client, backend):
@@ -363,6 +451,75 @@ def test_cancel_a_starting_page_clip_waits_for_its_start_then_refuses_cleanly(
     entry.starting = False
     assert client.post(CANCEL, json = {"video_id": page["video_id"]}).json() == {"cancelled": True}
     backend.gate.set()
+
+
+@pytest.mark.parametrize("stop_at", [1, 48])
+@pytest.mark.parametrize("how", ["cancel", "delete"])
+def test_stop_queued_h3_during_reference_decode(
+    client, backend, prompts, monkeypatch, stop_at, how
+):
+    import types
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference import video_minimax_h3 as h3
+    from core.inference.video_families import detect_video_family
+    from test_video_backend import _reference_video_data_url
+
+    clip = _reference_video_data_url(seconds = 2, with_audio = False)
+    running = _busy(client, backend)
+    backend._state = types.SimpleNamespace(
+        family = detect_video_family("MiniMaxAI/MiniMax-H3"),
+        h3_task = h3.H3_TASK_REFERENCES,
+        repo_id = "MiniMaxAI/MiniMax-H3",
+        engine = "diffusers",
+        pipe = types.SimpleNamespace(fps = 24, vae_frames_per_chunk = 17, vae_latents_per_chunk = 5),
+    )
+    payload = {"prompt": "dancer", "reference_videos": [{"video": clip}]}
+    page = client.post(PAGE, json = payload).json()
+    assert page["status"] == "queued"
+    _finish_running(client, backend, running)
+
+    entered = threading.Event()
+    release = threading.Event()
+    fitted = []
+    fit = h3._fit_h3_video_frame
+
+    def hold_frame(*args, **kwargs):
+        fitted.append(1)
+        if len(fitted) == stop_at:
+            entered.set()
+            assert release.wait(60)
+        return fit(*args, **kwargs)
+
+    monkeypatch.setattr(h3, "_fit_h3_video_frame", hold_frame)
+    monkeypatch.setattr(video_routes, "_DELETE_SETTLE_TIMEOUT_S", 0.2)
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        dispatch = pool.submit(_drain)
+        try:
+            assert entered.wait(60)
+            other = _client_as(_OTHER)
+            if how == "cancel":
+                target = {"video_id": page["video_id"]}
+                assert other.post(CANCEL, json = target).status_code == 409
+                response = client.post(CANCEL, json = target)
+            else:
+                target = f"/v1/videos/{page['video_id']}"
+                assert other.delete(target).status_code == 404
+                response = client.delete(target)
+        finally:
+            release.set()
+        assert dispatch.result(timeout = 60)
+    _wait_idle(backend, 60)
+    assert response.status_code == 200
+    assert response.json()["cancelled" if how == "cancel" else "deleted"] is True
+    assert len(fitted) == stop_at
+    assert [row["prompt"] for row in prompts] == ["running"]
+    [outcome] = client.get(QUEUE).json()["jobs"]
+    assert (outcome["video_id"], outcome["status"]) == (page["video_id"], "cancelled")
+    assert client.post(PAGE, json = payload).status_code == 200
+    _wait_idle(backend, 60)
+    assert len(fitted) == stop_at + 48
+    assert [row["prompt"] for row in prompts] == ["running", "dancer"]
 
 
 def test_cancel_a_running_page_clip_by_its_id(client, backend):

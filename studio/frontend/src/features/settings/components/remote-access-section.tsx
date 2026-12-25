@@ -22,15 +22,19 @@ import { usePlatformStore } from "@/config/env";
 import { useLoginMode } from "@/features/auth/account-session";
 import {
   loadRemoteAccess,
+  restartRemoteAccess,
   startRemoteAccess,
   stopRemoteAccess,
+  updateRemoteAccessAllow,
   updateRemoteAccessAutoStart,
   updateRemoteAccessConfig,
 } from "@/features/settings/api/remote-access";
 import {
+  type RemoteAccessAction,
   type RemoteAccessStatus,
   type TunnelMode,
   namedTunnelErrorMessage,
+  remoteAccessAction,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -38,8 +42,8 @@ import {
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
 } from "@/features/settings/api/remote-access-state";
-import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
@@ -48,7 +52,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { NamedTunnelSettings } from "./named-tunnel-settings";
-import { SettingsRow } from "./settings-row";
+import { CompactRowsContext, SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
@@ -60,7 +64,14 @@ const NAMED_START_ERRORS = new Set([
   "configuration_invalid",
 ]);
 
-type RemoteAccessOperation = "start" | "stop" | "auto" | "config" | "named";
+type RemoteAccessOperation =
+  | "start"
+  | "stop"
+  | "restart"
+  | "auto"
+  | "allow"
+  | "config"
+  | "named";
 
 const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   off: "Off",
@@ -68,6 +79,12 @@ const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   online: "Online",
   stopping: "Stopping",
   error: "Error",
+};
+
+const ACTION_LABEL: Record<RemoteAccessAction, string> = {
+  start: "Start",
+  retry: "Retry",
+  stop: "Stop",
 };
 
 const OWNER_LABEL: Record<
@@ -89,7 +106,13 @@ function stateDotClass(state?: RemoteAccessStatus["state"]): string {
   return state === "error" ? "bg-red-500" : "bg-muted-foreground";
 }
 
-function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
+function AccessStatus({
+  status,
+  inline = false,
+}: {
+  status: RemoteAccessStatus | null;
+  inline?: boolean;
+}) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
   return (
     <output
@@ -97,7 +120,12 @@ function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
       aria-live="polite"
     >
       <span
-        className={cn("size-2 rounded-full", stateDotClass(status?.state))}
+        className={cn(
+          "size-2 rounded-full",
+          // Beside the inline title the heading font sets its caps high: lift the dot onto their centre.
+          inline && "relative -top-[0.0625em]",
+          stateDotClass(status?.state),
+        )}
       />
       {status ? STATE_LABEL[status.state] : "Unavailable"}
       {owner ? ` · ${owner}` : ""}
@@ -154,28 +182,56 @@ function StatusMessage({
   );
 }
 
-function RemoteUrlPanel({ url }: { url: string | null }) {
-  const multi = useLoginMode() === "multi";
-  if (!url) {
+function RemoteUrlPanel({
+  status,
+  busy,
+  onAllow,
+  compact,
+  highlight = false,
+}: {
+  status: RemoteAccessStatus | null;
+  busy: boolean;
+  onAllow: (allow: { tools?: boolean; mcp?: boolean }) => void;
+  compact: boolean;
+  highlight?: boolean;
+}) {
+  const t = useT();
+  if (!status?.url) {
     return null;
   }
   return (
-    <div className="flex flex-col gap-1.5 py-3">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-medium text-foreground">Remote URL</span>
-        <RemoteUrlQrButton url={url} />
+    <CompactRowsContext.Provider value={compact}>
+      <div className="flex flex-col pb-1">
+        {highlight ? (
+          <span className="pt-2 text-sm font-medium text-foreground">
+            New remote URL
+          </span>
+        ) : null}
+        <UrlPill url={status.url} />
+        <SettingsRow
+          label={t("settings.remoteLan.allowToolCalls")}
+          description="Let tool calls run while this URL is on. They can run code on this computer."
+        >
+          <Switch
+            checked={status.allowTools}
+            disabled={busy}
+            onCheckedChange={(tools) => onAllow({ tools })}
+            aria-label={t("settings.remoteLan.allowToolCalls")}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Allow MCP"
+          description="Let MCP servers that run local commands work while this URL is on."
+        >
+          <Switch
+            checked={status.allowMcp}
+            disabled={busy}
+            onCheckedChange={(mcp) => onAllow({ mcp })}
+            aria-label="Allow MCP"
+          />
+        </SettingsRow>
       </div>
-      <UrlPill url={url} />
-      <span className="text-xs text-muted-foreground leading-snug">
-        {multi
-          ? "Anyone with this URL reaches the sign-in page, and every account and API key works here. Signing in as the owner gives full control, including running code on this computer through tools."
-          : "Anyone with this URL reaches the sign-in page. Signing in gives full control, including running code on this computer through tools. API keys also work here."}
-      </span>
-      <span className="text-xs text-muted-foreground leading-snug">
-        While remote access is on, MCP servers that run local commands are
-        paused.
-      </span>
-    </div>
+    </CompactRowsContext.Provider>
   );
 }
 
@@ -205,7 +261,11 @@ function RemotePasswordRow({
   );
 }
 
-export function RemoteAccessSection() {
+// `title`: the API screens show this same control as "Global HTTPS".
+export function RemoteAccessSection({
+  title = "Remote access",
+  inline = false,
+}: { title?: string; inline?: boolean } = {}) {
   const t = useT();
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [busy, setBusy] = useState<RemoteAccessOperation | null>(null);
@@ -215,10 +275,14 @@ export function RemoteAccessSection() {
   const mutationEpoch = useRef(0);
   const pollSuppressed = useRef(false);
   const selfStopDisconnectExpected = useRef(false);
+  const [restartedUrl, setRestartedUrl] = useState<string | null>(null);
 
   const applyStatus = useCallback((next: RemoteAccessStatus) => {
     setStatus(next);
-    usePlatformStore.setState({ cloudflareUrl: next.url });
+    usePlatformStore.setState({
+      cloudflareUrl: next.url,
+      toolCallsPaused: next.toolCallsPaused,
+    });
   }, []);
 
   // A password change rotates credentials, so drop in-flight polls and re-read.
@@ -299,10 +363,13 @@ export function RemoteAccessSection() {
     pollSuppressed.current = true;
     setBusy(operation);
     setRequestError(null);
+    let originRetired = false;
     try {
-      applyStatus(await request());
+      const next = await request();
+      applyStatus(next);
       if (pausePollingAfterSuccess) {
         selfStopDisconnectExpected.current = true;
+        originRetired = operation === "restart" && next.url !== status?.url;
       }
       return true;
     } catch (error) {
@@ -314,33 +381,38 @@ export function RemoteAccessSection() {
       setBusy(null);
       pollSuppressed.current = false;
       // A tunnel stop latches polling off; any later action means the origin is reachable.
-      setPollEnabled(true);
+      setPollEnabled(!originRetired);
       setPollRevision((revision) => revision + 1);
     }
   };
 
   const start = () => perform("start", startRemoteAccess);
-  const stop = () =>
+  const disconnectsThisOrigin = remoteAccessStopDisconnectsOrigin(
+    status?.url ?? null,
+    typeof window === "undefined" ? "" : window.location.origin,
+  );
+  const stop = () => perform("stop", stopRemoteAccess, disconnectsThisOrigin);
+  const restart = () =>
     perform(
-      "stop",
-      stopRemoteAccess,
-      remoteAccessStopDisconnectsOrigin(
-        status?.url ?? null,
-        typeof window === "undefined" ? "" : window.location.origin,
-      ),
+      "restart",
+      async () => {
+        const next = await restartRemoteAccess();
+        setRestartedUrl(next.url);
+        return next;
+      },
+      disconnectsThisOrigin,
     );
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateRemoteAccessAutoStart(enabled));
+  const setAllow = (allow: { tools?: boolean; mcp?: boolean }) =>
+    perform("allow", () => updateRemoteAccessAllow(allow));
 
   const blockMessage = remoteAccessBlockMessage(
     status?.blockReason ?? null,
     isTauri,
   );
-  const stopAction =
-    status?.canStop === true ||
-    status?.state === "starting" ||
-    status?.state === "online" ||
-    status?.state === "stopping";
+  const primaryAction = remoteAccessAction(status);
+  const stopAction = primaryAction === "stop";
   const actionDisabled =
     busy !== null || (stopAction ? !status?.canStop : !status?.canStart);
   const actionLabel =
@@ -348,46 +420,51 @@ export function RemoteAccessSection() {
       ? "Starting…"
       : busy === "stop"
         ? "Stopping…"
-        : stopAction
-          ? "Stop"
-          : "Start";
+        : ACTION_LABEL[primaryAction];
 
-  return (
-    <SettingsSection
-      title="Remote access"
-      badge={<AccessStatus status={status} />}
+  const action = (
+    <Button
+      type="button"
+      size="sm"
+      variant={stopAction ? "outline" : "dark"}
+      className="gap-1.5"
+      onClick={stopAction ? stop : start}
+      disabled={actionDisabled}
     >
-      <SettingsRow
-        label="Cloudflare URL"
-        description={t(
-          status?.mode === "named"
-            ? "settings.namedTunnel.namedDescription"
-            : "settings.namedTunnel.quickDescription",
-        )}
-      >
+      {stopAction ? (
+        <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+      ) : null}
+      {actionLabel}
+      {stopAction ? null : (
+        <HugeiconsIcon
+          icon={ChevronRightStandardIcon}
+          strokeWidth={2}
+          // Trims the glyph's ~5px side bearing.
+          className="-mx-1 size-3.5"
+        />
+      )}
+    </Button>
+  );
+  // The QR sits beside the one button, so the URL below needs no heading of its own.
+  const actions = (
+    <div className="flex items-center gap-2">
+      {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
+      {status?.state === "online" ? (
         <Button
           type="button"
           size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          className="gap-1.5"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
+          variant="outline"
+          onClick={restart}
+          disabled={actionDisabled || Boolean(status?.blockReason)}
         >
-          {stopAction ? (
-            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
-          ) : null}
-          {actionLabel}
-          {stopAction ? null : (
-            <HugeiconsIcon
-              icon={ChevronRightStandardIcon}
-              strokeWidth={2}
-              // Trims the glyph's ~5px side bearing.
-              className="-mx-1 size-3.5"
-            />
-          )}
+          {busy === "restart" ? "Restarting…" : "Restart"}
         </Button>
-      </SettingsRow>
-
+      ) : null}
+      {action}
+    </div>
+  );
+  const messages = (
+    <>
       <StatusMessage
         message={
           requestError ??
@@ -406,7 +483,47 @@ export function RemoteAccessSection() {
         destructive={true}
       />
       <StatusMessage message={blockMessage} />
-      <RemoteUrlPanel url={status?.url ?? null} />
+      <RemoteUrlPanel
+        status={status}
+        busy={busy !== null}
+        onAllow={setAllow}
+        compact={inline}
+        highlight={status?.url != null && status.url === restartedUrl}
+      />
+    </>
+  );
+
+  // The API screens: title, state and the one button on a single line. The password and
+  // Start automatically stay on Remote & LAN.
+  if (inline) {
+    return (
+      <section data-settings-label={title} className="flex flex-col">
+        <div className="flex items-center justify-between gap-x-4 gap-y-2 py-2.5">
+          <h2 className="settings-heading flex min-w-0 items-center gap-2 text-base font-semibold font-heading">
+            {title}
+            <AccessStatus status={status} inline={true} />
+          </h2>
+          {actions}
+        </div>
+        {messages}
+      </section>
+    );
+  }
+
+  return (
+    <SettingsSection title={title} badge={<AccessStatus status={status} />}>
+      <SettingsRow
+        label="Cloudflare URL"
+        description={t(
+          status?.mode === "named"
+            ? "settings.namedTunnel.namedDescription"
+            : "settings.namedTunnel.quickDescription",
+        )}
+      >
+        {actions}
+      </SettingsRow>
+
+      {messages}
 
       <SettingsRow label={t("settings.namedTunnel.mode")}>
         <Select

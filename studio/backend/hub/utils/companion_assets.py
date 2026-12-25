@@ -16,6 +16,7 @@ from typing import Iterable, Optional
 from loggers import get_logger
 
 from hub.utils.state_dir import state_root
+from utils.paths.path_utils import is_appledouble_metadata
 
 logger = get_logger(__name__)
 
@@ -184,7 +185,12 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
         by_name.setdefault(str(fam.name), []).append((registry, str(fam.name)))
 
     try:
-        from core.inference.diffusion_prequant import derived_prequant_filenames, with_comfy_twins
+        from core.inference.diffusion_prequant import (
+            declared_safetensors_twin,
+            derived_prequant_filenames,
+            hosted_convrot_filename,
+            with_comfy_twins,
+        )
         from core.inference.video_denoiser_prequant import denoiser_components
         for registry, fam in families:
             owner = (registry, str(fam.name))
@@ -198,9 +204,12 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
                     for component in denoiser_components(fam)
                     for n in derived_prequant_filenames(repo, scheme, component = component)
                 ]
-                names += [
+                declared = [
                     row[-1] for row in getattr(fam, "prequant_filenames", ()) if row[0] == scheme
                 ]
+                names += declared
+                names += [declared_safetensors_twin(name) for name in declared]
+                names.append(hosted_convrot_filename(fam, scheme, repo))
                 add(repo, with_comfy_twins(names), owner, _HOSTED_DENOISER)
     except Exception as exc:  # noqa: BLE001 -- no table: those repos keep the pre-table handling
         logger.debug("Hosted denoiser table unavailable: %s", exc)
@@ -506,8 +515,8 @@ def _cached_checkpoint_pick_names(cache_scans) -> dict[str, list[str]]:
     return {key: found for key, found in names.items() if found}
 
 
-def _denoiser_holding_repo_ids(cache_scans) -> set[str]:
-    """Cached repos (lowercased ids) that hold a runnable denoiser, i.e. real checkpoints."""
+def _cached_checkpoint_repo_ids(cache_scans) -> set[str]:
+    """Cached checkpoints, including retired pipelines that still need their denoiser."""
     held: set[str] = set()
     for scan in cache_scans or ():
         for repo in getattr(scan, "repos", ()) or ():
@@ -519,6 +528,10 @@ def _denoiser_holding_repo_ids(cache_scans) -> set[str]:
                     continue
                 if repo_holds_denoiser(repo):
                     held.add(key)
+                elif "modular_model_index.json" in _snapshot_relative_names(repo):
+                    from core.inference.diffusion_families import retired_full_copy_base
+                    if retired_full_copy_base(key) is not None:
+                        held.add(key)
             except Exception:  # noqa: BLE001 -- one unreadable row never hides the rest
                 continue
     return held
@@ -722,6 +735,62 @@ def _cached_model_repo_ids(cache_scans) -> list[str]:
     return ids
 
 
+# The root denoiser is promoted to a pipeline. The other released single files are a VAE and unsupported BFL packs.
+_RETIRED_NON_PICK_FILES = frozenset(
+    {
+        "model.safetensors",
+        "ae.safetensors",
+        "variants/fp8r/model.safetensors",
+        "variants/nvfp4/model.safetensors",
+    }
+)
+
+
+def _retired_copy_is_self_contained(repo_id: str, cache_scans) -> bool:
+    try:
+        from core.inference.diffusion_families import (
+            retired_copy_loads_from_disk,
+            retired_full_copy_base,
+        )
+
+        if retired_full_copy_base(repo_id) is None or not retired_copy_loads_from_disk(repo_id):
+            return False
+
+        from core.inference.diffusion_content import offer_as_dit
+        from core.inference.diffusion_flux3 import FLUX3_COMPONENTS
+        from hub.services.models.common import _is_main_gguf_filename
+
+        # A path pick can land on any cached revision, even outside the active cache.
+        key = _normalise(repo_id)
+        for scan in cache_scans or ():
+            for repo in getattr(scan, "repos", ()) or ():
+                if (
+                    getattr(repo, "repo_type", "") != "model"
+                    or _normalise(getattr(repo, "repo_id", "")) != key
+                ):
+                    continue
+                for snapshot in (Path(repo.repo_path) / "snapshots").iterdir():
+                    if not snapshot.is_dir():
+                        continue
+                    if not retired_copy_loads_from_disk(str(snapshot)):
+                        return False
+                    for path in snapshot.rglob("*"):
+                        if not path.is_file() or is_appledouble_metadata(path):
+                            continue
+                        relative = path.relative_to(snapshot)
+                        name = relative.as_posix()
+                        pick = _is_main_gguf_filename(name) or (
+                            path.suffix.lower() == ".safetensors"
+                            and name not in _RETIRED_NON_PICK_FILES
+                            and relative.parts[0] not in FLUX3_COMPONENTS
+                        )
+                        if pick and offer_as_dit(str(path)):
+                            return False
+        return True
+    except Exception:  # noqa: BLE001 -- an unreadable cache keeps the dependency
+        return False
+
+
 def required_companion_bases(
     cache_scans, *, ignore_repo_ids: Iterable[str] = ()
 ) -> dict[str, set[str]]:
@@ -730,16 +799,15 @@ def required_companion_bases(
     links = read_companion_links()
     pick_names = _cached_checkpoint_pick_names(cache_scans)
     # Denoiser-gated, not id-gated: a VAE-only fetch from a prequant repo (unsloth/Qwen-Image-2.1-FP8) cannot load, so it pins nothing (#11825).
-    checkpoints = _denoiser_holding_repo_ids(cache_scans)
+    checkpoints = _cached_checkpoint_repo_ids(cache_scans)
     required: dict[str, set[str]] = {}
     for repo_id in _cached_model_repo_ids(cache_scans):
         key = _normalise(repo_id)
         if key in ignored or key not in checkpoints:
             continue
-        bases = _family_bases_for_names(repo_id, pick_names.get(key, []))
-        recorded = links.get(key)
-        if recorded:
-            bases |= _with_mirrors(recorded)
+        bases = _with_mirrors(links.get(key, ()))
+        if not _retired_copy_is_self_contained(repo_id, cache_scans):
+            bases |= _family_bases_for_names(repo_id, pick_names.get(key, []))
         # Canonical, not literal: a cached MIRROR resolves its own family back to the UPSTREAM id, which would make each identity a dependent of the other and leave a cache holding both stuck.
         # Except an artifact-hosting mirror (unsloth/Z-Image-GGUF): it is a checkpoint in its own right, and folding it
         # onto its upstream would leave a cached upstream base with no dependent, offered for deletion while the GGUF

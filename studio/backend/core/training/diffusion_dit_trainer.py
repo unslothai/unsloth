@@ -207,6 +207,8 @@ class _FamilySpec:
     # cfg -> FlowMatchEuler scheduler. None = load scheduler/ (only valid if it IS FlowMatchEuler; Wan ships UniPC).
     training_scheduler: Optional[Callable[..., Any]] = None
     conditioning_key: Optional[Callable[..., str]] = None
+    # Cached caption -> True when an older version may have stored it cut short; such captions have their own key.
+    text_maybe_cut: Optional[Callable[[tuple], bool]] = None
     dit_source: Optional[Callable[..., tuple]] = None
     # Saver takes ``adapter_metadata``; without it diffusers' loader assumes lora_alpha == rank.
     save_takes_metadata: bool = False
@@ -214,6 +216,8 @@ class _FamilySpec:
     training_mu: Optional[Callable[..., Optional[float]]] = None
     # Timestep density scheme; "none" (uniform) where the reference trainer draws u uniformly (FLUX.3).
     timestep_density: str = "logit_normal"
+    # Runs after add_adapter (so LoRA init draws stay unchanged) and before quantization, block swap and the optimizer.
+    after_adapter: Optional[Callable[..., Any]] = None
 
 
 def _gather_sigmas(sigma_table, indices, device, dtype, n_dim):
@@ -1209,6 +1213,13 @@ def _block_swap_tokens(spec, cfg) -> int:
     return side * side + 512
 
 
+def _long_caption_tokens(spec, caption_embeds) -> int:
+    """Tokens of the longest caption past the 512 that ``_block_swap_tokens`` counts."""
+    if getattr(spec, "text_maybe_cut", None) is None:
+        return 0
+    return max([0, *(int(emb[0].shape[0]) - 512 for emb in caption_embeds.values())])
+
+
 def _dense_bf16_gb(spec, base_model: str) -> float:
     """Per-base overrides only, never the family table: flux.2-klein 9B is 2.3x its 4B default. Never raises, so a sizing lookup cannot fail a run."""
     try:
@@ -1603,8 +1614,15 @@ def _qwen_save(
 
 
 def _zimage_load_conditioners(cfg, device, weight_dtype):
-    from diffusers import ZImagePipeline
-    return _load_pipe_without_transformer(ZImagePipeline, cfg, device)
+    from diffusers import ZImagePipeline, ZImageTransformer2DModel
+
+    pipe, vae = _load_pipe_without_transformer(ZImagePipeline, cfg, device)
+    # The transformer loads after the encoders are freed; its text length limit is needed now.
+    config = ZImageTransformer2DModel.load_config(
+        cfg.base_model, subfolder = "transformer", token = cfg.hf_token
+    )
+    pipe._unsloth_text_positions = (config.get("axes_lens") or (0,))[0]
+    return pipe, vae
 
 
 def _zimage_load_transformer(cfg, device, weight_dtype, base_precision):
@@ -1614,8 +1632,19 @@ def _zimage_load_transformer(cfg, device, weight_dtype, base_precision):
     return _load_dit_transformer(ZImageTransformer2DModel, cfg, device, base_precision)
 
 
+def _zimage_maybe_cut(entry) -> bool:
+    """A cached caption that fills the 512-token window: older versions stored a longer caption cut there."""
+    from core.inference.diffusion_text_length import ZIMAGE_DEFAULT_TOKENS, zimage_long_prompts
+    return zimage_long_prompts() and entry[0].shape[0] >= ZIMAGE_DEFAULT_TOKENS
+
+
 def _zimage_encode_prompts(pipe, captions, device):
     import torch
+
+    from core.inference.diffusion_text_length import ZIMAGE_DEFAULT_TOKENS, zimage_sequence_length
+
+    tokenizer = getattr(pipe, "tokenizer", None)
+    positions = getattr(pipe, "_unsloth_text_positions", 0)
 
     _encoders_to_device(pipe, device)
     out = []
@@ -1625,7 +1654,8 @@ def _zimage_encode_prompts(pipe, captions, device):
                 prompt = cap,
                 device = device,
                 do_classifier_free_guidance = False,
-                max_sequence_length = 512,
+                max_sequence_length = zimage_sequence_length(tokenizer, [cap], positions)
+                or ZIMAGE_DEFAULT_TOKENS,
             )
             # pe is a list of one variable-length [seq, 2560] tensor per prompt.
             emb = pe[0] if isinstance(pe, (list, tuple)) else pe
@@ -2258,6 +2288,102 @@ def _flux3_load_transformer(cfg, device, weight_dtype, base_precision):
     return transformer
 
 
+# Text-to-image training never passes image_cond_hidden_states, so the image_cond stream never runs; =1 keeps it.
+FLUX3_TRAIN_IMAGE_COND_ENV = "UNSLOTH_FLUX3_TRAIN_IMAGE_COND"
+_FLUX3_IMAGE_COND_DICTS = (
+    "x_embedders",
+    "early_stream_modulations",
+    "single_stream_modulations",
+    "mode_blocks",
+)
+
+
+def _flux3_keeps_image_cond() -> bool:
+    return (os.environ.get(FLUX3_TRAIN_IMAGE_COND_ENV) or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _resume_bundle_keeps(cfg, marker: str) -> bool:
+    """True when a resumed bundle may hold ``marker`` params (recorded, unknown or unreadable); its state needs them."""
+    path = getattr(cfg, "resume_from_checkpoint", None) if cfg is not None else None
+    if not path:
+        return False
+    try:
+        from core.training.diffusion_checkpoint import (
+            checkpoint_step,
+            iter_valid_checkpoints,
+            read_checkpoint,
+            resolve_resume_dir,
+        )
+
+        root = resolve_resume_dir(path)
+        explicit = read_checkpoint(root) if checkpoint_step(root) >= 0 else None
+        manifests = (
+            [explicit] if explicit is not None else [m for _p, m in iter_valid_checkpoints(root)]
+        )
+    except Exception:  # noqa: BLE001
+        return True
+    for manifest in manifests:
+        names = manifest.get("optimizer_param_names") if isinstance(manifest, dict) else None
+        if not isinstance(names, list) or not names or any(marker in str(n) for n in names):
+            return True
+    return False
+
+
+def _flux3_drop_image_cond(transformer, cfg = None) -> int:
+    import torch
+
+    if _flux3_keeps_image_cond() or _resume_bundle_keeps(cfg, ".image_cond."):
+        return 0
+
+    class RemovedImageCond(torch.nn.Module):
+        def _refuse(self, *args, **kwargs):
+            raise RuntimeError(
+                "FLUX.3 text-to-image training dropped the reference-image (image_cond) stream; set "
+                f"{FLUX3_TRAIN_IMAGE_COND_ENV}=1 to keep it"
+            )
+
+        forward = _refuse
+        __iter__ = _refuse
+
+    dropped = 0
+    for dict_name in _FLUX3_IMAGE_COND_DICTS:
+        modules = getattr(transformer, dict_name, None)
+        if modules is None or "image_cond" not in modules:
+            continue
+        mod = modules["image_cond"]
+        if type(mod).__name__ == "RemovedImageCond":
+            continue
+        dropped += sum(p.numel() for p in mod.parameters())
+        modules["image_cond"] = RemovedImageCond()
+    if dropped:
+        # Pin target_modules to the kept layers: state_dict loaders ignore exclude_modules and warn about it.
+        adapted = {n for n, m in transformer.named_modules() if hasattr(m, "lora_A")}
+        for config in (getattr(transformer, "peft_config", None) or {}).values():
+            config.target_modules = set(adapted)
+        gc.collect()
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            elif hasattr(torch, "xpu") and torch.xpu.is_available():
+                torch.xpu.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        import logging
+
+        logging.getLogger(__name__).info(
+            "flux.3: text-to-image training, %.2fB image_cond parameters dropped (%s=1 keeps them)",
+            dropped / 1e9,
+            FLUX3_TRAIN_IMAGE_COND_ENV,
+        )
+    transformer._unsloth_image_cond_dropped = dropped
+    return dropped
+
+
 def _flux3_encode_prompts(pipe, captions, device):
     import torch
 
@@ -2882,24 +3008,27 @@ def _ltx25_te_quant(cfg):
 
 
 def _ltx25_conditioning_key(cfg) -> str:
-    """Encoder key: int8 and bf16 Gemma 4 captions differ; hosted int8 is not at-load quant."""
+    """Encoder key: int8 and bf16 Gemma 4 captions differ; hosted int8 is not at-load quant. Captions encoded with
+    a leading ``<bos>`` (the worker's default) never reuse entries cached without it."""
     from core.inference.video_ltx25 import (
         LTX25_TE_HOSTED_FILE,
         LTX25_TE_HOSTED_FORMAT,
         LTX25_TE_HOSTED_REPO,
         ltx25_te_prequant_sources,
     )
+    from core.inference.video_ltx25_te_worker import _bos_enabled
     from core.training.diffusion_train_extras import source_revision
 
+    bos = "-bos" if _bos_enabled() else ""
     te_quant = _ltx25_te_quant(cfg)
     if te_quant is None:
-        return "te-bf16-pack"
+        return f"te-bf16-pack{bos}"
     if ltx25_te_prequant_sources(te_quant, str(cfg.base_model)):
         return (
             f"te-{te_quant}-{LTX25_TE_HOSTED_REPO}-{LTX25_TE_HOSTED_FILE}-{LTX25_TE_HOSTED_FORMAT}-"
-            f"{source_revision(LTX25_TE_HOSTED_REPO)}"
+            f"{source_revision(LTX25_TE_HOSTED_REPO)}{bos}"
         )
-    return f"te-{te_quant}-at-load-pack"
+    return f"te-{te_quant}-at-load-pack{bos}"
 
 
 def _ltx25_start_encoder(cfg, device):
@@ -3254,6 +3383,7 @@ _SPECS: dict[str, _FamilySpec] = {
         load_conditioners = _zimage_load_conditioners,
         load_transformer = _zimage_load_transformer,
         encode_prompts = _zimage_encode_prompts,
+        text_maybe_cut = _zimage_maybe_cut,
         encode_latents = _zimage_encode_latents,
         encode_latent_stats = _zimage_encode_latent_stats,
         collate = _zimage_collate,
@@ -3336,6 +3466,7 @@ _SPECS: dict[str, _FamilySpec] = {
         training_scheduler = _flux3_training_scheduler,
         save_takes_metadata = True,
         timestep_density = "none",
+        after_adapter = _flux3_drop_image_cond,
     ),
     "moss-image": _FamilySpec(
         family = "moss-image",
@@ -3666,6 +3797,23 @@ def _build_latent_cache(
     return cache
 
 
+def _caption_key(spec, pcache, cap, entry) -> str:
+    """Where ``entry`` is stored: a caption an older version would have cut gets a key of its own."""
+    maybe_cut = getattr(spec, "text_maybe_cut", None)
+    whole = maybe_cut is not None and maybe_cut(entry)
+    return pcache.text_key(cap) + ("_whole" if whole else "")
+
+
+def _cached_caption(spec, pcache, cap):
+    entry = pcache.get(pcache.text_key(cap))
+    maybe_cut = getattr(spec, "text_maybe_cut", None)
+    if maybe_cut is None or (entry is not None and not maybe_cut(entry)):
+        return entry
+    whole = pcache.get(pcache.text_key(cap) + "_whole")
+    # Never with long prompts switched off: maybe_cut is False for every entry then.
+    return whole if whole is not None and maybe_cut(whole) else None
+
+
 def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
     """Encode captions, serving hits from the persistent cache and writing misses back; result aligned with to_encode, and no cache means plain encode_prompts."""
     if pcache is None:
@@ -3673,7 +3821,7 @@ def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
     hits: dict = {}
     misses = []
     for cap in to_encode:
-        entry = pcache.get(pcache.text_key(cap))
+        entry = _cached_caption(spec, pcache, cap)
         if entry is None:
             misses.append(cap)
         else:
@@ -3682,7 +3830,7 @@ def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
         for cap, emb in zip(misses, spec.encode_prompts(pipe, misses, device)):
             hits[cap] = emb
             try:
-                pcache.put(pcache.text_key(cap), emb)
+                pcache.put(_caption_key(spec, pcache, cap, emb), emb)
             except Exception:  # noqa: BLE001 -- disk-full etc.: the run still trains
                 pass
     return [hits[cap] for cap in to_encode]
@@ -3718,11 +3866,12 @@ def _load_warm_conditioning(
     to_encode,
     device,
     canvases = None,
+    spec = None,
 ):
     """Full hit: (caption_embeds, latent_cache), else (None, None); VAE/encoders never load."""
     embeds = []
     for cap in to_encode:
-        entry = pcache.get(pcache.text_key(cap))
+        entry = _cached_caption(spec, pcache, cap)
         if entry is None:
             return None, None
         embeds.append(entry)
@@ -3874,7 +4023,7 @@ def _nf4_compile_supported() -> bool:
 
 def _guard_vae_attention(vae) -> int:
     """Routes VAE single-head attention like inference (diffusion_vae_attn_chunked): on Windows ROCm
-    a kernel returns garbage at head dim 512. Returns patched module count; never raises."""
+    and some Linux gfx11 wheels a kernel returns garbage at head dim 512. Returns patched module count; never raises."""
     try:
         from core.inference.diffusion_vae_attn_chunked import install
         return install(vae)
@@ -4314,7 +4463,7 @@ def _train_dit(
     latent_cache = None
     if pcache is not None and use_cache:
         caption_embeds, latent_cache = _load_warm_conditioning(
-            pcache, image_paths, plan, to_encode, device, canvases
+            pcache, image_paths, plan, to_encode, device, canvases, spec
         )
         if caption_embeds is not None:
             _emit(
@@ -4487,6 +4636,8 @@ def _train_dit(
         )
 
     transformer.add_adapter(_lora_config())
+    if spec.after_adapter is not None:
+        spec.after_adapter(transformer, cfg)
     scaled_mm_calls0 = 0
     if fp16_amp:
         from core.training.diffusion_dit_fp16 import scaled_mm_stats
@@ -4503,7 +4654,7 @@ def _train_dit(
                 transformer,
                 device,
                 swap_request,
-                tokens = _block_swap_tokens(spec, cfg),
+                tokens = _block_swap_tokens(spec, cfg) + _long_caption_tokens(spec, caption_embeds),
                 batch = cfg.train_batch_size,
                 lowp = _lowp_swap_spec(transformer, lowp_swap, cfg.resolved_family, device),
             )
@@ -4578,6 +4729,8 @@ def _train_dit(
             base_precision, base_is_bnb = "nf4", True
             transformer.requires_grad_(False)
             transformer.add_adapter(_lora_config())
+            if spec.after_adapter is not None:
+                spec.after_adapter(transformer, cfg)
             gc_budget = None
             if cfg.gradient_checkpointing:
                 gc_budget = enable_budgeted_checkpointing(transformer, device)
@@ -4669,6 +4822,7 @@ def _train_dit(
         cache_vram_handler,
         set_vram_request_handler,
         fast_lora_enabled,
+        fast_lora_lowp_layers,
         fast_lora_stats,
         install_fast_lora,
         mark_lora_updated,
@@ -4678,12 +4832,15 @@ def _train_dit(
     # Eager only: a compiled graph already fuses PEFT's casts. The dequant cache needs CUDA's free-memory probe.
     dequant_cache = None
     fast_lora_layers = 0
+    # LoRA linears on the fast path over a frozen W8A8 int8 / fp8 base (UNSLOTH_DIFFUSION_FAST_LORA_LOWP=0: none).
+    fast_lora_lowp = {}
     fast_lora_hooks = ()
     if not compiled and device in ("cuda", "xpu") and fast_lora_enabled():
         int8_cache = base_precision == "int8" and not w8a8_on
         if _dequant_cache_wanted(base_is_bnb, device, fp16_amp, int8_base = int8_cache):
             dequant_cache = Nf4DequantCache()
         fast_lora_layers = install_fast_lora(transformer, dequant_cache, int8 = int8_cache)
+        fast_lora_lowp = fast_lora_lowp_layers(transformer)
         if fast_lora_layers:
             # After each optimizer step: recast the bf16 masters; after step 1: size the dequant cache.
             fast_lora_hooks = attach_training_hooks(
@@ -4708,6 +4865,7 @@ def _train_dit(
         compiled = compiled,
         base_precision = base_precision,
         fast_lora_layers = fast_lora_layers,
+        fast_lora_lowp_layers = sum(fast_lora_lowp.values()),
         **(_fp16_load_fields(fp16_report) if fp16_amp else {}),
     )
     # Read the commit after the base is on disk: an earlier identity says unresolved, so resume cannot detect a moved repo. Record the repo actually fetched.
@@ -5204,6 +5362,9 @@ def _train_dit(
             _emit(on_event, "fp16_stats", **fp16_stats)
     if fast_lora_layers:
         stats = {**fast_lora_stats(), **fp16_stats}
+        if fast_lora_lowp:
+            stats["fast_lora_lowp_layers"] = sum(fast_lora_lowp.values())
+            stats["fast_lora_lowp_by_kind"] = dict(fast_lora_lowp)
         if dequant_cache is not None:
             stats["dequant"] = dequant_cache.stats()
             set_vram_request_handler(None)

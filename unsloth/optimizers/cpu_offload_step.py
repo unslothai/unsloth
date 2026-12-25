@@ -112,16 +112,25 @@ def _ring_numel(
     sizes,
     stage_numel = None,
     at_most_total = False,
+    sliced = False,
 ):
     """An eighth of the owned elements (at most 256M), at least two of the largest weight; _GA_STAGE_MB overrides.
-    at_most_total: one region per weight is all a step uses (one or two owned weights would otherwise pin more)."""
+    at_most_total: one region per weight is all a step uses (one or two owned weights would otherwise pin more).
+    sliced: a bfloat16 accumulator streams a larger gradient through the ring in pieces, so a size asked for is kept
+    as is instead of growing to the largest weight."""
     sizes = [int(n) for n in sizes] or [MIN_NUMEL]
     if stage_numel is None:
         stage_numel = _stage_numel()
+    elif sliced:
+        sliced = (
+            False  # only the _GA_STAGE_MB budget is a cap; a caller's own size keeps the old floor
+        )
     if stage_numel is None:
         stage_numel = max(2 * max(sizes), min(sum(sizes) // 8, 256 << 20))
         if at_most_total:
             stage_numel = min(stage_numel, sum(sizes))
+    elif sliced:
+        return max(1, int(stage_numel))
     return max(int(stage_numel), max(sizes))
 
 
@@ -324,11 +333,15 @@ def float_moments(
     return out
 
 
+def _adam_eps(group):
+    """The eps packed Adam moments were made with. Adafactor's is a pair, and it has no such moments."""
+    eps = group.get("eps", 1e-8)
+    return 1e-8 if eps is None or isinstance(eps, (tuple, list)) else float(eps)
+
+
 def _optimizer_eps(optimizer, p):
-    return float(
-        next((g for g in optimizer.param_groups if any(q is p for q in g["params"])), {}).get(
-            "eps", 1e-8
-        )
+    return _adam_eps(
+        next((g for g in optimizer.param_groups if any(q is p for q in g["params"])), {})
     )
 
 
@@ -337,18 +350,99 @@ def float_moments_of(
     state_dict,
     state = None,
     keep_4bit = False,
+    dense_8bit = False,
 ):
     meta = {
-        key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
+        key: (tuple(p.shape), _adam_eps(saved))
         for live, saved in zip(optimizer.param_groups, state_dict.get("param_groups") or [])
         for p, key in zip(live["params"], saved.get("params", []))
     }
     state = state_dict["state"] if state is None else state
     # keep_4bit: AdamW4bit loads its packed codes itself (dense moments would take ~8 bytes per element)
+    # dense_8bit: blockwise 8-bit state (AdamW4bit's embeddings) for a torch Adam, which reads exp_avg only
     return {
-        i: v if keep_4bit and _is_q4_entry(v) else float_moments(v, *meta.get(i, (None, 1e-8)))
+        i: _q8_blockwise_dense(v, meta.get(i, (None,))[0])
+        if dense_8bit and _is_q8_blockwise_entry(v)
+        else v
+        if keep_4bit and _is_q4_entry(v)
+        else float_moments(v, *meta.get(i, (None, 1e-8)))
         for i, v in state.items()
     }
+
+
+_BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
+_BNB_MOMENTS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
+
+
+def _from_other_adam(entry):
+    if not isinstance(entry, dict):
+        return entry
+    from ..models.portable_resume import _dense
+
+    if isinstance(entry.get(_BNB_WRAPPED), dict):
+        entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **entry[_BNB_WRAPPED]}
+    if _BNB_MOMENTS.keys() <= entry.keys() and not _is_q8_blockwise_entry(entry):
+        entry = {_BNB_MOMENTS.get(k, k): v for k, v in entry.items()}
+    out = {
+        k: _dense(v) if k in _MOMENTS and type(v) is not torch.Tensor else v
+        for k, v in entry.items()
+    }
+    if isinstance(out.get("step"), int):  # bitsandbytes; torch's foreach step needs a tensor
+        out["step"] = torch.tensor(float(out["step"]), dtype = torch.float32)
+    return out
+
+
+_Q8_BLOCKWISE_KEYS = ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
+
+
+def _is_q8_blockwise_entry(entry):
+    return (
+        isinstance(entry, dict)
+        and all(torch.is_tensor(entry.get(k)) for k in _Q8_BLOCKWISE_KEYS)
+        and entry["state1"].dtype == torch.uint8
+    )
+
+
+def _q8_blockwise_dense(entry, shape = None):
+    from ..models.fsdp2_bnb_optim import _dequantize
+
+    out = {k: v for k, v in entry.items() if k not in _Q8_BLOCKWISE_KEYS}
+    for key, name in (("state1", "exp_avg"), ("state2", "exp_avg_sq")):
+        value = _dequantize(entry, key, entry[key].device)
+        out[name] = (
+            value.view(shape) if shape is not None and math.prod(shape) == value.numel() else value
+        )
+    return out
+
+
+def _load_q8_blockwise(s, entry, shape):
+    from ..models.fsdp2_bnb_optim import _BLOCKSIZE
+    from .cpu_adamw_lowmem import _TILE, BLOCK, q8_quantize
+
+    if BLOCK != _BLOCKSIZE or _TILE % BLOCK:
+        return False
+    n = math.prod(shape)
+    blocks = -(-n // BLOCK)
+    for i in ("1", "2"):
+        codes, absmax = entry["state" + i], entry["absmax" + i]
+        if codes.numel() != n or absmax.dim() != 1 or absmax.numel() != blocks:
+            return False
+    for i, key in (("1", "exp_avg"), ("2", "exp_avg_sq")):
+        moment = getattr(s, key)
+        codes = entry["state" + i].detach().reshape(-1)
+        absmax = entry["absmax" + i].detach().to("cpu", torch.float32).reshape(-1)
+        code = entry["qmap" + i].detach().to("cpu", torch.float32)
+        flat = None if isinstance(moment, tuple) else moment.view(-1)
+        for start in range(0, n, _TILE):
+            end = min(n, start + _TILE)
+            b0, b1 = start // BLOCK, -(-end // BLOCK)
+            scale = absmax[b0:b1].repeat_interleave(BLOCK)[: end - start]
+            values = torch.mul(code[codes[start:end].to("cpu").long()], scale)
+            if flat is not None:
+                flat[start:end].copy_(values)
+            else:
+                q8_quantize(values, moment[0][start:end], moment[1][b0:b1], key == "exp_avg")
+    return True
 
 
 def _load_moment(moment, key, state, shape):
@@ -383,6 +477,61 @@ def _load_moment(moment, key, state, shape):
             q8_quantize(value[start:end].float(), moment[0][start:end], moment[1][b0:b1], signed)
 
 
+class _Q8Ranges:
+    """float32 reads of a saved 8-bit moment, decoded per range: the 4-bit encoder never gets a whole float32 moment."""
+
+    __slots__ = ("codes", "absmax", "signed", "device")
+
+    def __init__(self, codes, absmax, signed):
+        self.codes, self.absmax = codes.detach().reshape(-1), absmax.detach().reshape(-1)
+        self.signed, self.device = signed, torch.device("cpu")
+
+    def numel(self):
+        return self.codes.numel()
+
+    def reshape(self, *shape):
+        return self
+
+    def detach(self):
+        return self
+
+    def to(self, *args, **kwargs):
+        return self
+
+    def __getitem__(self, index):
+        from .cpu_adamw_lowmem import BLOCK, _map
+
+        start, stop = index.start, index.stop
+        first = start // BLOCK  # a column-aligned range can start inside a 256 block
+        codes = _q8_codes(self.codes[first * BLOCK : stop])
+        absmax = _q8_absmax(self.absmax[first : -(-stop // BLOCK)])
+        out = _map(self.signed)[0].index_select(0, codes.int())
+        full = out.numel() // BLOCK * BLOCK
+        if full:
+            out[:full].view(-1, BLOCK).mul_(absmax[: full // BLOCK, None])
+        if out.numel() > full:
+            out[full:].mul_(absmax[full // BLOCK])
+        return out[start - first * BLOCK :]
+
+
+def _q8_ranges(state, n):
+    from .adamw_4bit import _CHUNK_ROWS_ELEMS
+    from .cpu_adamw_lowmem import BLOCK
+
+    # One encoder chunk: the dense decode is no larger and decodes v once, not twice.
+    if n <= _CHUNK_ROWS_ELEMS:
+        return None
+    out = []
+    for key in _MOMENTS:
+        codes, absmax = state.get(key), state.get(key + "_absmax")
+        if not (torch.is_tensor(codes) and torch.is_tensor(absmax)):
+            return None
+        if codes.numel() != n or absmax.numel() != -(-n // BLOCK):
+            return None
+        out.append(_Q8Ranges(codes, absmax, key == "exp_avg"))
+    return out
+
+
 def _load_q4(st, state, shape, eps):
     n = math.prod(shape)
     if _is_q4_entry(state) and state["m_codes"].numel() * 2 == n:
@@ -394,6 +543,8 @@ def _load_q4(st, state, shape, eps):
             return
     if _is_q4_entry(state):
         m, v = _q4_dense(state, n, eps)
+    elif (ranges := _q8_ranges(state, n)) is not None:
+        m, v = ranges
     else:
         dense = float_moments(state)
         m, v = dense.get("exp_avg"), dense.get("exp_avg_sq")
@@ -402,7 +553,7 @@ def _load_q4(st, state, shape, eps):
     from .adamw_4bit import _quantize_4bit, _table
 
     # eps 0 would divide 0 by 0 where v is 0 (a weight never stepped), a NaN scale for its whole block
-    _quantize_4bit(m.detach().to("cpu").float(), v.detach().to("cpu").float(), st, _table(), eps, 0)
+    _quantize_4bit(m.detach().to("cpu"), v.detach().to("cpu"), st, _table(), eps, 0)
 
 
 def _native():
@@ -645,6 +796,7 @@ class _Slot:
         "busy",
         "index",
         "version",
+        "acc_bad",
     )
 
 
@@ -752,7 +904,7 @@ class CpuStepEngine:
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
         s.busy = 0
-        s.acc, s.acc_n, s.acc_final = None, 0, False
+        s.acc, s.acc_n, s.acc_final, s.acc_bad = None, 0, False, False
         if self.acc_dtype is not None:
             self._accumulator(s)
         s.version = p._version
@@ -795,7 +947,7 @@ class CpuStepEngine:
             self._accumulator(s)
         if sizes is None:
             sizes = [s.master.numel() for s in self.slots.values()]
-        self._ring = _Ring(_ring_numel(sizes, stage_numel))
+        self._ring = _Ring(_ring_numel(sizes, stage_numel, sliced = dtype == torch.bfloat16))
 
     def enable_grad_ring(
         self,
@@ -824,7 +976,7 @@ class CpuStepEngine:
         """Drop what was accumulated (an abandoned step)."""
         self._wait()
         for s in self.slots.values():
-            s.acc_n, s.acc_final = 0, False
+            s.acc_n, s.acc_final, s.acc_bad = 0, False, False
 
     def reset_state(self, s):
         self._wait([s])
@@ -843,6 +995,13 @@ class CpuStepEngine:
         shape = s.master.shape
         if _moment_dtype_of(s.exp_avg) != _slot_dtype(shape, self.moment_dtype):
             s.exp_avg, s.exp_avg_sq = _new_moments(shape, self.moment_dtype)
+        if _is_q8_blockwise_entry(state):
+            if not isinstance(s.exp_avg, _Q4) and _load_q8_blockwise(s, state, shape):
+                step = state.get("step")
+                if step is not None:
+                    s.step.fill_(_float(step))
+                return
+            state = _q8_blockwise_dense(state, shape)
         if isinstance(s.exp_avg, _Q4):
             _load_q4(s.exp_avg, state, shape, eps)
         else:
@@ -1016,6 +1175,8 @@ class CpuStepEngine:
             direct = (
                 s.acc is s.grad and s.acc_n == 0 and not s.busy
             )  # bfloat16, first micro-batch, slot idle
+        if not direct and s.acc is s.grad and n > self._ring.size:
+            return self._accumulate_sliced(s, p, grad, final, hparams, policy, key)
         if direct:
             start, staged = None, s.acc
         else:
@@ -1041,6 +1202,58 @@ class CpuStepEngine:
                 self._ring.give(start)
             raise
         self._queue.put(("acc", s, start, n, bool(final), hparams, policy, key, copied, ready))
+
+    def _accumulate_sliced(self, s, p, grad, final, hparams, policy, key):
+        """A bfloat16 accumulator's gradient larger than the staging ring: pieces of half the ring (one copies while the
+        worker adds the other), each queued before the next take(); only the last one counts the micro-batch."""
+        n = s.master.numel()
+        piece = max(1, self._ring.size // 2)
+        flat = grad.view(-1)
+        queued = False
+        compute = torch.cuda.current_stream(self.device)
+        ready = torch.cuda.Event()
+        ready.record(compute)
+        self.d2h.wait_event(ready)
+        grad.record_stream(self.d2h)  # kept until every piece was copied
+        try:
+            for offset in range(0, n, piece):
+                length = min(piece, n - offset)
+                last = offset + length == n
+                began = time.perf_counter()
+                start, staged = self._ring.take(length)
+                self.stage_wait_seconds += time.perf_counter() - began
+                try:
+                    with torch.cuda.stream(self.d2h):
+                        if final and last:
+                            self._stale_master(s, p)
+                        staged.copy_(flat.narrow(0, offset, length), non_blocking = True)
+                    copied = torch.cuda.Event()
+                    copied.record(self.d2h)
+                    with self._cond:
+                        s.busy += 1
+                except BaseException:
+                    self._ring.give(start)
+                    raise
+                queued = True
+                item = (
+                    start,
+                    offset,
+                    length,
+                    last,
+                    bool(final),
+                    hparams,
+                    policy,
+                    key,
+                    copied,
+                    ready,
+                )
+                self._queue.put(("acc_part", s) + item)
+        except BaseException:
+            if queued:  # a micro-batch only partly added: the worker drops the accumulation after those pieces
+                with self._cond:
+                    s.busy += 1
+                self._queue.put(("acc_abort", s))
+            raise
 
     def step_accumulated_async(
         self,
@@ -1077,6 +1290,15 @@ class CpuStepEngine:
         start = None
         s = item[1]
         try:
+            if item[0] == "acc_abort":
+                s.acc_n, s.acc_final, s.acc_bad = 0, False, False
+                return
+            if item[0] == "acc_part":
+                _, s, start, offset, length, last, final, hp, policy, key, copied, ready = item
+                self._process_part(
+                    s, start, offset, length, last, final, hp, policy, key, copied, ready
+                )
+                return
             if item[0] == "acc":
                 _, s, start, n, final, hp, policy, key, copied, ready = item
                 began = time.perf_counter()
@@ -1123,6 +1345,42 @@ class CpuStepEngine:
                 with self._cond:
                     s.busy -= 1
                     self._cond.notify_all()
+
+    def _process_part(self, s, start, offset, length, last, final, hp, policy, key, copied, ready):
+        try:
+            began = time.perf_counter()
+            copied.synchronize()
+            self.d2h_wait_seconds += time.perf_counter() - began
+            if not s.acc_bad:
+                began = time.perf_counter()
+                staged = self._ring.buffer.narrow(0, start, length)
+                view = s.acc.view(-1).narrow(0, offset, length)
+                with torch.no_grad():
+                    if s.acc_n == 0:
+                        view.copy_(staged)
+                    else:
+                        view.add_(staged)
+                self.acc_seconds += time.perf_counter() - began
+        except BaseException:
+            s.acc_bad = True
+            if last:
+                s.acc_n, s.acc_final, s.acc_bad = 0, False, False
+            raise
+        if not last:
+            return
+        if s.acc_bad:  # an earlier piece failed: drop the incomplete accumulation
+            s.acc_n, s.acc_final, s.acc_bad = 0, False, False
+            return
+        s.acc_n += 1
+        self.acc_adds += 1
+        if not final:
+            return
+        s.acc_final = True
+        square = float(torch.linalg.vector_norm(s.acc, dtype = torch.float32)) ** 2
+        coef = policy(key, square) if policy is not None else None
+        if coef is _DEFER:
+            return
+        self._step_accumulated(s, None, hp, coef, ready)
 
     def _step_accumulated(self, s, scratch, hp, coef, ready):
         self._fence(s)
@@ -1253,8 +1511,10 @@ class CpuStepEngine:
     def _step_grad(self, s, grad, hp, c, native):
         scale = None
         if c is not None:
-            if c < 1.0 / torch.finfo(torch.float32).max:
-                grad.mul_(c)  # 1 / c overflows for a zero coefficient: scale directly
+            if not c >= 1.0 / torch.finfo(torch.float32).max:
+                # 1 / c overflows for a zero coefficient, and the 4-bit step ignores scale: a NaN one (a NaN
+                # gradient norm) is applied directly too, as torch's clip_grad_norm_ does.
+                grad.mul_(c)
             elif c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32, device = "cpu")
         group = dict(
@@ -1680,7 +1940,8 @@ class CpuOptimizerStep:
             ratio = prev_total / max(self._acc_prev_seen, 1e-30)
             if math.isfinite(ratio):
                 estimate = max(seen, seen * ratio)
-        return min(1.0, limit / (math.sqrt(estimate) + 1e-6))
+        # min(x, 1.0) keeps a NaN x (a NaN gradient norm), as torch.clamp in _coef; min(1.0, x) would drop it.
+        return min(limit / (math.sqrt(estimate) + 1e-6), 1.0)
 
     def _flush_accumulated(self, limit, clip):
         engine = self.engine
@@ -1722,7 +1983,8 @@ class CpuOptimizerStep:
         total = self._acc_seen
         if small:
             total += float(torch.stack([n * n for n in _norms([p.grad for p in small])]).sum())
-        coef = min(1.0, limit / (math.sqrt(total) + 1e-6)) if clip else None
+        # min(x, 1.0) keeps a NaN norm's coefficient, as _acc_policy.
+        coef = min(limit / (math.sqrt(total) + 1e-6), 1.0) if clip else None
         for p in pending:
             engine.step_accumulated_async(p, hyperparameters(self.optimizer, self._group(p)), coef)
             self._dispatched.add(id(p))
@@ -1860,6 +2122,8 @@ class CpuOptimizerStep:
                             raw[key + "_absmax"] = entry[key + "_absmax"]
                     if _is_q4_entry(entry):
                         raw.update({k: entry[k] for k in _Q4_KEYS if k in entry})
+                    if _is_q8_blockwise_entry(entry):
+                        raw.update({k: entry[k] for k in _Q8_BLOCKWISE_KEYS})
                 if raw:
                     stash[index] = raw
                     entry = {k: v for k, v in entry.items() if k not in raw}
@@ -1878,15 +2142,18 @@ class CpuOptimizerStep:
                 if index in saved:
                     p = params[saved.index(index)]
                     if id(p) not in self.owned:
+                        dense = (
+                            _q8_blockwise_dense(raw, p.shape)
+                            if _is_q8_blockwise_entry(raw)
+                            else float_moments(raw, p.shape, _optimizer_eps(_optimizer, p))
+                        )
                         raw = {
                             k: (
                                 v.to(dtype = p.dtype, device = p.device)
                                 if p.is_floating_point()
                                 else v.to(p.device)
                             )
-                            for k, v in float_moments(
-                                raw, p.shape, _optimizer_eps(_optimizer, p)
-                            ).items()
+                            for k, v in dense.items()
                         }
                     _optimizer.state[p].update(raw)
             stash.clear()
@@ -1904,7 +2171,13 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
-        state = float_moments_of(self.optimizer, state_dict, state)
+        state = {i: _from_other_adam(v) for i, v in state.items()}
+        state = float_moments_of(
+            self.optimizer,
+            state_dict,
+            state,
+            dense_8bit = isinstance(self.optimizer, (torch.optim.Adam, torch.optim.AdamW)),
+        )
         result = load(dict(state_dict, state = state), *args, **kwargs)
         for key, p in self.owned.items():
             if adam_kind(self.optimizer, self._group(p)) != "adamw":
@@ -1915,7 +2188,12 @@ class CpuOptimizerStep:
         for saved_id, key in mine.items():
             p = self.owned[key]
             s = self.engine.slot(p)
-            saved = self.engine.detach_state(s, taken[saved_id]) if saved_id in taken else None
+            # Decoded one weight at a time: torchao's moments grow 4x as float32.
+            saved = (
+                self.engine.detach_state(s, _from_other_adam(taken.pop(saved_id)))
+                if saved_id in taken
+                else None
+            )
             self.engine.resync_master(p)
             self.engine.reset_state(s)
             if saved is not None:

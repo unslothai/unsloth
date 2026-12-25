@@ -581,6 +581,20 @@ class StanceOverridden(WouldRecord):
     eager and could not raise its recompile, so that size is skipped and nothing is stored."""
 
 
+def _block_misses() -> int:
+    try:
+        from .diffusion_block_graph import race_misses
+        return race_misses()
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _refuse_block_misses(before: int) -> None:
+    """Block / segment graphs ran eager in this idle-race render where a user's render would warm or record one."""
+    if _block_misses() != before:
+        raise WouldRecord("its render would warm up or record a block CUDA graph")
+
+
 def would_compile(exc: BaseException) -> bool:
     text = f"{type(exc).__name__}: {exc}"
     return "fail_on_recompile" in text or "RecompileError" in text
@@ -674,6 +688,7 @@ def run_race(
     held_out: Optional[Callable[[dict], bool]] = None,
     held_out_budget_s: float = 0.0,
     idle_safe: bool = False,
+    finished: Optional[dict] = None,
 ) -> dict:
     """Race serial against batched at each size on an idle engine; persist each size's verdict (losers too).
 
@@ -685,7 +700,8 @@ def run_race(
 
     ``generate`` is the backend's generate. ``idle`` is checked before every render: a request that starts waiting
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
-    that would compile."""
+    that would compile. ``finished`` (the caller's dict, one per load) keeps an aborted size's finished repeats: each
+    times serial and batched side by side, so the next call goes on from them unless the load runs differently now."""
     from . import diffusion_cuda_graph as cuda_graph
     from . import diffusion_prompt_cache as prompt_cache
     from .diffusion_batched import no_oom_split
@@ -728,17 +744,22 @@ def run_race(
     ) -> tuple[float, Any]:
         if not idle():
             raise _Aborted()
+        misses = _block_misses()
         start = clock()
         # ``eager``: the solo render on the batched-eager arm's own path, so a replay check compares like for like.
         with (
             _graphs_bypassed(handles) if eager else _nullctx(),
             cuda_graph.forced_eager() if eager else _nullctx(),
             dynamo_eager() if eager and path_dynamo_off[0] else _nullctx(),
+            # A one-image OOM must reach the capacity rule, not retry inside this arm's clock.
+            no_oom_split(),
             _abort_on_request(idle, _Aborted),
             prompt_cache.fresh_encodes(),
         ):
             out = generate(prompt = prompt, seed = seed_, **common)
-        return clock() - start, (out.get("images") or [None])[0]
+        elapsed = clock() - start
+        _refuse_block_misses(misses)
+        return elapsed, (out.get("images") or [None])[0]
 
     def batch(
         prompts: list,
@@ -753,6 +774,7 @@ def run_race(
         if dynamo_off is None:
             dynamo_off = path_dynamo_off[0]
         before = _pipe_rows()
+        misses = _block_misses()
         start = clock()
         with (
             dynamo_eager() if dynamo_off else _nullctx(),
@@ -773,6 +795,7 @@ def run_race(
                 **common,
             )
         elapsed = clock() - start
+        _refuse_block_misses(misses)
         # A split call is not measured; a generate that records no pipe call makes no claim either way.
         rows = _rows_since(before)
         if rows and rows != {len(prompts): 1}:
@@ -812,12 +835,14 @@ def run_race(
             )
             if handles and not (graph_ok and compiled_ok):
                 arms, unraced = ["batched_eager"], "graph"
+            if compiled_load and not stance_supported():
+                # Without torch.compiler.set_stance nothing stops a recompile (a size compiled before can recompile
+                # after its guards fail), and nothing runs a compiled module eager.
+                report["sizes"][str(size)] = {
+                    "skipped": "this torch has no torch.compiler.set_stance, so a compiled load's step could compile"
+                }
+                continue
             if not compiled_ok:
-                if not stance_supported():
-                    report["sizes"][str(size)] = {
-                        "skipped": "its first batched step would compile, and this torch cannot run it eager"
-                    }
-                    continue
                 dynamo_off = True
                 unraced = unraced or "compiled"
         # The graph arm records only outside the idle race; in it, it replays a graph this process already holds.
@@ -827,6 +852,22 @@ def run_race(
         }
         path_dynamo_off[0] = dynamo_off
         kept_before = _batched_keys(handles)
+        way = (
+            configuration,
+            load_key(state),
+            _kernel_refreshes(),
+            canvas,
+            bool(accuracy),
+            tuple(arms),
+            dynamo_off,
+            tuple(prompts),
+        )
+        earlier = finished.pop(size, None) if finished is not None else None
+        if earlier is None or earlier[0] != way:
+            earlier = (way, {arm: [] for arm in arms}, [[] for _ in prompts])
+        samples: dict[str, list] = earlier[1]
+        # Hashed after each timed solo, so serial timings exclude it.
+        solo_digests: list = earlier[2]
         try:
             # Warm-ups (untimed): the serial shape, then each batched arm; a batched graph at this size records here.
             solo(prompts[0], seeds[0])
@@ -835,10 +876,7 @@ def run_race(
                     batch(prompts, seeds, **arm_calls["batched"])
                 if "batched_eager" in arms:
                     batch(prompts, seeds, eager = True, dynamo_off = dynamo_off)
-            samples: dict[str, list] = {arm: [] for arm in arms}
-            # Hashed after each timed solo, so serial timings exclude it.
-            solo_digests: list = [[] for _ in prompts]
-            for _ in range(max(1, int(repeats))):
+            for _ in range(max(1, int(repeats)) - len(samples[arms[0]])):
                 order = ["serial", *arms]
                 rng.shuffle(order)
                 serial_times: list = []
@@ -918,6 +956,10 @@ def run_race(
                     prompts = held_prompts,
                 )
         except _Aborted:
+            done = len(samples[arms[0]])
+            if finished is not None and done and _execution_configuration(state) == configuration:
+                # The repeat under way goes, its solo digests too.
+                finished[size] = (way, samples, [digests[:done] for digests in solo_digests])
             # No verdict for this size, so no request can use what its warm-up recorded: drop it before returning.
             report["sizes"][str(size)] = {
                 "aborted": "a request started waiting for the slot",
@@ -1004,6 +1046,15 @@ def run_race(
         elif persist:
             verdict["persisted"] = False
     return report
+
+
+def _kernel_refreshes() -> int:
+    """Changes when raced INT8 kernels replace the ones the renders use."""
+    try:
+        from .diffusion_int8_cutlass_defer import refreshes
+        return refreshes()
+    except Exception:  # noqa: BLE001 - no INT8 kernels here
+        return 0
 
 
 def _execution_configuration(state: Any) -> tuple:

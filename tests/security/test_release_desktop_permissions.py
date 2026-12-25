@@ -124,29 +124,58 @@ def test_build_matrix_hands_off_assets_without_release_credentials():
     assert not any("gh release edit" in step.get("run", "") for step in publish["steps"])
 
 
-def test_post_publish_scan_job_holds_no_release_credentials():
-    """virustotal-scan uploads release assets to a third party, so it must hold no release token."""
-    scan = _workflow()["jobs"]["virustotal-scan"]
+def test_windows_installer_starts_with_the_matrix_and_gates_on_both_windows_legs():
+    """The packager queues beside the build matrix instead of after its slowest leg, so its
+    wait step is the only thing standing between a failed Windows leg and a signed bundle."""
+    workflow = _workflow()
+    build = workflow["jobs"]["build"]
+    installer = workflow["jobs"]["windows-installer"]
+    publish = workflow["jobs"]["publish-release"]
 
-    assert "permissions" not in scan
-    assert "GITHUB_TOKEN" not in scan.get("env", {})
-    assert "GH_TOKEN" not in scan.get("env", {})
+    assert installer["needs"] == ["prepare-version"]
+    assert installer["permissions"] == {"contents": "read", "actions": "read"}
 
-    for step in scan["steps"]:
-        env = step.get("env", {})
-        assert "GITHUB_TOKEN" not in env, step.get("name")
-        assert "GH_TOKEN" not in env, step.get("name")
-        if step.get("uses", "").startswith("actions/checkout@"):
-            assert step["with"]["persist-credentials"] is False
-        assert "gh release" not in (step.get("run") or "")
-
-    secrets = {
-        value
-        for step in scan["steps"]
-        for value in step.get("env", {}).values()
-        if isinstance(value, str) and "secrets." in value
+    wait = next(
+        step for step in installer["steps"] if step.get("name") == "Wait for the Windows builds"
+    )
+    assert wait["shell"] == "bash"
+    wait_run = wait["run"]
+    windows_legs = {
+        f"Build {entry['label']}"
+        for entry in build["strategy"]["matrix"]["include"]
+        if entry["platform"] == "windows-latest"
     }
-    assert secrets == {"${{ secrets.VIRUS_TOTAL_API_TOKEN }}"}
+    assert windows_legs == {"Build Windows (x64)", "Build Windows (ARM64)"}
+    for leg in windows_legs:
+        assert f"'{leg}'" in wait_run, leg
+    assert "refusing to package, these build jobs did not succeed" in wait_run
+    assert "refusing to package without confirming they ran" in wait_run
+
+    loop_body = _poll_loop_body(wait_run)
+    assert "actions/runs/${GITHUB_RUN_ID}/jobs" in loop_body, wait_run
+    assert re.search(r'!=\s*"completed"', loop_body), wait_run
+    assert re.search(r'!=\s*"success"', loop_body), wait_run
+    assert re.search(r"^\s*sleep\b", loop_body, re.MULTILINE), wait_run
+    assert re.search(r"^\s*break\b", loop_body, re.MULTILINE), wait_run
+
+    # It must clear before the native installers are downloaded or anything is signed.
+    names = [step.get("name") for step in installer["steps"]]
+    download = next(
+        index
+        for index, step in enumerate(installer["steps"])
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert names.index("Wait for the Windows builds") < download, names
+    assert names.index("Wait for the Windows builds") < names.index(
+        "Package and sign both architectures"
+    )
+
+    # publish-release now sees the packager's job record from the start and gates on it directly.
+    publish_wait = next(
+        step for step in publish["steps"] if step.get("name") == "Wait for the build matrix"
+    )["run"]
+    assert "'Package Windows installer'" in publish_wait
+    assert installer["name"] == "Package Windows installer"
 
 
 def test_versioned_release_hides_updater_signature_assets():
@@ -288,3 +317,46 @@ def test_the_updater_workflow_is_manual_dispatch_only():
     assert "gh release upload" not in restore["run"]
     assert "-f make_latest=true" in restore["run"]
     assert triggers["workflow_dispatch"]["inputs"]["repair_pointer"]["default"] is False
+
+
+def test_discord_announce_waits_for_publish_only():
+    """Release Desktop announces on Discord once publish-release succeeds."""
+    workflow = _workflow()
+    announce = workflow["jobs"]["discord-announce"]
+
+    assert announce["needs"] == ["prepare-version"]
+    assert "!inputs.draft" in announce["if"]
+    assert "github.repository == 'unslothai/unsloth'" in announce["if"]
+    assert announce["permissions"] == {"contents": "read", "actions": "read"}
+    assert "continue-on-error" not in announce
+
+    names = [step.get("name") for step in announce["steps"]]
+    wait = names.index("Wait for the published release")
+    post = names.index("Post to Discord")
+    assert wait < post
+
+    wait_run = announce["steps"][wait]["run"]
+    assert "LEGS=('Publish desktop release')" in wait_run
+    assert "Package Windows installer" not in wait_run
+    assert "VirusTotal" not in wait_run
+    assert "refusing to announce, these jobs did not succeed" in wait_run
+    loop = _poll_loop_body(wait_run)
+    assert '!= "completed"' in loop and '!= "success"' in loop
+
+    step = announce["steps"][post]
+    assert step["env"]["TAG"] == "${{ needs.prepare-version.outputs.desktop_release_tag }}"
+    assert step["env"]["DISCORD_RELEASES_WEBHOOK"] == "${{ secrets.DISCORD_RELEASES_WEBHOOK }}"
+    assert "discord_release_announce.py" in step["run"]
+    for s in announce["steps"]:
+        if s.get("uses", "").startswith("actions/checkout@"):
+            assert s["with"]["persist-credentials"] is False
+        assert "gh release" not in (s.get("run") or "")
+
+    # Only one path posts automatically.
+    standalone = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "discord-release-announce.yml").read_text(
+            encoding = "utf-8"
+        )
+    )
+    triggers = standalone.get("on", standalone.get(True))
+    assert set(triggers) == {"workflow_dispatch"}

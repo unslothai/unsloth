@@ -32,8 +32,14 @@ from core.inference.engram_tables import (
     engram_tables,
     remember_listing,
     remembered_listing,
+    standalone_table_cached,
 )
-from hub.schemas.inventory import EngramTableDetail, GgufVariantDetail, GgufVariantsResponse
+from hub.schemas.inventory import (
+    CheckpointUpdateResponse,
+    EngramTableDetail,
+    GgufVariantDetail,
+    GgufVariantsResponse,
+)
 from hub.utils import download_manifest
 from hub.utils import download_registry
 from hub.utils import inventory_scan as hf_cache_scan
@@ -71,8 +77,12 @@ from hub.utils.paths import (
 
 # Loader's normalizer, not the hub's: they disagree on WSL, and only it names what the load opens.
 from utils.paths import normalize_path as _loader_normalize_path
+from utils.paths import is_unfinished_hf_local_dir
 from utils.utils import hf_env_offline
+from utils.scan_memo import in_scan_memo
 from hub.services.models.common import (
+    _STRATA_PLE_FILENAMES,
+    _has_strata_ple_header,
     _is_imatrix_filename,
     _is_mmproj_filename,
     _is_mtp_drafter_path,
@@ -108,6 +118,11 @@ _VARIANT_REQUIREMENT_NEG_TTL = 60.0
 # Fail fast on a slow link so the variant render isn't blocked for seconds.
 _GGUF_METADATA_TIMEOUT_SECONDS = 5.0
 _VARIANT_HASH_LOCK = threading.Lock()
+_HF_UPSTREAM_SIBLINGS: "OrderedDict[tuple[str, str], tuple[Optional[list], float]]" = OrderedDict()
+_HF_UPDATE_POS_TTL = 300.0
+_HF_UPDATE_NEG_TTL = 120.0
+_HF_UPDATE_TIMEOUT_SECONDS = 3.0
+_HF_UPDATE_COOLDOWNS: dict[str, float] = {}
 
 
 class VariantIncompleteDeleteResult(NamedTuple):
@@ -291,6 +306,7 @@ def _with_remembered_engram(
                     filename = t.filename,
                     size_bytes = t.size_bytes,
                     downloaded = cached[t.precision],
+                    deletable = standalone_table_cached(repo_id, t.precision),
                 )
                 for t in tables
             ],
@@ -309,8 +325,10 @@ def _variant_requirement_may_be_forgotten() -> bool:
         return _VARIANT_REQUIREMENT_FORGOTTEN
 
 
-def _build_gguf_variant_requirements(siblings: list) -> dict[str, _GgufVariantRequirement]:
-    return build_gguf_variant_plans(siblings) or precision_folder_plans(siblings)
+def _build_gguf_variant_requirements(
+    siblings: list, repo_id: Optional[str] = None
+) -> dict[str, _GgufVariantRequirement]:
+    return build_gguf_variant_plans(siblings, repo_id) or precision_folder_plans(siblings)
 
 
 def gguf_variant_requirements(
@@ -358,7 +376,7 @@ def _fetch_gguf_variant_requirements(
             _variant_requirement_neg_cache_set(repo_key)
             return {}
         siblings = list(info.siblings)
-    requirements = _build_gguf_variant_requirements(siblings)
+    requirements = _build_gguf_variant_requirements(siblings, repo_id)
     if requirements:
         _variant_requirement_cache_set_many(repo_id, hf_token, requirements)
     _variant_requirement_neg_cache_clear(repo_key)
@@ -372,6 +390,76 @@ def _gguf_all_variant_requirements(
     siblings: Optional[list] = None,
 ) -> dict[str, _GgufVariantRequirement]:
     return _fetch_gguf_variant_requirements(repo_id, hf_token, siblings = siblings)
+
+
+def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequirement]]:
+    """Return upstream plans for an additive verdict, {} for no verdict, or None outside ModelScope."""
+    siblings = hf_upstream_siblings(repo_id)
+    if siblings is None:
+        return None
+    return _build_gguf_variant_requirements(siblings, repo_id) if siblings else {}
+
+
+def hf_upstream_siblings(repo_id: str) -> Optional[list]:
+    """Hugging Face's own file list (with hashes) for an update check under ModelScope, which can lag
+    the upstream repo: [] for no verdict, None outside ModelScope. Cached, with a per-host cooldown."""
+    try:
+        from utils.hub_settings import active_source, hugging_face_endpoint, MODELSCOPE
+
+        if active_source() != MODELSCOPE:
+            return None
+        if hf_env_offline():
+            return []
+        from hub.modelscope.upstream import has_explicit_repo_alias
+
+        if has_explicit_repo_alias("model", repo_id):
+            return []
+        endpoint = hugging_face_endpoint()
+    except Exception:
+        return []
+    key = (endpoint, repo_id.lower())
+    now = time.monotonic()
+    with _VARIANT_HASH_LOCK:
+        cached = _HF_UPSTREAM_SIBLINGS.get(key)
+        if cached is not None:
+            known, stamp = cached
+            if now - stamp < (_HF_UPDATE_POS_TTL if known is not None else _HF_UPDATE_NEG_TTL):
+                return known or []
+        if now < _HF_UPDATE_COOLDOWNS.get(endpoint, 0.0):
+            return []
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    unreachable = False
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi(endpoint = endpoint, token = False).model_info(
+            repo_id,
+            files_metadata = True,
+            timeout = _HF_UPDATE_TIMEOUT_SECONDS,
+        )
+        found: Optional[list] = list(info.siblings or ())
+    except OfflineModeIsEnabled:
+        return []
+    except Exception as e:
+        from core.inference.hub_reachability import connection_failed, httpx_modules
+
+        logger.debug("Hugging Face hashes for the update check of %s unavailable: %s", repo_id, e)
+        found = None
+        unreachable = connection_failed(e) or any(
+            isinstance(e, httpx.TransportError) for httpx in httpx_modules()
+        )
+    now = time.monotonic()
+    with _VARIANT_HASH_LOCK:
+        if unreachable:
+            for host, retry_at in tuple(_HF_UPDATE_COOLDOWNS.items()):
+                if now >= retry_at:
+                    _HF_UPDATE_COOLDOWNS.pop(host)
+            _HF_UPDATE_COOLDOWNS[endpoint] = now + _HF_UPDATE_NEG_TTL
+        _HF_UPSTREAM_SIBLINGS[key] = (found, now)
+        _HF_UPSTREAM_SIBLINGS.move_to_end(key)
+        while len(_HF_UPSTREAM_SIBLINGS) > _VARIANT_HASH_MAX:
+            _HF_UPSTREAM_SIBLINGS.popitem(last = False)
+    return found or []
 
 
 def _manifest_variant_blob_hashes(
@@ -473,9 +561,10 @@ def _variant_dependency_key(repo_id: str, filename: str) -> Optional[str]:
         inner_dim = None
         if fam.name == "flux.2-klein":
             from core.inference.diffusion_compat import flux2_inner_dim_for_pick
+            from core.inference.family_name_match import model_identity
 
             inner_dim = flux2_inner_dim_for_pick(repo_id, filename, allow_network = False)
-            identity = f"{repo_id}/{filename}".lower()
+            identity = f"{model_identity(repo_id)}/{filename}".lower()
             sized = re.search(r"(?<![a-z0-9])(?:4b|9b)(?![a-z0-9])", identity)
             if (
                 inner_dim is None
@@ -704,6 +793,8 @@ def _variant_update_available_from_requirement(
     requirement: Optional[_GgufVariantRequirement],
     variant: str,
     alternates: Optional[dict[str, frozenset[str]]] = None,
+    *,
+    missing_is_update: bool = True,
 ) -> bool:
     if requirement is None or not local_blobs:
         return False
@@ -721,7 +812,9 @@ def _variant_update_available_from_requirement(
             continue
         local_set = local_by_posix.get(path)
         if not local_set:
-            return True
+            if missing_is_update:
+                return True
+            continue
         if remote_blob in local_set:
             continue
         # An earlier blob the repo declares equivalent (unsloth_alternates.json) is current too.
@@ -1295,6 +1388,7 @@ async def _mlx_precision_variants_answer(
     offline: bool,
     cache_readable: bool = True,
     info = None,
+    check_updates: bool = False,
 ) -> Optional[VariantsAnswer]:
     """The precision folders of an MLX repo (``4-bit/``, ``6-bit/``, ``8bit/``) as its variants,
     else None. Each folder is a whole checkpoint, so a pick downloads and loads that folder alone.
@@ -1302,9 +1396,11 @@ async def _mlx_precision_variants_answer(
     if is_local_path(repo_id) or not _is_valid_repo_id(repo_id):
         return None
     from hub.utils.mlx_variants import (
+        cached_precision_folders,
         cached_precision_snapshots,
-        is_complete_precision_checkpoint,
+        commit_hashes,
         looks_like_mlx_repo,
+        weights_stale,
     )
     from hub.utils.snapshot_filters import (
         precision_variant_subfolders,
@@ -1344,6 +1440,17 @@ async def _mlx_precision_variants_answer(
             # A caller refused this repo's cache learns nothing from it.
             if not cache_readable:
                 return None
+            for folder, path in cached_precision_folders(repo_id).items():
+                try:
+                    folder_sizes = {
+                        f"{folder}/{child.name}": child.stat().st_size
+                        for child in path.iterdir()
+                        if child.is_file()
+                    }
+                except OSError:
+                    continue
+                cached_folders[folder] = (path, folder_sizes, True)
+            # Other refs/main folders (torn, or a Studio fetch unfinished) list as not downloaded.
             for snapshot in cached_precision_snapshots(repo_id):
                 try:
                     local_sizes = {
@@ -1354,17 +1461,9 @@ async def _mlx_precision_variants_answer(
                 except OSError:
                     continue
                 for folder, names in precision_variant_subfolders(local_sizes).items():
-                    previous = cached_folders.get(folder)
-                    if previous is not None and previous[2]:
-                        continue
-                    path = snapshot / folder
-                    complete = is_complete_precision_checkpoint(path)
-                    if previous is None or complete:
-                        cached_folders[folder] = (
-                            path,
-                            {name: local_sizes[name] for name in names},
-                            complete,
-                        )
+                    if folder not in cached_folders:
+                        sizes_of = {name: local_sizes[name] for name in names}
+                        cached_folders[folder] = (snapshot / folder, sizes_of, False)
             for path, folder_sizes, _ in cached_folders.values():
                 sizes.update(folder_sizes)
                 try:
@@ -1378,7 +1477,29 @@ async def _mlx_precision_variants_answer(
         if not folders:
             return None
         online_cache = cache_readable and not cached_folders
-        snapshots = list(cached_precision_snapshots(repo_id)) if online_cache else []
+        admitted = cached_precision_folders(repo_id) if online_cache else {}
+        # A case-insensitive volume still opens a folder the Hub renamed by case.
+        folded: dict[str, Path] = {}
+        for name, path in admitted.items():
+            folded.setdefault(name.lower(), path)
+        # A complete cached folder the Hub no longer lists still loads, as a cached GGUF quant does.
+        dropped: set[str] = set()
+        listed = {folder.lower() for folder in folders}
+        for name, path in admitted.items():
+            if name.lower() in listed:
+                continue
+            try:
+                local = {
+                    f"{name}/{child.name}": child.stat().st_size
+                    for child in path.iterdir()
+                    if child.is_file()
+                }
+            except OSError:
+                continue
+            sizes.update(local)
+            folders[name] = list(local)
+            listed.add(name.lower())
+            dropped.add(name)
 
         def _weights(names) -> Optional[tuple[str, ...]]:
             # Content hashes: two folders of one architecture and dtype can match in size alone.
@@ -1390,24 +1511,59 @@ async def _mlx_precision_variants_answer(
             if repo_ships_root_safetensors(sizes)
             else None
         )
-        rows = sorted(
-            (
-                GgufVariantDetail(
-                    filename = f"{folder}/",
-                    quant = folder,
-                    size_bytes = sum(sizes[name] for name in names),
-                    download_size_bytes = sum(sizes[name] for name in names),
-                    downloaded = (
-                        cached_folders[folder][2]
-                        if folder in cached_folders
-                        else any(
-                            is_complete_precision_checkpoint(snapshot / folder)
-                            for snapshot in snapshots
-                        )
+
+        def _folder_weights(folder: str, files) -> dict[str, tuple[Optional[str], int]]:
+            return {
+                name[len(folder) + 1 :]: (sha, size)
+                for name, sha, size in files
+                if name.startswith(f"{folder}/") and name.lower().endswith(".safetensors")
+            }
+
+        def _row(folder: str, names) -> GgufVariantDetail:
+            if folder in cached_folders:
+                complete = cached_folders[folder][0] if cached_folders[folder][2] else None
+            else:
+                complete = admitted.get(folder) or folded.get(folder.lower())
+            # Hashes come from this request's Hub read; a cache-only listing claims no update.
+            checked = (
+                check_updates
+                and not offline
+                and not hf_env_offline()
+                and complete is not None
+                and bool(hashes)
+                and folder not in dropped
+            )
+            local = (
+                commit_hashes(repo_id, complete.parent, hf_token, f"{folder}/") if checked else None
+            )
+            stale = checked and weights_stale(
+                complete,
+                _folder_weights(folder, ((n, hashes.get(n), sizes[n]) for n in names)),
+                local_hashes = local,
+            )
+            # Under ModelScope, Hugging Face's own hashes catch an update the mirror lags on.
+            upstream = (hf_upstream_siblings(repo_id) or []) if checked and not stale else []
+            if upstream:
+                stale = weights_stale(
+                    complete,
+                    _folder_weights(
+                        folder,
+                        ((s.rfilename, sibling_sha256(s), int(s.size or 0)) for s in upstream),
                     ),
+                    local_hashes = local,
+                    missing_is_update = False,
                 )
-                for folder, names in folders.items()
-            ),
+            return GgufVariantDetail(
+                filename = f"{folder}/",
+                quant = folder,
+                size_bytes = sum(sizes[name] for name in names),
+                download_size_bytes = sum(sizes[name] for name in names),
+                downloaded = complete is not None,
+                update_available = stale,
+            )
+
+        rows = sorted(
+            (_row(folder, names) for folder, names in folders.items()),
             key = lambda row: row.size_bytes,
         )
         default = next(
@@ -1433,6 +1589,54 @@ async def _mlx_precision_variants_answer(
     if response is None:
         return None
     return VariantsAnswer(response, None, cache_authorized = False)
+
+
+def _pinned_checkpoint_snapshot(repo_id: str, load_path: Optional[str]) -> Optional[Path]:
+    """The snapshot a row pins as its load id, which a load opens instead of ``refs/main``. Matched
+    against the known caches' own snapshot paths, so the caller's path is never opened."""
+    if not load_path:
+        return None
+    from hub.utils.hf_cache_state import iter_repo_cache_dirs
+    from hub.utils.host_paths import resolve_host_path_reference
+
+    wanted = os.path.normcase(resolve_host_path_reference(load_path) or load_path)
+    for repo_dir in iter_repo_cache_dirs("model", repo_id):
+        try:
+            snapshots = list((repo_dir / "snapshots").iterdir())
+        except OSError:
+            continue
+        for snapshot in snapshots:
+            if wanted in {os.path.normcase(p) for p in (str(snapshot), os.path.realpath(snapshot))}:
+                return snapshot
+    raise HTTPException(status_code = 400, detail = "The load path is not a cached snapshot.")
+
+
+async def checkpoint_update_response(
+    repo_id: str,
+    hf_token: Optional[str],
+    load_path: Optional[str] = None,
+) -> CheckpointUpdateResponse:
+    text = (repo_id or "").strip()
+    # Validated before is_local_path, which probes the filesystem (a UNC path reaches the network).
+    if not _is_valid_repo_id(text) or is_local_path(text):
+        raise HTTPException(status_code = 400, detail = "A Hugging Face repo ID is required.")
+    if hf_env_offline():  # before the access check, which can itself ask the Hub
+        return CheckpointUpdateResponse(repo_id = text)
+    if account_access.managed_account():
+        await listing_thread(False, account_access.require_model_access, text, hf_token = hf_token)
+    hf_token = account_access.account_hf_token(hf_token)
+    from hub.utils.mlx_variants import root_checkpoint_update_available
+
+    # The variants listing's gate: a caller the Hub would refuse learns nothing about the cache.
+    if await listing_thread(
+        False, hub_cached_read_refused, hf_token, repo_id = text, is_cached = lambda: True
+    ):
+        return CheckpointUpdateResponse(repo_id = text)
+    snapshot = await listing_thread(True, _pinned_checkpoint_snapshot, text, load_path)
+    stale = await listing_thread(False, root_checkpoint_update_available, text, hf_token, snapshot)
+    if stale is None:
+        raise HTTPException(status_code = 503, detail = "Hugging Face did not answer; try again later.")
+    return CheckpointUpdateResponse(repo_id = text, update_available = stale)
 
 
 _LOOKUP_REMOTE_ENV = "UNSLOTH_LOOKUP_TABLE_REMOTE"
@@ -2270,7 +2474,10 @@ async def get_gguf_variants_answer(
         local_target = None
         try:
             probe = Path(local_id).expanduser()
-            if is_local_path(repo_id) or probe.exists():
+            # The loader's rule: a cancelled `hf download --local-dir <repo id>` folder is not the model.
+            if is_local_path(repo_id) or (
+                probe.exists() and not is_unfinished_hf_local_dir(repo_id)
+            ):
                 local_target = probe
         except OSError:
             local_target = None
@@ -2821,28 +3028,6 @@ async def get_gguf_variants_answer(
                         ),
                     )
 
-        # Complete main, unstarted companion: no partial signal; stay visible unless readiness says loadable.
-        for variant in partial_scan_variants:
-            if variant.quant in partial_quants:
-                continue
-            requirement = requirements_by_quant.get(variant.quant.lower())
-            if requirement is None or _is_fully_downloaded(variant):
-                continue
-            if not (
-                _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
-                or _quant_and_companions_ready(variant.quant.lower(), variant.size_bytes, ())
-            ):
-                continue
-            partial_quants.add(variant.quant)
-            partial_quant_transports.setdefault(
-                variant.quant,
-                _partial_transport_for_variant(
-                    repo_id,
-                    variant.quant,
-                    repo_cache_dir,
-                ),
-            )
-
         local_blobs_by_quant = (
             _local_main_gguf_blobs_by_quant(repo_id, repo_cache_dir, hf_token)
             if cache_reads_authorized
@@ -2904,10 +3089,8 @@ async def get_gguf_variants_answer(
                 return False
             from hub.utils.gguf_sources import cached_gguf_manifest_complete
 
-            companions = _non_mmproj_companions(requirement)
+            # Not today's drafters: the manifest check below holds the ones this revision had.
             for snap, (files, _) in zip(cached_snapshot_paths, cached_snapshots):
-                if not _snapshot_has_companions(files, companions):
-                    continue
                 if requirement.mmproj_filenames and not _any_mmproj_cached(
                     requirement.mmproj_filenames
                 ):
@@ -2928,9 +3111,16 @@ async def get_gguf_variants_answer(
                         ):
                             break
                         if cached.is_symlink():
+                            # Hub >= 1.32 links this repo's blob on to the shared <cache>/blobs/<xx>/<hash>.
+                            repo_blob = Path(os.path.normpath(cached.parent / os.readlink(cached)))
+                            shared = blob.parent.parent == blobs_dir.parent.parent / "blobs" and (
+                                blob.parent.name == blob.name[:2]
+                            )
                             if (
-                                blob.parent != blobs_dir
+                                repo_blob.parent.resolve() != blobs_dir
+                                or re.fullmatch(r"[0-9a-f]{64}", repo_blob.name) is None
                                 or re.fullmatch(r"[0-9a-f]{64}", blob.name) is None
+                                or (blob.parent != blobs_dir and not shared)
                             ):
                                 break
                         else:
@@ -2963,14 +3153,50 @@ async def get_gguf_variants_answer(
                     continue
             return False
 
+        # Complete main, unstarted companion: no partial signal; stay visible unless readiness says loadable.
+        for variant in partial_scan_variants:
+            if variant.quant in partial_quants:
+                continue
+            requirement = requirements_by_quant.get(variant.quant.lower())
+            if requirement is None or _is_fully_downloaded(variant):
+                continue
+            # A finished copy of a revision whose files changed upstream is out of date, not partial.
+            if _variant_update_available_from_requirement(
+                local_blobs_by_quant.get(variant.quant.lower(), {}),
+                requirement,
+                variant.quant,
+                alternates,
+                missing_is_update = False,
+            ) and _has_previous_download(variant.quant, requirement):
+                continue
+            if not (
+                _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
+                or _quant_and_companions_ready(variant.quant.lower(), variant.size_bytes, ())
+            ):
+                continue
+            partial_quants.add(variant.quant)
+            partial_quant_transports.setdefault(
+                variant.quant,
+                _partial_transport_for_variant(
+                    repo_id,
+                    variant.quant,
+                    repo_cache_dir,
+                ),
+            )
+
+        hf_update_requirements = (
+            _hf_update_requirements(repo_id)
+            if local_blobs_by_quant and not (prefer_local_cache or offline)
+            else None
+        )
+
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
-            requirement = requirements_by_quant.get(v.quant.lower())
+            key = v.quant.lower()
+            requirement = requirements_by_quant.get(key)
+            local_blobs = local_blobs_by_quant.get(key, {})
             has_update = not is_partial and _variant_update_available_from_requirement(
-                local_blobs_by_quant.get(v.quant.lower(), {}),
-                requirement,
-                v.quant,
-                alternates,
+                local_blobs, requirement, v.quant, alternates
             )
             downloaded = not is_partial and (
                 _is_fully_downloaded(v)
@@ -2979,6 +3205,14 @@ async def get_gguf_variants_answer(
             engram_ready = _engram_ready(requirement, downloaded)
             # A quant whose own table shard was skipped for a cached standalone table is on disk too.
             downloaded = downloaded or (bool(engram_ready) and not is_partial)
+            if downloaded and hf_update_requirements is not None:
+                has_update = has_update or _variant_update_available_from_requirement(
+                    local_blobs,
+                    hf_update_requirements.get(key),
+                    v.quant,
+                    alternates,
+                    missing_is_update = False,
+                )
             pending_drafter = _pending_drafter(requirement, v.quant)
             return GgufVariantDetail(
                 filename = v.filename,
@@ -3037,6 +3271,8 @@ async def get_gguf_variants_answer(
                     filename = table.filename,
                     size_bytes = table.size_bytes,
                     downloaded = _table_cached(table.filename, table.size_bytes),
+                    deletable = cache_reads_authorized
+                    and standalone_table_cached(repo_id, table.precision),
                 )
                 for table in repo_tables
             ],
@@ -3050,9 +3286,24 @@ async def get_gguf_variants_answer(
             response = _with_remembered_engram(
                 repo_id, response, pinned_snapshot_for_request(repo_id, local_path)
             )
-        return VariantsAnswer(
+        answer = VariantsAnswer(
             response, answered_from[0], cache_authorized[0], variant_context_sources
         )
+        for variant in response.variants:
+            if Path(variant.filename).name.lower() not in _STRATA_PLE_FILENAMES:
+                continue
+            if not download_manifest.expected_path_is_safe(variant.filename):
+                continue
+            if variant.downloaded and answer.cache_authorized:
+                path = _local_variant_gguf(answer, repo_id, variant, local_path)
+                variant.is_strata_ple = bool(path and _has_strata_ple_header(Path(path)))
+            elif not variant.downloaded:
+                # Before download only the publisher's own root-level table names are known.
+                variant.is_strata_ple = (
+                    repo_id.lower() == "strata-engine/qwen4-35b-a3b-strata"
+                    and variant.filename.lower() in _STRATA_PLE_FILENAMES
+                )
+        return answer
 
     def _compute_response() -> GgufVariantsResponse:
         skip = is_local_path(repo_id) or not _is_valid_repo_id(repo_id)
@@ -3223,7 +3474,7 @@ async def get_gguf_variants_answer(
     )
     try:
         answer = await _shared_variants_scan(
-            inflight_key, _compute_with_cleanables, offline = bool(offline)
+            inflight_key, in_scan_memo(_compute_with_cleanables), offline = bool(offline)
         )
         # Only after an empty GGUF listing, so GGUF answers never change.
         if not answer.response.variants and not local_path:
@@ -3233,6 +3484,7 @@ async def get_gguf_variants_answer(
                 offline,
                 cache_readable = answer.cache_authorized,
                 info = hub_model_info[-1] if hub_model_info and not offline else None,
+                check_updates = not prefer_local_cache,
             )
             if mlx_answer is not None:
                 return mlx_answer

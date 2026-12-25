@@ -43,11 +43,11 @@ def _infer_studio_home_from_venv_uncached() -> Path | None:
     if prefix.name != "unsloth_studio":
         return None
     candidate = prefix.parent
-    shim_name = "unsloth.exe" if os.name == "nt" else "unsloth"
+    shims = ("unsloth.exe", "unsloth.cmd") if os.name == "nt" else ("unsloth",)
     try:
-        has_sentinel = (candidate / "share" / "studio.conf").is_file() or (
-            candidate / "bin" / shim_name
-        ).is_file()
+        has_sentinel = (candidate / "share" / "studio.conf").is_file() or any(
+            (candidate / "bin" / name).is_file() for name in shims
+        )
     except OSError:
         return None
     if not has_sentinel:
@@ -1059,19 +1059,14 @@ def parseable_cache_fallback(key: str, intended: str) -> str | None:
 def _use_studio_uv_tools() -> None:
     """An install with a custom UNSLOTH_STUDIO_HOME keeps its own uv in <studio>/uv, off the user
     PATH, and its uv-managed Python in <studio>/python. Keyed on those directories, which only
-    that installer creates, so nothing else opts in. Its uv goes first: the installer only places
-    one there when PATH had none or one below its minimum."""
+    the installer creates, so nothing else opts in; the default root gets <studio>/python only
+    when uv's own Python directory was unwritable (#22156)."""
     root = studio_root()
-    try:
-        if root.resolve() == (Path.home() / ".unsloth" / "studio").resolve():
-            return
-    except (OSError, RuntimeError, ValueError):
-        return
-    if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
-        os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
         os.environ["PATH"] = _path_with_first(os.environ.get("PATH", ""), str(uv_dir))
+    if (root / "python").is_dir() and not (os.environ.get("UV_PYTHON_INSTALL_DIR") or "").strip():
+        os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
 
 
 def _path_with_first(path: str, first: str) -> str:
@@ -1164,6 +1159,11 @@ def _setup_cache_env() -> None:
             if key in _TOOLCHAIN_PATH_KEYS and not _usable_dir(value):
                 logger.debug("leaving %s unset: %s is not a usable directory", key, value)
                 os.environ.pop(key, None)
+    try:
+        from utils.cpu_threads import seed_cuda_build_threads
+        seed_cuda_build_threads()
+    except Exception as exc:  # noqa: BLE001 -- a speed default must never stop a start
+        logger.debug("GPU code build threads not set: %s", exc)
 
 
 def setup_cache_env() -> None:

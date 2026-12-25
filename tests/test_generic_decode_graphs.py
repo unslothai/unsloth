@@ -29,6 +29,10 @@ LLAMA = "hf-internal-testing/tiny-random-LlamaForCausalLM"
 GEMMA3 = "hf-internal-testing/tiny-random-Gemma3ForCausalLM"
 QWEN3_VL = "trl-internal-testing/tiny-Qwen3VLForConditionalGeneration"
 NO_ROLL = "no static sliding layer with the host-built roll index in this transformers"
+# test_generic_decode_graphs_slot_ring.py covers these.
+rolls = pytest.mark.skipif(
+    bool(GG._SLOT_RING_LAYERS), reason = "this transformers' static sliding window is a ring buffer"
+)
 
 
 def test_imports_this_tree():
@@ -316,6 +320,41 @@ def test_counts_captures_refusals_and_recompiles_separately(host, llama):
     assert sum(g.replays for g in host.graphs) == 2 * 8
 
 
+@pytest.mark.parametrize("bsz, many", [(1, False), (4, False), (4, True)])
+def test_expert_cache_replays_every_step_plain_graphs_replay(host, llama, monkeypatch, bsz, many):
+    ids, mask = _ids(llama, bsz)
+    _both(llama, ids, mask)
+    plain = GG.stats(llama)
+
+    caches, cuts = [], []
+    capture = GG._capture
+
+    def seen(state, key, forward, kwargs, leaves, cache):
+        caches.append(GG._self_attention_cache(cache))
+        return capture(state, key, forward, kwargs, leaves, cache)
+
+    def between_fills(pool, fn, experts):
+        cuts.append(experts)
+        return host.record(pool, fn, caches[-1])
+
+    monkeypatch.setattr(GG, "_capture", seen)
+    monkeypatch.setattr(GG, "_record_between_fills", between_fills)
+    experts = types.SimpleNamespace(cut = None, serial = 1, many = lambda tokens: many)
+    swap = types.SimpleNamespace(blocks = [0], _experts = experts)
+    monkeypatch.setitem(llama.__dict__, "_unsloth_block_swap", swap)
+    s = _both(llama, ids, mask)
+    _fresh(llama)
+    if many:
+        assert (
+            not cuts
+            and s["replays"] == 0
+            and list(s["refusals"]) == ["offload_layers streams whole expert stacks in this step"]
+        )
+        return
+    assert cuts == [experts] and s["captures"] == 1 and s["refusals"] == {}, s
+    assert s["replays"] == plain["replays"] == 8, (s, plain)
+
+
 def test_graph_path_runs_the_compiled_variant_eager_runs(host, llama):
     """A compiled region on the step's args (zoo's create_causal_mask) guards on inference-ness and
     strides: the graph path must reuse the eager variant and logits; Dynamo's global guard covers
@@ -388,6 +427,7 @@ def test_static_buffers_keep_eager_strides(host, make):
     assert t.stride() in spec and False in spec
 
 
+@rolls
 @pytest.mark.parametrize("ring", [False, True])
 @pytest.mark.parametrize("past", [False, True])
 def test_sliding_window_roll_is_captured_without_host_copies(host, gemma3, monkeypatch, past, ring):
@@ -514,6 +554,30 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
     assert s["capture_errors"] == [(reason, s["capture_errors"][0][1])], s
     assert "test_generic_decode_graphs.py" in s["capture_errors"][0][1], s
     assert s["eager_steps"] == 8, s
+
+
+def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):
+    resets = []
+    monkeypatch.setattr(G, "_reset_rng_capture_flag", lambda device: resets.append(device))
+    host.fail = True
+    ids, mask = _ids(llama)
+    s = _both(llama, ids, mask)
+    assert s["captures"] == 0 and len(resets) == 1, s
+    keys = []
+    real_window_state = GG._window_state
+    monkeypatch.setattr(
+        GG, "_window_state", lambda cache: keys.append(1) or real_window_state(cache)
+    )
+    for _ in range(2):
+        GG.release(llama)
+        eager = _generate(llama, ids, mask, False)
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 0 and len(resets) == 1 and len(s["capture_errors"]) == 1, (resets, s)
+    assert len(keys) == 2, keys
+    host.fail = False
+    # _both drops the model's state, so the failed key is forgotten and captures again.
+    assert _both(llama, ids, mask)["captures"] == 1
 
 
 def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama):
@@ -706,6 +770,7 @@ def test_cache_layer_checks(host, llama):
     assert GG._cache_reason(cache) == "cache not on CUDA"
 
 
+@rolls
 def test_window_and_host_state_checks():
     layer = cache_utils.StaticSlidingWindowLayer(max_cache_len = 32, sliding_window = 4)
     layer.keys = torch.zeros(1)
@@ -957,6 +1022,7 @@ def test_grpo_hidden_states_wrapper_keeps_graphs_eligible():
     assert m.__dict__["forward"] is previous
 
 
+@rolls
 def test_rolling_update_matches_transformers_rows(host):
     classes = GG._rolling_update_classes()
     assert classes, NO_ROLL
@@ -976,6 +1042,7 @@ def test_rolling_update_matches_transformers_rows(host):
             assert layers[0].__dict__[counter] == layers[1].__dict__[counter]
 
 
+@rolls
 def test_full_window_snapshot_keeps_slot_zero_and_undoes_the_roll(host):
     # Validation replays a step that rolls every full window, then puts the rows back for the eager step: keeping
     # the slot the roll drops is enough, not a clone of every window (bsz x 116 MiB on Gemma-3-4B).
@@ -1073,6 +1140,7 @@ def test_step_type_ids_only_with_prebuilt_masks():
         assert out[name].shape == (2, 1) and out[name].stride() == (1, 1)
 
 
+@rolls
 def test_step_that_fills_the_window_is_never_captured(host, gemma3):
     # A decode step at count == window - 1 fills the window; a graph kept for that key would roll a
     # still-filling window, so it runs eagerly and the full-window key is captured after.
@@ -1095,3 +1163,37 @@ def test_replayable_allows_only_restartable_stopping_criteria():
     assert GG.replayable({"stopping_criteria": [recorder]})
     assert not GG.replayable({"stopping_criteria": [recorder, object()]})
     assert not GG.replayable({"stopping_criteria": [object()]})
+
+
+def test_linear_reason_ignores_unused_state_slots(host):
+    conv, rec = torch.zeros(1, 2, 3), torch.zeros(1, 2, 4, 4)
+    layer = types.SimpleNamespace(
+        conv_states = {0: conv, 1: None, 2: None},
+        recurrent_states = {0: rec, 1: None, 2: None},
+        has_previous_state = {0: True, 1: False, 2: False},
+        is_conv_states_initialized = {0: True, 1: False, 2: False},
+        is_recurrent_states_initialized = {0: True, 1: False, 2: False},
+    )
+    assert GG._linear_reason(layer) is None
+    layer.conv_states[1] = torch.zeros(1, 2, 3)
+    layer.is_conv_states_initialized[1] = True
+    assert GG._linear_reason(layer) == "uninitialized layer"
+    layer.has_previous_state[1] = True
+    assert GG._linear_reason(layer) is None
+    empty = types.SimpleNamespace(
+        conv_states = {0: None},
+        recurrent_states = {0: None},
+        has_previous_state = {0: False},
+        is_conv_states_initialized = {0: False},
+        is_recurrent_states_initialized = {0: False},
+    )
+    assert GG._linear_reason(empty) == "uninitialized layer"
+
+
+def test_compressed_states_listed():
+    a, b = torch.zeros(1, 4, 8), torch.zeros(1, 4, 8)
+    layer = types.SimpleNamespace(
+        compressed_states = {"indexer": a}, compression_tails = {"indexer": b}
+    )
+    assert GG._compressed_states(layer) == [a, b]
+    assert GG._compressed_states(types.SimpleNamespace()) == []

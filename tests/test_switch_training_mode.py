@@ -262,7 +262,12 @@ def test_pretrained_train_override_only_recasts_kernels():
         pytest.skip("this transformers has no PreTrainedModel.train override")
     tree = ast.parse(inspect.cleandoc("\n" + inspect.getsource(train)))
     attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert attrs <= {"training", "train", "use_kernels", "set_use_kernels", "kernelize"}, attrs
+    # 5.27 re-kernelizes through the kernels_mode setter (Mode.TRAINING / Mode.INFERENCE), still only under
+    # use_kernels, which the flat path hands to module.train().
+    allowed = {"training", "train", "use_kernels", "set_use_kernels", "kernelize"}
+    allowed |= {"kernels_mode", "TRAINING", "INFERENCE"}
+    assert attrs <= allowed, attrs
+    assert "use_kernels" in attrs
     assert transformers.PreTrainedModel.eval is nn.Module.eval or "train" in inspect.getsource(
         transformers.PreTrainedModel.eval
     )

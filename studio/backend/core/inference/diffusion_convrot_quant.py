@@ -1777,10 +1777,9 @@ def rotquant_device_config(index: int) -> Optional[tuple]:
     return cfg
 
 
-# Probes cost ~50 s per process on an L4, so passing verdicts persist per card + toolchain fingerprint (+ this file and
-# diffusion_convrot.py); failures are never stored (may be transient). UNSLOTH_DIFFUSION_PROBE_CACHE=0 disables.
+# Only passes are persisted: a probe costs ~50 s per process, and a failure may be transient.
 _VERDICT_FILE = "diffusion_convrot_probe.json"
-_VERDICT_SOURCES = ("diffusion_convrot_quant.py", "diffusion_convrot.py")
+_VERDICT_SOURCES = ("diffusion_convrot_quant.py", "diffusion_convrot.py", "diffusion_int8_fused.py")
 _VERDICT_MAX = 32
 
 
@@ -1840,18 +1839,29 @@ def _verdict_read(path: Any) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _verdict_load(index: int) -> Optional[dict]:
+def _verdict_entry(index: int) -> dict:
     slot = _verdict_slot(index)
     if slot is None:
-        return None
+        return {}
     path, key, fp = slot
     entry = _verdict_read(path).get(key)
     if not isinstance(entry, dict) or entry.get("fingerprint") != fp:
-        return None
+        return {}
     v = entry.get("verdicts")
-    if not isinstance(v, dict) or not isinstance(v.get("cfg"), list) or len(v["cfg"]) != 4:
+    return v if isinstance(v, dict) else {}
+
+
+def _verdict_load(index: int) -> Optional[dict]:
+    v = _verdict_entry(index)
+    if not isinstance(v.get("cfg"), list) or len(v["cfg"]) != 4:
         return None
     return v
+
+
+def _unlisted_verdict(index: int) -> Optional[dict]:
+    """Persisted pass of ``rotq_h16`` on an unlisted card: these have no ``cfg``, so ``_verdict_load`` misses them."""
+    v = _verdict_entry(index)
+    return v if v.get("unlisted_h16") in ("ieee", "tf32x3") else None
 
 
 def _verdict_store(index: int, update: dict) -> None:
@@ -2109,7 +2119,7 @@ def _arm_producer(index: int) -> bool:
         except Exception:  # noqa: BLE001 - the stock producer stays
             ok = False
         _PRODUCER_DEVICE[index] = ok
-        if ok and _ROTQ_DEVICE.get(index) is not None:
+        if ok and (_ROTQ_DEVICE.get(index) is not None or _unlisted_verdict(index)):
             _verdict_store(index, {"producer": True})
     if _PRODUCER_DEVICE[index]:
         _PRODUCER_HANDLE = _producer_op()
@@ -2119,6 +2129,7 @@ def _arm_producer(index: int) -> bool:
 # Cold probes compile ~60 Triton kernels serially (48 s of a 97 s L4 load); compiles release the GIL, so warm them
 # on a thread pool first. Probe order and verdicts are unchanged; warm outputs are discarded.
 PROBE_PREWARM_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM"
+PROBE_PREWARM_UNLISTED_ENV = "UNSLOTH_DIFFUSION_PROBE_PREWARM_UNLISTED"
 _PREWARM_MAX_WORKERS = 8
 PREWARM_COUNTS: dict = {}
 
@@ -2130,14 +2141,18 @@ def probe_prewarm_enabled() -> bool:
 
 def rotq_probes_pending(index: int) -> bool:
     """``rotquant_device_config`` would probe card ``index`` (no verdict in this process nor on disk)."""
-    return index not in _ROTQ_DEVICE and _verdict_load(index) is None
+    return (
+        index not in _ROTQ_DEVICE
+        and _verdict_load(index) is None
+        and _unlisted_verdict(index) is None
+    )
 
 
 def producer_probe_pending(index: int) -> bool:
     """``_arm_producer`` would probe card ``index`` (no in-process verdict and none persisted)."""
     if index in _PRODUCER_DEVICE:
         return False
-    stored = _verdict_load(index)
+    stored = _verdict_load(index) or _unlisted_verdict(index)
     return not (isinstance(stored, dict) and isinstance(stored.get("producer"), bool))
 
 
@@ -2189,6 +2204,17 @@ def _warm_gelu_exhaustive(dev: Any) -> None:
     k.gelu_bf16[(1,)](x, x.clone(), x.numel(), BLOCK = 1024, num_warps = 4, enable_fp_fusion = False)
 
 
+def _unlisted_warm_wanted(cap: tuple) -> bool:
+    """Unlisted-arch warm-up, minus sm100_arm's archs (sm_100 only; sm_103 takes the unlisted route)."""
+    if _env_mode(PROBE_PREWARM_UNLISTED_ENV) == "off":
+        return False
+    from .diffusion_int8_sm100 import arch_ok as sm100_arch
+
+    if sm100_arch(cap):
+        return False
+    return rotquant_config(cap) is None and unlisted_wanted(cap)
+
+
 def probe_warm_jobs(
     index: int,
     *,
@@ -2214,6 +2240,7 @@ def probe_warm_jobs(
     kinds = ("v1", "v2")
     jobs: list = []
     want = rotquant_config(cap)
+    unlisted = want is None and _unlisted_warm_wanted(cap)
     if rotq and want is not None and _rotq_op() is not None:
         cfgs: list = []
         for cfg in (want, _ROTQ_FALLBACK, *(rule[2] for rule in rotq_k_tiles(cap))):
@@ -2223,15 +2250,20 @@ def probe_warm_jobs(
             for m, k in _ROTQ_PROBE_SHAPES:
                 if _rotq_rows(k, 256, cfg) >= 1:
                     jobs += [partial(_warm_rotq, dev, m, k, kind, cfg) for kind in kinds]
-        if rotquant_h16_enabled():
-            for m, k in _H16_PROBE_SHAPES:
-                jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, False) for kind in kinds]
-            if rotquant_swiglu_enabled() and _swiglu_op() is not None:
-                for m, k in _SWIGLU_PROBE_SHAPES:
-                    jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, True) for kind in kinds]
+    if (
+        rotq
+        and (want is not None or unlisted)
+        and _rotq_op() is not None
+        and rotquant_h16_enabled()
+    ):
+        for m, k in _H16_PROBE_SHAPES:
+            jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, False) for kind in kinds]
+        if rotquant_swiglu_enabled() and _swiglu_op() is not None:
+            for m, k in _SWIGLU_PROBE_SHAPES:
+                jobs += [partial(_warm_h16, dev, m, k, kind, tf32x3, True) for kind in kinds]
     if (
         producer
-        and want is not None
+        and (want is not None or unlisted)
         and rotquant_h16_enabled()
         and rotquant_producer_enabled()
         and _producer_op() is not None
@@ -2274,9 +2306,11 @@ def prewarm_probe_kernels(
             return 0
         more = {"gelu": True} if gelu else {}
         jobs = list(extra) + probe_warm_jobs(index, rotq = rotq, producer = producer, **more)
-        workers = min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(jobs))
-        if workers < 2:
+        if not jobs:
             return 0
+        # One job still runs: the early warm-up is on its own thread, so even a lone kernel (an sm_89 card with no
+        # ConvRot: just the arch tile) compiles beside the load instead of on the load thread.
+        workers = max(1, min(_PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(jobs)))
         t0 = time.perf_counter()
 
         def run(job: Any) -> bool:
@@ -2796,6 +2830,7 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
     if mode == "off":  # read per load: the switches act without a restart
         return False
     key = (index, mode)
+    fresh = False
     if key not in _UNLISTED_DEVICE:
         ok = False
         try:
@@ -2808,17 +2843,26 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
                 and _kernels() is not None
                 and _rotq_op() is not None
             ):
-                if index not in _UNLISTED_PROBE:
+                hit = _unlisted_verdict(index)
+                if hit is not None:
+                    _UNLISTED_PROBE[index] = hit["unlisted_h16"]
+                    if hit.get("swiglu") is True:
+                        _UNLISTED_SWIGLU[index] = True
+                    if hit.get("producer") is True:
+                        _PRODUCER_DEVICE[index] = True
+                elif index not in _UNLISTED_PROBE:
                     _UNLISTED_PROBE[index] = _h16_probe(index)
                 h16 = _UNLISTED_PROBE[index]
-                if h16:
+                if hit is not None:
                     ok = True
+                elif h16:
+                    ok = fresh = True
                     if mode != "force":
                         timing = _unlisted_latency(index, h16 == "tf32x3", stock_quant)
                         _UNLISTED_TIMING[index] = {k: round(v, 2) for k, v in timing.items()}
-                        ok = timing["h16"] <= timing["stock"]
+                        ok = fresh = timing["h16"] <= timing["stock"]
         except Exception:  # noqa: BLE001 - main's path stays
-            ok = False
+            ok = fresh = False
         _UNLISTED_DEVICE[key] = ok
     ok = _UNLISTED_DEVICE[key]
     h16 = _UNLISTED_PROBE.get(index)
@@ -2837,6 +2881,8 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
         _SWIGLU_DEVICE[index] = sw
         if sw:
             _SWIGLU_HANDLE = _swiglu_op()
+        if fresh:
+            _verdict_store(index, {"unlisted_h16": h16, **({"swiglu": True} if sw else {})})
     elif h16:  # probed unlisted card the latency check now rejects: drop a verdict a forced load left behind
         _H16_DEVICE.pop(index, None)
         _SWIGLU_DEVICE.pop(index, None)

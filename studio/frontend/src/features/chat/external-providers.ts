@@ -9,6 +9,7 @@ import type {
 } from "./api/providers-api";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
 import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "./provider-types.ts";
 import {
   normalizeAutoCompactTokens,
   normalizeAutoCompactPercent,
@@ -30,6 +31,8 @@ export interface ExternalProviderConfig {
   baseUrl: string;
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
+  requestUsage?: boolean;
+  remoteToolsOnly?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
@@ -40,6 +43,8 @@ export interface ExternalProviderConfig {
   maxOutputTokens?: number;
   /** Tokens after which chats on this connection compact; unset uses 75% of the model's window. */
   autoCompactTokens?: number;
+  /** Minutes this connection may wait for its first token (0 = Unlimited); unset uses the Settings limit. */
+  firstTokenTimeoutMinutes?: number;
   /** Percent of the model's window; replaces autoCompactTokens. */
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
@@ -139,6 +144,13 @@ export function isDecisionConnection(
   );
 }
 
+/** Speech, transcription and image pickers: Claude Agent answers chat only. */
+export function servesMediaRequests(
+  provider: Pick<ExternalProviderConfig, "providerType" | "decisionsOnly">,
+): boolean {
+  return !isDecisionConnection(provider) && provider.providerType !== "claude_agent";
+}
+
 export function connectionApiFields(
   apiType: ConnectionApiType | undefined,
 ): Pick<ExternalProviderConfig, "apiType" | "decisionsOnly"> {
@@ -151,12 +163,12 @@ export function connectionApiFields(
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
   "github_copilot",
   "cohere",
-  "deepseek",
   "mistral",
 ]);
 const VISION_CAPABLE_PROVIDER_TYPES = new Set<string>([
   "openai",
   "anthropic",
+  "claude_agent",
   "gemini",
   "minimax",
   "openrouter",
@@ -178,6 +190,7 @@ export type ProviderModelCapability = {
   studio_tools?: boolean;
   thinking?: boolean;
   thinkingByBaseUrl?: Record<string, boolean>;
+  fast?: boolean;
 };
 
 const REGISTRY_MODEL_CAPABILITIES = new Map<
@@ -261,9 +274,6 @@ export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<stri
 }
 
 
-// The backend strips image parts for these, so do not allow attachments.
-const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
-
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -274,7 +284,6 @@ export function providerModelSupportsVision(
     const capability = registryCapabilitiesFor(providerType)?.[modelId];
     if (typeof capability?.vision === "boolean") return capability.vision;
   }
-  if (providerType != null && IMAGE_STRIPPING_PROVIDER_TYPES.has(providerType)) return false;
   const catalogVision = modelCatalogSupportsVision(providerType, modelId);
   if (catalogVision != null) return catalogVision;
   return providerTypeSupportsVision(providerType);
@@ -422,6 +431,7 @@ export function externalModelTakesVideo(
   const providerType = provider.backendProviderType ?? provider.providerType;
   return (
     isCustomProviderType(providerType) &&
+    providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE &&
     !(providerType === LEGACY_CUSTOM_PROVIDER_TYPE && provider.apiType === "responses")
   );
 }
@@ -430,7 +440,17 @@ export const CUSTOM_BACKEND_PROVIDER_TYPE = "openai";
 export const LEGACY_CUSTOM_PROVIDER_TYPE = "custom";
 export const CUSTOM_PROVIDER_DISPLAY_NAME = "Custom";
 const OPENAI_CODEX_PROVIDER_TYPE = "openai_codex";
+export const CLAUDE_AGENT_PROVIDER_TYPE = "claude_agent";
 export const PROVIDER_MAX_OUTPUT_TOKENS_MIN = 64;
+export const FIRST_TOKEN_TIMEOUT_MAX_MINUTES = 10080;
+
+export function normalizeFirstTokenTimeoutMinutes(value: unknown): number | undefined {
+  return Number.isInteger(value) &&
+    (value as number) >= 0 &&
+    (value as number) <= FIRST_TOKEN_TIMEOUT_MAX_MINUTES
+    ? (value as number)
+    : undefined;
+}
 
 export function normalizeProviderMaxOutputTokens(
   value: unknown,
@@ -487,31 +507,52 @@ export function connectionPickerValue(providerType: string): string {
   return isOpenCodeProviderType(providerType) ? "opencode" : providerType;
 }
 
+export { REMOTE_UNSLOTH_PROVIDER_TYPE };
+
+/** The connection whose "Never run tools on this computer" refused this message, if this account can edit it. */
+export function remoteToolsRefusalConnection(
+  error: string,
+  providers: ExternalProviderConfig[],
+): string | undefined {
+  return providers.find(
+    (provider) =>
+      provider.remoteToolsOnly &&
+      !provider.sharedByOwner &&
+      error.includes(`because ${provider.name} is set to never run tools on this computer.`),
+  )?.id;
+}
+
 export const CUSTOM_PROVIDER_PRESETS = [
   {
     providerType: "llama_cpp",
     displayName: "llama.cpp",
     baseUrlPlaceholder: "http://localhost:9931/v1",
-    modelIdsPlaceholder: "gpt-oss-20b\nqwen3-14b",
+    modelIdsPlaceholder: "gpt-6.3-astra\nqwen4-32b\ndeepseek-v4",
   },
   {
     providerType: "vllm",
     displayName: "vLLM",
     baseUrlPlaceholder: "https://my-vllm-server.com/v1",
-    modelIdsPlaceholder: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+    modelIdsPlaceholder: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   },
   // An OpenAI-compatible server like any custom one; the preset only fills in its defaults.
   {
     providerType: "sglang",
     displayName: "SGLang",
     baseUrlPlaceholder: "http://localhost:30000/v1",
-    modelIdsPlaceholder: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+    modelIdsPlaceholder: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   },
   {
     providerType: "ollama",
     displayName: "Ollama",
     baseUrlPlaceholder: "http://localhost:11434/v1",
     modelIdsPlaceholder: "gpt-oss:20b\nqwen3:14b",
+  },
+  {
+    providerType: REMOTE_UNSLOTH_PROVIDER_TYPE,
+    displayName: "Remote Unsloth",
+    baseUrlPlaceholder: "https://studio.example.com/v1",
+    modelIdsPlaceholder: "unsloth/Qwen3.5-9B-GGUF",
   },
   // Cloud platforms that need an endpoint and typed model IDs, so they use the same form as a custom server.
   {
@@ -616,7 +657,7 @@ const CUSTOM_PROVIDER_BASE_URL_PLACEHOLDERS: Record<string, string> = {
 };
 
 const CUSTOM_PROVIDER_MODEL_IDS_PLACEHOLDERS: Record<string, string> = {
-  [LEGACY_CUSTOM_PROVIDER_TYPE]: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+  [LEGACY_CUSTOM_PROVIDER_TYPE]: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   ...Object.fromEntries(
     CUSTOM_PROVIDER_PRESETS.map((preset) => [
       preset.providerType,
@@ -638,6 +679,7 @@ const REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES = new Set([
   "vllm",
   "sglang",
   "llama_cpp",
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
 
 export function supportsRemoteModelCatalog(
@@ -703,6 +745,7 @@ export function toExternalBackendProviderType(
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
   if (providerType === "llama_cpp") return "llama_cpp";
+  if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.
   if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
@@ -783,6 +826,9 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
       raw.apiType !== "responses" && raw.decisionsOnly !== true
         ? normalizeCustomReasoningConfig(raw.reasoningConfig)
         : undefined,
+    requestUsage: providerType === "custom" ? raw.requestUsage === true : undefined,
+    remoteToolsOnly:
+      providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ? raw.remoteToolsOnly === true : undefined,
     models: raw.models
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
@@ -799,6 +845,7 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
         : undefined,
     maxOutputTokens: normalizeProviderMaxOutputTokens(raw.maxOutputTokens),
     autoCompactTokens: normalizeAutoCompactTokens(raw.autoCompactTokens),
+    firstTokenTimeoutMinutes: normalizeFirstTokenTimeoutMinutes(raw.firstTokenTimeoutMinutes),
     autoCompactPercent: normalizeAutoCompactPercent(raw.autoCompactPercent),
     autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
       raw.autoCompactPercentByModel,
@@ -889,7 +936,7 @@ export function saveConnectionsEnabled(enabled: boolean): void {
 
 const NEW_CONNECTION_PREFIX = "new:";
 
-/** A Settings > Connections request that opens the add form, preset to `providerType` when given. */
+/** A Settings > Model providers request that opens the add form, preset to `providerType` when given. */
 export function newConnectionRequest(providerType?: string | null): string {
   return `${NEW_CONNECTION_PREFIX}${providerType ?? ""}`;
 }

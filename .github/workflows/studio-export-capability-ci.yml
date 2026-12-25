@@ -21,6 +21,7 @@ on:
       - '.github/workflows/studio-export-capability-ci.yml'
       # export.py imports these at module scope; Windows lane catches top-level torch imports.
       - 'studio/backend/tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/_shared/compile_cache_isolation.py'
       - 'studio/backend/loggers/**'
       - 'pyproject.toml'
@@ -46,6 +47,7 @@ on:
       - '.github/workflows/studio-export-capability-ci.yml'
       # export.py imports these at module scope; Windows lane catches top-level torch imports.
       - 'studio/backend/tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/_shared/compile_cache_isolation.py'
       - 'studio/backend/loggers/**'
       - 'pyproject.toml'
@@ -103,7 +105,7 @@ jobs:
       - name: Upgrade pip
         run: python -m pip install --upgrade pip
       - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple "torch>=2.4,<2.15"
+        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple "torch>=2.4,<2.17"
       - name: Install backend import deps
         # Not unsloth (needs a GPU, and the import-safety test blocks it).
         run: python -m pip install

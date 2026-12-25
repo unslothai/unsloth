@@ -1349,7 +1349,9 @@ def test_a_forced_eager_forward_never_marks_the_mixed_signature_warm(monkeypatch
     model = types.SimpleNamespace()
     import torch
 
-    monkeypatch.setattr(torch.compiler, "set_stance", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(
+        torch.compiler, "set_stance", lambda *a, **k: contextlib.nullcontext(), raising = False
+    )
     with race.dynamo_stance(True):
         assert race.stance_forced_eager()
         q21._note_mixed_forward(model, 4)
@@ -1419,6 +1421,137 @@ def test_the_idle_race_never_warms_or_records_a_cuda_graph():
     assert recorded == [], "refused before anything ran"
     handle(x, return_dict = False)
     assert len(recorded) == 1, "a user's render still records"
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_the_pass_after_a_load_runs_its_steps_and_leaves_no_trace_on_the_cuda_graphs(
+    monkeypatch, streamed
+):
+    """It neither records, nor ends in ``WouldRecord``, nor counts as a warm-up or as a timed step of an image."""
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    class _Step(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            return (self.lin(x),)
+
+    monkeypatch.delenv(cg.SPEED_CHECK_ENV, raising = False)
+    handle = cg.GraphedForward(_Step()).enable()
+    if streamed:
+        handle.placement = types.SimpleNamespace(
+            token = lambda: handle.valid_token, refusal = lambda _stats: None, skip = None
+        )
+    recorded, timed = [], []
+    handle._capture = lambda args, kwargs, call, key: recorded.append(key)
+    handle._timed_eager = lambda call, args, kwargs, key: timed.append(key) or call(*args, **kwargs)
+    x = torch.randn(2, 4)
+    want = handle.module.lin(x)
+    before = {
+        k: (dict(v) if isinstance(v, dict) else set(v)) for k, v in _graph_books(handle).items()
+    }
+    with idle_race.idle_render([5]) as stopped:
+        assert stopped is not None
+        for _ in range(4):
+            assert torch.equal(handle(x, return_dict = False)[0], want)
+    assert not recorded and not timed and _graph_books(handle) == before
+    handle(x, return_dict = False)
+    assert (
+        bool(timed) is streamed and bool(recorded) is not streamed
+    ), "an image's step counts again"
+
+
+def test_a_first_step_that_stop_ended_is_no_timing_reference(monkeypatch):
+    """Left as the warm-up, it made the next image's compiling step the eager reference, and a recording that is no
+    faster was kept."""
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    class _Step(torch.nn.Module):
+        stop = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            if self.stop:
+                raise RuntimeError("stopped")
+            return (self.lin(x),)
+
+    monkeypatch.delenv(cg.SPEED_CHECK_ENV, raising = False)
+    handle = cg.GraphedForward(_Step()).enable()
+    handle.placement = types.SimpleNamespace(
+        token = lambda: handle.valid_token, refusal = lambda _stats: None, skip = None
+    )
+    x = torch.randn(2, 4)
+    with pytest.raises(RuntimeError, match = "stopped"):
+        handle(x, return_dict = False)
+    assert [state["seen"] for state in handle._judge.values()] == [1]
+    cg.forget_first_step([handle, object()])
+    assert not handle._judge and not handle._warmed
+    handle.module.stop = False
+    handle(x, return_dict = False)
+    assert [(s["seen"], len(s["eager"])) for s in handle._judge.values()] == [(1, 0)]
+
+
+def test_a_stop_in_a_warm_up_step_keeps_the_cuda_graphs(monkeypatch):
+    """With the whole model on the card, it counted as a failed warm-up and the load rendered without graphs."""
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+    from core.inference.stop_pacing import StopRequested
+
+    class _Step(torch.nn.Module):
+        stop = True
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            if self.stop:
+                raise StopRequested("stopped")
+            return (x,)
+
+    handle = cg.GraphedForward(_Step()).enable()
+    handle._render_steps = 4
+    recorded = []
+
+    def capture(*_a):
+        recorded.append(1)
+        raise cg.CaptureRefused("no card")
+
+    handle._capture = capture
+    x = torch.randn(2, 4)
+    with pytest.raises(StopRequested):
+        handle(x, return_dict = False)
+    assert handle.stats["real_warmups"] == 1 and not handle.poisoned
+    cg.forget_first_step([handle])
+    handle.module.stop = False
+    for _ in range(4):
+        handle(x, return_dict = False)
+    assert recorded, "the next image still records"
+
+
+def _graph_books(handle) -> dict:
+    return {
+        k: getattr(handle, k)
+        for k in ("_judge", "_warmed", "_real_warm", "_render_scopes", "_open_warmups", "cache")
+    }
 
 
 def test_a_size_whose_step_would_record_or_compile_is_skipped_and_smaller_sizes_race(monkeypatch):
@@ -1535,7 +1668,7 @@ def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch
         def __exit__(self, *exc):
             return False
 
-    monkeypatch.setattr(torch.compiler, "set_stance", _Stance)
+    monkeypatch.setattr(torch.compiler, "set_stance", _Stance, raising = False)
     with race.dynamo_stance(False, no_compile = True):
         pass
     with race.dynamo_stance(True, no_compile = True):
@@ -1568,3 +1701,156 @@ def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
     finally:
         idle_race._RACING.reset(token)
     assert seen == ([] if racing else ["defer", "later"])
+
+
+def test_every_race_render_blocks_the_engines_oom_retry(monkeypatch):
+    """A one-image OOM in the serial arm must reach the capacity rule, not retry inside that arm's clock."""
+    from core.inference.diffusion_batched import oom_split_blocked
+
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    seen = []
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        seen.append((len(rows), oom_split_blocked()))
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (2,),
+        repeats = 2,
+        clock = clock,
+    )
+    assert any(n == 1 for n, _ in seen) and any(n == 2 for n, _ in seen)
+    assert all(blocked for _, blocked in seen), seen
+
+
+def _spells(
+    monkeypatch,
+    *,
+    stop_at,
+    between = lambda state, finished: None,
+    spells = 40,
+):
+    """Race batch 2 in idle spells of ``stop_at`` calls each: (calls spent, report of the last spell, finished)."""
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    state = types.SimpleNamespace(cuda_graphs = (), speed_optims = ())
+    now, spell, total, finished = {"t": 0.0}, {"n": 0}, 0, {}
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        spell["n"] += 1
+        if spell["n"] > stop_at:
+            raise RuntimeError("Diffusion generation was cancelled.")
+        rows = list(prompts) if prompts else [prompt]
+        now["t"] += 1.0 if len(rows) == 1 else 1.5
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    for _ in range(spells):
+        spell["n"] = 0
+        report = race.run_race(
+            generate,
+            state,
+            idle = lambda: spell["n"] <= stop_at,
+            width = 1024,
+            height = 1024,
+            steps = 4,
+            guidance = 1.0,
+            sizes = (2,),
+            repeats = 5,
+            clock = lambda: now["t"],
+            idle_safe = True,
+            finished = finished,
+        )
+        total += min(spell["n"], stop_at)
+        if not report.get("aborted"):
+            break
+        between(state, finished)
+    return total, report, finished
+
+
+def test_an_aborted_size_goes_on_from_its_finished_repeats(monkeypatch):
+    """Warm-ups (2 calls), five repeats (3 calls each) and the checks never fit a spell of 12 calls: each spell
+    started the size from zero, so a user who came back often paid for the race and never got a verdict."""
+    _, whole, _ = _spells(monkeypatch, stop_at = 1000)
+    calls, report, finished = _spells(monkeypatch, stop_at = 12)
+    assert not report.get("aborted") and calls <= 36
+    assert report["sizes"]["2"]["promoted"] and report["sizes"]["2"]["repeats"] == 5
+    drop = lambda verdict: {k: v for k, v in verdict.items() if k != "t"}  # noqa: E731
+    assert drop(report["sizes"]["2"]) == drop(whole["sizes"]["2"]), "the verdict of one long spell"
+    assert finished == {}
+
+
+def _kernel_race_wins():
+    """The deferred INT8 race's worker runs one winning unit; the next user render switches to the winner."""
+    int8_defer.schedule(0, [lambda: 1], None, before = lambda: True, after = lambda: None)
+    int8_defer.render_begin()
+    int8_defer.render_end()
+    deadline = time.monotonic() + 30
+    while not int8_defer.refresh_pending() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert int8_defer.refresh_pending()
+    assert int8_defer.render_begin()
+    int8_defer.render_end()
+
+
+@pytest.mark.parametrize("change", ["graphs", "load", "kernels"])
+def test_finished_repeats_never_mix_with_a_load_that_runs_differently(monkeypatch, change):
+    seen = []
+
+    def between(state, finished):
+        seen.append(len(finished[2][1]["batched"]))
+        if change == "graphs":
+            state.speed_optims = (*state.speed_optims, "fused")
+        elif change == "load":
+            state.transformer_quant = f"int8-{len(seen)}"
+        else:
+            _kernel_race_wins()
+
+    int8_defer._reset_for_tests()
+    monkeypatch.setenv(int8_defer.IDLE_ENV, "0")
+    try:
+        _spells(monkeypatch, stop_at = 12, between = between, spells = 3)
+    finally:
+        int8_defer._reset_for_tests()
+    assert seen == [3, 3, 3], "every spell starts the size again"
+
+
+def test_the_idle_race_hands_one_store_to_every_spell_of_a_load(_isolated):
+    clock = _isolated
+
+    def body(plan, abort):
+        plan["finished"][2] = "kept"
+        if len(backend.runs) == 1:
+            _request_arrives()
+            return {"aborted": True, "sizes": {}}
+        return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
+
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    _step(clock, at = clock.t + IDLE)
+    first, second = (run["finished"] for run in backend.runs)
+    assert first is second and second == {2: "kept"}

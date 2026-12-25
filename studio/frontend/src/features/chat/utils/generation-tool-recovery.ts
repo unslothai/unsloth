@@ -4,6 +4,7 @@
 import {
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  editedSandboxReceiptPath,
   extractCreatedFiles,
 } from "@/components/assistant-ui/sandbox-files";
 import {
@@ -112,7 +113,11 @@ function recoveredToolResult(
       // Keep malformed envelopes as text.
     }
   }
-  if (sandbox && (SANDBOX_RUN_TOOLS.has(toolName as string) || files.length > 0)) {
+  if (sandbox && (
+    SANDBOX_RUN_TOOLS.has(toolName as string) ||
+    editedSandboxReceiptPath(toolName, text) ||
+    files.length > 0
+  )) {
     return { text, images: [], sessionId, files };
   }
   if (toolName === SEARCH_IMAGE_TOOL) {
@@ -134,6 +139,7 @@ export type RecoveredToolConfirmations = {
     approvalId: string,
     sessionId: string,
     toolName?: string,
+    mcpConnection?: string,
   ) => void;
   resolve: (partId: string) => void;
 };
@@ -170,6 +176,7 @@ export function createGenerationToolRecovery(
         approvalId,
         sessionId,
         typeof part?.toolName === "string" ? part.toolName : undefined,
+        typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
       );
     }
   };
@@ -497,7 +504,7 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
           : {}),
         toolName,
         args,
@@ -568,5 +575,12 @@ export function createGenerationToolRecovery(
     }
     return out;
   };
-  return { replayFrom, apply, withSources, armSeededApprovals, disarmAll };
+  return {
+    replayFrom,
+    apply,
+    withSources,
+    armSeededApprovals,
+    disarmAll,
+    researchQuestion: () => researchHandoff.question,
+  };
 }

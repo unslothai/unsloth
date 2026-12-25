@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -32,10 +33,13 @@ from utils.llama_cpp_changelog import (
     unavailable_reason,
 )
 from utils.prebuilt import freshness_flow as _freshness_flow
+from utils import binary_scan
 from utils.prebuilt import single_flight
 from utils.prebuilt import update_flow as _flow
 from utils.prebuilt.llama_backend import (
+    PARKABLE_BACKENDS,
     REQUESTABLE_BACKENDS,
+    backend_cache_slot,
     environment_backend_override,
     marker_backend,
     marker_backend_request,
@@ -54,6 +58,14 @@ _EXIT_NO_SPACE = 4
 _EXIT_BACKEND_UNAVAILABLE = 5
 # Prebuilt path failed; setup scripts source-build, but the in-app updater cannot.
 _EXIT_FALLBACK = 2
+# The install folder is in use, so the installer left it as it was.
+_EXIT_BUSY = 3
+# Where the Docker image bakes llama.cpp (docker/Dockerfile UNSLOTH_LLAMA_CPP_PATH).
+_DOCKER_LLAMA_DIR = Path("/opt/unsloth/llama.cpp")
+_DOCKER_PERSISTENCE_NOTE = (
+    "In Docker this update lasts until the container is recreated. Pull a newer image, or "
+    "mount a volume on /opt/unsloth/llama.cpp, to keep it."
+)
 
 
 class _LlamaPhaseError(RuntimeError):
@@ -72,7 +84,7 @@ _job_lock = threading.Lock()
 # Covers the whole operation including release/backend resolution before the worker starts. _job_lock only protects the status dict and must never be held across network work.
 _operation_lock = threading.Lock()
 _job: dict = _flow.new_job()
-_ALREADY_RUNNING_MESSAGE = "Another llama.cpp install is already running."
+_ALREADY_RUNNING_MESSAGE = "Another Unsloth optimized llama.cpp install is already running."
 
 _utcnow = _flow.utcnow
 _is_external_link = _flow.is_external_link
@@ -87,6 +99,21 @@ def _find_binary() -> Optional[str]:
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("llama update: binary discovery failed", error = str(exc))
         return None
+
+
+def _docker_persistence_note(install_dir: Path) -> Optional[str]:
+    """The note for an update written into the Docker image's own llama.cpp, which a recreated container resets. None elsewhere, and when a volume already keeps that dir."""
+    try:
+        from utils.paths.file_manager import _in_container
+
+        if not _in_container():
+            return None
+        resolved = Path(os.path.realpath(install_dir))
+        if resolved != _DOCKER_LLAMA_DIR or os.path.ismount(resolved):
+            return None
+    except Exception:  # pragma: no cover - defensive
+        return None
+    return _DOCKER_PERSISTENCE_NOTE
 
 
 def _install_dir_for(binary_path: Optional[str]) -> Optional[Path]:
@@ -115,10 +142,7 @@ def _resolve_prebuilt_for_host(*, force_refresh: bool = False) -> Optional[dict]
     )
 
 
-def _installed_build_number(binary: Optional[str]) -> Optional[int]:
-    """Best-effort build number from ``llama-server --version``. Current llama.cpp reports a semantic version then ``build NNNN``; older binaries put the build directly after ``version:``. A build <= 1 (setup's ``--depth 1`` source build, #12798) is recovered from the checkout's bNNNN tag; None when that fails, treated as unknown (offer update)."""
-    if not binary:
-        return None
+def _version_output(binary: str) -> Optional[str]:
     try:
         proc = subprocess.run(
             [binary, "--version"],
@@ -130,7 +154,21 @@ def _installed_build_number(binary: Optional[str]) -> Optional[int]:
         )
     except Exception:  # pragma: no cover - defensive
         return None
-    output = "\n".join((proc.stderr or "", proc.stdout or ""))
+    if proc.returncode != 0:
+        return None  # a failed run is retried, never kept
+    return "\n".join((proc.stderr or "", proc.stdout or ""))
+
+
+def _installed_build_number(binary: Optional[str]) -> Optional[int]:
+    """Best-effort build number from ``llama-server --version``. Current llama.cpp reports a semantic version then ``build NNNN``; older binaries put the build directly after ``version:``. A build <= 1 (setup's ``--depth 1`` source build, #12798) is recovered from the checkout's bNNNN tag; None when that fails, treated as unknown (offer update)."""
+    if not binary:
+        return None
+    # The --version text per binary version (About panel, update status): re-run only after an update.
+    output = binary_scan.probe(
+        binary, "llama_server_version", lambda: _version_output(binary), keep = bool
+    )
+    if not output:
+        return None
     m = re.search(r"version:[^\r\n]*\bbuild\s+(\d+)\b", output)
     if not m:
         m = re.search(r"version:\s*(\d+)\b(?!\.)", output)
@@ -609,7 +647,29 @@ def _env_backend_override() -> Optional[str]:
     )
 
 
-def _backend_options(resolved: Optional[dict], assets: Optional[dict] = None) -> list[dict]:
+def _parked_builds(install_dir: Optional[Path]) -> set[tuple]:
+    parked = set()
+    if install_dir is None:
+        return parked
+    for backend in PARKABLE_BACKENDS:
+        try:
+            marker = json.loads(
+                (backend_cache_slot(install_dir, backend) / _INSTALL_MARKER_NAME).read_text(
+                    encoding = "utf-8"
+                )
+            )
+        except (OSError, ValueError):
+            continue
+        if isinstance(marker, dict):
+            parked.add((marker.get("asset"), marker.get("release_tag") or marker.get("tag")))
+    return parked
+
+
+def _backend_options(
+    resolved: Optional[dict],
+    assets: Optional[dict] = None,
+    parked: frozenset = frozenset(),
+) -> list[dict]:
     """Normalize a resolver payload into the options the picker and the switch planner both read, so both judge a request against the same list."""
     options = []
     for entry in (resolved or {}).get("backends") or []:
@@ -626,7 +686,11 @@ def _backend_options(resolved: Optional[dict], assets: Optional[dict] = None) ->
                 "unavailable_detail": entry.get("detail"),
                 "resolved_backend": normalize_backend(entry.get("resolved_backend")),
                 "release_tag": entry.get("release_tag"),
-                "download_size_bytes": (assets or {}).get(asset) if asset else None,
+                "download_size_bytes": (
+                    (assets or {}).get(asset)
+                    if asset and (asset, entry.get("release_tag")) not in parked
+                    else None
+                ),
             }
         )
     return options
@@ -779,7 +843,7 @@ def get_backend_status(*, force_refresh: bool = False, max_age: Optional[float] 
         assets = latest_release_assets(repo, force_refresh = force_refresh, **reuse)
     except Exception as exc:  # pragma: no cover - network defensive
         logger.debug("llama backend: asset size lookup failed", error = str(exc))
-    options = _backend_options(resolved, assets)
+    options = _backend_options(resolved, assets, _parked_builds(_install_dir_for(binary)))
     _explain_unavailable_options(options)
     status["options"] = options
     status["selection_applied"] = _selection_applied(
@@ -877,11 +941,13 @@ def _run_llama_phase(
         # A Vulkan asset name carries no arch, so the marker is the only record of the gfx an automatic AMD route used. Automatic only: elsewhere the asset has the arch and replaying it would assert ROCm on a host whose AMD GPU is gone. Advisory even then, applied only if this host's own probe finds none.
         if rocm_gfx and llama_backend == "auto":
             env["UNSLOTH_ROCM_GFX_REMEMBERED"] = rocm_gfx
+        installer_reasons: list[str] = []
         runs_on_cpu = _flow.stream_installer(
             cmd,
             env,
             set_progress = set_progress,
             timeout_seconds = _INSTALL_TIMEOUT_SECONDS,
+            reasons = installer_reasons,
         )
 
         # Drop stale caches so the banner re-checks the swapped marker. If GitHub is offline, latest stays unknown and the banner fails open.
@@ -933,6 +999,22 @@ def _run_llama_phase(
         )
         # A migration asks for "auto", so it can land back where it started (the ROCm fallback behind the preference), which would read as applied and be re-offered.
         migration_kept = bool(migration_target) and new_backend != migration_target
+        # A plain update re-runs Automatic detection, which can land another backend (Vulkan to ROCm on a Strix Halo, #24472); say so instead of switching silently.
+        prior_backend = marker_backend(prior_marker)
+        backend_moved = (
+            backend_request is None
+            and not migration_target
+            and prior_backend is not None
+            and new_backend is not None
+            and new_backend != prior_backend
+        )
+        if backend_moved:
+            logger.warning(
+                "llama update: automatic backend selection changed the llama.cpp backend",
+                from_backend = prior_backend,
+                to_backend = new_backend,
+                to_tag = new_tag,
+            )
         logger.info(
             "llama update: success",
             to_tag = new_tag,
@@ -945,25 +1027,44 @@ def _run_llama_phase(
         )
         if migration_kept:
             message = (
-                f"llama.cpp could not be moved to {migration_target} right now, so the "
+                f"Unsloth optimized llama.cpp could not be moved to {migration_target} right now, so the "
                 f"existing {new_backend or 'installed'} build was kept. Try again later."
             )
         elif backend_request is not None:
-            message = f"llama.cpp is now running on {new_backend or backend_request}.{reload_hint}"
+            message = (
+                "Unsloth optimized llama.cpp is now running on "
+                f"{new_backend or backend_request}.{reload_hint}"
+            )
         elif kept_existing:
             # The phase only runs when a newer release was offered, so naming the kept release as current would send the user looking for a fix it does not have.
+            reason = installer_reasons[-1] if installer_reasons else ""
+            reason = " ".join(reason.split()).rstrip(". ")
+            if len(reason) > 300:
+                reason = reason[:297] + "..."
+            reason_text = f" Reason: {reason}." if reason else ""
             message = (
-                f"llama.cpp could not be updated right now, so the existing {new_tag} "
-                "install was kept. Try again later."
+                f"Unsloth optimized llama.cpp could not be updated right now, so the existing {new_tag} "
+                f"install was kept.{reason_text} Try again later."
             )
         else:
-            message = f"Updated llama.cpp to {new_tag}.{reload_hint}"
+            message = f"Updated Unsloth optimized llama.cpp to {new_tag}.{reload_hint}"
+            if backend_moved:
+                _names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": "CPU"}
+                _was = _names.get(prior_backend, prior_backend)
+                message += (
+                    f" Automatic backend selection moved Unsloth optimized llama.cpp from {_was} to "
+                    f"{_names.get(new_backend, new_backend)}; choose {_was} in Settings to "
+                    "switch back."
+                )
+            docker_note = _docker_persistence_note(install_dir)
+            if docker_note:
+                message += f" {docker_note}"
         if runs_on_cpu:
             logger.warning(
                 "llama update: CUDA runtime missing, llama.cpp runs on the CPU", to_tag = new_tag
             )
             message += (
-                " The CUDA runtime llama.cpp needs could not be installed, so it will run on the "
+                " The CUDA runtime Unsloth optimized llama.cpp needs could not be installed, so it will run on the "
                 "CPU. Use Repair installation in Settings in the desktop app, or re-run the "
                 "Unsloth installer."
             )
@@ -980,8 +1081,18 @@ def _run_llama_phase(
         if exc.returncode == _EXIT_NO_SPACE:
             logger.warning("llama update: out of disk space")
             raise _LlamaPhaseError(
-                "Not enough disk space to install llama.cpp. Free up space or point "
+                "Not enough disk space to install Unsloth optimized llama.cpp. Free up space or point "
                 "UNSLOTH_STUDIO_HOME/TMPDIR at a larger volume, then retry.",
+                reload_required = model_was_active,
+            ) from exc
+        if exc.returncode == _EXIT_BUSY:
+            logger.warning("llama update: install folder in use", error = str(exc))
+            message = str(exc)
+            detail = message.split(": ", 1)[-1] if ": " in message else message
+            raise _LlamaPhaseError(
+                "Could not update Unsloth optimized llama.cpp because its install folder is in use, so the "
+                "existing install was kept. Stop anything else running llama.cpp, then try "
+                f"again. {detail}",
                 reload_required = model_was_active,
             ) from exc
         if exc.returncode == _EXIT_BACKEND_UNAVAILABLE:
@@ -999,7 +1110,7 @@ def _run_llama_phase(
                 error = str(exc),
             )
             raise _LlamaPhaseError(
-                f"Could not install a {backend_label}llama.cpp build on this machine. "
+                f"Could not install the {backend_label}Unsloth optimized llama.cpp build on this machine. "
                 "The installed backend was kept.",
                 reload_required = model_was_active,
             ) from exc
@@ -1015,14 +1126,14 @@ def _run_llama_phase(
                     else "Set GH_TOKEN or GITHUB_TOKEN in your environment and try again."
                 )
                 raise _LlamaPhaseError(
-                    "Could not update llama.cpp: GitHub is rate-limiting release downloads. "
+                    "Could not update Unsloth optimized llama.cpp: GitHub is rate-limiting release downloads. "
                     f"{advice}",
                     reload_required = model_was_active,
                 ) from exc
             logger.warning("llama update: prebuilt fallback", error = message)
             detail = message.split(": ", 1)[-1] if ": " in message else message
             raise _LlamaPhaseError(
-                f"Could not update llama.cpp from the prebuilt bundle. {detail}",
+                f"Could not update Unsloth optimized llama.cpp from the prebuilt bundle. {detail}",
                 reload_required = model_was_active,
             ) from exc
         logger.warning("llama update: failed", error = str(exc))
@@ -1247,7 +1358,7 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
                         "started": False,
                         "reason": "up_to_date",
                         "message": (
-                            "The installed llama.cpp build is already at the latest prebuilt."
+                            "The installed Unsloth optimized llama.cpp build is already at the latest prebuilt."
                         ),
                     },
                 }
@@ -1323,7 +1434,7 @@ def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
             "refusal": {
                 "started": False,
                 "reason": "no_install_dir",
-                "message": "Could not determine the llama.cpp install directory.",
+                "message": "Could not determine the Unsloth optimized llama.cpp install directory.",
             },
         }
     return {
@@ -1354,7 +1465,7 @@ def start_update() -> dict:
             "reason": "update_checks_disabled",
             "message": (
                 "Update checks are disabled (UNSLOTH_DISABLE_UPDATE_CHECK=1). "
-                "Unset it and restart Unsloth to update llama.cpp from here."
+                "Unset it and restart Unsloth to update Unsloth optimized llama.cpp from here."
             ),
             "job": job,
         }
@@ -1381,7 +1492,7 @@ def start_backend_switch(backend: str) -> dict:
             "started": False,
             "reason": "environment_override",
             "message": (
-                f"llama.cpp is controlled by the {env_backend} environment override. "
+                f"Unsloth optimized llama.cpp is controlled by the {env_backend} environment override. "
                 "Unset it and restart Unsloth before switching backends here."
             ),
             "job": job,
@@ -1450,9 +1561,9 @@ def _claim_operation(backend_request: Optional[str]) -> bool:
             operation = "switch" if backend_request is not None else "update",
             requested_backend = backend_request,
             message = (
-                f"Checking the {backend_request} llama.cpp build..."
+                f"Checking the {backend_request} Unsloth optimized llama.cpp build..."
                 if backend_request is not None
-                else "Checking for llama.cpp updates..."
+                else "Checking for Unsloth optimized llama.cpp updates..."
             ),
             progress = 0.0,
             started_at = _utcnow(),
@@ -1500,7 +1611,7 @@ def _run_claimed_job(phases: list[dict]) -> None:
         with _job_lock:
             _job.update(
                 state = _JOB_ERROR,
-                message = "llama.cpp install failed.",
+                message = "Unsloth optimized llama.cpp install failed.",
                 error = str(exc),
                 finished_at = _utcnow(),
             )
@@ -1548,7 +1659,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             if not resolved:
                 return _finish_planning_refusal(
                     "unresolved",
-                    "Could not verify the available llama.cpp backends. Try again online.",
+                    "Could not verify the available Unsloth optimized llama.cpp backends. Try again online.",
                 )
             options = _backend_options(resolved)
             option = next((o for o in options if o["backend"] == backend_request), None)
@@ -1559,7 +1670,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             ):
                 return _finish_planning_refusal(
                     "backend_unavailable",
-                    f"No {backend_request} llama.cpp build is available for this machine.",
+                    f"No {backend_request} Unsloth optimized llama.cpp build is available for this machine.",
                 )
             marker = read_install_marker(_find_binary())
             if marker_backend_request(marker) == backend_request and _selection_applied(
@@ -1570,7 +1681,9 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                     "refusal": {
                         "started": False,
                         "reason": "already_selected",
-                        "message": f"llama.cpp is already set to {backend_request}.",
+                        "message": (
+                            f"Unsloth optimized llama.cpp is already set to {backend_request}."
+                        ),
                     },
                 }
                 llama_spec = None
@@ -1607,6 +1720,12 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 (lambda set_progress: _whisper.run_repair_phase(whisper_spec, set_progress))
                 if whisper_spec.get("repair")
                 else (
+                    lambda set_progress: _whisper.run_first_install_phase(
+                        whisper_spec, set_progress
+                    )
+                )
+                if whisper_spec.get("first_install")
+                else (
                     lambda set_progress: _whisper.run_chained_phase_after_llama(
                         whisper_spec, set_progress
                     )
@@ -1625,9 +1744,9 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 "name": "llama",
                 "weight": _LLAMA_PHASE_WEIGHT,
                 "failure_message": (
-                    f"Could not switch llama.cpp to {backend_request}."
+                    f"Could not switch Unsloth optimized llama.cpp to {backend_request}."
                     if backend_request is not None and not migration
-                    else "llama.cpp update failed."
+                    else "Unsloth optimized llama.cpp update failed."
                 ),
                 "skip_reason": llama_plan.get("skip_reason"),
                 "run": (
@@ -1690,9 +1809,11 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             if spec
         )
         if backend_request is not None and llama_spec is not None:
-            starting_message = f"Installing the {backend_request} llama.cpp build..."
+            starting_message = (
+                f"Installing the {backend_request} Unsloth optimized llama.cpp build..."
+            )
         elif backend_request is not None:
-            starting_message = "Re-pairing whisper.cpp with llama.cpp..."
+            starting_message = "Re-pairing whisper.cpp with Unsloth optimized llama.cpp..."
         else:
             starting_message = f"Downloading and installing the latest {running} prebuilt..."
 
@@ -1715,7 +1836,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             with _job_lock:
                 _job.update(
                     state = _JOB_ERROR,
-                    message = "Could not start the llama.cpp install worker.",
+                    message = "Could not start the Unsloth optimized llama.cpp install worker.",
                     error = str(exc),
                     finished_at = _utcnow(),
                 )
@@ -1723,7 +1844,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
             return {
                 "started": False,
                 "reason": "worker_start_failed",
-                "message": "Could not start the llama.cpp install worker.",
+                "message": "Could not start the Unsloth optimized llama.cpp install worker.",
                 "job": failed_job,
             }
         handed_to_worker = True
@@ -1732,7 +1853,7 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
         with _job_lock:
             _job.update(
                 state = _JOB_ERROR,
-                message = "Could not plan the llama.cpp install.",
+                message = "Could not plan the Unsloth optimized llama.cpp install.",
                 error = str(exc),
                 finished_at = _utcnow(),
             )

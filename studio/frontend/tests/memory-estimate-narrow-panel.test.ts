@@ -11,6 +11,7 @@ import type * as MemoryEstimateModule from "../src/features/model-picker/compone
 import * as chevronIcons from "../src/lib/chevron-icons.ts";
 import * as memoryFit from "../src/features/model-picker/model-config/memory-fit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { enText } from "./helpers/en-text.ts";
 
 const { glueNoteItems, resolveDraftCacheNote, resolveKvNote } = memoryFit;
 const { MemoryEstimateRow } = loadWithStubs<typeof MemoryEstimateModule>(
@@ -24,6 +25,7 @@ const { MemoryEstimateRow } = loadWithStubs<typeof MemoryEstimateModule>(
     "@hugeicons/react": { HugeiconsIcon },
     "@/lib/chevron-icons": chevronIcons,
     "../model-config/memory-fit": memoryFit,
+    "@/i18n": { useT: () => enText },
     "@/components/ui/tooltip": {
       Tooltip: ({ children }: { children: React.ReactNode }) => children,
       TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
@@ -155,7 +157,7 @@ test("the title and figures occupy separate rows", () => {
   const html = render();
   const button = html.match(/<button\b[^>]*>([\s\S]*?)<\/button>/)?.[1];
   assert.ok(button);
-  assert.match(button, /Estimated Memory Usage/);
+  assert.match(button, /Max Memory Usage/);
   assert.doesNotMatch(button, /GiB/);
   assert.match(html, />GPU<\/span>/);
   assert.match(html, />GPU\+RAM<\/span>/);
@@ -281,7 +283,7 @@ test("a note with no separator keeps every break opportunity it had", () => {
 
 test("the notes the row actually builds are left breakable", () => {
   assert.match(render({ expanded: true }), /12 of 28 layers on GPU/);
-  const hostNote = resolveDraftCacheNote(0, 1e9);
+  const hostNote = resolveDraftCacheNote(0, 1e9, enText);
   assert.equal(hostNote, "host RAM");
   for (const note of ["256 of 257 layers on GPU", hostNote ?? ""]) {
     const spaces = (glueNoteItems(note).match(/ /g) || []).length;
@@ -295,7 +297,7 @@ test("gluing round-trips the note the row actually builds", () => {
     nCtx: 262144,
     nParallel: 4,
     kvOnGpu: false,
-  });
+  }, enText);
   assert.equal(glueNoteItems(note).replace(new RegExp(NBSP, "g"), " "), note);
 });
 
@@ -303,7 +305,7 @@ test("the first fetch keeps the row's frame instead of rendering nothing", () =>
   for (const expanded of [false, true]) {
     const html = render({ estimate: null, loading: true, expanded });
     assert.match(html, /data-memory-estimate=""/);
-    assert.match(html, /Estimated Memory Usage/);
+    assert.match(html, /Max Memory Usage/);
     assert.match(html, /data-memory-placeholder=""/);
     assert.match(html, />GPU<\/span>/);
     // A split pool loads with GPU and Total, so both lines are held.

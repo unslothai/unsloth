@@ -18,6 +18,7 @@ import pytest
 
 from core.rag import config, embeddings
 from core.rag import embed_llama_server as mod
+from core.rag.embeddings import EmbedderTimeoutError  # noqa: E402
 from core.rag.embed_llama_server import LlamaServerBackend
 
 # A sibling test may put this directory on sys.path and import this file top-level.
@@ -455,6 +456,31 @@ def test_spawn_fails_loud_on_early_exit(monkeypatch):
         b._spawn()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG is Linux-only")
+def test_server_outlives_the_ingestion_thread_that_started_it(monkeypatch, tmp_path):
+    binary = tmp_path / "llama-server"
+    binary.write_text("#!/bin/sh\nexec sleep 60\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("UNSLOTH_LLAMA_SERVER_API_KEY", "0")
+    monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
+    monkeypatch.setattr(config, "EMBED_PORT", 0)
+    monkeypatch.setattr(LlamaServerBackend, "_resolve_binary", lambda self: str(binary))
+    monkeypatch.setattr(
+        LlamaServerBackend, "_resolve_model_path", lambda self, model_name = None: "/m/bge.gguf"
+    )
+    monkeypatch.setattr(LlamaServerBackend, "_find_free_port", staticmethod(lambda: 54321))
+    b = LlamaServerBackend()
+    monkeypatch.setattr(b, "_wait_for_health", lambda *a, **k: True)
+    t = threading.Thread(target = b._spawn)
+    t.start()
+    t.join()
+    try:
+        time.sleep(1.0)
+        assert b._process.poll() is None, f"server exited with {b._process.returncode}"
+    finally:
+        b._kill_process()
+
+
 def test_spawn_auto_falls_back_to_cpu_on_gpu_failure(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "auto")
     monkeypatch.setattr(LlamaServerBackend, "_gpu_available", staticmethod(lambda: True))
@@ -804,6 +830,163 @@ def test_repeated_timeouts_on_a_live_gpu_server_do_not_move_it_to_cpu(monkeypatc
     assert b._force_cpu is False
 
 
+_STUB_EMBED_SERVER = """
+import json, socketserver, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+mode = sys.argv[1]
+main_loop = threading.Lock()
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with main_loop:
+            if mode == "hung":
+                time.sleep(120)
+            if mode == "slow" and body["input"] == ["a long document"]:
+                time.sleep(4)
+        out = json.dumps({"data": [{"index": 0, "embedding": [1.0, 0.0]}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        try:
+            self.wfile.write(out)
+        except OSError:
+            pass
+
+    def log_message(self, *args):
+        pass
+
+class Server(ThreadingHTTPServer):
+    # HTTPServer looks its own name up here, which takes half a minute on macOS.
+    server_bind = socketserver.TCPServer.server_bind
+
+server = Server(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+"""
+
+
+@pytest.fixture
+def stub_embed_server(monkeypatch):
+    import httpx
+    from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
+
+    monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
+    b = LlamaServerBackend()
+    b._client = httpx.Client(timeout = 1.5, trust_env = False)
+    modes, procs = [], []
+
+    def spawn_once(use_gpu, model_name = None):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _STUB_EMBED_SERVER, modes[len(procs)]],
+            stdout = subprocess.PIPE,
+            text = True,
+        )
+        procs.append(proc)
+        b._process, b._port = proc, int(proc.stdout.readline())
+        b._model_repo = config.effective_gguf_repo_for_embedding_model(
+            config.effective_embedding_model()
+        )
+        b._binary_path_revision = custom_llama_cpp_path_revision()
+
+    monkeypatch.setattr(b, "_spawn_once", spawn_once)
+    yield b, modes, procs
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def test_a_server_that_hangs_twice_is_stopped_and_the_next_request_starts_a_new_one(
+    stub_embed_server, monkeypatch, caplog
+):
+    b, modes, procs = stub_embed_server
+    modes += ["hung", "hung", "ok"]
+    monkeypatch.setattr(config, "EMBED_REQUEST_TIMEOUT_S", 1.0)
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        with pytest.raises(EmbedderTimeoutError, match = "failed after retry") as failed:
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert failed.value.stopped
+    assert [proc.poll() is None for proc in procs] == [False, False]
+    assert caplog.text.count("stopped responding") == 1
+    out = b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert out["data"][0]["embedding"] == [1.0, 0.0]
+    assert len(procs) == 3
+
+
+def test_a_request_queued_behind_a_hung_server_is_answered_by_the_next_one(
+    stub_embed_server, monkeypatch
+):
+    import threading
+
+    b, modes, procs = stub_embed_server
+    modes += ["hung", "hung", "ok"]
+    monkeypatch.setattr(config, "EMBED_REQUEST_TIMEOUT_S", 1.0)
+    outcomes, begun = {}, threading.Event()
+
+    def index_document():
+        with b._operation(), b._serve_lock:
+            begun.set()
+            try:
+                b.encode(["a long document"])
+            except RuntimeError as exc:
+                outcomes["document"] = exc
+
+    first = threading.Thread(target = index_document)
+    first.start()
+    assert begun.wait(10)
+    assert b.encode(["a question"]).tolist() == [[1.0, 0.0]]
+    first.join(30)
+    assert isinstance(outcomes["document"], EmbedderTimeoutError)
+    assert [proc.poll() is None for proc in procs] == [False, False, True]
+
+
+def test_unloading_does_not_wait_for_a_hung_server_to_answer(
+    stub_embed_server, monkeypatch, caplog
+):
+    import threading
+    import time
+
+    b, modes, procs = stub_embed_server
+    modes += ["hung", "hung"]
+    monkeypatch.setattr(config, "EMBED_REQUEST_TIMEOUT_S", 90.0)
+    errors = []
+
+    def index_document():
+        try:
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target = index_document)
+    worker.start()
+    deadline = time.monotonic() + 60
+    while b._probed is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert b._probed is procs[1]
+    started = time.monotonic()
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        b._shutdown()
+    assert time.monotonic() - started < 30
+    worker.join(10)
+    assert len(errors) == 1 and not errors[0].stopped
+    assert "stopped responding" not in caplog.text
+    assert len(procs) == 2 and procs[1].poll() is not None
+
+
+def test_a_slow_server_that_times_out_twice_keeps_running(stub_embed_server, caplog):
+    b, modes, procs = stub_embed_server
+    modes += ["slow", "slow"]
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        with pytest.raises(EmbedderTimeoutError, match = "failed after retry") as failed:
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert not failed.value.stopped
+    assert "stopped responding" not in caplog.text
+    b._post("/v1/embeddings", {"input": ["short"]})
+    assert len(procs) == 2 and procs[1].poll() is None
+
+
 def test_a_cpu_server_crashing_twice_raises_without_a_third_spawn(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
     b = LlamaServerBackend()
@@ -833,11 +1016,11 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "linux")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text("/opt/mine/llama-server")
         assert seen.get("env") is None
 
@@ -848,11 +1031,11 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         def fake_run(cmd, **kwargs):
             seen.update(kwargs)
-            return types.SimpleNamespace(stdout = "--embedding", stderr = "")
+            return types.SimpleNamespace(stdout = "--embedding", stderr = "", returncode = 0)
 
         monkeypatch.setattr(mod.sys, "platform", "darwin")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text(str(binary))
         assert seen.get("env") is not None
 
@@ -1063,6 +1246,34 @@ def test_cached_gguf_skips_mmproj_and_honours_the_variant(monkeypatch, tmp_path)
     _use_cache_root(monkeypatch, tmp_path / "hub")
     monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
     assert LlamaServerBackend._resolve_cached_gguf(repo).endswith("bge-small-en-v1.5-F16.gguf")
+
+
+def test_float16_unsafe_models_pick_q8_0_unless_the_variant_is_pinned(monkeypatch, tmp_path):
+    """Without the Q8_0 rule, the F16 GGUF would win the shorter-name tiebreak."""
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
+    repo = "unsloth/embeddinggemma-2-GGUF"
+    names = [
+        "embeddinggemma-2-F16.gguf",
+        "embeddinggemma-2-BF16.gguf",
+        "embeddinggemma-2-Q8_0.gguf",
+        "mmproj-BF16.gguf",
+    ]
+    assert LlamaServerBackend._pick_complete_gguf(names, repo_id = repo) == (
+        "embeddinggemma-2-Q8_0.gguf",
+        ["embeddinggemma-2-Q8_0.gguf"],
+    )
+    assert LlamaServerBackend._pick_gguf(
+        ["bge-F16.gguf", "bge-Q8_0.gguf"], repo_id = "o/bge-GGUF"
+    ) == ("bge-F16.gguf")
+    _seed_cache(tmp_path / "hub", repo, ["embeddinggemma-2-F16.gguf"])
+    _use_cache_root(monkeypatch, tmp_path / "hub")
+    assert LlamaServerBackend._resolve_cached_gguf(repo) is None
+    assert LlamaServerBackend._resolve_cached_gguf(repo, require_variant = False).endswith(
+        "embeddinggemma-2-F16.gguf"
+    )
+    monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", "F16")
+    assert LlamaServerBackend._pick_gguf(names, repo_id = repo) == "embeddinggemma-2-F16.gguf"
 
 
 def test_the_pick_is_stable_whatever_order_the_names_arrive_in(monkeypatch):

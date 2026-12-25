@@ -13,6 +13,7 @@ import {
   markLiteralThinkTags,
   unmarkLiteralThinkTags,
 } from "./parse-assistant-content.ts";
+import type { TranslationKey } from "@/i18n";
 import type { ProviderCompactionContentPart } from "../types/api";
 import { type PriorPassTiming, readPriorPassTiming } from "./continued-timing.ts";
 import { providerCompactionPart } from "./provider-compaction.ts";
@@ -129,6 +130,22 @@ export function restoredAssistantStatus(
   return { type: "incomplete", reason: STATUS_REASON[incomplete.reason] };
 }
 
+/** Only the generic error for a confirmed stream interruption can yield to Resume. */
+export function isInterruptedGeneration(
+  metadata: unknown,
+  status: import("@assistant-ui/react").MessageStatus | undefined,
+): boolean {
+  const custom = (metadata as { custom?: Record<string, unknown> } | undefined)?.custom;
+  return (
+    status?.type === "incomplete" &&
+    status.reason === "error" &&
+    status.error == null &&
+    custom?.generationStatus === "failed" &&
+    custom.generationInterrupted === true &&
+    readIncompleteInfo(metadata)?.reason === "interrupted"
+  );
+}
+
 const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   length: "Response hit the Max Tokens limit",
   cancelled: "Response stopped",
@@ -142,15 +159,29 @@ export function incompleteLabel(reason: IncompleteReason): string {
   return INCOMPLETE_LABELS[reason];
 }
 
-const INCOMPLETE_REMEDIES: Partial<Record<IncompleteReason, string>> = {
-  context_window: "Start a new chat, or shorten this one, to keep going",
-  empty: "Try again, or pick a different model",
-  quote_cut:
-    "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again",
+const INCOMPLETE_NOTICE_KEYS: Record<IncompleteReason, TranslationKey> = {
+  length: "chatExtras.continuation.notice.length",
+  cancelled: "chatExtras.continuation.notice.cancelled",
+  interrupted: "chatExtras.continuation.notice.interrupted",
+  context_window: "chatExtras.continuation.notice.contextWindow",
+  empty: "chatExtras.continuation.notice.empty",
+  quote_cut: "chatExtras.continuation.notice.quoteCut",
 };
 
-export function incompleteRemedy(reason: IncompleteReason): string | null {
-  return INCOMPLETE_REMEDIES[reason] ?? null;
+export function incompleteNoticeKey(reason: IncompleteReason): TranslationKey {
+  return INCOMPLETE_NOTICE_KEYS[reason];
+}
+
+const INCOMPLETE_REMEDY_KEYS: Partial<Record<IncompleteReason, TranslationKey>> = {
+  context_window: "chatExtras.continuation.remedy.contextWindow",
+  empty: "chatExtras.continuation.remedy.empty",
+  quote_cut: "chatExtras.continuation.remedy.quoteCut",
+};
+
+export function incompleteRemedyKey(
+  reason: IncompleteReason,
+): TranslationKey | null {
+  return INCOMPLETE_REMEDY_KEYS[reason] ?? null;
 }
 
 /** Providers ignoring assistant prefill can restate the last words; trim that leading overlap. */
@@ -210,17 +241,19 @@ export function createContinuationMerger(
   };
 }
 
-/** MLX reports finish_reason "stop" at the token cap, so infer truncation from the budget. */
+/** Infers a cut from the budget where no finish_reason came: a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
   completionTokens,
+  finishReason,
 }: {
   isMlx: boolean;
   maxTokens: number | undefined;
   completionTokens: number | undefined;
+  finishReason?: string | null;
 }): boolean {
-  if (!isMlx) {
+  if (!isMlx || finishReason) {
     return false;
   }
   return (
@@ -260,6 +293,21 @@ export function isContinuableContent(
     return false;
   }
   return hasText || (thought && hasReasoning) || replay;
+}
+
+export type ContinueBlocker = "tools" | "sources";
+
+/** Why a finished reply cannot be continued. Tools come first: a web search reply has sources too. */
+export function continueBlocker(
+  content: readonly unknown[] | undefined,
+): ContinueBlocker | null {
+  const has = (type: string) =>
+    content?.some((part) => (part as { type?: string })?.type === type) ?? false;
+  if (has("tool-call")) {
+    return "tools";
+  }
+  // The sibling carries no citations, and a continuation restarts their [N] numbering.
+  return has("source") ? "sources" : null;
 }
 
 export function readContinuationSource(
@@ -339,6 +387,7 @@ const PREFILL_REJECTING_PROVIDERS = new Set([
   "gemini",
   "mistral",
   "github_copilot",
+  "claude_agent",
 ]);
 
 export function rejectsAssistantPrefill(
@@ -347,8 +396,7 @@ export function rejectsAssistantPrefill(
   return providerType != null && PREFILL_REJECTING_PROVIDERS.has(providerType);
 }
 
-/** Mirrors `_CONTINUATION_FLAG_PROVIDERS` in external_provider.py; these resume token-exactly. */
-const EXACT_RESUME_PROVIDERS = new Set(["vllm", "llama_cpp"]);
+const EXACT_RESUME_PROVIDERS = new Set(["vllm", "llama_cpp", "unsloth_studio"]);
 
 export function resumesExactly(providerType: string | undefined): boolean {
   return providerType != null && EXACT_RESUME_PROVIDERS.has(providerType);
@@ -526,11 +574,13 @@ export function shouldAutoContinue(
   key: string | null | undefined,
   {
     limit = AUTO_CONTINUE_LIMIT,
+    reasoningCheckpoint,
     fits,
     partialTokens,
     promptTarget,
   }: {
     limit?: number;
+    reasoningCheckpoint?: boolean;
     fits?: boolean;
     partialTokens?: number;
     promptTarget?: number;
@@ -539,8 +589,10 @@ export function shouldAutoContinue(
   if (reason !== "length" || !key) {
     return false;
   }
+  if (typeof reasoningCheckpoint === "boolean") {
+    return reasoningCheckpoint && (spent.get(key) ?? 0) < limit;
+  }
   if (fits === false) {
-    // A `fits: false` turn cannot be resumed: nothing is left to evict and continuing needs more.
     return false;
   }
   if (

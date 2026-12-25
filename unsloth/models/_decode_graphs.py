@@ -223,6 +223,8 @@ class rl_generation:
         _TLS.rl_depth = getattr(_TLS, "rl_depth", 0) + 1
         if type(self) is rl_generation:
             _TLS.rollout_depth = getattr(_TLS, "rollout_depth", 0) + 1
+            if not _ROLLOUT_STOP_CHECK["tried"]:
+                install_rollout_stop_check()
         return self
 
     def __exit__(self, *exc):
@@ -235,6 +237,84 @@ class rl_generation:
 def rl_generating():
     """Whether this thread is in an RL trainer's generate() (rl_generation), not Studio scopes."""
     return getattr(_TLS, "rollout_depth", 0) > 0
+
+
+# transformers >= 5.17 can read the "every sequence finished?" flag one step late (DeferredStopCheck) so the
+# host never waits on the device between decode steps, but enables it only on MPS (5.26+: also a compiled CUDA
+# forward). RL rollouts on CUDA are device bound (graph replays), and the per-token read stalls the launch
+# queue: L4 Qwen3-1.7B GRPO, 8 x 512 tokens, generate 9.80-9.85 -> 9.66-9.70 s (0.6B: -2.5%). The tokens returned are the
+# same; when every row stops on EOS one extra step runs (pad tokens, one more sampler draw) and is undone.
+# UNSLOTH_ROLLOUT_DEFERRED_STOP=0 keeps transformers' own choice.
+_ROLLOUT_STOP_CHECK = {"tried": False, "installed": False, "deferred": 0}
+
+
+def _rollout_deferred_stop_enabled():
+    return os.environ.get("UNSLOTH_ROLLOUT_DEFERRED_STOP", "1") != "0"
+
+
+def install_rollout_stop_check():
+    """Lets DeferredStopCheck defer on CUDA inside rl_generation(); a no-op without it (transformers < 5.17)."""
+    _ROLLOUT_STOP_CHECK["tried"] = True
+    try:
+        import inspect
+        from transformers.generation import utils as generation_utils
+    except Exception:
+        return False
+    cls = getattr(generation_utils, "DeferredStopCheck", None)
+    original = getattr(cls, "is_supported", None) if cls is not None else None
+    if original is None or not isinstance(
+        inspect.getattr_static(cls, "is_supported"), staticmethod
+    ):
+        return False
+    if getattr(original, "_unsloth_rollout_stop_check", False):
+        _ROLLOUT_STOP_CHECK["installed"] = True
+        return True
+    try:
+        signature = inspect.signature(original)
+    except (TypeError, ValueError):
+        return False
+    if not {"device", "cache", "cache_is_returned", "is_assistant"} <= set(signature.parameters):
+        return False
+    # 5.26+ already defers a compiled CUDA forward: answer as that, so its cache rules (no linear attention or
+    # compressed layers in a returned cache) apply unchanged.
+    has_compiled = "is_compiled" in signature.parameters
+
+    def is_supported(*args, **kwargs):
+        if original(*args, **kwargs):
+            return True
+        if not rl_generating() or not _rollout_deferred_stop_enabled():
+            return False
+        try:
+            bound = signature.bind(*args, **kwargs).arguments
+        except TypeError:
+            return False
+        device = bound.get("device")
+        cache = bound.get("cache")
+        # A returned cache must roll back the extra step: the fast decode path's tuple cannot (transformers raises on it).
+        if (
+            cache is not None
+            and bound.get("cache_is_returned", False)
+            and not getattr(cache, "is_croppable", False)
+        ):
+            return False
+        if has_compiled:
+            if getattr(device, "type", None) != "cuda" or bound.get("is_compiled", False):
+                return False
+            bound["is_compiled"] = True
+            if not original(**bound):
+                return False
+            _ROLLOUT_STOP_CHECK["deferred"] += 1
+            return True
+        if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
+            return False
+        _ROLLOUT_STOP_CHECK["deferred"] += 1
+        return True
+
+    is_supported._unsloth_rollout_stop_check = True
+    is_supported.__wrapped__ = original
+    cls.is_supported = staticmethod(is_supported)
+    _ROLLOUT_STOP_CHECK["installed"] = True
+    return True
 
 
 # Native Windows CUDA capture is unverified: Studio default off there (=1 still forces).
@@ -277,19 +357,91 @@ class eager_scope:
 class plan_scope:
     """Per-thread: the decode plan ("graph" / "eager") Unsloth's generate() chose for the call it runs."""
 
-    __slots__ = ("plan", "_saved")
+    __slots__ = ("plan", "_saved", "stage_prefill", "_call")
 
-    def __init__(self, plan):
+    def __init__(
+        self,
+        plan,
+        stage_prefill = False,
+    ):
         self.plan = plan
+        self.stage_prefill = stage_prefill
 
     def __enter__(self):
-        self._saved = getattr(_TLS, "plan", None)
-        _TLS.plan = self.plan
+        self._saved = getattr(_TLS, "plan", None), getattr(_TLS, "stage_prefill", False)
+        _TLS.plan, _TLS.stage_prefill = self.plan, self.stage_prefill
+        # What the host has read of this generate() call's inputs: position_bound(), full_mask().
+        self._call, _TLS.call = getattr(_TLS, "call", None), {}
         return self
 
     def __exit__(self, *exc):
-        _TLS.plan = self._saved
+        _TLS.plan, _TLS.stage_prefill = self._saved
+        _TLS.call = self._call
         return False
+
+
+def _known(name, model, tensor, single, step, read):
+    """What a generate() call read of its inputs, carried forward while rows grow one token per step: a read per token
+    makes Python wait for the GPU. None (reads again) on any other step, and outside generate()."""
+    call = getattr(_TLS, "call", None)
+    if call is None:
+        return None
+    # Per model: an assistant model can run inside this call.
+    key, rows, width = (name, id(model)), tensor.shape[0], tensor.shape[-1]
+    seen = call.get(key)
+    if single and seen is not None and seen[0] == rows and 0 <= width - seen[1] <= 1:
+        value = seen[2] + step * (width - seen[1])
+        call[key] = rows, width, value
+        return value
+    call[key] = rows, width, read()
+    return None
+
+
+def position_bound(model, position_ids, single):
+    """One past the largest last position of a generate() step (single: of one token)."""
+    return _known(
+        "positions", model, position_ids, single, 1, lambda: int(position_ids[..., -1].max()) + 1
+    )
+
+
+def full_mask(model, attention_mask, single):
+    """Whether a generate() step's 2D mask has no padding: new tokens only add ones."""
+    full = _known(
+        "full", model, attention_mask, single, 0, lambda: int((attention_mask == 1).all())
+    )
+    return None if full is None else bool(full)
+
+
+def step_positions(position_ids):
+    """One past the largest position of a decode step, read on the host unless generate() knows it."""
+    end = getattr(position_ids, "_unsloth_position_end", None)
+    return int(position_ids.max()) + 1 if end is None else end
+
+
+def step_sdpa_mask(
+    attention_mask,
+    input_shape,
+    inputs_embeds,
+    past_length,
+    sliding_window = None,
+):
+    """_prepare_4d_causal_attention_mask_for_sdpa of a decode step, without its host read where full_mask() knows."""
+    from . import _attn_mask_compat as compat
+
+    full = getattr(attention_mask, "_unsloth_full", None)
+    length = input_shape[-1] + past_length
+    if full is None or input_shape[-1] != 1:
+        return compat._prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask, input_shape, inputs_embeds, past_length, sliding_window = sliding_window
+        )
+    if full and (sliding_window is None or length < sliding_window):
+        return None
+    dtype = inputs_embeds.dtype
+    converter = compat.AttentionMaskConverter(is_causal = True, sliding_window = sliding_window)
+    mask = converter.to_4d(attention_mask, 1, dtype = dtype, key_value_length = length)
+    if mask.device.type in ("cuda", "xpu"):
+        mask = converter._unmask_unattended(mask, min_dtype = torch.finfo(dtype).min)
+    return mask
 
 
 def call_plan():
@@ -356,14 +508,31 @@ _CLAIM_LOCK = threading.Lock()
 _STREAM_POOL_TRIES = 64
 
 
+# Per device, the streams captured on so far, as torch.cuda.Stream arguments (not objects: a stream may hold its claim).
+_CAPTURED_ON = {}
+
+
 def capture_stream(claim, device = None):
-    """A stream no other live claim holds; high priority first (torch.cuda.graph() uses the default pool)."""
+    """A stream no other live claim holds, if possible one whose graph is gone: torch keeps the BLAS workspaces of
+    every stream used once (8 MB on NVIDIA, 32 MB and more on ROCm), so a new stream per capture adds up.
+    New ones: high priority first (torch.cuda.graph() uses the default pool)."""
+    index = torch.cuda._utils._get_device_index(device, optional = True)
     with _CLAIM_LOCK:
         used = {i for other in list(_CLAIMS) for i in other.ids}
+        known = _CAPTURED_ON.setdefault(index, {})
+        for pointer, arguments in known.items():
+            if pointer not in used:
+                claim.ids.append(pointer)
+                _CLAIMS.add(claim)
+                return torch.cuda.Stream(**arguments)
         for priority in (-1, 0):
             for _ in range(_STREAM_POOL_TRIES):
-                stream = torch.cuda.Stream(device = device, priority = priority)
+                stream = torch.cuda.Stream(device = index, priority = priority)
                 if stream.cuda_stream not in used:
+                    known[stream.cuda_stream] = {
+                        name: getattr(stream, name)
+                        for name in ("stream_id", "device_index", "device_type")
+                    }
                     claim.ids.append(stream.cuda_stream)
                     _CLAIMS.add(claim)
                     return stream
@@ -490,6 +659,7 @@ def plan_call(
     max_len = 0,
     bsz = None,
     eager = False,
+    lifted = False,
 ):
     """Returns (graph, token) or (eager, None); kept graphs are freed first if the call would not
     fit; a too-big call runs eagerly up front, not via OOM redo; eager only makes room"""
@@ -503,6 +673,9 @@ def plan_call(
     ):
         return "graph", None
     bsz, prompt = int(bsz or input_ids.shape[0]), int(input_ids.shape[1])
+    if lifted and max_len:
+        # offload_layers: a cache that outgrows its first buffers takes the layers' memory (before_cache_growth).
+        max_len = min(max_len, prompt + increment)
     rows, kv, work = _call_bytes(model.config, bsz, prompt, dtype, increment, max_len)
     if rows is None:
         return "graph", None
@@ -721,7 +894,17 @@ class _StepStatics:
     length, and (per replayed step) the true KV length + mask for the eager attention cores.
     attention(fn) is the split point: eager it runs fn, capturing it closes the current segment."""
 
-    __slots__ = ("rope_len", "slot", "kv_len", "mask", "attention", "span", "keep", "drop")
+    __slots__ = (
+        "rope_len",
+        "slot",
+        "kv_len",
+        "mask",
+        "attention",
+        "span",
+        "keep",
+        "drop",
+        "embeds",
+    )
 
     def __init__(
         self,
@@ -730,6 +913,7 @@ class _StepStatics:
         span = None,
         keep = None,
         drop = None,
+        embeds = None,
     ):
         self.rope_len = rope_len
         self.slot = slot
@@ -740,6 +924,7 @@ class _StepStatics:
         self.span = span
         self.keep = keep
         self.drop = drop  # ~keep, so the graph does not invert it once per layer
+        self.embeds = embeds
 
 
 def _run_now(fn):
@@ -757,6 +942,34 @@ def _no_inference_tensors():
     stack.enter_context(torch.inference_mode(False))
     stack.enter_context(torch.no_grad())
     return stack
+
+
+def _stage_prefill_kv(attn, kv):
+    """Write a layer's prefill KV into its warm decode buffer and return views of it; else return kv."""
+    if not getattr(_TLS, "stage_prefill", False):
+        return kv
+    store = getattr(attn, "_unsloth_graph_buffers", None)
+    if not store or not isinstance(kv, tuple) or len(kv) != 2:
+        return kv
+    k, v = kv
+    if not (isinstance(k, torch.Tensor) and isinstance(v, torch.Tensor)):
+        return kv
+    if k.ndim != 4 or v.shape != k.shape or v.device != k.device or v.dtype != k.dtype:
+        return kv
+    bsz, heads, length, width = k.shape
+    bufs = store.get((bsz, k.dtype, k.device))
+    if bufs is None:
+        return kv
+    paged = bufs[0]
+    need = max(length + KV_CACHE_INCREMENT + 1, MAX_LEN_HINT + 1 if PREALLOC else 0)
+    if paged.shape[0] < _round_up(need, BUCKET) or paged.shape[1:] != (2, bsz, heads, width):
+        return kv
+    vmm = _vmm_buffer(paged)
+    if vmm is not None and not vmm.awake:
+        return kv
+    keys = paged[:length, 0].permute(1, 2, 0, 3)
+    values = paged[:length, 1].permute(1, 2, 0, 3)
+    return keys.copy_(k), values.copy_(v)
 
 
 def alloc_decode_buffers(
@@ -837,8 +1050,18 @@ def alloc_decode_buffers(
         attn.paged_attention = paged
         attn.paged_attention_K = paged[:, 0]
         attn.paged_attention_V = paged[:, 1]
-        attn.paged_attention_K[:seq_len] = K1.permute(2, 0, 1, 3)
-        attn.paged_attention_V[:seq_len] = V1.permute(2, 0, 1, 3)
+        # A staged prefill (_stage_prefill_kv) already wrote the prefix in place: skip the self copy.
+        for dst, src in (
+            (attn.paged_attention_K[:seq_len], K1),
+            (attn.paged_attention_V[:seq_len], V1),
+        ):
+            src = src.permute(2, 0, 1, 3)
+            if not (
+                src.data_ptr() == dst.data_ptr()
+                and src.shape == dst.shape
+                and src.stride() == dst.stride()
+            ):
+                dst.copy_(src)
         attn.temp_QA, attn.temp_KV, attn.RH_Q, attn.temp_O, attn.attention = (
             temp_QA,
             temp_KV,
@@ -850,36 +1073,89 @@ def alloc_decode_buffers(
     attn.half_head_dim = head_dim // 2
 
 
-def resize_decode_buffers(attn, increment, bsz, n_heads, n_kv_heads, head_dim):
+def _grown_rows(rows, increment):
+    # Each growth re-captures: double, capped at the hint, so O(log n) re-captures.
+    grown = max(rows + increment, 2 * rows)
+    if MAX_LEN_HINT + 1 > rows:
+        grown = min(grown, MAX_LEN_HINT + 1)
+    return _round_up(grown, BUCKET)
+
+
+def cache_growth(attn):
+    """(rows now, rows after the next resize_decode_buffers, bytes per row) of `attn`'s KV cache, or None without one."""
+    paged = attn.__dict__.get("paged_attention")
+    if paged is None:
+        return None
+    rows = paged.shape[0]
+    store = attn.__dict__.get("_unsloth_graph_buffers") or {}
+    graph_backed = any(bufs[0] is paged for bufs in store.values())
+    grown = _grown_rows(rows, KV_CACHE_INCREMENT) if graph_backed else rows + KV_CACHE_INCREMENT
+    return rows, grown, paged[0].numel() * paged.element_size()
+
+
+def kept_cache_rows(attn, bsz):
+    """KV cache rows a new call of this batch size finds already allocated (kept graphs)."""
+    store = attn.__dict__.get("_unsloth_graph_buffers") or {}
+    return max((bufs[0].shape[0] for key, bufs in store.items() if key[0] == bsz), default = 0)
+
+
+def grow_layer_cache(attn, past_key_values, index):
+    """The next growth of one layer's KV cache ahead of its step, into new buffers: running out of memory changes
+    nothing. The step's views of the old cache move along, or its memory would stay until the last layer has grown."""
+    _, _, bsz, n_kv_heads, head_dim = attn.paged_attention.shape
+    seq_len = past_key_values[index][0].shape[-2]
+    resize_decode_buffers(
+        attn, KV_CACHE_INCREMENT, bsz, attn.attention.shape[1], n_kv_heads, head_dim, in_place = False,
+    )  # fmt: skip
+    if isinstance(past_key_values, list):
+        past_key_values[index] = tuple(
+            kv[:seq_len].permute(1, 2, 0, 3)
+            for kv in (attn.paged_attention_K, attn.paged_attention_V)
+        )
+
+
+def drop_graphs(model):
+    """Frees the captured steps ahead of a cache growth, which would drop them anyway; the buffers stay."""
+    for state in _states(model):
+        state.clear()
+
+
+def resize_decode_buffers(
+    attn,
+    increment,
+    bsz,
+    n_heads,
+    n_kv_heads,
+    head_dim,
+    in_place = True,
+):
     """The eager growth of the KV cache by `increment` rows (new rows zeroed with graphs on)."""
     global BUFFER_EPOCH
     rows = attn.paged_attention.shape[0]
     store = attn.__dict__.get("_unsloth_graph_buffers") or {}
     graph_backed = any(bufs[0] is attn.paged_attention for bufs in store.values())
     if graph_backed:
-        # Each growth re-captures: double, capped at the hint, so O(log n) re-captures.
-        grown = max(rows + increment, 2 * rows)
-        if MAX_LEN_HINT + 1 > rows:
-            grown = min(grown, MAX_LEN_HINT + 1)
-        increment = _round_up(grown, BUCKET) - rows
+        increment = _grown_rows(rows, increment) - rows
     old = attn.paged_attention
-    if _vmm_buffer(old) is None:
+    scores = (bsz, n_heads, 1, attn.attention.shape[-1] + increment)
+    if in_place and _vmm_buffer(old) is None:
         old.resize_((rows + increment, 2, bsz, n_kv_heads, head_dim))
+        attn.attention.resize_(scores)
     else:
         # A VMM range cannot resize_: a new cache (new addresses, as resize_ gives), the rows copied over.
         shape = (rows + increment, 2, bsz, n_kv_heads, head_dim)
         with _no_inference_tensors():
-            grown = _vmm_zeros(shape, old.dtype, old.device)
+            grown = _vmm_zeros(shape, old.dtype, old.device) if graph_backed else None
             if grown is None:
                 grown = torch.zeros(shape, dtype = old.dtype, device = old.device)
+            scores = torch.empty(scores, dtype = attn.attention.dtype, device = old.device)
         grown[:rows].copy_(old)
         for key, bufs in list(store.items()):
             if bufs[0] is old:
-                store[key] = (grown, *bufs[1:])
-        attn.paged_attention = grown
+                store[key] = (grown, *bufs[1:-1], scores)
+        attn.paged_attention, attn.attention = grown, scores
     attn.paged_attention_K = attn.paged_attention[:, 0]
     attn.paged_attention_V = attn.paged_attention[:, 1]
-    attn.attention.resize_((bsz, n_heads, 1, attn.attention.shape[-1] + increment))
     if graph_backed:
         attn.paged_attention[rows:].zero_()
         BUFFER_EPOCH += 1
@@ -965,6 +1241,7 @@ class _ModelGraphs:
         self.short_skips = 0
         # K._OPTIMIZER_STEPS when training last took the decode memory back (keep_for_training).
         self.released_at = None
+        self.host_embedding = None
 
     def clear(self):
         self.graphs.clear()
@@ -1175,6 +1452,30 @@ def _ident(t):
     return (t.data_ptr(), t.dtype, tuple(t.shape))
 
 
+def _host_embedding(model):
+    """Host-RAM input embedding, or None. Graphs cannot record its lookup; _fill_embeds runs it before each replay."""
+    if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
+        return None
+    from ._generic_decode_graphs import _offloaded_input_embedding
+
+    return _offloaded_input_embedding(model)
+
+
+def _fill_embeds(state, s, input_ids):
+    rows = state.host_embedding(input_ids).detach()
+    embeds = s.get("embeds")
+    if embeds is None or embeds.shape != rows.shape or embeds.dtype != rows.dtype:
+        if embeds is not None:
+            # Graphs captured against the old buffer would read freed memory.
+            state.graphs.clear()
+            state.pool = None
+        with _no_inference_tensors():
+            embeds = s["embeds"] = torch.empty(
+                rows.shape, dtype = rows.dtype, device = input_ids.device
+            )
+    embeds.copy_(rows)
+
+
 def _fingerprint(
     model,
     layers,
@@ -1186,7 +1487,17 @@ def _fingerprint(
 
     items = []
     devices = set()
+    # The captured step never reads an int8-decoded host master; the codes' addresses are fingerprinted below.
+    host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
+    host = _host_embedding(model)
+    host_rows = {id(p) for p in host.parameters()} if host is not None else ()
     for p in model.parameters():
+        if id(p) in host_rows:
+            items.append("host embedding")
+            continue
+        if p.device.type == "cpu" and id(p) in host_masters:
+            items.append((p.data_ptr(), p.dtype, p.shape))
+            continue
         devices.add(p.device)
         items.append((p.data_ptr(), p.dtype, p.shape))
     if len(devices) != 1 or next(iter(devices)).type != "cuda":
@@ -1225,6 +1536,8 @@ def _fingerprint(
                         None if cast is None else (cast[1].data_ptr(), cast[2].data_ptr()),
                     )
                 )
+                if id(W) in host_masters:
+                    items.append((W_quant.wq.data_ptr(), W_quant.ws.data_ptr()))
         rope = getattr(attn, "rotary_emb", None)
         if rope is not None and id(rope) not in seen_rope:
             seen_rope.add(id(rope))
@@ -1242,8 +1555,22 @@ def _fingerprint(
     return tuple(items)
 
 
+def _int8_decode_masters(model, K):
+    out = set()
+    for module in model.modules():
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if (
+            type(state) is K._Int8LoRABaseState
+            and state.offloaded
+            and state.wq is not None
+            and state.wq.is_cuda
+            and K._int8_decode_mod.device_supported(state.wq.device)
+        ):
+            out.add(id(module.weight))
+    return out
+
+
 def _adapter_state(model):
-    """(module, disabled, active adapters, merged) of every adapter-aware module; None if unreadable."""
     items = []
     for module in model.modules():
         if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):
@@ -1270,8 +1597,13 @@ def _eligible(model, layers):
     config = getattr(model, "config", None)
     if getattr(config, "model_type", None) not in _SUPPORTED_MODEL_TYPES:
         return "model type"
-    if getattr(layers, "_unsloth_block_swap", None) is not None:
+    swap = getattr(layers, "_unsloth_block_swap", None)
+    # `lifted`: every offloaded layer is in GPU memory for this generate (_decode_promote).
+    if swap is not None and getattr(swap, "lifted", False) is not True:
         return "block swap"
+    # Accelerate-offloaded weights are onloaded per forward at fresh addresses; a replay would read freed ones.
+    if any("_unsloth_accelerate_onload" in m.__dict__ for m in (model, *layers)):
+        return "accelerate offload"
     return None
 
 
@@ -1435,8 +1767,8 @@ def decode_step(
     )
     bound = getattr(position_ids, "_unsloth_position_bound", None)
     if bound is None:
-        # Caller-supplied positions can exceed the KV length: one host read, as the eager step does.
-        bound = int(position_ids.max()) + 1
+        # Caller-supplied positions can exceed the KV length.
+        bound = step_positions(position_ids)
     if bound > rope_len:
         state.eager_steps += 1
         state.generation_epoch = -1
@@ -1451,6 +1783,11 @@ def decode_step(
         or state.rope_len != rope_len
     ):
         reason = _eligible(model, layers)
+        if reason == "block swap":
+            # Only for this call: a later one may have its offloaded layers in GPU memory again.
+            state.ineligible_epoch = GENERATION_EPOCH
+            state.eager_steps += 1
+            return None
         if reason is not None:
             state.disabled = reason
             return None
@@ -1469,6 +1806,7 @@ def decode_step(
         ):
             state.clear()
             state.fingerprint = fingerprint
+        state.host_embedding = _host_embedding(model)
         state.generation_epoch = GENERATION_EPOCH
         state.optimizer_steps = K._OPTIMIZER_STEPS
         state.buffer_epoch = BUFFER_EPOCH
@@ -1478,6 +1816,8 @@ def decode_step(
     config = model.config
     s = _static_inputs(state, bsz, device, paged.dtype, config.hidden_size)
     s["ids"].copy_(input_ids)
+    if state.host_embedding is not None:
+        _fill_embeds(state, s, input_ids)
     last = position_ids[:, -1:] if position_ids.dim() == 2 else position_ids
     if last.numel() != bsz:
         return None
@@ -1569,6 +1909,7 @@ def _capture(
     st = _StepStatics(
         rope_len, s["slot"], span,
         s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
+        s["embeds"] if state.host_embedding is not None else None,
     )  # fmt: skip
     step = _Step(st)
     stream = state.stream = capture_stream(step.claim)
@@ -1646,7 +1987,8 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                stream = capture_stream(StreamClaim())
+                claim = StreamClaim()  # held while the graph below lives
+                stream = capture_stream(claim)
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()
                 with torch.inference_mode(inference), torch.cuda.stream(stream):

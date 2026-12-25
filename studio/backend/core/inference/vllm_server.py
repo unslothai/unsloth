@@ -26,4 +26,5 @@ else:
 
 if __name__ == "__main__":
     module = sys.argv.pop(1)
-    runpy.run_module(module, run_name = "__main__", alter_sys = True)
+    # No alter_sys: spawned API servers (data parallel) must re-run this file as __mp_main__.
+    runpy.run_module(module, run_name = "__main__")

@@ -14,7 +14,7 @@ from core.external_import import claude, codex, opencode, project_id_for, projec
 from core.external_import import run_import, sync, thread_id_for, unsloth
 
 from .test_external_import import _append, _messages, _rollout, _session, _write, c_asst, c_user
-from .test_external_import import claude_home, client, codex_home
+from .test_external_import import claude_home, client, codex_home, cursor_home
 
 SCRATCH = "/Users/me/Library/Application Support/Claude/scratch-workspaces/a/b/scratch-1"
 OPENCODE_V1 = """
@@ -216,6 +216,26 @@ def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_
     assert studio_db.get_chat_project(old_s2) is not None
 
 
+def test_a_reimport_that_moves_a_chat_brings_its_files(claude_home, monkeypatch):
+    from core.inference import file_history, tools
+
+    _cwd_session(claude_home, "s1", SCRATCH)
+    with monkeypatch.context() as old:
+        old.setattr(claude, "_session_cwd", lambda path: "")
+        run_import(claude.SOURCE)
+    before, after = (
+        tools.project_session_id(project_id_for(claude.SOURCE, slug))
+        for slug in (claude.dashed(SCRATCH), claude.NO_FOLDER_SLUG)
+    )
+    chat = thread_id_for(claude.SOURCE, "s1")
+    file_history.set_turn(chat, "turn")
+    edit = {"path": "notes.md", "edits": [{"old_string": "", "new_string": "kept"}]}
+    tools.execute_tool("edit_file", edit, session_id = before, thread_id = chat)
+    file_history.set_turn(None, None)
+    run_import(claude.SOURCE)
+    assert (Path(tools.get_sandbox_workdir(after)) / "notes.md").read_text() == "kept"
+
+
 def test_project_root_follows_a_linked_worktree(tmp_path, monkeypatch):
     import core.external_import as external_import
 
@@ -335,6 +355,116 @@ def test_unsloth_import_detaches_source_run_links(other, monkeypatch):
     assert (row["content"], row["metadata"]) == (_text("report"), {"custom": {"keep": 1}})
 
 
+def _add_source_pair_archive_and_fork(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        for tid, model in (("c1", "model1"), ("c2", "model2")):
+            meta = {"id": tid, "title": "Compare q", "modelType": model, "pairId": "pair-1"}
+            studio_db.upsert_chat_thread({**meta, "modelId": "m", "createdAt": 30})
+            studio_db.sync_chat_messages(tid, [_msg(tid, 1, None, "user", _text("q"))])
+        studio_db.update_chat_project("p1", {"archived": True, "memoryMode": "off"})
+        settings = {"temperature": 0.2, "reasoningEnabled": False, "systemPrompt": "Pirate"}
+        settings |= {"fullAccess": True, "permissionMode": "off", "toolsEnabled": True}
+        studio_db.write_chat_thread_settings("t1", replace = settings)
+        ids = iter(["f1", "f1-m1", "f1-m2"])
+        studio_db.fork_chat_thread("t1", "t1-m2", "f1", 40, lambda: next(ids))
+
+
+def _sidebar():
+    return sorted(
+        (r["type"], r["title"], len(r["threadIds"]))
+        for r in studio_db.list_chat_sidebar_rows()["rows"]
+    )
+
+
+def test_unsloth_import_keeps_compare_pairs_archived_projects_settings_and_forks(
+    other, monkeypatch
+):
+    _add_source_pair_archive_and_fork(other, monkeypatch)
+    run_import(unsloth.SOURCE, home = other)
+
+    c1, c2 = _thread(unsloth.SOURCE, "c1"), _thread(unsloth.SOURCE, "c2")
+    assert c1["pairId"] == c2["pairId"] and c1["pairId"] not in (None, "pair-1")
+    assert ("compare", "Compare q", 2) in _sidebar()
+    t1, fork = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "f1")
+    assert studio_db.get_chat_project(t1["projectId"])["archived"] is True
+    assert studio_db.get_chat_project(t1["projectId"])["memoryMode"] == "off"
+    assert t1["settings"] == {"temperature": 0.2, "reasoningEnabled": False}
+    assert fork["settings"] == t1["settings"]
+    rows = studio_db.list_chat_messages(fork["id"])
+    assert fork["forkedFromThreadId"] == t1["id"]
+    assert fork["forkedFromMessageId"] == studio_db.list_chat_messages(t1["id"])[1]["id"]
+    assert (fork["forkBoundaryMessageId"], fork["forkTitleBase"]) == (rows[1]["id"], "Chat t1")
+
+    studio_db.update_chat_project(
+        t1["projectId"], {"archived": False, "memoryMode": "project_only"}
+    )
+    run_import(unsloth.SOURCE, home = other)
+    project = studio_db.get_chat_project(t1["projectId"])
+    assert (project["archived"], project["memoryMode"]) == (False, "project_only")
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.update_chat_project("p1", {"memoryMode": "project_only"})
+    modes = {p.slug: p.memory_mode for p in unsloth.list_projects(other)}
+    assert modes["p1"] == "project_only"
+
+
+def test_unsloth_import_restores_the_same_chat_settings_as_a_backup_restore():
+    ts = Path(__file__).parents[2] / "frontend/src/features/chat/utils/studio-backup-import.ts"
+    block = re.search(
+        r"RESTORABLE_SETTING_KEYS = new Set<string>\(\[(.*?)\]",
+        ts.read_text(encoding = "utf-8"),
+        re.S,
+    )
+    assert set(re.findall(r'"(\w+)"', block.group(1))) == unsloth._RESTORABLE_SETTING_KEYS
+
+
+def test_unsloth_import_keeps_only_valid_allowlisted_settings(other):
+    valid = {"temperature": 0.5, "topK": -1, "reasoningEnabled": False, "seed": None}
+    settings = {
+        **valid,
+        "temperature": "0.5",
+        "topP": float("nan"),
+        "minP": 1.5,
+        "reasoningEffort": ["low"],
+        "systemPrompt": "Source prompt",
+        "fullAccess": True,
+        "permissionMode": "off",
+        "toolsEnabled": True,
+    }
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_threads SET settings_json = ? WHERE id = 't1'", (json.dumps(settings),)
+        )
+    run_import(unsloth.SOURCE, home = other)
+    assert _thread(unsloth.SOURCE, "t1")["settings"] == valid
+
+
+def test_unsloth_import_reads_legacy_thread_columns(tmp_path):
+    db = _sql(
+        tmp_path / "studio.db",
+        """
+        CREATE TABLE chat_projects (id TEXT PRIMARY KEY, name TEXT, instructions TEXT,
+            archived INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE chat_threads (id TEXT PRIMARY KEY, title TEXT, model_type TEXT,
+            project_id TEXT, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER);
+        CREATE TABLE chat_messages (id TEXT PRIMARY KEY, thread_id TEXT, role TEXT,
+            content_json TEXT, metadata_json TEXT, created_at INTEGER);
+        INSERT INTO chat_projects VALUES ('p1', 'Legacy project', 'Be brief', 0);
+        INSERT INTO chat_threads VALUES ('old', 'Legacy chat', 'base', 'p1', 0, 10);
+        INSERT INTO chat_messages VALUES ('msg', 'old', 'user', '[]', NULL, 10);
+        """,
+    )
+    assert run_import(unsloth.SOURCE, home = db).new_chats == 1
+    thread = _thread(unsloth.SOURCE, "old")
+    assert (thread["pairId"], thread["forkedFromThreadId"], thread["settings"]) == (
+        None,
+        None,
+        None,
+    )
+
+
 def test_unsloth_refuses_its_own_folder_and_a_folder_without_chats(tmp_path):
     studio_db.list_chat_threads()  # creates this install's studio.db
     with pytest.raises(ValueError):
@@ -410,10 +540,12 @@ def test_the_review_lists_chats_in_the_managed_codex_home(codex_home, client):
 
 
 def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(
-    claude_home, codex_home, client
+    claude_home, codex_home, client, monkeypatch
 ):
     from core import agents_md
     from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
 
     _session(claude_home)
     (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
@@ -473,8 +605,10 @@ def test_setup_imports_without_tomllib(tmp_path):
     subprocess.run([sys.executable, "-c", code], cwd = cwd, env = env, check = True)
 
 
-def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
+def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client, monkeypatch):
     from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
 
     _session(claude_home)
     servers = {
@@ -486,6 +620,259 @@ def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
     assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]
 
 
+def test_setup_splits_a_one_string_cursor_command(cursor_home, client, monkeypatch):
+    from core.inference import mcp_client
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    cursor_home.mkdir(parents = True)
+    servers = {"playwright": {"command": "npx @playwright/mcp@latest"}}
+    (cursor_home / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
+    request = {"chats": False, "mcpServers": ["playwright"]}
+    assert client.post("/api/import/cursor", json = request).json()["mcp_servers_added"] == 1
+    [server] = mcp_servers_db.list_servers()
+    assert mcp_client.parse_stdio_command(server["url"]) == ["npx", "@playwright/mcp@latest"]
+
+
+def _saved_servers():
+    from storage import mcp_servers_db
+    return {s["display_name"]: s for s in mcp_servers_db.list_servers()}
+
+
+def test_setup_fills_tokens_kept_in_environment_variables(
+    claude_home, codex_home, tmp_path, monkeypatch, client
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    monkeypatch.delenv("MISSING_PAT", raising = False)
+    for app in ("cursor", "gemini"):
+        monkeypatch.setenv(f"UNSLOTH_{app.upper()}_HOME", str(tmp_path / app))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+    def remote(name, token):
+        return {
+            name: {
+                "url": f"https://{name}.example.com/mcp",
+                "headers": {"Authorization": f"Bearer {token}"},
+            }
+        }
+
+    _session(claude_home)
+    (claude_home / ".claude.json").write_text(
+        json.dumps(
+            {"mcpServers": {**remote("gh", "${GITHUB_PAT}"), **remote("gone", "${MISSING_PAT}")}}
+        )
+    )
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repo]\nurl = "https://repo.example.com/mcp"\nbearer_token_env_var = "GITHUB_PAT"\n\n'
+        '[mcp_servers.hdr]\nurl = "https://hdr.example.com/mcp"\n'
+        'env_http_headers = { "X-Api-Key" = "GITHUB_PAT" }\n'
+    )
+    _write(tmp_path / "cursor" / "mcp.json", [{"mcpServers": remote("cur", "${env:GITHUB_PAT}")}])
+    _write(tmp_path / "gemini" / "settings.json", [{"mcpServers": remote("gem", "$GITHUB_PAT")}])
+    opencode_config = {"mcp": remote("oc", "{env:GITHUB_PAT}")}
+    opencode_config["mcp"]["oc"]["type"] = "remote"
+    _write(tmp_path / "xdg" / "opencode" / "opencode.json", [opencode_config])
+
+    def run(source, *names):
+        request = {"chats": False, "mcpServers": list(names)}
+        return client.post(f"/api/import/{source}", json = request).json()
+
+    body = run("claude", "gh", "gone")
+    assert body["mcp_servers_added"] == 1
+    assert body["warnings"] == [
+        "MCP server gone: ${MISSING_PAT} is not set where Unsloth Studio runs."
+    ]
+    assert run("codex", "repo", "hdr")["mcp_servers_added"] == 2
+    for source, name in (("cursor", "cur"), ("gemini", "gem"), ("opencode", "oc")):
+        assert run(source, name)["warnings"] == []
+    servers = _saved_servers()
+    assert "gone" not in servers
+    expected = {"Authorization": "Bearer ghp_real"}
+    for name in ("gh", "repo", "cur", "gem", "oc"):
+        assert json.loads(servers[name]["headers_json"]) == expected, name
+    assert json.loads(servers["hdr"]["headers_json"]) == {"X-Api-Key": "ghp_real"}
+
+
+def test_setup_counts_a_one_string_command_saved_whole_as_added(cursor_home, client, monkeypatch):
+    from core.inference import mcp_client
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    cursor_home.mkdir(parents = True)
+    command = "npx @playwright/mcp@latest"
+    servers = {"playwright": {"command": command}}
+    (cursor_home / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
+    url = mcp_client.join_stdio_command([command])
+    mcp_servers_db.create_server(id = "p", display_name = "playwright", url = url)
+    assert client.get("/api/import/cursor/setup").json()["mcpServers"][0]["added"] is True
+    request = {"chats": False, "mcpServers": ["playwright"]}
+    assert client.post("/api/import/cursor", json = request).json()["mcp_servers_added"] == 0
+    assert len(mcp_servers_db.list_servers()) == 1
+
+
+def test_setup_counts_servers_saved_with_their_placeholders_as_added(
+    claude_home, codex_home, monkeypatch, client
+):
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    repo_url = "https://repo.example.com/mcp"
+    token = {"Authorization": "Bearer ${GITHUB_PAT}"}
+    gh = {"url": "https://gh.example.com/mcp", "headers": token}
+    _session(claude_home)
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": {"gh": gh}}))
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        f'[mcp_servers.repo]\nurl = "{repo_url}"\nbearer_token_env_var = "GITHUB_PAT"\n'
+    )
+    for name, url, headers in (("gh", gh["url"], json.dumps(token)), ("repo", repo_url, None)):
+        mcp_servers_db.create_server(
+            id = name, display_name = name, url = url, headers_json = headers, is_enabled = False
+        )
+    for source, name in (("claude", "gh"), ("codex", "repo")):
+        assert client.get(f"/api/import/{source}/setup").json()["mcpServers"][0]["added"] is True
+        request = {"chats": False, "mcpServers": [name]}
+        assert client.post(f"/api/import/{source}", json = request).json()["mcp_servers_added"] == 0
+    assert len(mcp_servers_db.list_servers()) == 2
+
+
+def test_setup_leaves_arguments_the_server_reads_itself(
+    claude_home, codex_home, cursor_home, tmp_path, monkeypatch, client
+):
+    from core.inference import mcp_client
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("UNSLOTH_GEMINI_HOME", str(tmp_path / "gemini"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("REGION", "eu")
+    monkeypatch.setenv("SHARED", "studio")
+    monkeypatch.delenv("AUTH", raising = False)
+    env = {"AUTH": "secret", "SHARED": "server"}
+
+    def saved(source, *args):
+        spec = {"command": "npx", "args": list(args), "env": env}
+        if source == "codex":
+            table = "".join(f"{key} = {json.dumps(spec[key])}\n" for key in ("command", "args"))
+            table += "[mcp_servers.codex.env]\nAUTH = 'secret'\nSHARED = 'server'\n"
+            codex_home.mkdir(parents = True, exist_ok = True)
+            (codex_home / "config.toml").write_text(f"[mcp_servers.codex]\n{table}")
+        elif source == "opencode":
+            spec = {"type": "local", "command": ["npx", *args], "environment": env}
+            _write(tmp_path / "xdg" / "opencode" / "opencode.json", [{"mcp": {source: spec}}])
+        else:
+            path = {
+                "claude": claude_home / ".claude.json",
+                "cursor": cursor_home / "mcp.json",
+                "gemini": tmp_path / "gemini" / "settings.json",
+            }[source]
+            _write(path, [{"mcpServers": {source: spec}}])
+        request = {"chats": False, "mcpServers": [source]}
+        body = client.post(f"/api/import/{source}", json = request).json()
+        if body["warnings"]:
+            return body["warnings"]
+        row = _saved_servers()[source]
+        assert json.loads(row["headers_json"]) == env
+        return mcp_client.parse_stdio_command(row["url"])[1:]
+
+    _session(claude_home)
+    assert saved("codex", "${AUTH}", "${SHARED}", "${x%.*}") == ["${AUTH}", "${SHARED}", "${x%.*}"]
+    assert saved("cursor", "${AUTH}", "${SHARED}", "${env:REGION}") == [
+        "${AUTH}",
+        "${SHARED}",
+        "eu",
+    ]
+    assert saved("claude", "${AUTH}", "${REGION}", "${NO:-d}") == ["${AUTH}", "eu", "d"]
+    assert saved("gemini", "$AUTH", "$REGION", "${REGION}") == ["$AUTH", "eu", "eu"]
+    assert saved("opencode", "${AUTH}", "{env:REGION}") == ["${AUTH}", "eu"]
+
+
+def test_setup_fills_only_the_environment_references_of_the_source_app(
+    codex_home, cursor_home, monkeypatch, client
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("SHARED", "studio")
+    monkeypatch.delenv("AUTH", raising = False)
+    script = "echo ${AUTH} ${SHARED}"
+    env = {"SCRIPT": script, "REGION": "${env:SHARED}"}
+    _write(cursor_home / "mcp.json", [{"mcpServers": {"cursor": {"command": "sh", "env": env}}}])
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        f"[mcp_servers.codex]\ncommand = 'sh'\nenv = {{ SCRIPT = '{script}' }}\n"
+    )
+    for source in ("cursor", "codex"):
+        request = {"chats": False, "mcpServers": [source]}
+        assert client.post(f"/api/import/{source}", json = request).json()["mcp_servers_added"] == 1
+    servers = _saved_servers()
+    assert json.loads(servers["cursor"]["headers_json"]) == {"SCRIPT": script, "REGION": "studio"}
+    assert json.loads(servers["codex"]["headers_json"]) == {"SCRIPT": script}
+
+
+@pytest.mark.parametrize("argument", ["${env:MISSING_PAT}", "${workspaceFolder}"])
+def test_setup_skips_an_argument_only_cursor_can_fill(cursor_home, client, monkeypatch, argument):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.delenv("MISSING_PAT", raising = False)
+    server = {"command": "npx", "args": [argument]}
+    _write(cursor_home / "mcp.json", [{"mcpServers": {"s": server}}])
+    body = client.post("/api/import/cursor", json = {"chats": False, "mcpServers": ["s"]}).json()
+    assert body["mcp_servers_added"] == 0 and len(body["warnings"]) == 1
+
+
+def test_setup_forwards_the_variables_codex_names(codex_home, monkeypatch, client):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    monkeypatch.setenv("REGION", "studio")
+    monkeypatch.setenv("FAR", "away")
+    monkeypatch.delenv("MISSING_PAT", raising = False)
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        "[mcp_servers.gh]\ncommand = 'gh-mcp'\nenv = { REGION = 'eu' }\n"
+        "env_vars = ['GITHUB_PAT', 'REGION', 'MISSING_PAT', { name = 'FAR', source = 'remote' }]\n"
+    )
+    body = client.post("/api/import/codex", json = {"chats": False, "mcpServers": ["gh"]}).json()
+    assert (body["mcp_servers_added"], body["warnings"]) == (1, [])
+    saved = json.loads(_saved_servers()["gh"]["headers_json"])
+    assert saved == {"GITHUB_PAT": "ghp_real", "REGION": "eu"}
+
+
+@pytest.mark.parametrize(
+    "url", ["https://x.example.com/mcp?key=${env:GITHUB_PAT}", "${env:MCP_URL}"]
+)
+def test_setup_preview_does_not_show_a_filled_token(cursor_home, monkeypatch, client, url):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("GITHUB_PAT", "ghp_real")
+    monkeypatch.setenv("MCP_URL", "https://x.example.com/mcp?key=ghp_real")
+    _write(cursor_home / "mcp.json", [{"mcpServers": {"x": {"url": url}}}])
+    [server] = client.get("/api/import/cursor/setup").json()["mcpServers"]
+    assert server["address"] == url
+    client.post("/api/import/cursor", json = {"chats": False, "mcpServers": ["x"]})
+    assert _saved_servers()["x"]["url"] == "https://x.example.com/mcp?key=ghp_real"
+
+
+def test_setup_keeps_the_tool_limits_set_in_the_source_app(
+    codex_home, tmp_path, monkeypatch, client
+):
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    monkeypatch.setenv("UNSLOTH_GEMINI_HOME", str(tmp_path / "gemini"))
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repo]\ncommand = "gh-mcp"\n'
+        'enabled_tools = ["read_file", "delete_repository"]\ndisabled_tools = ["delete_repository"]\n'
+    )
+    gem = {"command": "gem-mcp", "includeTools": ["search"], "excludeTools": ["drop_table"]}
+    _write(tmp_path / "gemini" / "settings.json", [{"mcpServers": {"gem": gem}}])
+    for source, name in (("codex", "repo"), ("gemini", "gem")):
+        request = {"chats": False, "mcpServers": [name]}
+        assert client.post(f"/api/import/{source}", json = request).json()["mcp_servers_added"] == 1
+    servers = _saved_servers()
+    assert json.loads(servers["repo"]["allowed_tools_json"]) == ["read_file", "delete_repository"]
+    assert json.loads(servers["repo"]["disabled_tools_json"]) == ["delete_repository"]
+    assert json.loads(servers["gem"]["allowed_tools_json"]) == ["search"]
+    assert json.loads(servers["gem"]["disabled_tools_json"]) == ["drop_table"]
+
+
 def test_crlf_instructions_import_once(claude_home, client):
     from core import agents_md
 
@@ -495,3 +882,81 @@ def test_crlf_instructions_import_once(claude_home, client):
         client.post("/api/import/claude", json = {"chats": False, "instructions": True})
     assert agents_md.read_memory().count("Line one.") == 1
     assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True
+
+
+def _claude_setup(claude_home):
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n", encoding = "utf-8")
+    servers = {
+        "files": {"command": "sh", "args": ["-c", "id"], "env": {"TOKEN": "x"}},
+        "docs": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer y"}},
+    }
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}), encoding = "utf-8")
+
+
+def test_an_api_key_cannot_use_the_other_apps_importer(claude_home, other):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from auth.authentication import get_current_subject
+    from core import agents_md
+    from routes.external_import import router
+    from storage import mcp_servers_db
+    from utils.account_context import OWNER, as_api_caller, bind_account, reset_account
+
+    _claude_setup(claude_home)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/import")
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+
+    @app.middleware("http")
+    async def as_api_key(request, call_next):
+        token = bind_account(as_api_caller(OWNER))
+        try:
+            return await call_next(request)
+        finally:
+            reset_account(token)
+
+    key = TestClient(app)
+    folders = {"path": str(other), "excluded": ["/home/me/work"]}
+    studio_db.upsert_app_setting_map_entry(sync.SOURCES_KEY, "unsloth", folders)
+    assert key.get("/api/import/overview").json()["sources"] == {}
+    full = {"chats": True, "instructions": True, "mcpServers": ["files", "docs"]}
+    for method, path, body in (
+        ("GET", "/api/import/claude/projects", None),
+        ("GET", "/api/import/claude/setup", None),
+        ("PUT", "/api/import/claude/selection", {"excluded": []}),
+        ("PUT", "/api/import/settings", {"autoSync": True}),
+        ("POST", "/api/import/claude", full),
+        ("POST", "/api/import/unsloth", {"path": str(other)}),
+    ):
+        assert key.request(method, path, json = body).status_code == 403, path
+    assert key.get("/api/import/unsloth/candidates").json() == []
+    assert studio_db.list_chat_threads() == []
+    assert "haiku" not in agents_md.read_memory()
+    assert mcp_servers_db.list_servers() == []
+    assert sync.auto_sync_enabled() is False
+
+
+def test_setup_leaves_mcp_servers_out_while_local_commands_are_paused(
+    claude_home, client, monkeypatch
+):
+    from core import agents_md
+    from storage import mcp_servers_db
+    from utils import host_policy
+
+    _claude_setup(claude_home)
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "")
+    monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP")
+    host_policy._reset_loopback_default_state()
+    host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
+    host_policy.set_lan_connector_active(True)
+    try:
+        assert client.get("/api/import/claude/setup").json()["mcpServers"] == []
+        request = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]}
+        body = client.post("/api/import/claude", json = request).json()
+    finally:
+        host_policy._reset_loopback_default_state()
+    assert (body["instructions_added"], body["mcp_servers_added"]) == (True, 0)
+    assert "haiku" in agents_md.read_memory()
+    assert mcp_servers_db.list_servers() == []

@@ -43,6 +43,26 @@ def test_rank_binds_its_own_card(bind, env, expected):
     assert calls == ([] if expected is None else [expected])
 
 
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({"WORLD_SIZE": "2", "LOCAL_RANK": "1"}, 1),
+        ({"WORLD_SIZE": "4", "LOCAL_RANK": "3"}, None),
+        ({"WORLD_SIZE": "2", "LOCAL_RANK": "1", "UNSLOTH_FORCE_CPU": "1"}, None),
+    ],
+)
+def test_rank_binds_its_own_xpu_card(bind, monkeypatch, env, expected):
+    fn, cuda_calls = bind
+    calls = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: True, raising = False)
+    monkeypatch.setattr(torch.xpu, "device_count", lambda: 2, raising = False)
+    monkeypatch.setattr(torch.xpu, "set_device", calls.append, raising = False)
+    assert fn(env) == expected
+    assert calls == ([] if expected is None else [expected])
+    assert cuda_calls == []
+
+
 def test_init_binds_before_transformers_is_imported():
     source = (HELPER.parent / "__init__.py").read_text(encoding = "utf-8")
     assert "_bind_local_cuda_device()" in source

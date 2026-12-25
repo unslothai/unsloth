@@ -410,12 +410,46 @@ def _case_fp16_replicas(rank, world, tmp):
     return {"last": pp.is_last, "grads": grads, "expected": expected, "pending": pending}
 
 
+def _case_eval_mid_accumulation(
+    rank,
+    world,
+    tmp,
+    evaluate = True,
+):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    native = _native()
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("pp", "dp"))
+    model = build(LLAMA)
+    ids, labels = global_batch(model, 8)
+    eval_ids, eval_labels = global_batch(model, 8, seq = 6, seed = 2)
+    dp_rank = mesh["dp"].get_local_rank()
+    rows = slice(4 * dp_rank, 4 * dp_rank + 4)
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    native.shard_model(
+        model, native.FSDP2Config(device = "cpu", param_dtype = torch.float32, mesh = mesh["dp"])
+    )
+    params = [p for p in pp.parameters() if p.requires_grad]
+
+    def grads():
+        return [None if p.grad is None else tpn._local(p.grad).detach().clone() for p in params]
+
+    pp.step(ids[rows], labels[rows])
+    once = grads()
+    if evaluate:
+        pp.eval_loss(eval_ids[rows], eval_labels[rows])
+    kept = grads()
+    pp.step(ids[rows], labels[rows])
+    return {"once": once, "kept": kept, "twice": grads()}
+
+
 CASES = {
     "compose": _case_compose,
     "scaler": _case_scaler,
     "order": _case_order_refusals,
     "pp_tp_mesh": _case_pp_tp_mesh_refusal,
     "fp16_replicas": _case_fp16_replicas,
+    "eval_mid_accumulation": _case_eval_mid_accumulation,
 }
 
 
@@ -655,6 +689,18 @@ def test_pp2_x_fsdp2_dp2_consumes_fp16_replicated_gradients():
         for grad in res["grads"]:
             assert grad is not None, res
             torch.testing.assert_close(grad, res["expected"], rtol = 1e-2, atol = 1e-4)
+
+
+def test_pp2_x_fsdp2_dp2_eval_of_a_new_shape_keeps_accumulated_gradients():
+    for res in _spawn("eval_mid_accumulation"):
+        assert any(g is not None and g.norm() > 0 for g in res["once"]), res
+        for once, kept, twice in zip(res["once"], res["kept"], res["twice"]):
+            if once is None:
+                assert kept is None and twice is None
+                continue
+            assert kept is not None and twice is not None
+            torch.testing.assert_close(kept, once)
+            torch.testing.assert_close(twice, 2 * once, rtol = 1e-4, atol = 1e-6)
 
 
 def test_pp_composition_order_and_meshes_are_refused_before_any_change():

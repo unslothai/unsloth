@@ -855,6 +855,111 @@ def test_activate_install_tree_preserves_symlink_to_resolved_target(
     assert not (linked_root / "old.txt").exists()
 
 
+def _mounted_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An install dir that behaves like a volume mounted at it: renaming the dir itself fails with EBUSY."""
+    install_dir = tmp_path / "llama.cpp"
+    install_dir.mkdir()
+    (install_dir / "old.txt").write_text("old install\n")
+    (install_dir / "build").mkdir()
+    (install_dir / "build" / "old-bin").write_text("old bin\n")
+    (install_dir / ".unsloth-studio-owned").touch()
+    staging_dir = create_install_staging_dir(install_dir)
+    (staging_dir / "new.txt").write_text("new install\n")
+    (staging_dir / "build").mkdir()
+    (staging_dir / "build" / "new-bin").write_text("new bin\n")
+
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", raising = False)
+    real_ismount = INSTALL_LLAMA_PREBUILT.os.path.ismount
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT.os.path,
+        "ismount",
+        lambda path: Path(path) == install_dir or real_ismount(path),
+    )
+    real_replace = INSTALL_LLAMA_PREBUILT.os.replace
+
+    def mount_replace(src, dst):
+        if Path(src) == install_dir or Path(dst) == install_dir:
+            raise OSError(errno.EBUSY, "Device or resource busy", str(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.os, "replace", mount_replace)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.time, "sleep", lambda *_args: None)
+    return install_dir, staging_dir
+
+
+def test_activate_install_tree_swaps_the_contents_of_a_mounted_install_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#21397: a volume mounted at the install dir cannot be renamed, so its contents are swapped."""
+    install_dir, staging_dir = _mounted_install(tmp_path, monkeypatch)
+    inode = install_dir.stat().st_ino
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "confirm_install_tree", lambda *_args: None)
+
+    activate_install_tree(staging_dir, install_dir, linux_host())
+
+    assert install_dir.stat().st_ino == inode
+    assert sorted(p.name for p in install_dir.iterdir()) == [
+        ".unsloth-studio-owned",
+        "build",
+        "new.txt",
+    ]
+    assert (install_dir / "build" / "new-bin").read_text() == "new bin\n"
+    assert not staging_dir.exists()
+    assert not (tmp_path / ".staging").exists()
+
+
+def test_activate_install_tree_restores_a_mounted_install_dir_after_activation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_dir, staging_dir = _mounted_install(tmp_path, monkeypatch)
+    before = sorted(str(p.relative_to(install_dir)) for p in install_dir.rglob("*"))
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT,
+        "confirm_install_tree",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("activation confirm failed")),
+    )
+
+    with pytest.raises(PrebuiltFallback, match = "activation failed; restored previous install"):
+        activate_install_tree(staging_dir, install_dir, linux_host())
+
+    assert sorted(str(p.relative_to(install_dir)) for p in install_dir.rglob("*")) == before
+    assert (install_dir / "old.txt").read_text() == "old install\n"
+    assert not staging_dir.exists()
+
+
+def test_in_place_swap_override_turns_the_mount_detection_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_dir, _staging_dir = _mounted_install(tmp_path, monkeypatch)
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    monkeypatch.setenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", "0")
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    monkeypatch.setenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", "1")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(plain)
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE")
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(plain)
+
+
+def test_in_place_swap_detects_a_same_filesystem_bind_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A same-filesystem bind mount keeps st_dev and fools os.path.ismount; mountinfo lists it."""
+    install_dir = tmp_path / "my dir" / "llama.cpp"
+    install_dir.mkdir(parents = True)
+    escaped = os.path.realpath(install_dir).replace(" ", "\\040")
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        f"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /vol {escaped} rw - ext4 /dev/sda1 rw\n"
+    )
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", raising = False)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "MOUNTINFO_PATH", mountinfo)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.os.path, "ismount", lambda _path: False)
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir.parent)
+
+
 def test_activate_install_tree_keeps_rollback_when_restore_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
@@ -2373,6 +2478,7 @@ def test_install_prebuilt_falls_back_to_older_release_plan(
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         call_log.append((llama_tag, initial_fallback_used))
         if llama_tag == "b9002":
@@ -2903,7 +3009,7 @@ def test_every_reuse_path_syncs_the_arch_coverage():
     one writer they all share. Source-level because reaching them needs a full install
     run: pinned on _record_reused_selection, which every reuse path calls."""
     source = MODULE_PATH.read_text(encoding = "utf-8")
-    assert source.count("_record_reused_selection(") == 4
+    assert source.count("_record_reused_selection(") == 5
     patch = source[
         source.index("def _marker_selection_patch") : source.index("def sync_marker_selection")
     ]
@@ -3208,6 +3314,301 @@ def test_install_prebuilt_skips_download_when_existing_install_matches(
     assert not list(install_dir.rglob("CLAUDE.md"))
 
 
+def _backend_switch_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    install_dir = tmp_path / "llama.cpp"
+    install_dir.mkdir()
+    write_linux_install_shape(install_dir)
+    cpu = asset_choice()
+    vulkan = asset_choice(
+        name = "llama-b9001-bin-ubuntu-vulkan-x64.tar.gz",
+        install_kind = "linux-vulkan",
+        expected_sha256 = "c" * 64,
+    )
+    checksums = release_checksums(
+        (cpu.name, cpu.expected_sha256, UPSTREAM), (vulkan.name, vulkan.expected_sha256, UPSTREAM)
+    )
+    write_metadata(install_dir, cpu, checksums)
+    state = {"plans": [release_plan([vulkan], checksums)], "downloads": []}
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "detect_host", lambda: linux_host())
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT,
+        "resolve_simple_install_release_plans",
+        lambda llama_tag, host, published_repo, published_release_tag: ("latest", state["plans"]),
+    )
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT,
+        "download_validation_model",
+        lambda probe_path, cache_path: probe_path.write_bytes(b"probe"),
+    )
+
+    def fake_validate(attempts, host, install_dir, work_dir, probe_path, **kwargs):
+        choice = attempts[0]
+        state["downloads"].append(choice.name)
+        staging_dir = create_install_staging_dir(install_dir)
+        write_linux_install_shape(staging_dir)
+        if choice.install_kind == "linux-vulkan":
+            (staging_dir / "build" / "bin" / "libggml-vulkan.so.0").write_bytes(b"DLL")
+        write_metadata(
+            staging_dir,
+            choice,
+            kwargs["approved_checksums"],
+            llama_tag = kwargs["llama_tag"],
+            release_tag = kwargs["release_tag"],
+        )
+        return choice, staging_dir, False
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "validate_prebuilt_attempts", fake_validate)
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT,
+        "ensure_converter_scripts",
+        lambda install_dir, llama_tag, **kw: None,
+    )
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT, "ensure_diffusion_visual_server", lambda *args, **kwargs: None
+    )
+    return install_dir, cpu, vulkan, checksums, state
+
+
+def _installed_asset(install_dir: Path) -> str:
+    return INSTALL_LLAMA_PREBUILT.load_prebuilt_metadata(install_dir)["asset"]
+
+
+def _cached_backends(install_dir: Path) -> list[str]:
+    root = INSTALL_LLAMA_PREBUILT.backend_cache_root(install_dir)
+    return sorted(path.name for path in root.iterdir()) if root.is_dir() else []
+
+
+def test_a_switch_back_restores_the_replaced_build_without_a_download(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == vulkan.name
+
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == cpu.name
+
+    state["plans"] = [release_plan([vulkan], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == vulkan.name
+
+    assert state["downloads"] == [vulkan.name]
+    assert _cached_backends(install_dir) == ["llama.cpp.cpu"]
+
+
+def test_parking_into_an_empty_slot_logs_no_removal(tmp_path, monkeypatch, capsys):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    capsys.readouterr()
+
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    out = capsys.readouterr()
+    logged = out.out + out.err
+    assert "kept the replaced vulkan build" in logged
+    assert "older parked" not in logged
+
+
+def test_an_update_drops_parked_builds_of_the_older_release(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _cached_backends(install_dir) == ["llama.cpp.cpu"]
+
+    newer_vulkan = asset_choice(
+        name = "llama-b9002-bin-ubuntu-vulkan-x64.tar.gz",
+        install_kind = "linux-vulkan",
+        expected_sha256 = "d" * 64,
+    )
+    newer = release_checksums(
+        (newer_vulkan.name, newer_vulkan.expected_sha256, UPSTREAM),
+        release_tag = "release-2",
+        upstream_tag = "b9002",
+    )
+    state["plans"] = [
+        release_plan([newer_vulkan], newer, llama_tag = "b9002", release_tag = "release-2")
+    ]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == newer_vulkan.name
+    assert _cached_backends(install_dir) == []
+
+    newer_cpu = asset_choice(name = "llama-b9002-bin-ubuntu-x64.tar.gz", expected_sha256 = "e" * 64)
+    state["plans"] = [
+        release_plan(
+            [newer_cpu],
+            release_checksums(
+                (newer_cpu.name, newer_cpu.expected_sha256, UPSTREAM),
+                release_tag = "release-2",
+                upstream_tag = "b9002",
+            ),
+            llama_tag = "b9002",
+            release_tag = "release-2",
+        )
+    ]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert state["downloads"] == [vulkan.name, newer_vulkan.name, newer_cpu.name]
+
+
+def test_a_damaged_parked_build_is_downloaded_again(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    parked = INSTALL_LLAMA_PREBUILT.backend_cache_root(install_dir) / "llama.cpp.cpu"
+    (parked / "build" / "bin" / "llama-quantize").unlink()
+
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == cpu.name
+    assert state["downloads"] == [vulkan.name, cpu.name]
+
+
+def test_a_failed_restore_keeps_the_install_and_downloads(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    real_activate = INSTALL_LLAMA_PREBUILT.activate_staged_dir
+    calls = []
+
+    def activate_fails_once(staging_dir, dst):
+        calls.append(staging_dir)
+        if len(calls) == 1:
+            raise OSError("disk hiccup")
+        real_activate(staging_dir, dst)
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "activate_staged_dir", activate_fails_once)
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    assert _installed_asset(install_dir) == cpu.name
+    assert state["downloads"] == [vulkan.name, cpu.name]
+    assert _cached_backends(install_dir) == ["llama.cpp.vulkan"]
+
+
+def test_a_busy_install_keeps_the_parked_build_for_the_retry(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    parked = INSTALL_LLAMA_PREBUILT.backend_cache_slot(install_dir, "cpu")
+    assert parked.is_dir()
+
+    real_move = INSTALL_LLAMA_PREBUILT.move_install_dir_aside
+    busy = {"on": True}
+
+    def locked(src, dst, **kwargs):
+        if busy["on"] and Path(src) == install_dir:
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        return real_move(src, dst, **kwargs)
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "move_install_dir_aside", locked)
+    state["plans"] = [release_plan([cpu], checksums)]
+    # install_prebuilt reports a busy install as its busy exit code.
+    with pytest.raises(SystemExit) as busy_exit:
+        install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert busy_exit.value.code == INSTALL_LLAMA_PREBUILT.EXIT_BUSY
+    assert _installed_asset(install_dir) == vulkan.name
+    assert INSTALL_LLAMA_PREBUILT.load_prebuilt_metadata(parked)["asset"] == cpu.name
+
+    busy["on"] = False
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == cpu.name
+    assert state["downloads"] == [vulkan.name]
+
+
+def test_a_switch_carries_the_owner_marker_to_the_active_and_parked_builds(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    marker = INSTALL_LLAMA_PREBUILT.STUDIO_OWNED_MARKER
+    (install_dir / marker).touch()
+
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    assert _installed_asset(install_dir) == cpu.name
+    assert (install_dir / marker).is_file()
+    assert (INSTALL_LLAMA_PREBUILT.backend_cache_slot(install_dir, "vulkan") / marker).is_file()
+
+
+def test_a_mounted_install_parks_inside_itself_and_restores_without_a_download(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(INSTALL_LLAMA_PREBUILT.IN_PLACE_SWAP_ENV, "1")
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    inner = install_dir / INSTALL_LLAMA_PREBUILT.BACKEND_CACHE_DIR_NAME
+
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert (inner / "llama.cpp.cpu").is_dir()
+    assert INSTALL_LLAMA_PREBUILT.backend_cache_root(install_dir) == inner
+
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == cpu.name
+
+    state["plans"] = [release_plan([vulkan], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == vulkan.name
+
+    assert state["downloads"] == [vulkan.name]
+    assert _cached_backends(install_dir) == ["llama.cpp.cpu"]
+    assert not (tmp_path / INSTALL_LLAMA_PREBUILT.BACKEND_CACHE_DIR_NAME).exists()
+    assert not [
+        name
+        for name in os.listdir(install_dir)
+        if name.startswith(
+            (
+                INSTALL_LLAMA_PREBUILT.IN_PLACE_BACKUP_PREFIX,
+                INSTALL_LLAMA_PREBUILT.IN_PLACE_NEW_PREFIX,
+            )
+        )
+    ]
+
+
+def test_an_update_of_a_mounted_install_drops_its_parked_builds(tmp_path, monkeypatch):
+    monkeypatch.setenv(INSTALL_LLAMA_PREBUILT.IN_PLACE_SWAP_ENV, "1")
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    inner = install_dir / INSTALL_LLAMA_PREBUILT.BACKEND_CACHE_DIR_NAME
+    assert (inner / "llama.cpp.cpu").is_dir()
+
+    newer_vulkan = asset_choice(
+        name = "llama-b9002-bin-ubuntu-vulkan-x64.tar.gz",
+        install_kind = "linux-vulkan",
+        expected_sha256 = "d" * 64,
+    )
+    newer = release_checksums(
+        (newer_vulkan.name, newer_vulkan.expected_sha256, UPSTREAM),
+        release_tag = "release-2",
+        upstream_tag = "b9002",
+    )
+    state["plans"] = [
+        release_plan([newer_vulkan], newer, llama_tag = "b9002", release_tag = "release-2")
+    ]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    assert _installed_asset(install_dir) == newer_vulkan.name
+    assert not inner.exists()
+
+
+def test_an_in_place_swap_leaves_the_parked_builds_where_they_are(tmp_path):
+    install_dir = tmp_path / "llama.cpp"
+    (install_dir / INSTALL_LLAMA_PREBUILT.BACKEND_CACHE_DIR_NAME / "llama.cpp.cpu").mkdir(
+        parents = True
+    )
+    (install_dir / "llama-server").write_text("x")
+
+    assert INSTALL_LLAMA_PREBUILT._in_place_swap_entries(install_dir) == ["llama-server"]
+
+
+def test_a_parked_build_found_beside_a_mounted_install_is_dropped(tmp_path, monkeypatch):
+    monkeypatch.setenv(INSTALL_LLAMA_PREBUILT.IN_PLACE_SWAP_ENV, "1")
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    outside = tmp_path / INSTALL_LLAMA_PREBUILT.BACKEND_CACHE_DIR_NAME / "llama.cpp.rocm"
+    shutil.copytree(install_dir, outside)
+
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    assert not outside.parent.exists()
+    assert _cached_backends(install_dir) == ["llama.cpp.cpu"]
+
+
 def test_setup_scripts_prune_agent_files_without_shipping_a_repo_copy():
     setup_sh = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
     setup_ps1 = (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "utf-8")
@@ -3390,6 +3791,7 @@ def test_install_prebuilt_skips_when_older_release_fallback_matches_existing_ins
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         call_log.append(llama_tag)
         raise PrebuiltFallback("validation failed for latest release")
@@ -3605,6 +4007,7 @@ def test_install_prebuilt_same_tag_upstream_failure_uses_older_unsloth_release_p
         backend_request = None,
         rocm_gfx = None,
         walk_back = None,
+        failed_downloads = 0,
     ):
         attempted.append((llama_tag, release_tag, attempts[0].source_label))
         if llama_tag == "b9002":
@@ -6320,6 +6723,7 @@ _VALIDATOR_KEYWORD_ONLY = {
         "backend_request",
         "rocm_gfx",
         "walk_back",
+        "failed_downloads",
     ),
     "validate_prebuilt_choice": (
         "requested_tag",
