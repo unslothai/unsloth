@@ -2232,8 +2232,18 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
         (rb"\u8364{\b 5000}", "\u20ac5000"),
         (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
         (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
+        (
+            rb"Kept{\deleted{\super\chftn}{\*\footnote\pard\plain Secret}}{\chftn}{\footnote\plain Note}",
+            "Kept[1]\n\nFootnotes\n[1] Note",
+        ),
     ],
-    ids = ["control-word-fallback", "fallback-ends-at-group", "index-entries", "nested-cells"],
+    ids = [
+        "control-word-fallback",
+        "fallback-ends-at-group",
+        "index-entries",
+        "nested-cells",
+        "deleted-footnote",
+    ],
 )
 def test_rtf_control_words_leave_the_text_intact(tmp_path, body, expected):
     path = tmp_path / "words.rtf"

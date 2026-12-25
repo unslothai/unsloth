@@ -1458,7 +1458,11 @@ def _rtf_text(data: str) -> str:
             elif word == "footnote" and not skip:
                 # Also {\*\footnote, as LibreOffice writes it.
                 flush()
-                ignorable, sink = False, []
+                ignorable = False
+                if deleted:
+                    skip = True  # the \plain in a note would end the deletion
+                    continue
+                sink = []
                 notes.append(sink)
                 continue
             if ignorable or word in _RTF_SKIP:
