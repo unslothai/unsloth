@@ -548,3 +548,21 @@ def test_the_resident_ltx25_encoder_goes_up_through_the_ring_on_an_rtx_spark(
     monkeypatch.setattr(worker, "_widen_shared_table", lambda *_a: None)
     worker._load({"repo": "tiny", "device": "cuda", "resident": True, "min_transformers": "4.0"})
     assert seen == [("cuda", int(integrated))]
+
+
+@pytest.mark.parametrize("commit_mib, staged_tensors", [(200_000, 2), (4_000, 0)])
+def test_the_h3_video_placement_takes_the_ring_on_a_radeon_that_shares_the_ram(
+    mapped, spark, monkeypatch, commit_mib, staged_tensors
+):
+    """All of the card's memory before the files are read; short of commit the plain copy, as before."""
+    from core.inference import windows_free_pages
+
+    module = _module(*mapped[1])
+    monkeypatch.setattr(fl, "_mapped_only_ring", lambda device: False)
+    monkeypatch.setattr(fl, "_windows_rocm_igpu_ring", lambda device: True)
+    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes: (True, ""))
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", lambda: (100_000, commit_mib))
+    with fl.mapped_upload([module], "cuda") as staged:
+        assert staged == 0  # the other loaders keep their copy
+    with fl.mapped_upload([module], "cuda", shared_radeon = True) as staged:
+        assert staged == staged_tensors

@@ -674,18 +674,26 @@ def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[
 _THOUGHT_END_CHARS = 600
 
 
+def ends_of_own_text(message: dict) -> dict:
+    ends = {}
+    for key, mark in (("reasoning_content", ""), ("content", "[… omitted …]\n")):
+        if not isinstance(message.get(key), str):
+            continue
+        # A thought written into the answer stays closed.
+        *thought, text = message[key].rsplit("</think>", 1)
+        if len(text) > 2 * _THOUGHT_END_CHARS:
+            end = text[-_THOUGHT_END_CHARS:]
+            ends[key] = "</think>".join([*thought, mark + (end.partition(" ")[2] or end)])
+    # Its own list of calls: later calls of the batch join the copy and its source.
+    return Shortened(message, tool_calls = [*message["tool_calls"]], **ends) if ends else message
+
+
 def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
-    """The call that just ran in short, and of a long thought before it only the end."""
     shortened = compact_executed_call_arguments(messages, call_id)
     at = _last_index_with_call(shortened, call_id) if call_id else -1
-    thought = shortened[at].get("reasoning_content") if at >= 0 else None
-    if not isinstance(thought, str) or len(thought) <= 2 * _THOUGHT_END_CHARS:
+    if at < 0:
         return shortened
-    end = thought[-_THOUGHT_END_CHARS:]
-    end = end.partition(" ")[2] or end
-    # Its own list of calls: later calls of the batch join the copy and its source.
-    cut = Shortened(shortened[at], reasoning_content = end, tool_calls = [*shortened[at]["tool_calls"]])
-    return [*shortened[:at], cut, *shortened[at + 1 :]]
+    return [*shortened[:at], ends_of_own_text(shortened[at]), *shortened[at + 1 :]]
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
