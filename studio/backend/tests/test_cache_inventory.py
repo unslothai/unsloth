@@ -1460,6 +1460,29 @@ def test_moving_the_models_folder_forgets_the_old_roots_sizes(
     assert module._described(definition, refresh = False)["size_bytes"] == 7
 
 
+def test_moving_the_models_folder_into_a_cache_blocks_its_clear_at_once(
+    tmp_path, monkeypatch, isolated_caches
+):
+    from utils import cache_inventory as module
+    from utils import hf_cache_settings
+
+    uv = tmp_path / "uv-cache"
+    _write(uv / "wheel", "w" * 40)
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv))
+    monkeypatch.setattr(module, "_probed_cache_dirs", {"pip": None, "npm": None})
+    monkeypatch.setattr(module, "_size_cache", {})
+    homes = [tmp_path / "models"]
+    monkeypatch.setattr(module, "_hf_homes", lambda: list(homes))
+
+    def uv_row(**kwargs):
+        return next(row for row in module.cache_inventory(**kwargs)["caches"] if row["key"] == "uv")
+
+    assert uv_row()["purgeable"] is True
+    homes.append(uv / "models")
+    hf_cache_settings._invalidate_cache_views()
+    assert uv_row(refresh = True, group = "models")["purgeable"] is False
+
+
 def test_setting_the_cache_home_invalidates_the_inventory(monkeypatch):
     import hub.utils.hf_cache_state as hf_cache_state
     import hub.utils.inventory_scan as inventory_scan

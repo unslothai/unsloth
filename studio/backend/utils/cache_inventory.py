@@ -1559,7 +1559,6 @@ def _purge_result(definition: CacheDefinition, outcome: PurgeOutcome) -> dict:
 
 
 _HF_SCANNED_KEYS = frozenset({"hf_hub", "hf_datasets"})
-_HF_ROOTED_KEYS = frozenset({"hf_hub", "hf_xet", "hf_datasets"})
 
 
 def _invalidate_hf_scans() -> None:
@@ -1572,8 +1571,8 @@ def _invalidate_hf_scans() -> None:
 
 
 def invalidate_hf_rooted_sizes() -> None:
-    "Memo keys omit paths, so moving models must invalidate cached sizes."
-    for key in _HF_ROOTED_KEYS:
+    "Memo keys omit paths, and no cache that holds the models may be cleared, so a move forgets every size."
+    for key in CACHE_KEYS:
         invalidate_cache_size(key)
 
 
