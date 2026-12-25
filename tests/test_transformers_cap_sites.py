@@ -432,6 +432,17 @@ def test_the_declared_datasets_window_can_supply_the_declared_ceiling() -> None:
     )
 
 
+def test_pyproject_declares_one_datasets_window() -> None:
+    """The base dependencies and the extras must agree, as for transformers: a merge from main
+    only moves the extras, so a second window here is the stale one users hit by default.
+    """
+    windows = _pyproject_datasets_windows()
+    assert len(windows) == 1, (
+        f"pyproject.toml declares {len(windows)} different datasets windows across its "
+        f"dependencies and extras: {sorted(windows)}."
+    )
+
+
 def test_the_reachability_check_can_fail() -> None:
     """NEGATIVE CONTROL: the datasets window that stranded 5.27.1, and the one that reaches it."""
     assert not _ceiling_is_reachable(Version("5.27.1"), SpecifierSet(">=3.4.1,!=4.4.*,<5.0.0"))
