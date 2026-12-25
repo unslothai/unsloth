@@ -183,7 +183,6 @@ def get_favorites(
         if not entry["favorite"] or item_id in ids:
             continue
         if _still_there(item_id, entry["fingerprint"]):
-            # The chat asks by the version of the question it shows.
             ids.update(dict.fromkeys(library.attachment_versions(item_id) or [item_id]))
     return {"ids": [_for_caller(item_id, via_api_key) for item_id in ids]}
 

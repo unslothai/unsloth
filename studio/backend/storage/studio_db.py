@@ -6699,7 +6699,6 @@ def _attachment_hashes(attachments_json: Optional[str]) -> dict[str, str]:
     return hashes
 
 
-# Both sides of a Compare are sent by one click; nobody uploads the same file again this fast.
 _COMPARE_SEND_WINDOW_MS = 2000
 
 
@@ -6818,7 +6817,6 @@ def _chat_attachment_versions(
 
 
 def chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
-    """Messages of one chat with the same file: a reworded question, and both sides of a Compare."""
     conn = get_connection()
     try:
         _ensure_chat_attachment_inventory_current(conn)

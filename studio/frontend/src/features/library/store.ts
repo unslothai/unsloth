@@ -233,7 +233,6 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           const gallery = GALLERIES[kind];
           if (gallery) notifyGalleryChanged(gallery);
           if (kind !== "attachment") return;
-          // The card has the oldest version's id; the chat deletes by the one it shows.
           set((state) => ({ items: state.items.filter((item) => !versions.includes(item.id)) }));
           for (const version of versions) {
             useLibraryFavoritesStore.getState().mark(version, false).settle();
