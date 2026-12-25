@@ -3606,7 +3606,7 @@ class InferenceBackend:
                         )
                         yield cleaned
             finally:
-                # Set only on early exit: it is a shared mp.Event and would cancel the next serialized request.
+                # Set only on early exit: the other replies of the same command share it.
                 if cancel_event is not None and not generation_complete:
                     cancel_event.set()
                 join_timeout = 10

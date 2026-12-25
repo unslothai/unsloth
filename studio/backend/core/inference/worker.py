@@ -1371,7 +1371,7 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
 
 
 def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
-    """cancel_event is polled between tokens, never during prefill; batching passes a record plus the shared event, one-at-a-time the shared event alone."""
+    """cancel_event is polled between tokens, never during prefill; batching passes a _StopWhileItRuns, one-at-a-time a _RequestStop."""
     request_id = cmd.get("request_id", "")
     # Scoped to this request: cleared when it ends.
     frames = bool(cmd.get("diffusion_frames")) and hasattr(backend, "diffusion_frame_sink")
