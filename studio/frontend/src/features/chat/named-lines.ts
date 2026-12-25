@@ -199,7 +199,7 @@ function linesBeforeWord(line: string): Mention[] {
     .map(({ language, numbers, start, end }) => ({ start, end, ranges: rangesOf(line, numbers, language) }));
 }
 
-type TextFile = { name: string; pasted: boolean; lines: () => string[]; mention: () => string };
+type TextFile = { name: string; pasted: boolean; lines: () => string[]; mention: () => RegExp };
 
 function wrappedFile(text: string): TextFile | null {
   const found = /^<(attachment|pasted_text) name=([^\n]*?)(?: bytes=\d+)?>\n([\s\S]*)\n<\/\1>$/.exec(text);
@@ -211,7 +211,7 @@ function wrappedFile(text: string): TextFile | null {
     name,
     pasted: tag === "pasted_text",
     lines: lazy(() => body.replace(/\r?\n$/, "").split(/\r?\n/)),
-    mention: lazy(() => `(?<!${NAME_CHAR}|[.-])${escapeRegExp(plainText(name))}(?!${NAME_CHAR}|\\.[\\p{L}\\p{N}])`),
+    mention: lazy(() => new RegExp(`(?<!${NAME_CHAR}|[.-])${escapeRegExp(plainText(name))}(?!${NAME_CHAR}|\\.[\\p{L}\\p{N}])`, "gu")),
   };
 }
 
@@ -257,7 +257,7 @@ function placesOf(text: string, files: TextFile[]) {
   let covered = 0;
   return files
     .flatMap((file) =>
-      [...text.matchAll(new RegExp(file.mention(), "gu"))].map(({ 0: name, index }) => ({ file, start: index, end: index + name.length })),
+      [...text.matchAll(file.mention())].map(({ 0: name, index }) => ({ file, start: index, end: index + name.length })),
     )
     .sort((a, b) => a.start - b.start || b.end - a.end)
     .filter(({ start, end }) => {
