@@ -224,7 +224,6 @@ def test_the_store_takes_whole_chunks(monkeypatch):
 
 
 def test_larger_chunks_hold_what_would_waste_half_of_a_small_one(monkeypatch):
-    """Two pictures at 2048 px: 257 MiB per tensor, so a 512 MiB chunk holds one and 4 GiB hold 15."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     monkeypatch.setattr(hp, "_CHUNK_BYTES", 1 << 12)
@@ -721,20 +720,13 @@ def test_out_of_memory_gives_the_kept_part_up_once(on_card, monkeypatch, stored)
     assert keeps[0] > 0 and keeps[1:] == [0]
 
 
-# --- the price in system memory is what the store takes
-
-
 class _Tokenizer:
-    """Special tokens, words and signs, one id each; ``1`` marks a picture's place."""
-
     def __call__(self, text):
         parts = re.findall(r"<\|\w+\|>|\w+|[^\w\s]", text)
         return {"input_ids": [1 if p == "<|image_pad|>" else 2 for p in parts]}
 
 
 class _Processor:
-    """The upstream processor's outputs: a picture's place becomes one id per 32 x 32 pixels."""
-
     tokenizer = _Tokenizer()
 
     def __call__(self, text, images, **kwargs):
@@ -808,7 +800,6 @@ def test_one_token_more_than_a_chunk_holds(tokens, mib):
 
 @pytest.fixture
 def lock_limit(monkeypatch):
-    """A computer that page-locks at most ``limit`` MiB; notes every chunk as ``(MiB, page-locked)``."""
     from core.inference import host_pinning
 
     taken, limit, empty = [], [0], torch.empty
@@ -843,7 +834,6 @@ def lock_limit(monkeypatch):
 
 
 def test_a_refused_large_chunk_is_locked_in_smaller_ones(lock_limit):
-    """Windows page-locks about half of the RAM: what 512 MiB chunks could still lock is not given up."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     store = hp.Store(0, 32, 65 << 20)
@@ -861,7 +851,6 @@ def test_a_refused_large_chunk_is_locked_in_smaller_ones(lock_limit):
 
 
 def test_smaller_chunks_do_not_take_more_memory_than_is_free(lock_limit):
-    """257 MiB per tensor: 512 MiB chunks would take twice the memory that was checked."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     store = hp.Store(0, 32, 257 << 20)
@@ -873,7 +862,6 @@ def test_smaller_chunks_do_not_take_more_memory_than_is_free(lock_limit):
 
 
 def test_locked_memory_of_a_failed_attempt_goes_back_before_the_next(lock_limit, monkeypatch):
-    """Its chunks have other sizes than those of the whole store, so torch would hold both."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     released = []
@@ -907,7 +895,6 @@ def test_an_unreadable_template_is_priced_as_before(broken):
 
 @pytest.fixture
 def stores(monkeypatch):
-    """The store of each edit that was let in with one."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     seen, admit = [], hp.admit
@@ -922,7 +909,6 @@ def stores(monkeypatch):
 
 
 def _locked_mib(store, tokens):
-    """What torch locks for a render of ``store``: a power of two per chunk."""
     sizes, held = [], []
     store._new_chunk = lambda size, device, needed: (
         sizes.append(1 << (size - 1).bit_length()),
@@ -984,7 +970,7 @@ def test_an_edit_runs_when_its_store_fits_and_not_with_one_mib_less(
     )  # both branches as long as the longer one
     assert 0 < _locked_mib(stores[-1], tokens) <= locked
     assert edit(locked + 4_096).stores == [True]
-    try:  # an edit that the request check lets in is not refused for this: it runs as before
+    try:
         assert edit(locked + 4_095).stores == [False]
     except dm.ImageActivationShortfallError as refusal:
         assert "of free system memory" in str(refusal)
@@ -992,7 +978,6 @@ def test_an_edit_runs_when_its_store_fits_and_not_with_one_mib_less(
 
 @pytest.mark.parametrize("ram, more", [(24_000, True), (8_000, False)])
 def test_a_kept_part_that_system_memory_cannot_take_stays_the_error(on_card, stores, ram, more):
-    """The kept part is not counted, so after an out-of-memory error it goes there only if it was found to fit."""
     from core.inference import diffusion_q21_host_prefix as hp
 
     backend = on_card(CARDS["16 GB"], ram = ram)

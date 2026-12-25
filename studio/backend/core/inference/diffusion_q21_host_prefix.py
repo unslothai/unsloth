@@ -31,8 +31,7 @@ _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
 # What an edit the request check lets in must leave free to keep its store on the card.
 _CARD_SPARE_MIB = 512
-# torch rounds each page-locked block up to a power of two, so K and V alone would take up to twice their size. A chunk
-# is this size or up to 8 times it, whichever wastes least (``_chunks``).
+# torch rounds page-locked blocks to powers of two: a chunk is this size or up to 8 times it, whichever wastes least.
 _CHUNK_BYTES = 512 << 20
 _CHUNK_DOUBLINGS = 3
 # entry -> its ``Store``; not an attribute: a second card's mirror copies every attribute of an entry
@@ -44,14 +43,13 @@ class Need(NamedTuple):
 
     on_card: int  # with the store on the card
     card: int  # with the store in system memory
-    host: int  # all of the store
-    tensor_bytes: int  # K or V of one block in one guidance branch
+    host: int
+    tensor_bytes: int
 
 
 class Store:
     """System memory for one edit's keys and values, page-locked where that helps. A chunk lives as long as an entry
-    in it. ``keep_bytes`` of the ``entries`` one render stores stay on the card, spread evenly over the blocks.
-    ``tensor_bytes``: the largest K or V to come."""
+    in it. ``keep_bytes`` of the entries stay on the card, spread evenly; ``tensor_bytes``: the largest K or V."""
 
     def __init__(
         self,
@@ -62,10 +60,10 @@ class Store:
         self.chunk: Any = None
         self.used = 0
         self.tensor_bytes = tensor_bytes
-        self.plan: Optional[list] = None  # sizes of this render's chunks still to come
-        self.copied = self.taken = 0  # tensors and chunk bytes of this render
-        self.budget: float = math.inf  # bytes of system memory all chunks of a render may take
-        self.stale = False  # chunks of a failed attempt go back before the next one takes its own
+        self.plan: Optional[list] = None
+        self.copied = self.taken = 0
+        self.budget: float = math.inf
+        self.stale = False
         self.released = False
         self.keep_bytes = keep_bytes
         self.entries = entries
@@ -85,7 +83,6 @@ class Store:
         return keep
 
     def chunks(self) -> list:
-        """Sizes of the chunks one render takes."""
         return _chunks(self.tensor_bytes, self._tensors()) if self.tensor_bytes else []
 
     def _tensors(self) -> int:
@@ -115,7 +112,6 @@ class Store:
         return out.copy_(tensor)
 
     def _release(self) -> None:
-        """Give back the page-locked memory torch keeps from earlier renders."""
         from .diffusion_cuda_graph import release_when_capture_idle
         from .diffusion_memory import release_pinned_host_memory
 
@@ -123,8 +119,7 @@ class Store:
         release_when_capture_idle(release_pinned_host_memory)
 
     def _new_chunk(self, size: int, device: Any, needed: int) -> Any:
-        """``size`` bytes, page-locked. Where that much is refused (Windows locks about half of the RAM), smaller chunks
-        down to ``_CHUNK_BYTES`` come first and ordinary memory, slower but not wrong, last."""
+        """``size`` bytes, page-locked; if refused (Windows locks half the RAM): smaller chunks, then plain memory."""
         import torch
 
         from .host_pinning import host_pinning_allowed
@@ -134,7 +129,7 @@ class Store:
         while True:
             try:
                 return torch.empty(size, dtype = torch.uint8, pin_memory = True)
-            except Exception:  # noqa: BLE001 - refused
+            except Exception:  # noqa: BLE001
                 pass
             if not self.released:  # once per edit: later renders reuse what this one locked
                 self.released = True
@@ -146,7 +141,6 @@ class Store:
             size, *self.plan = smaller
 
     def _smaller_plan(self, largest: int, needed: int) -> list:
-        """The rest of this render in chunks of at most ``largest``; empty if a tensor or the budget does not allow it."""
         if largest < max(needed, self.tensor_bytes, _CHUNK_BYTES) or not self.tensor_bytes:
             return []
         plan = _chunks(self.tensor_bytes, self._tensors() - self.copied, largest)
@@ -301,7 +295,6 @@ def _chunks(
     count: int,
     largest: float = math.inf,
 ) -> list:
-    """Chunk sizes for ``count`` tensors, each a power of two: the least memory per tensor first."""
     size, out = -(-int(tensor_bytes) // 64) * 64, []
     sizes = [_CHUNK_BYTES << i for i in range(_CHUNK_DOUBLINGS + 1)]
     sizes = [s for s in sizes if size <= s <= largest] or [1 << (size - 1).bit_length()]
@@ -320,8 +313,6 @@ def _picture_tokens(size: tuple, resolution: int) -> int:
 
 
 def prefix_tokens(pipe: Any, prompts: list, pictures: list, resolution: int) -> Optional[int]:
-    """Tokens whose keys and values the longest of ``prompts`` stores: the text as the pipeline words it, and the
-    pictures. None if this pipeline's template or tokenizer cannot be read."""
     try:
         return _prefix_tokens(pipe, prompts, pictures, resolution)
     except Exception:  # noqa: BLE001 - not the published tokenizer or template
@@ -388,8 +379,6 @@ def end_render(pipe: Any) -> None:
 
 
 def give_up_room(pipe: Any) -> bool:
-    """After an out-of-memory error: True if part of the store is on the card and system memory has room for it; from
-    now on all of it goes there."""
     store = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
     if store is None or not store.kept:
         return False
@@ -474,9 +463,7 @@ def admit(
 ) -> tuple[Any, Optional[Callable[[], None]]]:
     """``(verdict, undo)`` for an edit that the card can only run with the store in system memory: the request check
     refuses it, or lets it in although the measured need is higher (it counts a guided edit's store once, and nothing
-    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer. System memory is priced from
-    the texts (the negative one too) and the ``pictures``' sizes; with too little of it free the refusal says how much
-    would do."""
+    beyond a plain picture's plan on 8 GB). ``(None, None)`` leaves the check's own answer."""
     from . import diffusion_memory as dm
 
     # the slow fallback attention needs memory with the square of the tokens: not priced here
