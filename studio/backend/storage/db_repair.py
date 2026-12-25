@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import struct
+import sys
 import time
 from contextlib import closing
 from itertools import chain
@@ -29,10 +30,16 @@ _BATCH_ROWS = 200
 _READ_AHEAD_BYTES = 1 << 20
 # integrity_check also lists rows that break a NOT NULL, CHECK or type rule; that is not damage.
 _ROW_RULE_FINDING = re.compile(r" value in |^CHECK constraint failed")
-_CORRUPT_CODES = frozenset((sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB))
+# Python 3.10's sqlite3 has neither SQLITE_CORRUPT (11) and SQLITE_NOTADB (26) nor an error code, only SQLite's text.
+_CORRUPT_CODES = frozenset((11, 26))
+_CORRUPT_TEXT = re.compile(
+    r"disk image is malformed|^malformed database schema|^file is not a database"
+)
 
 
 def is_corruption_error(exc: BaseException) -> bool:
+    if sys.version_info < (3, 11):
+        return isinstance(exc, sqlite3.DatabaseError) and bool(_CORRUPT_TEXT.search(str(exc)))
     return (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in _CORRUPT_CODES
 
 

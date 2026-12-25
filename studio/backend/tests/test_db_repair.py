@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib.util
 import os
 import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -114,6 +117,29 @@ def test_a_damaged_index_is_repaired_without_losing_a_message(chats):
 
     assert kept.is_file()
     assert _counts() == [TURNS] * THREADS
+
+
+def test_python_3_10_has_no_error_codes_and_reads_sqlites_text(chats, tmp_path, monkeypatch):
+    for name in ("SQLITE_CORRUPT", "SQLITE_NOTADB"):
+        monkeypatch.delattr(sqlite3, name, raising = False)
+    spec = importlib.util.spec_from_file_location("db_repair_on_3_10", db_repair.__file__)
+    on_3_10 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(on_3_10)  # Studio did not start: these names came with Python 3.11
+    monkeypatch.setattr(on_3_10, "sys", SimpleNamespace(version_info = (3, 10)))
+
+    pages, size = _leaves(chats, INDEX)
+    _zero(chats, pages[:1], size)
+    with pytest.raises(sqlite3.DatabaseError) as damaged:
+        _counts()
+    (tmp_path / "text.db").write_bytes(b"no database " * 100)
+    with closing(sqlite3.connect(tmp_path / "text.db")) as conn:
+        with pytest.raises(sqlite3.DatabaseError) as no_database:
+            conn.execute("SELECT * FROM sqlite_master")
+        with pytest.raises(sqlite3.OperationalError) as bad_json:
+            sqlite3.connect(":memory:").execute("SELECT json('{')").fetchall()
+    assert on_3_10.is_corruption_error(damaged.value)
+    assert on_3_10.is_corruption_error(no_database.value)
+    assert not on_3_10.is_corruption_error(bad_json.value)
 
 
 @pytest.mark.parametrize("where", ["first", "middle", "last", "several"])
