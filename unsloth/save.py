@@ -5688,6 +5688,10 @@ def _preflight_gguf_disk(
 def _offloaded_parameter_hint(model):
     """Sentence to append when a save failed on offloaded (meta) parameters. Accelerate leaves offloaded parameters on the meta device, so saving dies inside accelerate with "'NoneType' object is not subscriptable" or "Cannot copy out of meta tensor", neither of which names the offload. Returns "" when no meta parameter is present, so unrelated failures are not mislabelled."""
     try:
+        from .models.fsdp2_save import fsdp2_gather_active
+
+        if fsdp2_gather_active():
+            return ""  # weights a merge leaves on their cards, not offloaded ones
         meta = []
         for name, tensor in model.named_parameters():
             if getattr(tensor, "device", None) is not None and tensor.device.type == "meta":
@@ -5805,6 +5809,8 @@ def _fsdp2_export_on_rank0(
                 fsdp2_gather_active,
                 fsdp2_export_on_writer,
                 merged_save_gather_options,
+                needs_the_whole_base,
+                weights_read_from_the_checkpoint,
             )
 
             if fsdp2_gather_active() or not fsdp2_units(self):
@@ -5823,16 +5829,29 @@ def _fsdp2_export_on_rank0(
             elif isinstance(self, PeftModel):
                 # The 16-bit merge every one of these exports starts from (save_pretrained_merged's).
                 options = merged_save_gather_options(self, "merged_16bit")
+                options["skip"] = weights_read_from_the_checkpoint(self)
             else:
                 # A full model is written as it is, packed 4-bit bytes included (save_pretrained's).
                 options = dict(offload_to_cpu = True, offload_4bit = True)
-            return fsdp2_export_on_writer(
-                self,
-                lambda: fn(self, *args, **kwargs),
-                method,
-                trainable_only = only,
-                **options,
-            )
+
+            def export(**options):
+                return fsdp2_export_on_writer(
+                    self,
+                    lambda: fn(self, *args, **kwargs),
+                    method,
+                    trainable_only = only,
+                    **options,
+                )
+
+            if options.get("skip"):
+                try:
+                    return export(**options)
+                except Exception as error:
+                    if not needs_the_whole_base(error):
+                        raise
+                    _say_the_whole_base_is_gathered()
+                options["skip"] = None
+            return export(**options)
 
         return wrapper
 
@@ -9720,6 +9739,18 @@ def _fsdp2_collective_save(
             options = dict(offload_to_cpu = offload, offload_4bit = offload_4bit)
             if gather_options is not None and not only:
                 options.update(gather_options(self, args, kwargs))
+            from .models.fsdp2_save import needs_the_whole_base
+
+            skip = options.pop("skip", None)
+            if skip:
+                # The weights the merge reads from the checkpoint stay on their cards.
+                try:
+                    with fsdp2_gathered(self, skip = skip, **options) as writer:
+                        return None if writer is False else fn(self, *args, **kwargs)
+                except Exception as error:
+                    if not needs_the_whole_base(error):
+                        raise
+                    _say_the_whole_base_is_gathered()
             with fsdp2_gathered(
                 self,
                 trainable_only = only,
@@ -9803,6 +9834,11 @@ def _fsdp2_rank():
     return dist.get_rank() if dist.is_available() and dist.is_initialized() else 0
 
 
+def _say_the_whole_base_is_gathered():
+    if _fsdp2_rank() == 0:
+        print("Unsloth: this model's merge needs the whole base: gathering all of it.")
+
+
 def _merged_save_method(args, kwargs):
     # (save_directory, tokenizer, save_method, ...); canonical, as unsloth_generic_save sees it.
     method = (
@@ -9827,8 +9863,13 @@ def _fsdp2_merged_offload(model, args, kwargs):
 
 
 def _fsdp2_merged_gather_options(model, args, kwargs):
-    from .models.fsdp2_save import merged_save_gather_options
-    return merged_save_gather_options(model, _merged_save_method(args, kwargs))
+    from .models.fsdp2_save import merged_save_gather_options, weights_read_from_the_checkpoint
+
+    method = _merged_save_method(args, kwargs)
+    options = merged_save_gather_options(model, method)
+    if method == "merged_16bit" and isinstance(model, PeftModel):
+        options["skip"] = weights_read_from_the_checkpoint(model)
+    return options
 
 
 @_model_parallel_refuses_save("save_pretrained_merged")
