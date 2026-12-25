@@ -12323,8 +12323,7 @@ def resolve_backends_payload(
     }
 
 
-# The fork's CUDA bundles ship no cudart/cublas, except on Windows ARM64; full installs borrow torch's, chat-only
-# installs have none and llama-server silently runs on the CPU. NVIDIA's pip wheels fill the gap, once per CUDA line.
+# The fork's CUDA bundles lack cudart/cublas except on Windows ARM64; chat-only installs would silently run on the CPU.
 _CUDA_RUNTIME_WHEELS = {
     ("windows-cuda", 12): ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12==12.9.2.10"),
     ("windows-cuda", 13): ("nvidia-cuda-runtime", "nvidia-cublas"),
@@ -12334,7 +12333,7 @@ _CUDA_RUNTIME_WHEELS = {
 
 
 def _bare_cuda_install_kind(asset: str) -> str | None:
-    """Maps a CUDA asset without a CUDA runtime to windows-cuda or linux-cuda; the marker has no install kind."""
+    """Install kind from the asset name, since the install marker records none."""
     if not re.search(r"cuda-?\d+", asset) or not re.search(r"-x64[-.]|-linux-arm64[-.]", asset):
         return None
     if re.search(r"-win(dows)?-", asset):
@@ -12418,7 +12417,6 @@ def _install_cuda_runtime_wheels(wheels: tuple[str, ...]) -> bool:
 def _published_arm64_cuda_lines(
     host: HostInfo, published_repo: str, published_release_tag: str
 ) -> set[str]:
-    """CUDA lines with a Linux ARM64 bundle for this GPU; x64 has one for every line and GPU."""
     if _tegra_blocks_arm64_cuda(host):
         return set()
     host_sms = normalize_compute_caps(host.compute_caps)
@@ -12458,7 +12456,7 @@ def _linux_cuda_runtime_wheels_to_supply(
     ]
     detected = detected_linux_runtime_lines()[0]
     if host.is_arm64 and driver_lines and driver_lines[0] not in detected:
-        # Not every line has a bundle: torch's CUDA 12 runtime helps no ARM64 host, and wheels nobody uses are 500 MB.
+        # Not every line has an ARM64 bundle; wheels nobody could use are 500 MB.
         published = _published_arm64_cuda_lines(host, published_repo, published_release_tag)
         driver_lines = [line for line in driver_lines if line in published]
     if any(line in driver_lines for line in detected):
