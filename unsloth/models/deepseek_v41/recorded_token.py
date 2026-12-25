@@ -58,6 +58,10 @@ def _on_a_card(x):
     return x.device.type == "cuda" and torch.version.hip is None
 
 
+def _card(x):
+    return x.device.index
+
+
 def _room(device):
     from .. import _decode_graphs
     return _decode_graphs._free_bytes(device) >= _FREE_BYTES
@@ -83,6 +87,9 @@ def _reason_not_to(model, x, cache):
         return "cache on several devices"
     if any(p.device != x.device for layer in model.layers for p in layer.parameters()):
         return "weights off the card"
+    # A recorded all_to_all runs on this rank only, and memory differs per rank: the others would wait for it.
+    if any(hasattr(p, "_unsloth_ep") for layer in model.layers for p in layer.parameters()):
+        return "expert parallel"
     if any(hasattr(m, "_hf_hook") for layer in model.layers for m in layer.modules()):
         return "accelerate hooks"
     if any(getattr(m, "_unsloth_block_swap", None) is not None for m in (model, model.layers)):
@@ -124,7 +131,14 @@ class TokenRecorder:
             if reason is not None:
                 self.drop(reason)
                 return step(x, rows)
-        names, tensors = sorted(rows), None
+        from .. import _generic_decode_graphs as generic
+
+        backend, card = generic._BACKEND, _card(x)
+        if card is not None and card != backend.current_device():
+            # A recording on another card runs the step a second time instead, which corrupts the cache.
+            with backend.device(card):
+                return self.run(model, cache, step, x, rows)
+        names = sorted(rows)
         tensors = [x, *(rows[name] for name in names)]
         if any(t.device != x.device for t in tensors):
             self.drop("n-gram rows off the card")

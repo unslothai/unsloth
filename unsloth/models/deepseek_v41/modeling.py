@@ -1835,6 +1835,13 @@ def sequence_segments(position_ids, attention_mask, bsz, seqlen):
     return segments
 
 
+def _has_packed_rows(position_ids, attention_mask, bsz, seqlen):
+    if position_ids is None:
+        return False
+    segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
+    return segments is not None and len(segments) > bsz
+
+
 _LORA_KV_TARGETS = (
     "self_attn.kv_proj",
     "compressor.kv_proj",
@@ -2267,7 +2274,14 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     )
                 inputs_embeds = self.embed_tokens(input_ids)
             bsz, seqlen = inputs_embeds.shape[:2]
-            if use_cache and not output_hidden_states and not torch.is_grad_enabled():
+            fresh = past_key_values is None
+            if (
+                use_cache
+                and not output_hidden_states
+                and not torch.is_grad_enabled()
+                and not (fresh and kwargs.get("engram_left_context") is not None)
+                and not (fresh and _has_packed_rows(position_ids, attention_mask, bsz, seqlen))
+            ):
                 out = self._cached_forward(
                     input_ids, inputs_embeds, attention_mask, past_key_values
                 )

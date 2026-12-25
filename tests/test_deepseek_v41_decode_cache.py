@@ -149,6 +149,18 @@ def test_training_and_labels_never_build_a_cache():
         assert model(input_ids = ids, use_cache = True).past_key_values is None
 
 
+def test_packed_rows_stay_apart_with_use_cache():
+    model = _model()
+    ids, _ = _batch((12,))
+    packed = torch.cat([torch.arange(5), torch.arange(7)]).unsqueeze(0)
+    with torch.no_grad():
+        want = model(input_ids = ids, position_ids = packed, use_cache = False).logits
+        out = model(input_ids = ids, position_ids = packed, use_cache = True)
+        assert out.past_key_values is None and torch.equal(out.logits, want)
+        plain = model(input_ids = ids, position_ids = torch.arange(12).unsqueeze(0), use_cache = True)
+        assert isinstance(plain.past_key_values, DeepseekV41Cache)
+
+
 def test_a_cache_that_does_not_fit_the_call_is_refused():
     model = _model()
     ids, _ = _batch((6,))
@@ -205,11 +217,20 @@ class _HostRecorder:
     or a branch read on the host stays what it was when recorded, as on a card."""
 
     def __init__(self):
-        self.graphs = []
+        self.graphs, self.recorded_on = [], []
         self.error = 0.0  # added to what a replay returns
+        self.card = 0
 
     def current_device(self):
-        return 0
+        return self.card
+
+    @contextlib.contextmanager
+    def device(self, card):
+        before, self.card = self.card, card
+        try:
+            yield
+        finally:
+            self.card = before
 
     def current_stream(self):
         return self
@@ -228,6 +249,7 @@ class _HostRecorder:
     def record(self, pool, call, cache):
         from torch.fx.experimental.proxy_tensor import make_fx
 
+        self.recorded_on.append(self.card)
         states = [*cache.window_kv.values(), *cache.pending.values(), cache.lengths]
         states += [r.data for store in (cache.compressed, cache.index_keys) for r in store.values()]
         saved = [t.clone() for t in states]
@@ -291,6 +313,28 @@ def test_a_recorded_token_gives_the_same_text(monkeypatch, lengths):
     assert torch.equal(model.generate(**kwargs), expected)
     # 29 cached tokens: one recorded, the others replayed.
     assert (stats["recorded"], stats["replayed"], dict(stats["refused"])) == (1, 28, {})
+
+
+def test_a_model_on_another_card_is_recorded_on_that_card(monkeypatch):
+    from unsloth.models.deepseek_v41 import recorded_token
+
+    _experts_without_host_reads(monkeypatch)
+    model = _model()
+    ids, mask = _batch((4, 11))
+    backend, stats = _recording(monkeypatch)
+    monkeypatch.setattr(recorded_token, "_card", lambda x: 1)
+    model.generate(input_ids = ids, attention_mask = mask, max_new_tokens = 12, min_new_tokens = 12)
+    assert backend.recorded_on == [1] and backend.card == 0
+    assert (stats["recorded"], stats["replayed"], dict(stats["refused"])) == (1, 10, {})
+
+
+def test_expert_parallel_is_not_recorded(monkeypatch):
+    model = _model()
+    ids, mask = _batch((4, 11))
+    backend, stats = _recording(monkeypatch)
+    next(model.model.layers[-1].parameters())._unsloth_ep = object()
+    model.generate(input_ids = ids, attention_mask = mask, max_new_tokens = 12, min_new_tokens = 12)
+    assert backend.recorded_on == [] and dict(stats["refused"]) == {"expert parallel": 1}
 
 
 def test_a_recording_never_outlives_its_generate_call(monkeypatch):
