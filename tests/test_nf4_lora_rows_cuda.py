@@ -340,7 +340,7 @@ def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
 
 
 def test_which_rows_take_it_on_which_card(monkeypatch):
-    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89)[index])
+    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89, 86)[index])
     monkeypatch.setattr(L.torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
 
@@ -357,7 +357,8 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
     try:
         assert rows(3) == list(range(1, 33)) and rows(3, lora = False) == rows(3, env = "0") == []
         assert rows(0) == list(range(2, 9)) and rows(0, lora = False) == []
-        assert rows(1) == rows(2) == []
+        assert rows(1) == rows(2, lora = False) == rows(4, lora = False) == []
+        assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
         assert rows(1, env = "16") == rows(1, False, "16") == list(range(1, 17))
         # One row on an RTX 50: base and LoRA one by one are 1% faster. On a T4 it is no faster.
         assert rows(2, env = "16") == list(range(2, 17))
