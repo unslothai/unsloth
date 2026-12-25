@@ -972,7 +972,7 @@ def _register_h3(pipe: Any, cache: PromptCache, load_fp: Any, logger: Any) -> bo
             shim = _make_h3_shim(original, logger)
             setattr(module, _H3_FUNC, shim)
         try:
-            _H3_REGISTRY[text_encoder] = (cache, load_fp)
+            _H3_REGISTRY[text_encoder] = (cache, load_fp, getattr(pipe, "tokenizer", None))
         except TypeError:
             return False
     return True
@@ -1008,6 +1008,8 @@ def _vision_fingerprint(vision: Any) -> list:
 
 
 def _make_h3_shim(original: Any, logger: Any) -> Any:
+    from .video_minimax_h3_shared_encode import encode_beside_queue
+
     try:
         signature = inspect.signature(original)
     except (TypeError, ValueError):
@@ -1026,7 +1028,7 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
             registered = None
         if registered is None:
             return original(*args, **kwargs)
-        cache, load_fp = registered
+        cache, load_fp, tokenizer = registered
         if fresh_only():
             cache.stats["bypassed"] += 1
             return original(*args, **kwargs)
@@ -1054,7 +1056,18 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
             return original(*args, **kwargs)
         if hit is not None:
             return hit
-        result = original(*args, **kwargs)
+
+        def text_key(token_ids: list) -> str:
+            text_only = {k: v for k, v in payload.items() if k != "vision"}
+            return _hash({**text_only, "token_ids": _plain(list(token_ids))})
+
+        result = encode_beside_queue(
+            lambda: original(*args, **kwargs),
+            arguments,
+            tokenizer,
+            known = lambda ids: text_key(ids) == key or cache.contains(text_key(ids)),
+            put = lambda ids, embeds: cache.put(text_key(ids), embeds),
+        )
         cache.stats["misses"] += 1
         try:
             cache.put(key, result)

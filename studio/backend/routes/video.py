@@ -3169,6 +3169,33 @@ def _own_queued_videos() -> list[VideoJob]:
     ]
 
 
+def _queued_h3_prompts() -> list[str]:
+    """Prompts of the waiting text-only clips the loaded MiniMax-H3 will render, next first. Called on the render's
+    thread, for its pass over the text encoder."""
+    from core.inference.video import get_video_backend
+
+    status, state = get_video_backend().generation_snapshot()
+    if getattr(getattr(state, "family", None), "name", None) != "minimax-h3":
+        return []
+    resident = _resident_identity(status, state)
+    prompts = []
+    for entry in _ordered_queue():
+        request = entry.page or entry.body
+        pictures = entry.reference or any(
+            getattr(request, name, None)
+            for name in (
+                "first_frame",
+                "last_frame",
+                "reference_images",
+                "reference_videos",
+                "continuation_video",
+            )
+        )
+        if not pictures and resident in (entry.pinned_model, entry.batch_target):
+            prompts.append(entry.shown_prompt)
+    return prompts
+
+
 def queued_video_count() -> int:
     return len(_VIDEO_QUEUE)
 
@@ -3187,7 +3214,7 @@ def _payload_bytes(value) -> int:
 def _enqueue_video(entry: _QueuedVideo) -> None:
     """Admit ``entry`` behind everything waiting, or raise _VideoQueueFull. No await inside, so
     two requests on the loop cannot pass a cap together."""
-    from core.inference import video_queue
+    from core.inference import video_minimax_h3_shared_encode, video_queue
 
     account_id = entry.account.account_id
     mine = [queued for queued in _VIDEO_QUEUE if queued.account.account_id == account_id]
@@ -3220,6 +3247,7 @@ def _enqueue_video(entry: _QueuedVideo) -> None:
         _VIDEO_QUEUE.append(entry)
     else:
         _VIDEO_QUEUE.insert(later, entry)
+    video_minimax_h3_shared_encode.read_queue(_queued_h3_prompts)
     video_queue.wake_event().set()
     _ensure_video_drainer()
 
