@@ -124,7 +124,7 @@ const SentOriginalProvider: FC<PropsWithChildren<{ source: AttachmentSource; att
       kind === "text" && text !== undefined && (parseAttachmentText(text).label || canShowFile(name, contentType ?? ""));
     if (showsText) return { blob: sentText(source), plainText: isExtracted(source), original };
     const file = await original();
-    return file ? { blob: file } : { blob: sentText(source), plainText: true };
+    return file ? { blob: file } : { blob: sentText(source), plainText: isExtracted(source) };
   });
   return <OpenerProvider open={open}>{children}</OpenerProvider>;
 };

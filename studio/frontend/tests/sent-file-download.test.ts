@@ -171,15 +171,27 @@ for (const [name, type, body] of OWN_TEXT) {
   });
 }
 
+for (const [name, type, body] of [...OWN_TEXT, ["work.ipynb", "application/x-ipynb+json", '{"cells": []}']]) {
+  test(`the panel keeps a sent ${name} as it was when its original is gone`, async () => {
+    served = new Blob([body], { type: "text/plain; charset=utf-8" });
+    (await sent(name, type, wrapped(name, body), true)).find("Opener")[0].props.value();
+    await settle();
+    const { blob, name: tab, contentType, plainText } = opened[0];
+    assert.deepEqual([tab, contentType, plainText, await blob.text()], [name, type, false, body]);
+  });
+}
+
 test("Download in the panel saves the file whose text it shows", async () => {
+  let incognito = false;
+  const recorded: boolean[] = [];
   const known: Props = {
     ...stubs,
-    "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito: false }) } },
+    "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito }) } },
     "./address": { safeDownloadName: (name: string) => name },
     "./download-activity": { beginDownload: () => {}, finishDownload: () => true },
     "./download-approval-queue": { approveDownload: async () => true },
     "./download-safety": { withTypeExtension: (name: string) => name, isDangerousDownload: () => false },
-    "./history-store": { useBrowserHistoryStore: { getState: () => ({ recordDownload: () => "h" }) } },
+    "./history-store": { useBrowserHistoryStore: { getState: () => ({ recordDownload: (_item: unknown, temporary: boolean) => (recorded.push(temporary), "h") }) } },
     "./prefs-store": { useBrowserPrefsStore: { getState: () => ({ askWhereToSave: false }) } },
   };
   const downloads: Props = loadWithStubs(
@@ -194,4 +206,16 @@ test("Download in the panel saves the file whose text it shows", async () => {
   downloads.shownOriginals.set(blob, async () => null);
   await downloads.saveShownFile(download);
   assert.deepEqual(saved, [["note.txt", "Hello"], ["note.odt", ORIGINAL], ["note.txt", "Hello"]]);
+  recorded.length = 0;
+  for (const startedIn of [false, true]) {
+    for (const file of [new File([ORIGINAL], "note.odt"), null]) {
+      incognito = startedIn;
+      downloads.shownOriginals.set(blob, async () => {
+        incognito = !startedIn;
+        return file;
+      });
+      await downloads.saveShownFile(download);
+    }
+  }
+  assert.deepEqual(recorded, [false, false, true, true], "the chat it was started in decides");
 });
