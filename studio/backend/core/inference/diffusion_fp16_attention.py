@@ -112,8 +112,10 @@ def wanted(transformer: Any, device: Any) -> bool:
         return False
     if (os.environ.get(FP16_ATTENTION_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
-    if type(transformer).__name__ in _GGUF_ONLY and not _holds_gguf(transformer):
-        return False
+    if type(transformer).__name__ in _GGUF_ONLY:
+        from .diffusion_gguf_fp16 import disabled
+        if disabled() or not _holds_gguf(transformer):
+            return False
     try:
         norms = (m.weight for m in _modules(transformer) if type(m).__name__ in _LENGTHS)
         return (
@@ -200,8 +202,13 @@ def installed() -> bool:
 def admit(module: Any, logger: Optional[Any] = None) -> None:
     """A ControlNet attends through the same functions as its denoiser. One whose norms prove no bound puts the whole
     load back to float32 attention."""
-    if not installed() or scores_fit(module):
+    if not installed():
         return
+    try:
+        if scores_fit(module):
+            return
+    except Exception:  # noqa: BLE001 - an unreadable weight proves no bound
+        pass
     uninstall()
     if logger is not None:
         logger.info(

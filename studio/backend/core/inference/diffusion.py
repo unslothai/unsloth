@@ -20183,11 +20183,11 @@ class DiffusionBackend:
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
-            self._cn_models[resolved_cn.id] = cn_model
-            self._cn_streams = streams
             from .diffusion_fp16_attention import admit
 
             admit(cn_model, logger)
+            self._cn_models[resolved_cn.id] = cn_model
+            self._cn_streams = streams
         key = (pipe_cls_name, resolved_cn.id)
         pipe = self._cn_pipes.get(key)
         if pipe is None:

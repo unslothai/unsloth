@@ -103,7 +103,7 @@ def _run_qwen(
 
 def _krea_dit(gguf_qtype: Any = gguf.GGMLQuantizationType.Q8_0) -> Any:
     if not hasattr(diffusers, "Krea2Transformer2DModel"):
-        pytest.skip("needs Krea2Transformer2DModel")
+        pytest.skip(reason = "needs a diffusers release that ships Krea2Transformer2DModel")
     torch.manual_seed(0)
     dit = diffusers.Krea2Transformer2DModel(
         in_channels = 8,
@@ -268,7 +268,7 @@ def test_krea2_gguf_blocks_and_text_refiners_multiply_in_float16(turing, matmuls
     assert _distance(out, exact) < 2e-3
 
 
-def test_adaln_precompute_and_independent_kill_switches_cooperate(turing, matmuls, monkeypatch):
+def test_adaln_precompute_and_kill_switches_cooperate(turing, matmuls, monkeypatch):
     from core.inference.diffusion_autoopt import patches
 
     pipe = _qwen_dit(zero_cond_t = True, gguf_qtype = gguf.GGMLQuantizationType.Q8_0)
@@ -291,17 +291,17 @@ def test_adaln_precompute_and_independent_kill_switches_cooperate(turing, matmul
     assert _distance(out, exact) < 2e-3
     dmod._uninstall_fused_dit_patches()
 
-    # UNSLOTH_DIFFUSION_GGUF_FP16=0 keeps float32 GGUF matmuls WITHOUT wiping STAGE_LOAD float16 attention.
+    # UNSLOTH_DIFFUSION_GGUF_FP16=0 brings the exact float32 render back, attention included.
     monkeypatch.setenv(diffusion_gguf_fp16.GGUF_FP16_ENV, "0")
     pipe2 = _qwen_dit(gguf_qtype = gguf.GGMLQuantizationType.Q8_0)
     ctx2 = patches.PatchContext(pipe = pipe2, target = target, device = "cuda", explicit_off = False)
-    assert patches.install_stage(patches.STAGE_LOAD, ctx2).get("moss_fp16_attn") is True
+    assert patches.install_stage(patches.STAGE_LOAD, ctx2).get("moss_fp16_attn") is False
     assert diffusion_gguf_fp16.install_gguf_fp16(pipe2, "cuda", attention = False) == 0
     diffusion_fp16_attention.CALLS[0] = 0
     matmuls.clear()
     _run_qwen(pipe2)
     assert torch.float16 not in matmuls
-    assert diffusion_fp16_attention.CALLS[0] == 2
+    assert diffusion_fp16_attention.CALLS[0] == 0
     dmod._uninstall_fused_dit_patches()
 
     # UNSLOTH_DIFFUSION_FP16_ATTENTION=0 keeps float32 attention while GGUF matmuls still run in float16.
@@ -583,3 +583,10 @@ def test_a_controlnet_without_a_proven_bound_ends_float16_attention(
         state, ResolvedControlNet("x", str(tmp_path), is_local = True), threading.Event()
     )
     assert diffusion_fp16_attention.installed() is kept
+
+
+def test_a_controlnet_with_unreadable_norms_ends_float16_attention(turing):
+    pipe = _qwen_dit(gguf_qtype = gguf.GGMLQuantizationType.Q8_0)
+    assert diffusion_fp16_attention.install_image(pipe, "cuda")
+    diffusion_fp16_attention.admit(_qwen_dit().transformer.to("meta"))
+    assert not diffusion_fp16_attention.installed()
