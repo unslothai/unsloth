@@ -2669,8 +2669,7 @@ def _pillow_version():
 
 
 def _put_pillow_back(before, installer):
-    """llm-compressor 0.11.0 and 0.12.0 ask for pillow<=12.2.0, whose image decoders have known security flaws, but run
-    with newer ones. Never raises: the export works with either."""
+    """Undo llm-compressor 0.11.0/0.12.0's Pillow downgrade (pillow<=12.2.0 has known security flaws). Never raises."""
     after = _pillow_version()
     try:
         from packaging.version import Version

@@ -105,7 +105,6 @@ def _pip_that_moves_pillow(
     after,
     fail = False,
 ):
-    """A fake pip: llm-compressor brings Pillow `after`, a pillow== requirement brings that version."""
     installed = {"pillow": before}
 
     def check_call(cmd, *a, **k):
@@ -142,7 +141,6 @@ def test_an_older_pillow_is_never_left_behind(env, monkeypatch, before, after, r
     assert installed["pillow"] == (before if restored else after)
     assert len(pip_calls) == (2 if restored else 1)
     if restored:
-        # The same installer, and nothing else may move with it.
         installer = pip_calls[0][: pip_calls[0].index("install") + 1]
         assert pip_calls[1][: len(installer)] == installer
         assert pip_calls[1][-2:] == ["--no-deps", f"pillow=={before}"]
