@@ -111,7 +111,34 @@ def test_other_settings_stay_when_a_model_goes(manager):
     del gone
     gc.collect()
     assert [m for m, _, _ in held.module_weight_config_triple] == [keep]
-    assert held.pid2config[id(own)] == {"lr": 1e-2} and held.pid2config[id(keep.weight)] is shared
+    assert held.pid2config[id(own)] == {"lr": 1e-2} and held.pid2config[id(keep.weight)] == shared
+
+
+def test_a_parameter_override_that_shares_the_dict_outlives_the_module(manager):
+    _fix().hold_module_overrides_weakly()
+    held = manager.get_instance()
+    shared, own = {"optim_bits": 32}, torch.nn.Parameter(torch.zeros(3))
+    gone = torch.nn.Embedding(4, 4)
+    held.register_module_override(gone, "weight", shared)
+    held.override_config(own, key_value_dict = shared)
+    _check_overrides(held, [gone.weight, own])
+    held.register_parameters([gone.weight, own])
+    del gone
+    gc.collect()
+    assert not held.module_weight_config_triple
+    assert held.pid2config == {id(own): shared} and held.index2config == {(0, 1): shared}
+
+
+def test_a_manager_converted_after_its_first_step_forgets_too(manager):
+    held = manager.get_instance()
+    gone = torch.nn.Embedding(4, 4)
+    held.register_module_override(gone, "weight", {"optim_bits": 32})
+    _check_overrides(held, [gone.weight])
+    _fix().hold_module_overrides_weakly()
+    del gone
+    gc.collect()
+    assert not held.module_weight_config_triple
+    assert not held.pid2config and not held.index2config
 
 
 def test_nothing_to_do_without_bitsandbytes(monkeypatch):

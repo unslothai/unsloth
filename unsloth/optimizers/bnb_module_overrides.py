@@ -39,8 +39,7 @@ class ModuleOverrides(MutableSequence):
         entries = (),
     ):
         self._manager = weakref.ref(manager)
-        self._entries = []
-        self.extend(entries)
+        self._entries = [self._weak(entry) for entry in entries]
 
     def _live(self):
         live = [(self._holder(*entry), entry[2], entry[3]) for entry in self._entries]
@@ -86,11 +85,17 @@ class ModuleOverrides(MutableSequence):
 
     def __setitem__(self, index, entry):
         self._live()
-        self._entries[index] = self._weak(entry)
+        self._entries[index] = self._weak(self._own(entry))
 
     def insert(self, index, entry):
         self._live()
-        self._entries.insert(index, self._weak(entry))
+        self._entries.insert(index, self._weak(self._own(entry)))
+
+    @staticmethod
+    def _own(entry):
+        # _forget goes by identity, and the caller may pass the same dict to override_config.
+        module, attr, config = entry
+        return module, attr, dict(config)
 
     @staticmethod
     def _weak(entry):
