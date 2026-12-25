@@ -17,7 +17,7 @@ from . import store
 
 _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
-_NUMBER_CELL = re.compile(r"(?:^|[,;\t|]) *(?:[^\w\s]{1,2} *)?\d")
+_NUMBER_CELL = re.compile(r"(?:^|[,;\t|])[^\w,;\t|]{0,20}\d")
 _UNIT = re.compile(r"(?<=\d)\s?[^\W\d_]{1,4}[²³.]?$")
 _DATE = re.compile(r"\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b|\d{1,2}:\d\d\b")
 _CODE = re.compile(r"[\d()+/:.\s-]*\d")
@@ -44,14 +44,6 @@ def _is_count(cell: str) -> bool:
     return bool(_NUMBER.fullmatch(cell))
 
 
-def _is_number(cell: str) -> bool:
-    return _is_count(cell) and not _YEAR.fullmatch(cell)
-
-
-def _is_amount(cell: str) -> bool:
-    return _is_number(_UNIT.sub("", cell))
-
-
 def _is_date(cell: str) -> bool:
     """A date, a time, or digits written like a phone number."""
     return bool(_DATE.match(cell) or _CODE.fullmatch(cell)) and not _is_count(cell)
@@ -61,6 +53,10 @@ def _kind(cell: str) -> str:
     if _is_count(_UNIT.sub("", cell.strip("<>~≈≤≥*† "))):
         return "number"
     return "date" if _is_date(cell) else ""
+
+
+def _is_amount(cell: str) -> bool:
+    return _kind(cell) == "number" and not _YEAR.fullmatch(cell)
 
 
 class _Table(NamedTuple):

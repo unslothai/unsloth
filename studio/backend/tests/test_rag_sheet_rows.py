@@ -475,7 +475,7 @@ def test_a_last_column_filled_now_and_then_is_named(passage_with):
     assert "Shop: shop150; Orders: 150; Returns: 300; Refunds: 7" in passage
 
 
-@pytest.mark.parametrize("cells", ["2000 | 2050", "~990 | ≤70"])
+@pytest.mark.parametrize("cells", ["2000 | 2050", "~990 | ≤70", "- $990 | - $70"])
 def test_numbers_like_years_or_estimates_show_where_a_table_starts(passage_with, cells):
     shops = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
     staff = "\n".join(f"Ann{i} | {cells}" for i in range(150))
@@ -494,6 +494,11 @@ def test_a_csv_of_amounts_with_units_is_named(passage_with):
     text = "\n".join(["Beam,Weight,Length", *(f"beam{i},{i + 1} kg,4 m" for i in range(200))])
     passage = passage_with("beam150", "Weight of beam150?", "beams.csv", text)
     assert "Beam: beam150; Weight: 151 kg; Length: 4 m" in passage
+
+
+def test_a_first_row_of_estimates_is_no_heading(passage_with):
+    text = "Sheet: Beams\n" + "\n".join(f"beam{i} | ~{i + 100} | ≤{i + 10}" for i in range(200))
+    assert passage_with("beam150", "Weight of beam150?", "s.xlsx", text) in text
 
 
 def test_a_first_row_of_years_is_no_heading(passage_with):
