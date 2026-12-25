@@ -84,6 +84,12 @@ test("Enter in a message box outside a form asks as its Send button does; a sear
   assert.deepEqual((await act({ op: "type", ref: "r2", text: "draft" })).asked, []);
   page.info = { ...plain, role: "textbox", tag: "input", type: "text", name: "Type a message" };
   assert.equal((await act({ op: "type", ref: "r2", text: "I quit", submit: true }, ["deny"])).asked.length, 1);
+  // An editor without a label: Always allow outlives its text, and pressing on "Pay $900" written in one still asks.
+  page.info = { ...plain, role: "textbox", tag: "div", name: "hi", label: "" };
+  assert.equal((await act({ op: "press", key: "Enter" }, ["always"])).asked.length, 1);
+  page.info = { ...page.info, name: "Pay $900" };
+  assert.deepEqual((await act({ op: "press", key: "Enter" })).asked, []);
+  assert.equal((await act({ op: "click", ref: "r2" }, ["deny"])).asked.length, 1);
   // An editor in a form whose send button has no name, and Enter on such a button.
   page.info = { ...plain, role: "textbox", tag: "div", name: "Reply", formAction: "https://shop.example.com/", submitter: "" };
   assert.equal((await act({ op: "type", ref: "r2", text: "ok", submit: true }, ["deny"])).asked.length, 1);

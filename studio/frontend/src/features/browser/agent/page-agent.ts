@@ -25,6 +25,8 @@ export type AgentCommand =
 export type ElementInfo = {
   role: string;
   name: string;
+  /** An editor without a label is named by what is written in it; this stays the same at every key. */
+  label?: string;
   tag: string;
   type: string;
   href: string;
@@ -1261,13 +1263,13 @@ export function installPageAgent(): PageAgent {
     const passwords = Array.from(form?.elements ?? []).filter(
       (node): node is HTMLInputElement => (node as HTMLInputElement).type === "password",
     );
-    // An editor without a label is named by what is written in it, which is a new name at every key.
     const unlabelled = (el as HTMLElement).isContentEditable && roleOf(el) === "textbox" && !el.getAttribute("aria-label") && !el.getAttribute("aria-labelledby");
     const info = {
       role: roleOf(el) ?? (anchor ? "link" : "element"),
-      name: unlabelled
-        ? clean(el.getAttribute("aria-placeholder") || el.getAttribute("data-placeholder") || el.getAttribute("title"))
-        : nameOf(el) || nameOf(anchor ?? el),
+      name: nameOf(el) || nameOf(anchor ?? el),
+      ...(unlabelled
+        ? { label: clean(el.getAttribute("aria-placeholder") || el.getAttribute("data-placeholder") || el.getAttribute("title")) }
+        : {}),
       tag,
       type,
       href: anchor?.href ?? "",

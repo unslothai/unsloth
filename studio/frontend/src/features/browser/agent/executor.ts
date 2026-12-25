@@ -467,6 +467,7 @@ function checkedAnswer(value: unknown): AgentAnswer | null {
           formHasPassword: info.formHasPassword === true,
           formPasswordFilled: info.formPasswordFilled === true,
           submits: info.submits === true,
+          ...(typeof info.label === "string" ? { label: info.label.slice(0, 200) } : {}),
           ...(typeof info.option === "string" ? { option: info.option.slice(0, 200) } : {}),
           ...(typeof info.submitter === "string" ? { submitter: info.submitter.slice(0, 200) } : {}),
         }

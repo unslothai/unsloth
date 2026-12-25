@@ -236,7 +236,7 @@ export function gateElement(
   }
   if (ruleFor(pageUrl, permissions).rule.actions === "allow") return ALLOW;
   // Only a filled password makes it a sign-in; with the field empty, it still asks as any form send.
-  const grant = action === "submit" && info.submitter ? info.submitter : info.name;
+  const grant = action === "submit" && info.submitter ? info.submitter : (info.label ?? info.name);
   if (submits && info.formHasPassword && info.formPasswordFilled) {
     return { kind: "ask", ask: "signIn", host, name: "", grant, prompt: `Sign in on ${host}?`, detail: describe(info) };
   }
@@ -266,7 +266,8 @@ export function gateEnter(info: ElementInfo, pageUrl: string, permissions: Agent
   if (ruleFor(pageUrl, permissions).rule.actions === "allow") return ALLOW;
   if (info.submitter || (info.tag === "input" && !MESSAGE.test(info.name) && !CONSEQUENTIAL.test(info.name) && !LOCALIZED.test(info.name))) return ALLOW;
   const host = siteOfUrl(pageUrl) || "this site";
-  return { kind: "ask", ask: "submit", host, name: "", grant: `Enter ${info.name}`, prompt: `Submit this form on ${host}?`, detail: `Enter: ${describe(info)}` };
+  const name = info.label ?? info.name;
+  return { kind: "ask", ask: "submit", host, name: "", grant: `Enter ${name}`, prompt: `Submit this form on ${host}?`, detail: `Enter: ${describe({ ...info, name })}` };
 }
 
 const clip = (value: string) => (value.length > 60 ? `${value.slice(0, 59)}…` : value);

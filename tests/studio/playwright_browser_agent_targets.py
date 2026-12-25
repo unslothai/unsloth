@@ -154,9 +154,10 @@ def test_a_field_keeps_its_ref_whatever_is_typed_in_it(agent):
         "document.querySelector('[contenteditable]').textContent = 'Someone else entirely'"
     )
     assert run("type", ref = to, text = "Bob")["ok"]
-    # What is written in an editor is not what it is called: Always allow is kept by that name.
+    # The gate reads what is written in an editor; Always allow is kept by its label, which typing never changes.
     page.evaluate("e.focus()")
-    assert run("describe", ref = "")["info"]["name"] == ""
+    info = run("describe", ref = "")["info"]
+    assert (info["name"], info["label"]) == ("hello", "")
 
 
 def test_options_drawn_by_their_label_can_be_read_and_chosen(agent):
