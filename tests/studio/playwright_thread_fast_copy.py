@@ -236,6 +236,7 @@ class Tally:
 
 FORMULAS = (
     r'<p id="f">Take <i>10</i> mg in <i>\frac{3}{4}</i> cup at <i>350^\circ\text{F}</i> now.</p>'
+    r'<p id="g"><i>22\frac{1}{2}^\circ</i> and <i>\cancel{10}</i></p>'
 )
 
 # KaTeX's own drawing, copied through the listeners the app attaches.
@@ -257,6 +258,10 @@ FORMULA_COPIES = {
     "up to a formula": ("p, 0, __drawn(1), 0", "Take 10 mg in"),
     "past a formula": ("__drawn(0), 2, __drawn(1), 0", "mg in"),
     "part of a formula": ("__drawn(2), 0, __drawn(2), 1", "3"),
+    "drawn shapes": (
+        "document.getElementById('g'), 0, document.getElementById('g'), 3",
+        r"$22\frac{1}{2}^\circ$ and $\cancel{10}$",
+    ),
 }
 
 

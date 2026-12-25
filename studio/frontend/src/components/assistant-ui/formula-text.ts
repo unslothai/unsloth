@@ -3,14 +3,15 @@
 
 // Layout that plain text cannot show: x² would read as x2.
 const SHAPED =
-  "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable, mphantom";
+  "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable, mphantom, menclose";
 
 export function formulaText(formula: Element, mark = ""): string {
   const math = formula.querySelector("math")?.cloneNode(true) as Element | undefined;
   if (!math) return "";
   for (const power of math.querySelectorAll("msup")) {
-    if (power.lastElementChild?.textContent === "∘") {
-      power.replaceWith(power.firstElementChild?.textContent ?? "", "°");
+    const [base, raised] = power.children;
+    if (raised?.textContent === "∘" && !base.matches(SHAPED) && !base.querySelector(SHAPED)) {
+      power.replaceWith(base.textContent ?? "", "°");
     }
   }
   if (math.querySelector(SHAPED)) {
