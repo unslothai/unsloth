@@ -48,8 +48,16 @@ def windows(monkeypatch):
         ('doc = """\nimport scipy\n"""\nimport numba', {"numba"}),
         ("import scipy\nprint(", {"scipy"}),
         ("import matplotlib.pyplot as plt\nplt.contourf(x, y, z)", {"contourpy"}),
-        ('python -c "import matplotlib.pyplot as plt; plt.tricontour(x, y, z)"', {"contourpy"}),
+        ('python -c "import matplotlib.pyplot as plt; plt.contour(x, y, z)"', {"contourpy"}),
+        ("ax = plt.axes(projection = '3d')\nax.contour3D(x, y, z, 50)", {"contourpy"}),
+        ("from matplotlib.pyplot import *\ncontourf(x, y, z)", {"contourpy"}),
+        (
+            "from sklearn.inspection import DecisionBoundaryDisplay as D\nD.from_estimator(model, x)",
+            {"sklearn", "contourpy"},
+        ),
+        ("import matplotlib.pyplot as plt\nplt.tricontourf(x, y, z)", set()),
         ("import cv2\nc, _ = cv2.findContours(a, 1, 2)\ncv2.drawContours(a, c, -1, 0)", set()),
+        ("for contour in contours:\n    print(cv2.contourArea(contour))", set()),
     ],
 )
 def test_what_code_imports(code, names):

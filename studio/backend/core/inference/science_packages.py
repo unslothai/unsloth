@@ -25,7 +25,10 @@ logger = get_logger(__name__)
 _REFUSED = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
 # matplotlib needs contourpy for contour plots only. Smart App Control accepted 1.4.0 on some PCs, so it is tried.
 _PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0"}
-_CONTOUR = re.compile(r"\.(?:tri)?contourf?\b")
+# The two scikit-learn plots call contourf themselves; tricontour does not need contourpy.
+_CONTOUR = re.compile(
+    r"\.contourf?(?:3D)?\b|\bcontourf?\(|\b(?:DecisionBoundary|PartialDependence)Display\b"
+)
 _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([^\n;#"']+))""")
 # A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.
 _SCRIPT = re.compile(r"""(?<![^\s"'|<>&;])[^\s"'|<>&;]+\.py\b""")
