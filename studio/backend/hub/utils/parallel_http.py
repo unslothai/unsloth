@@ -6,10 +6,11 @@
 ``install()`` replaces ``huggingface_hub.file_download.http_get`` with a version that fetches fixed-size
 chunks in parallel but appends them to the caller's handle strictly in order, so the ``.incomplete``
 partial is always a contiguous prefix and resumes after a SIGKILL exactly as with the stock writer.
-Anything unexpected (Range ignored, 404, auth failure, no progress for ``NO_PROGRESS_LIMIT``) or RAM / CPU
-pressure (see ``_Pressure``) hands the rest of the file to the stock single-stream ``http_get`` at the right
-``resume_size``. Off under a download speed
-limit (that path paces one stream), on huggingface_hub other than 1.x / 2.x, or with ``UNSLOTH_HTTP_RANGES=0``.
+Anything unexpected (Range ignored, 404, auth failure, no progress for ``NO_PROGRESS_LIMIT``) hands the rest
+of the file to the stock single-stream ``http_get`` at the right ``resume_size``. RAM / CPU pressure (see
+``_Pressure``) and a slow link drop every buffer and do the same, but only until they clear (see
+``_SingleStream``). Off under a download speed limit (that path paces one stream), on huggingface_hub other
+than 1.x / 2.x, or with ``UNSLOTH_HTTP_RANGES=0``.
 """
 
 from __future__ import annotations
@@ -48,6 +49,20 @@ RAM_FLOOR = (
 CPU_BUSY_PERCENT = 95.0
 CPU_BUSY_SAMPLES = 3
 PRESSURE_EVERY = 2.0
+# Going back to parallel ranges asks for more than staying on them did, so a machine at the limit does not flap.
+RAM_CLEAR_WINDOWS = (
+    3  # free windows above RAM_FLOOR: the one to refill, one to keep, one for a second file
+)
+CPU_CLEAR_PERCENT = 90.0
+CLEAR_FOR = (
+    10.0  # every sample clean this long; this and the slow-link waits double per drop, up to 8x
+)
+RETURN_GAIN = 1.25  # times the one stream's speed; below it the line is the limit and one stream ends the file
+MAX_RETURNS = 6  # per file; each later drop costs the chunks in flight again
+SLOW_LINK_CLEAR_WINDOWS = 2  # in a row at twice SLOW_LINK_BPS
+SLOW_LINK_PROBE = (
+    300.0  # one stream can be the slow part, so ranges are tried again after this long anyway
+)
 
 _installed = False
 _file_slots = threading.BoundedSemaphore(2)
@@ -55,6 +70,10 @@ _file_slots = threading.BoundedSemaphore(2)
 
 class _Abort(Exception):
     pass
+
+
+class _Recovered(Exception):
+    """Ends the stock writer between two writes: parallel ranges take over from there."""
 
 
 def _enabled() -> bool:
@@ -146,8 +165,86 @@ class _Pressure:
             return None
         self._busy = self._busy + 1 if busy else 0
         if self._busy >= CPU_BUSY_SAMPLES:
+            self._busy = 0
             return "CPU busy"
         return None
+
+    def cleared(self, now):
+        """None between samples, else whether this one leaves room for the buffers and connections again."""
+        if now - self._checked < PRESSURE_EVERY:
+            return None
+        self._checked = now
+        if self._psutil is None:
+            return True
+        try:
+            busy = self._psutil.cpu_percent(interval = None) >= CPU_CLEAR_PERCENT
+            available = self._psutil.virtual_memory().available
+        except Exception:  # noqa: BLE001
+            return False
+        return not busy and available >= RAM_FLOOR + RAM_CLEAR_WINDOWS * WINDOW * CHUNK
+
+
+class _SingleStream:
+    """The caller's handle while the stock writer downloads under pressure: raises ``_Recovered`` after a write
+    once the pressure has cleared, with one of ``_file_slots`` held."""
+
+    def __init__(self, temp_file, position, expected_size, pressure, drops, slow, thrown, threads):
+        self._file = temp_file
+        self._origin = temp_file.tell() - position
+        self._expected_size = expected_size
+        self._pressure = pressure
+        self._backoff = 1 << min(drops - 1, 3)
+        self._slow = slow
+        self._threads = threads
+        self._clean_since = None
+        self._fast = 0
+        self._began = self._link_at = time.monotonic()
+        self._link_bytes = 0
+        self.rate = None
+        # As much as the drop threw away comes over this stream first, so repeated drops cannot eat the gain.
+        self._debt = thrown
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+    @property
+    def position(self):
+        return self._file.tell() - self._origin
+
+    def write(self, data):
+        written = self._file.write(data)
+        self._debt -= len(data)
+        self._link_bytes += len(data)
+        if self._cleared(time.monotonic()):
+            raise _Recovered
+        return written
+
+    def _cleared(self, now):
+        clear = self._pressure.cleared(now)
+        if clear is None:
+            return False
+        if not clear:
+            self._clean_since = None
+        elif self._clean_since is None:
+            self._clean_since = now
+        if now - self._link_at >= SLOW_LINK_WINDOW:
+            self.rate = self._link_bytes / (now - self._link_at)
+            self._fast = self._fast + 1 if self.rate >= 2 * SLOW_LINK_BPS else 0
+            self._link_at, self._link_bytes = now, 0
+        return (
+            self._clean_since is not None
+            and now - self._clean_since >= CLEAR_FOR * self._backoff
+            and (
+                not self._slow
+                or self._fast >= SLOW_LINK_CLEAR_WINDOWS * self._backoff
+                or now - self._began >= SLOW_LINK_PROBE * self._backoff
+            )
+            and self._debt <= 0
+            and self._expected_size - self.position >= MIN_FILE
+            # A connection still waiting for its read timeout holds its part of the dropped window.
+            and not any(t.is_alive() for t in self._threads)
+            and _file_slots.acquire(blocking = False)
+        )
 
 
 def install() -> bool:
@@ -176,16 +273,20 @@ def install() -> bool:
         _tqdm_bar = None,
         **kwargs,
     ):
-        def fallback(start):
+        def fallback(
+            start,
+            handle = temp_file,
+            bar = _tqdm_bar,
+        ):
             return stock(
                 url,
-                temp_file,
+                handle,
                 resume_size = start,
                 headers = headers,
                 expected_size = expected_size,
                 displayed_filename = displayed_filename,
                 tqdm_class = tqdm_class,
-                _tqdm_bar = _tqdm_bar,
+                _tqdm_bar = bar,
                 **kwargs,
             )
 
@@ -197,35 +298,68 @@ def install() -> bool:
             or (resume_size == 0 and expected_size > constants.MAX_HTTP_DOWNLOAD_SIZE)
         ):
             return fallback(resume_size)
+        name = displayed_filename or url
         pressure = _Pressure()
+        position = resume_size
+        threads: list[threading.Thread] = []
+        drops = 0
+        single_rate = None
         reason = pressure.ram_reason()
-        if reason:
-            logger.info(
-                "parallel_http: %s, downloading %s over one stream",
-                reason,
-                displayed_filename or url,
-            )
-            return fallback(resume_size)
-        with _file_slots:
-            written = _parallel(
-                url,
-                temp_file,
-                resume_size,
-                headers,
-                expected_size,
-                displayed_filename,
-                tqdm_class,
-                workers,
-                file_download,
-                pressure,
-            )
-        if written < expected_size:
-            logger.warning(
-                "parallel_http: continuing %s with the stock writer from byte %s",
-                displayed_filename or url,
-                written,
-            )
-            return fallback(written)
+        slow, thrown = False, 0
+        parallel = not reason
+        if parallel:
+            _file_slots.acquire()
+        try:
+            with _progress_bar(
+                file_download, name, expected_size, resume_size, tqdm_class
+            ) as progress:
+                while True:
+                    if parallel:
+                        position, reason, slow, thrown = _parallel(
+                            url,
+                            temp_file,
+                            position,
+                            headers,
+                            expected_size,
+                            name,
+                            progress,
+                            workers,
+                            pressure,
+                            threads,
+                            single_rate,
+                        )
+                        parallel = False
+                        _file_slots.release()
+                        if position >= expected_size:
+                            return
+                    drops += 1
+                    logger.warning(
+                        "parallel_http: continuing %s with the stock writer from byte %s%s",
+                        name,
+                        position,
+                        f" ({reason})" if reason else "",
+                    )
+                    if not reason or drops > MAX_RETURNS:
+                        return fallback(position, bar = progress)
+                    handle = _SingleStream(
+                        temp_file, position, expected_size, pressure, drops, slow, thrown, threads
+                    )
+                    try:
+                        return fallback(position, handle, progress)
+                    except _Recovered:
+                        parallel = True
+                    position, single_rate = handle.position, handle.rate
+                    threads.clear()
+                    logger.warning(
+                        "parallel_http: %s cleared, back to %s connections for %s from byte %s",
+                        reason,
+                        workers,
+                        name,
+                        position,
+                    )
+        finally:
+            if parallel:
+                _file_slots.release()
 
     http_get._unsloth_parallel = True
     http_get._stock = stock
@@ -235,19 +369,35 @@ def install() -> bool:
     return True
 
 
+def _progress_bar(fd, name, total, initial, tqdm_class):
+    if len(name) > 40:
+        name = f"(…){name[-40:]}"
+    return fd._get_progress_bar_context(
+        desc = name,
+        log_level = fd.logger.getEffectiveLevel(),
+        total = total,
+        initial = initial,
+        name = "huggingface_hub.http_get",
+        tqdm_class = tqdm_class,
+        _tqdm_bar = None,
+    )
+
+
 def _parallel(
     url,
     temp_file,
     resume_size,
     headers,
     expected_size,
-    displayed_filename,
-    tqdm_class,
+    name,
+    progress,
     workers,
-    fd,
-    pressure = None,
-) -> int:
-    """Return the absolute size written (``resume_size`` plus appended bytes)."""
+    pressure,
+    threads,
+    single_rate = None,
+):
+    """Return the absolute size written (``resume_size`` plus appended bytes), the passing reason it stopped for
+    (None: done or for good), whether that was the slow link, and the bytes received but not written."""
     from huggingface_hub.utils import get_session
 
     httpx = _http_module()
@@ -296,17 +446,27 @@ def _parallel(
     heard_at: dict[int, float] = {}
     speeds: deque[float] = deque(maxlen = 3)  # few, so a line that speeds up shows at once
     cond = threading.Condition()
-    state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0}
+    state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0, "end": n}
+    passing = {"reason": None, "slow": False}
     link = {"at": time.monotonic(), "bytes": 0}
 
     def health(now):
+        nonlocal single_rate
         # Slow everywhere means the line, not one CDN edge, is the limit: drop to one stream rather than churn.
+        reason = None
         if now - link["at"] >= SLOW_LINK_WINDOW:
             rate = (state["bytes"] - link["bytes"]) / (now - link["at"])
             link.update(at = now, bytes = state["bytes"])
-            if rate < SLOW_LINK_BPS:
-                return f"slow link ({rate / 1024:.0f} KiB/s over all connections)"
-        return pressure.check(now) if pressure is not None else None
+            if single_rate and rate < RETURN_GAIN * single_rate:
+                state["end"] = state["next"]  # finish what is on its way, throw nothing away
+            single_rate = None
+            if rate < SLOW_LINK_BPS and state["end"] == n:
+                reason = f"slow link ({rate / 1024:.0f} KiB/s over all connections)"
+                passing["slow"] = True
+        reason = reason or pressure.check(now)
+        if reason:
+            passing["reason"] = state["abort"] = reason
+        return reason
 
     beat = {"fn": None}
 
@@ -375,7 +535,7 @@ def _parallel(
         with cond:
             while True:
                 head = state["head"]
-                if state["abort"] or head >= n:
+                if state["abort"] or head >= state["end"]:
                     return None
                 while state["retry"]:
                     i = state["retry"].pop()
@@ -386,7 +546,7 @@ def _parallel(
                     if lagging(j, now):
                         return claim(j)
                 i = state["next"]
-                if i < n and i < head + WINDOW:
+                if i < state["end"] and i < head + WINDOW:
                     state["next"] += 1
                     return claim(i)
                 cond.wait(0.25)
@@ -398,7 +558,7 @@ def _parallel(
             with cond:
                 if len(data) == CHUNK:  # a short last chunk times the request, not the line
                     speeds.append(len(data) / max(time.monotonic() - started, 0.001))
-                if data and i not in done and i >= state["head"]:
+                if data and i not in done and i >= state["head"] and not state["abort"]:
                     done[i] = data
                 cond.notify_all()
         except _Abort as e:
@@ -428,73 +588,63 @@ def _parallel(
             if i < state["head"] or not lagging(i, time.monotonic()):
                 return
             claim(i)
-        threading.Thread(
-            target = run, args = (i,), daemon = True, name = f"parallel_http-rescue-{i}"
-        ).start()
+        t = threading.Thread(target = run, args = (i,), daemon = True, name = f"parallel_http-rescue-{i}")
+        t.start()
+        threads.append(t)
 
-    name = displayed_filename or url
-    if len(name) > 40:
-        name = f"(…){name[-40:]}"
     position = resume_size
-    threads = [
+    threads += [
         threading.Thread(target = worker, daemon = True, name = f"parallel_http-{k}")
         for k in range(workers)
     ]
-    progress_cm = fd._get_progress_bar_context(
-        desc = name,
-        log_level = fd.logger.getEffectiveLevel(),
-        total = expected_size,
-        initial = resume_size,
-        name = "huggingface_hub.http_get",
-        tqdm_class = tqdm_class,
-        _tqdm_bar = None,
-    )
-    with progress_cm as progress:
-        transfer = getattr(progress, "update_transfer", None)
-        beat["fn"] = transfer if callable(transfer) else None
-        for t in threads:
-            t.start()
-        try:
-            while True:
-                stalled = time.monotonic()
-                with cond:
-                    reason = health(stalled)
-                    if reason:
-                        state["abort"] = reason
-                    while state["head"] < n and state["head"] not in done and not state["abort"]:
-                        cond.wait(0.25)
-                        now = time.monotonic()
-                        if now - stalled > NO_PROGRESS_LIMIT:
-                            state["abort"] = "no progress"
-                            break
-                        reason = health(now)
-                        if reason:
-                            state["abort"] = reason
-                            break
-                        h = state["head"]
-                        if lagging(h, now):
-                            cond.release()
-                            try:
-                                rescue(h)
-                            finally:
-                                cond.acquire()
-                    if state["head"] >= n or state["abort"]:
-                        break
-                    data = done.pop(state["head"])
-                    received.pop(state["head"], None)
-                    state["head"] += 1
-                    cond.notify_all()
-                temp_file.write(data)
-                position += len(data)
-                progress.update(len(data))
-        finally:
+    transfer = getattr(progress, "update_transfer", None)
+    beat["fn"] = transfer if callable(transfer) else None
+    for t in threads:
+        t.start()
+    try:
+        while True:
+            stalled = time.monotonic()
             with cond:
-                if state["head"] < n and not state["abort"]:
-                    state["abort"] = "stopped"
+                health(stalled)
+                while (
+                    state["head"] < state["end"]
+                    and state["head"] not in done
+                    and not state["abort"]
+                ):
+                    cond.wait(0.25)
+                    now = time.monotonic()
+                    if now - stalled > NO_PROGRESS_LIMIT:
+                        state["abort"] = "no progress"
+                        break
+                    if health(now):
+                        break
+                    h = state["head"]
+                    if lagging(h, now):
+                        cond.release()
+                        try:
+                            rescue(h)
+                        finally:
+                            cond.acquire()
+                if state["head"] >= state["end"] or state["abort"]:
+                    break
+                data = done.pop(state["head"])
+                received.pop(state["head"], None)
+                state["head"] += 1
                 cond.notify_all()
-            temp_file.flush()
+            temp_file.write(data)
+            position += len(data)
+            progress.update(len(data))
+    finally:
+        with cond:
+            if state["head"] < n and not state["abort"]:
+                state["abort"] = "stopped" if state["end"] == n else "no faster than one stream"
+            done.clear()
+            cond.notify_all()
+        temp_file.flush()
     if state["abort"] and position < expected_size:
         logger.warning(
             "parallel_http: %s stopped at %s/%s (%s)", name, position, expected_size, state["abort"]
         )
-    return position
+    thrown = max(0, state["bytes"] - (position - resume_size))
+    reason = passing["reason"] if state["end"] == n else None
+    return position, reason, passing["slow"], thrown

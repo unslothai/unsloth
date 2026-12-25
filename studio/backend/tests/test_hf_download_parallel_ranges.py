@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -425,6 +426,207 @@ def test_slow_link_drops_to_one_stream(patched, monkeypatch):
     assert data == _PAYLOAD
     gets = [h for m, _, h, _ in server.requests if m == "GET"]
     assert any(h is None or h.endswith("-") for h in gets)
+
+
+def _quick_recovery(monkeypatch, clear_for = 0.2):
+    monkeypatch.setattr(parallel_http, "PRESSURE_EVERY", 0.02)
+    monkeypatch.setattr(parallel_http, "CLEAR_FOR", clear_for, raising = False)
+    monkeypatch.setattr(huggingface_hub.constants, "DOWNLOAD_CHUNK_SIZE", 64 * 1024)
+
+
+def _phases(server):
+    """Runs of GETs in order: "s" for the stock writer's open-ended ones, "p" for parallel chunks."""
+    kinds = "".join(
+        "s" if h is None or h.endswith("-") else "p" for m, _, h, _ in server.requests if m == "GET"
+    )
+    return "".join(k for i, k in enumerate(kinds) if kinds[i - 1 : i] != k)
+
+
+@pytest.mark.parametrize("cpu", [99.0, 0.0])
+def test_parallel_ranges_come_back_when_the_pressure_clears(patched, monkeypatch, cpu):
+    fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    payload = os.urandom(12 << 20)
+    server = _Server(payload, connection_bps = 1 << 20)
+    timers = [
+        threading.Timer(
+            0.5, lambda: setattr(fake, "cpu", cpu) if cpu else setattr(fake, "available", 0)
+        ),
+        threading.Timer(1.0, lambda: fake.__init__(64 << 30, 0.0)),
+    ]
+    bars = []
+
+    from huggingface_hub.utils import tqdm
+
+    class Bar(tqdm):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **{**kwargs, "disable": False})
+            bars.append(self)
+
+    handle = io.BytesIO()
+    for timer in timers:
+        timer.start()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload), tqdm_class = Bar)
+    finally:
+        for timer in timers:
+            timer.cancel()
+        server.close()
+    assert handle.getvalue() == payload
+    assert _phases(server) == "psp"
+    # One bar for the whole file: a second one would count its size twice in the snapshot's total.
+    assert [bar.n for bar in bars] == [len(payload)]
+
+
+def test_a_download_that_starts_low_on_ram_gets_its_connections_later(patched, monkeypatch):
+    fake = _fake_psutil(monkeypatch, available = 512 << 20, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    server = _Server(connection_bps = 1 << 20)
+    timer = threading.Timer(0.5, lambda: setattr(fake, "available", 64 << 30))
+    timer.start()
+    try:
+        data = _download(patched, server.url)
+    finally:
+        timer.cancel()
+        server.close()
+    assert data == _PAYLOAD
+    assert _phases(server) == "sp"
+
+
+def test_parallel_ranges_come_back_when_the_link_recovers(patched, monkeypatch):
+    _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    _quick_recovery(monkeypatch)
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_WINDOW", 0.3)
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", 1536 * 1024)
+    payload = os.urandom(24 << 20)
+    # The first connections are slow; everything after them is at full speed.
+    first = {k * 256 * 1024: 160 * 1024 for k in range(8)}
+    server = _Server(payload, connection_bps = 6 << 20, first_bps = first)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    assert _phases(server).startswith("psp")
+
+
+def test_pressure_that_keeps_returning_ends_on_the_stock_writer(patched, monkeypatch, caplog):
+    _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    _quick_recovery(monkeypatch, clear_for = 0.0)
+    monkeypatch.setattr(parallel_http, "MAX_RETURNS", 2, raising = False)
+    payload = os.urandom(24 << 20)
+    server = _Server(payload, connection_bps = 8 << 20)
+    seen = [0]
+
+    def check(self, now = None):
+        # Busy each time the parallel connections have started another eight chunks.
+        chunks = sum(1 for m, _, h, _ in server.requests if m == "GET" and h and h[-1] != "-")
+        if chunks < seen[0] + 8:
+            return None
+        seen[0] = chunks
+        return "CPU busy"
+
+    monkeypatch.setattr(parallel_http._Pressure, "check", check)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    log = [r.getMessage() for r in caplog.records]
+    assert sum("stopped at" in m for m in log) == 3
+    assert sum("cleared, back to" in m for m in log) == 2
+
+
+def test_parallel_ranges_that_gain_nothing_finish_their_chunks_and_stop(monkeypatch):
+    monkeypatch.setitem(sys.modules, "psutil", _FakePsutil(64 << 30, 0.0))
+    monkeypatch.setattr(parallel_http, "CHUNK", 256 * 1024)
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_WINDOW", 0.5)
+    payload = os.urandom(24 << 20)
+    pressure = parallel_http._Pressure()
+
+    def run(single_rate):
+        server = _Server(payload, connection_bps = 1 << 20)
+        handle, bar = io.BytesIO(), types.SimpleNamespace(update = lambda n: None)
+        try:
+            position, reason, _, thrown = parallel_http._parallel(
+                server.url, handle, 0, {}, len(payload), "f", bar, 8, pressure, [], single_rate
+            )
+        finally:
+            server.close()
+        assert handle.getvalue() == payload[:position]
+        return position, reason, thrown
+
+    # A line that slows down while the last chunks arrive does not throw them away either.
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", 100 << 20)
+    position, reason, thrown = run(100 << 20)
+    assert 0 < position < len(payload) and reason is None and thrown == 0
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", 0)
+    assert run(256 * 1024)[:2] == (len(payload), None)
+
+
+def test_the_wait_grows_with_every_drop_and_needs_an_unbroken_clean_run(monkeypatch):
+    fake = _FakePsutil(64 << 30, 0.0)
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+    clock = [1000.0]
+    monkeypatch.setattr(parallel_http.time, "monotonic", lambda: clock[0])
+
+    def returned_after(
+        drops,
+        *,
+        slow = False,
+        bps = 64 << 20,
+        spike_at = None,
+        thrown = 0,
+        cpu = 0.0,
+    ):
+        fake.cpu = cpu
+        handle = io.BytesIO(b"x")
+        handle.seek(0, 2)
+        handle.write = len
+        stream = parallel_http._SingleStream(
+            handle, 0, 1 << 50, parallel_http._Pressure(), drops, slow, thrown, []
+        )
+        for second in range(1, 4000):
+            clock[0] += 1
+            fake.cpu = 99.0 if second == spike_at else cpu
+            try:
+                stream.write(b"\0" * bps)
+            except parallel_http._Recovered:
+                parallel_http._file_slots.release()
+                return second
+        return None
+
+    small = 1024
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", small)
+    assert [returned_after(d, bps = small) for d in (1, 2, 3, 4, 6)] == [11, 21, 41, 81, 81]
+    assert returned_after(1, bps = small, spike_at = 9) == 21
+    assert returned_after(1, bps = small, thrown = 50 * small) == 51
+    # Between the two limits: never busy enough to drop, not idle enough to come back.
+    assert returned_after(1, bps = small, cpu = 92.0) is None
+    assert returned_after(1, slow = True, bps = 4 * small) == 21
+    assert returned_after(1, slow = True, bps = small) == 301
+    assert returned_after(2, slow = True, bps = small) == 601
+
+
+def test_no_free_file_slot_keeps_the_single_stream(monkeypatch):
+    monkeypatch.setitem(sys.modules, "psutil", _FakePsutil(64 << 30, 0.0))
+    monkeypatch.setattr(parallel_http, "PRESSURE_EVERY", 0.0)
+    monkeypatch.setattr(parallel_http, "CLEAR_FOR", 0.0)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(parallel_http, "_file_slots", slots)
+    stream = parallel_http._SingleStream(
+        io.BytesIO(), 0, 1 << 40, parallel_http._Pressure(), 1, False, 0, []
+    )
+    slots.acquire()
+    assert stream.write(b"ab") == 2
+    slots.release()
+    with pytest.raises(parallel_http._Recovered):
+        stream.write(b"cd")
+    assert stream.position == 4
+    assert stream.getvalue() == b"abcd"
+    assert not slots.acquire(blocking = False)
 
 
 def test_install_is_idempotent(patched):
