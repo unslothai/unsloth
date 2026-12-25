@@ -5244,11 +5244,18 @@ class _RaiseUninitialized(logging.Handler):
 
 class RaiseUninitialized:
     def __init__(self):
+        import sys
+
+        from ._missing_weights import missing_weight_check
+
         self.error_handler = _RaiseUninitialized()
         transformers_logger.addHandler(self.error_handler)
+        # transformers 5 no longer logs that text: its loading report is read instead.
+        self.report_check = missing_weight_check().start(sys._getframe(1))
 
     def remove(self):
         transformers_logger.removeHandler(self.error_handler)
+        self.report_check.stop()
 
 
 try:
