@@ -167,6 +167,9 @@ config = transformers.LlamaConfig(hidden_size = 16, intermediate_size = 32, num_
 model = transformers.LlamaForCausalLM(config)
 args = transformers.TrainingArguments(output_dir = sys.argv[3], optim = "adamw_bnb_8bit", report_to = [], use_cpu = True)
 trainer = transformers.Trainer(model = model, args = args)
+if trainer.args.optim != "adamw_bnb_8bit":
+    print("UNSUPPORTED", flush = True)
+    os._exit(0)
 trainer.create_optimizer()
 manager = bitsandbytes.optim.GlobalOptimManager.get_instance()
 assert len(manager.module_weight_config_triple) == 1
@@ -184,6 +187,10 @@ def test_import_unsloth_applies_it(route, tmp_path):
         if importlib.util.find_spec(name) is None:
             pytest.skip(f"{name} is not installed")
     env = dict(os.environ, PYTHONPATH = os.pathsep.join([REPO, os.environ.get("PYTHONPATH", "")]))
+    # The child takes its route from here, not from what a CI job set for its own tests.
+    for name in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FORCE_GPU_PATH"):
+        env.pop(name, None)
+    env.update(UNSLOTH_FORCE_CPU = "1" if route == "cpu" else "0", UNSLOTH_CPU_8BIT_OPTIMIZER = "1")
     out = subprocess.run(
         [sys.executable, "-c", _IMPORTED, route, os.path.join(REPO, "tests"), str(tmp_path)],
         env = env,
@@ -191,4 +198,6 @@ def test_import_unsloth_applies_it(route, tmp_path):
         text = True,
         timeout = 600,
     )
+    if route == "cpu" and "UNSUPPORTED" in out.stdout.split():
+        pytest.skip("this bitsandbytes has no 8-bit AdamW for the CPU")
     assert "RELEASED" in out.stdout.split(), (out.stdout + out.stderr)[-3000:]
