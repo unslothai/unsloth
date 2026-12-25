@@ -8721,6 +8721,7 @@ export const es419 = {
       clear: "Borrar",
       changed: "El chat o el prompt cambiaron. Vuelve a abrir el editor antes de guardar.",
       characterChat: "Las respuestas de los personajes no usan este prompt; “Ver prompt” muestra lo que usan. La investigación profunda sigue leyéndolo.",
+      assistantChat: "Aquí las respuestas y la investigación profunda siguen al asistente, no a este prompt; “Ver prompt” muestra lo que usan.",
     },
     sampling: {
       temperature: "Temperatura",

@@ -8689,6 +8689,7 @@ export const nl = {
       clear: "Wissen",
       changed: "De chat of de prompt is gewijzigd. Open de editor opnieuw voordat je opslaat.",
       characterChat: "Antwoorden van personages gebruiken deze prompt niet; “Prompt bekijken” toont wat ze gebruiken. Diepgaand onderzoek leest hem nog wel.",
+      assistantChat: "Antwoorden en diepgaand onderzoek volgen hier de assistent, niet deze prompt; “Prompt bekijken” toont wat ze gebruiken.",
     },
     sampling: {
       temperature: "Temperatuur",

@@ -8615,6 +8615,7 @@ export const tr = {
       clear: "Temizle",
       changed: "Sohbet veya istem değişti. Kaydetmeden önce düzenleyiciyi yeniden açın.",
       characterChat: "Karakter yanıtları bu istemi kullanmaz; ne kullandıklarını \"İstemi görüntüle\" gösterir. Derin araştırma yine de onu okur.",
+      assistantChat: "Burada yanıtlar ve derin araştırma bu istemi değil, asistanı izler; ne kullandıklarını \"İstemi görüntüle\" gösterir.",
     },
     sampling: {
       temperature: "Sıcaklık",

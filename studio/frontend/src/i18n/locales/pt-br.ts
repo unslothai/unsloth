@@ -8256,6 +8256,7 @@ export const ptBR = {
       clear: "Limpar",
       changed: "O chat ou o prompt mudou. Reabra o editor antes de salvar.",
       characterChat: "As respostas dos personagens não usam este prompt; “Ver prompt” mostra o que elas usam. A pesquisa aprofundada ainda o lê.",
+      assistantChat: "Aqui, as respostas e a pesquisa aprofundada seguem o assistente, não este prompt; “Ver prompt” mostra o que elas usam.",
     },
     sampling: {
       temperature: "Temperatura",

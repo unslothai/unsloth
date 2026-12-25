@@ -8313,6 +8313,7 @@ export const de = {
       changed:
         "Der Chat oder der Prompt hat sich geändert. Öffne den Editor vor dem Speichern erneut.",
       characterChat: "Antworten von Charakteren verwenden diesen Prompt nicht; „Prompt anzeigen“ zeigt, was sie verwenden. Die Tiefenrecherche liest ihn weiterhin.",
+      assistantChat: "Antworten und die Tiefenrecherche folgen hier dem Assistenten, nicht diesem Prompt; „Prompt anzeigen“ zeigt, was sie verwenden.",
     },
     sampling: {
       temperature: "Temperatur",

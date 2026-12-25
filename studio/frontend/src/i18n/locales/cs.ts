@@ -8639,6 +8639,7 @@ export const cs = {
       clear: "Vymazat",
       changed: "Chat nebo prompt se změnil. Před uložením otevřete editor znovu.",
       characterChat: "Odpovědi postav tento prompt nepoužívají; co používají, ukáže Zobrazit prompt. Hloubkový výzkum ho stále čte.",
+      assistantChat: "Odpovědi i hloubkový výzkum se tu řídí asistentem, ne tímto promptem; co používají, ukáže Zobrazit prompt.",
     },
     sampling: {
       temperature: "Teplota",

@@ -8300,6 +8300,7 @@ export const it = {
       clear: "Cancella",
       changed: "La chat o il prompt sono cambiati. Riapri l'editor prima di salvare.",
       characterChat: "Le risposte dei personaggi non usano questo prompt; «Visualizza prompt» mostra cosa usano. La ricerca approfondita lo legge ancora.",
+      assistantChat: "Qui le risposte e la ricerca approfondita seguono l'assistente, non questo prompt; «Visualizza prompt» mostra cosa usano.",
     },
     sampling: {
       temperature: "Temperatura",

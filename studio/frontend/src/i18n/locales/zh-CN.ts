@@ -8063,6 +8063,7 @@ export const zhCN = {
       clear: "清除",
       changed: "聊天或提示词已更改。请重新打开编辑器后再保存。",
       characterChat: "角色回复不使用此提示词；“查看提示词”会显示它们实际使用的内容。深度研究仍会读取它。",
+      assistantChat: "此处的回复和深度研究遵循助手的指令，而不是此提示词；“查看提示词”会显示它们实际使用的内容。",
     },
     sampling: {
       temperature: "温度",

@@ -8622,6 +8622,7 @@ export const id = {
       clear: "Hapus",
       changed: "Chat atau prompt berubah. Buka kembali editor sebelum menyimpan.",
       characterChat: "Balasan karakter tidak memakai prompt ini; \"Lihat prompt\" menunjukkan apa yang dipakai. Riset mendalam tetap membacanya.",
+      assistantChat: "Balasan dan riset mendalam di sini mengikuti asisten, bukan prompt ini; \"Lihat prompt\" menunjukkan apa yang dipakai.",
     },
     sampling: {
       temperature: "Suhu",

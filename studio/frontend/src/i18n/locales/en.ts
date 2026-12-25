@@ -8276,6 +8276,7 @@ export const en = {
       clear: "Clear",
       changed: "The chat or prompt changed. Reopen the editor before saving.",
       characterChat: "Character replies don't use this prompt; View prompt shows what they use. Deep research still reads it.",
+      assistantChat: "Replies and Deep research here follow the assistant, not this prompt; View prompt shows what they use.",
     },
     sampling: {
       temperature: "Temperature",
