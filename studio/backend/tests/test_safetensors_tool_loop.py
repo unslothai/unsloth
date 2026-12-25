@@ -2253,20 +2253,21 @@ class TestLoopBasic:
         assert "<!doctype html>" in real[0]["arguments"]["code"]
         assert exec_fn.calls[0][0] == "render_html"
 
-    def test_a_call_that_nobody_may_allow_does_not_repeat_for_ever(self, monkeypatch):
+    @pytest.mark.parametrize("code", ["x", "x{}"])
+    def test_an_unattended_run_whose_calls_are_all_refused_ends_with_an_answer(
+        self, monkeypatch, code
+    ):
         monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", lambda *_a, **_k: "deny")
-        monkeypatch.setattr(safetensors_agentic, "decision_reason", lambda _slot: "refused")
+        monkeypatch.setattr(safetensors_agentic, "decision_reason", lambda _slot: "unattended")
         turns = []
 
         def _gen(_messages):
             turns.append(1)
-            yield (
-                '<tool_call>{"name":"python","arguments":{"code":"x"}}</tool_call>'
-                if len(turns) < 100
-                else "Done."
-            )
+            arguments = json.dumps({"code": code.format(len(turns))})
+            call = f'<tool_call>{{"name":"python","arguments":{arguments}}}</tool_call>'
+            yield call if len(turns) < 100 else "Done."
 
-        _collect_events(
+        events = _collect_events(
             run_safetensors_tool_loop(
                 single_turn = _gen,
                 messages = [{"role": "user", "content": "run it"}],
@@ -2278,7 +2279,8 @@ class TestLoopBasic:
                 max_tool_iterations = 9999,
             )
         )
-        assert 10 < len(turns) < 15
+        assert len([e for e in events if e["type"] == "tool_end"]) == 10
+        assert len(turns) == 11
 
     @pytest.mark.parametrize("verdict", ["allow", "deny"])
     def test_an_allowed_call_tells_every_follower_before_tool_end(self, monkeypatch, verdict):

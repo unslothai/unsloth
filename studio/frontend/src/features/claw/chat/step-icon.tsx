@@ -43,7 +43,7 @@ const ICONS: Partial<Record<ReplyStepId, IconSvgElement>> = {
 const LABELS: Record<Exclude<ReplyStepId, "app">, TranslationKey> = {
   web: "settings.chat.menu.webSearch",
   browser: "browser.title",
-  code: "chatFiles.summary.code",
+  code: "scheduledTasks.form.code",
   files: "claw.panel.files",
   memory: "claw.tabs.memory",
   image: "library.tabs.images",

@@ -2566,7 +2566,7 @@
       "strip_leading_bare_json_call": {
         "decorators": [],
         "kind": "def",
-        "signature": "text: str, enabled_tool_names: Optional[set]=None"
+        "signature": "text: str, enabled_tool_names: Optional[set]=None, *, blocked_too: bool=False"
       },
       "strip_llama3_leading_sentinels": {
         "decorators": [],

@@ -1027,7 +1027,9 @@ def _parity_store() -> Any:
     if not _PARITY_STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _PARITY_STORE.append(Namespace("rdna_w8a8_parity", _PARITY_SOURCES))
+            _PARITY_STORE.append(
+                Namespace("rdna_w8a8_parity", _PARITY_SOURCES, quant_sources = False)
+            )
         except Exception:  # noqa: BLE001
             _PARITY_STORE.append(None)
     return _PARITY_STORE[0]

@@ -6,7 +6,6 @@
 import ast
 import os
 import sys
-import threading
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,13 @@ from core.inference import tool_loop_controller
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from core.inference.tool_loop_controller import RagSearchProgress, ToolLoopController
 from models.inference import ChatCompletionRequest
-from state.tool_approvals import DECISION_ANSWERED, DECISION_UNATTENDED, TOOL_REFUSED_MESSAGE
+from state.tool_approvals import (
+    DECISION_ANSWERED,
+    DECISION_CANCELLED,
+    DECISION_EXPIRED,
+    DECISION_REFUSED,
+    DECISION_UNATTENDED,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_rag_search_budget as rag  # noqa: E402
@@ -90,7 +95,6 @@ def _run_with_the_default(
     monkeypatch,
     calls,
     result = "Page {}",
-    **options,
 ):
     """Every scripted call, then the answer; the requests sent and the text shown."""
     from core.inference import tools
@@ -105,9 +109,7 @@ def _run_with_the_default(
     # No server to ask: on Windows each refused connection takes two seconds.
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_args, **_kwargs: 100)
     events = backend.generate_chat_completion_with_tools(
-        messages = [{"role": "user", "content": "Read every page"}],
-        tools = [_WEB_SEARCH_TOOL],
-        **options,
+        messages = [{"role": "user", "content": "Read every page"}], tools = [_WEB_SEARCH_TOOL]
     )
     return payloads, [event["text"] for event in events if event.get("type") == "content"]
 
@@ -135,25 +137,65 @@ def test_a_run_that_rewords_a_call_with_the_same_error_ends(monkeypatch):
     assert 30 < len(payloads) < 40 and payloads[-1].get("tool_choice") in (None, "none")
 
 
-def test_a_call_that_nobody_may_allow_does_not_repeat_for_ever(monkeypatch):
-    refusing = threading.Event()
-    refusing.approval_refuse = True
-    asked = dict(confirm_tool_calls = True, permission_mode = "ask", cancel_event = refusing)
-    payloads, _ = _run_with_the_default(monkeypatch, [7] * 120, **asked)
-    assert 10 < len(payloads) < 15 and payloads[-1].get("tool_choice") in (None, "none")
-    assert TOOL_REFUSED_MESSAGE in str(payloads[-1]["messages"])
-    # Other calls are tries of their own.
-    payloads, _ = _run_with_the_default(monkeypatch, range(25), **asked)
-    assert len(payloads) == 26
+def _refused(
+    controller,
+    reason,
+    calls = 1,
+):
+    controller.begin_batch()
+    for _ in range(calls):
+        controller.record_refusal(reason)
 
 
-def test_only_a_refusal_without_a_question_counts():
-    for reason, ends in ((DECISION_UNATTENDED, True), (DECISION_ANSWERED, False), (None, False)):
-        controller = ToolLoopController(tools = None)
-        for i in range(12):
-            call = {"id": f"c{i}", "function": {"name": "terminal", "arguments": {"command": "x"}}}
-            controller.record_refusal(controller.prepare_call(call), reason)
-        assert controller.force_final_answer is ends
+@pytest.mark.parametrize("reason", [DECISION_UNATTENDED, DECISION_REFUSED])
+def test_ten_refusals_in_a_row_without_a_question_end_a_run(reason):
+    controller = ToolLoopController(tools = None)
+    for i in range(30):
+        _refused(controller, reason)
+        if i % 9 == 8:
+            call = {
+                "id": f"c{i}",
+                "function": {"name": "web_search", "arguments": {"query": f"{i}"}},
+            }
+            controller.record_result(controller.prepare_call(call), f"page {i}")
+    # Something new starts the count again (three since then); ten calls at once are one round.
+    _refused(controller, reason, calls = 10)
+    assert not controller.force_final_answer
+    for _ in range(6):
+        _refused(controller, reason)
+    assert controller.force_final_answer
+
+
+@pytest.mark.parametrize("refused_first", [True, False])
+def test_something_new_beside_the_tenth_refusal_starts_the_count_again(refused_first):
+    controller = ToolLoopController(tools = None)
+    for _ in range(9):
+        _refused(controller, DECISION_UNATTENDED)
+    call = {"id": "c", "function": {"name": "web_search", "arguments": {"query": "q"}}}
+    controller.begin_batch()
+    steps = [
+        lambda: controller.record_refusal(DECISION_UNATTENDED),
+        lambda: controller.record_result(controller.prepare_call(call), "page"),
+    ]
+    for step in steps if refused_first else reversed(steps):
+        step()
+    assert not controller.force_final_answer
+    for _ in range(10):
+        _refused(controller, DECISION_UNATTENDED)
+    assert controller.force_final_answer
+    # Only something new in the same reply as the refusal lifts the end.
+    controller.begin_batch()
+    call["function"]["arguments"] = {"query": "other"}
+    controller.record_result(controller.prepare_call(call), "another page")
+    assert controller.force_final_answer
+
+
+@pytest.mark.parametrize("reason", [DECISION_ANSWERED, DECISION_EXPIRED, DECISION_CANCELLED, None])
+def test_an_approval_somebody_was_asked_for_is_not_counted(reason):
+    controller = ToolLoopController(tools = None)
+    for _ in range(30):
+        _refused(controller, reason)
+    assert not controller.force_final_answer and not controller.refused_unasked
 
 
 def test_an_error_now_and_then_does_not_end_a_run():
