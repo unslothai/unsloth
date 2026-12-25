@@ -123,7 +123,12 @@ test("a whole-paragraph selection is read from its text, not from the next block
 test("the toolbar's buttons take a formula once, and put the page back", () => {
   let swapped = false;
   const passage = { getAttribute: () => "message", closest: () => passage };
-  const range = { startContainer: { parentElement: passage } };
+  const range = {
+    startContainer: { parentElement: passage },
+    compareBoundaryPoints: (_how: number, other: unknown) => (other === range ? 0 : 1),
+    cloneRange: () => range,
+  };
+  let selected: unknown = "moved on by a key";
   let picked: unknown = { text: "Take 1010 mg", range };
   const taken: string[] = [];
   const store = {
@@ -134,11 +139,18 @@ test("the toolbar's buttons take a formula once, and put the page back", () => {
   };
   Object.assign(globalThis, {
     Node: { ELEMENT_NODE: 1 },
+    Range: { START_TO_START: 0, END_TO_END: 2 },
     document: {
       getSelection: () => ({
-        isCollapsed: false,
-        removeAllRanges() {},
-        toString: () => (swapped ? "Take 10 mg" : "Take 1010 mg"),
+        rangeCount: 1,
+        getRangeAt: () => selected,
+        removeAllRanges() {
+          selected = "moved on by a key";
+        },
+        addRange(added: unknown) {
+          selected = added;
+        },
+        toString: () => (selected !== range ? "another" : swapped ? "Take 10 mg" : "Take 1010 mg"),
       }),
     },
   });

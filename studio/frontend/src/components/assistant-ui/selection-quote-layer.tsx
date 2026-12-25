@@ -104,8 +104,8 @@ function quoteText({ text, range }: Picked): string {
   if (!selection || range.collapsed) {
     return text;
   }
-  // A tap on the toolbar can clear it.
-  if (selection.isCollapsed) {
+  // A tap on the toolbar can clear it, and a key can have moved it.
+  if (selection.rangeCount !== 1 || !sameEnds(range, selection.getRangeAt(0))) {
     selection.removeAllRanges();
     selection.addRange(range.cloneRange());
   }
