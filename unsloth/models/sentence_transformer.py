@@ -750,6 +750,7 @@ def _continue_from_adapter(get_peft_model):
                 _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
         state = get_peft_model_state_dict(encoder, adapter_name = name)
         state = {k: v.detach().clone() for k, v in state.items()}
+        dtypes = {n: p.dtype for n, p in encoder.named_parameters()}
         scaling = _lora_scaling(encoder, name)
         if any(getattr(m, "merged", False) is True for m in encoder.modules()):
             encoder.unmerge_adapter()
@@ -788,6 +789,10 @@ def _continue_from_adapter(get_peft_model):
             # Inject into the old wrapper: a new one lacks the save methods the loader put on it.
             encoder.peft_config[name] = config
             encoder.base_model.inject_adapter(_bare_encoder(model[0]), name)
+            # Injected in the base's dtype: float16 LoRA weights turn NaN in training.
+            for n, p in encoder.named_parameters():
+                if p.dtype != dtypes.get(n, p.dtype):
+                    p.data = p.data.to(dtypes[n])
             restore(encoder)
             if getattr(model, "_unsloth_fast_encoder", False):
                 _prepare_encoder_lora(encoder)
@@ -1063,11 +1068,14 @@ def _push_to_hub_gguf(
         _hub_model_card_with,
         _keep_hub_model_card,
         _refuse_private_push_to_public_repo,
+        _temporary_merge_parent,
     )
 
     _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
 
-    with tempfile.TemporaryDirectory(prefix = "unsloth_st_gguf_") as temp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix = "unsloth_st_gguf_", dir = _temporary_merge_parent()
+    ) as temp_dir:
         print(f"Unsloth: Converting SentenceTransformer to GGUF format...")
 
         result = _save_pretrained_gguf(
@@ -3281,10 +3289,16 @@ class FastSentenceTransformer(FastModel):
                     )
                 except:
                     pass
-                from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
+                from ..save import (
+                    _keep_hub_model_card,
+                    _refuse_private_push_to_public_repo,
+                    _temporary_merge_parent,
+                )
 
                 _refuse_private_push_to_public_repo(repo_id, push_kwargs.get("private"), api = api)
-                with tempfile.TemporaryDirectory() as temp_dir:
+                with tempfile.TemporaryDirectory(
+                    prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
+                ) as temp_dir:
                     self.save_pretrained_merged(temp_dir, **push_kwargs)
                     api.upload_folder(
                         folder_path = temp_dir,
@@ -3559,11 +3573,17 @@ class FastSentenceTransformer(FastModel):
                 )
             except:
                 pass
-            from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
+            from ..save import (
+                _keep_hub_model_card,
+                _refuse_private_push_to_public_repo,
+                _temporary_merge_parent,
+            )
 
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
 
-            with tempfile.TemporaryDirectory() as temp_dir:
+            with tempfile.TemporaryDirectory(
+                prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
+            ) as temp_dir:
                 self.save_pretrained_merged(temp_dir, **kwargs)
                 api.upload_folder(
                     folder_path = temp_dir,

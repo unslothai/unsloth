@@ -426,7 +426,7 @@ function WebPage({
   useEffect(
     () => () => {
       const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);
-      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false });
+      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false, typedAt: undefined });
     },
     [tab.id, entry, reloadKey, updateTab],
   );

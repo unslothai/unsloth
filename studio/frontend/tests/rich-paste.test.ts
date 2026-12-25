@@ -451,3 +451,25 @@ test("table section and row white-space resets reach their cells", () => {
   );
   assert.equal(htmlNodeToMarkdown(body), "| k |\n| --- |\n| **a b** |");
 });
+
+test("code lines drawn as blocks keep their line breaks", () => {
+  const code = "```python\na = 1  # x\n\n\nb = 2\n```";
+  const pre = (...lines: Child[]) => el("body", el("pre", { class: "language-python" }, el("code", ...lines)));
+  for (const [tag, attrs] of [
+    ["span", { class: "block before:w-6" }],
+    ["span", { class: "line" }],
+    ["span", { style: "color: red; display: block;" }],
+    ["div", {}],
+    ["li", {}],
+    ["tr", {}],
+  ] as [string, Record<string, string>][]) {
+    const line = (...kids: Child[]) => el(tag, attrs, ...kids);
+    const lines = [line(el("span", "a = 1"), "  # x"), line("\n"), line("\n"), line("b = 2")];
+    assert.equal(htmlNodeToMarkdown(pre(...lines)), code, `${tag} ${JSON.stringify(attrs)}`);
+    const spaced = [line("a = 1  # x"), "\n", line(), "\n", line(), "\n", line("b = 2"), "\n"];
+    assert.equal(htmlNodeToMarkdown(pre(...spaced)), code, `${tag} with line breaks between`);
+  }
+  assert.equal(htmlNodeToMarkdown(pre(el("div", "a = 1"), el("div", el("br")), el("div", "b = 2"), "c = 3")), "```python\na = 1\n\nb = 2\nc = 3\n```");
+  const added = [el("span", { class: "token prefix" }, "+"), el("span", { class: "token inserted line" }, "a = "), el("span", { style: "display: inline-block" }, "1")];
+  assert.equal(htmlNodeToMarkdown(pre(...added)), "```python\n+a = 1\n```");
+});

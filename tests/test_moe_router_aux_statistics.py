@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The statistics form of the MoE load-balancing loss equals transformers' one_hot form (value and router
-gradients, with and without a padding mask) and never allocates a [layers * tokens, top_k, E] tensor."""
+"""The statistics form of the MoE load-balancing loss equals transformers' own form (value and router gradients, with
+and without a padding mask), never allocates a [layers * tokens, top_k, E] tensor, and is never compiled."""
 
 import importlib
 
@@ -12,7 +12,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 import unsloth  # noqa: F401
 from unsloth.context_parallel import _forward_globals
-from unsloth.models import moe_router_aux
+from unsloth.models import moe_router_aux, pp_native
 from unsloth.models.moe_router_aux import (
     _statistics_load_balancing_loss,
     install_statistics_load_balancing_loss,
@@ -47,13 +47,8 @@ def _reference(family):
     return getattr(module, "load_balancing_loss_func", None)
 
 
-def _one_hot_families():
-    out = []
-    for family in _FAMILIES:
-        fn = _reference(family)
-        if fn is not None and "one_hot" in fn.__code__.co_names:
-            out.append(family)
-    return out
+def _families():
+    return [family for family in _FAMILIES if _reference(family) is not None]
 
 
 def _logits(
@@ -72,11 +67,11 @@ def _logits(
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("masked", [False, True])
-def test_statistics_form_matches_each_family(dtype, masked):
-    families = _one_hot_families()
-    if not families:
-        pytest.skip(reason = "transformers >= 5.16 already forms the loss from per-layer statistics")
+@pytest.mark.parametrize("layers_at_once", [1, 2, 99])
+def test_statistics_form_matches_each_family(monkeypatch, dtype, masked, layers_at_once):
+    families = _families()
     E, k, B, S, L = 16, 4, 3, 7, 5
+    monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", layers_at_once * B * S * E)
     mask = None
     if masked:
         mask = torch.ones(B, S, dtype = torch.long)
@@ -134,27 +129,120 @@ class _Largest(TorchDispatchMode):
         out = func(*args, **(kwargs or {}))
         for t in out if isinstance(out, (tuple, list)) else (out,):
             if isinstance(t, torch.Tensor):
-                self.largest = max(self.largest, t.numel() * t.element_size())
+                self.largest = max(self.largest, t.untyped_storage().nbytes())
         return out
 
 
 @pytest.mark.parametrize("masked", [False, True])
-def test_statistics_form_allocates_per_layer_only(masked):
-    original = _reference("qwen3_moe")
-    if original is None or "one_hot" not in original.__code__.co_names:
-        pytest.skip(reason = "transformers >= 5.16 already forms the loss from per-layer statistics")
+@pytest.mark.parametrize("layers_at_once", [1, 5, 99])
+def test_statistics_form_allocates_no_one_hot(monkeypatch, masked, layers_at_once):
+    """The bfloat16 probabilities of the layers handled at once, or one layer's float32 ones, are the largest tensor."""
     E, k, rows, L = 64, 8, 256, 12
+    monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", layers_at_once * rows * E)
     mask = torch.ones(2, rows // 2, dtype = torch.long) if masked else None
-    sizes = []
-    for fn in (original, _statistics_load_balancing_loss(original)):
-        logits = tuple(_logits(L, rows, E, torch.bfloat16))
-        with _Largest() as probe:
-            fn(logits, E, k, mask).backward()
-        sizes.append(probe.largest)
-    one_hot = L * rows * k * E * 8
-    assert sizes[0] >= one_hot, sizes
-    # One layer's float32 [rows, E] probabilities is the largest tensor the statistics form makes.
-    assert sizes[1] <= rows * E * 4, sizes
+    logits = tuple(_logits(L, rows, E, torch.bfloat16))
+    with _Largest() as probe:
+        _statistics_load_balancing_loss(lambda *a: None)(logits, E, k, mask).backward()
+    assert probe.largest <= rows * E * max(4, 2 * min(layers_at_once, L)), probe.largest
+
+
+def test_bfloat16_router_gradients_of_a_balanced_model_are_right():
+    """A balanced router gives every expert nearly the same share: its gradient is a small difference of large numbers."""
+    E, k, rows, L = 256, 8, 8192, 1
+    logits = [x.detach() for x in _logits(L, rows, E, torch.bfloat16)]
+    loss = _statistics_load_balancing_loss(lambda *a: None)
+    grads = []
+    for dtype in (torch.float32, torch.bfloat16):
+        leaves = [x.to(dtype).requires_grad_(True) for x in logits]
+        loss(tuple(leaves), E, k, None).backward()
+        grads.append(torch.stack([x.grad.float() for x in leaves]))
+    assert (grads[1] - grads[0]).norm() / grads[
+        0
+    ].norm() < 0.03  # 0.022; 0.041 without the mean taken out
+
+
+@pytest.mark.parametrize("autocast", [False, True])
+def test_only_the_router_logits_wait_for_the_backward(autocast):
+    """They are the layers' own outputs. Autocast would keep float32 probabilities: 320 MB for 40 layers of 8,192 tokens."""
+    E, rows = 16, 64
+    logits = _logits(4, rows, E, torch.bfloat16)
+    kept = []
+    with (
+        torch.autograd.graph.saved_tensors_hooks(lambda t: kept.append(t) or t, lambda t: t),
+        torch.autocast("cpu", dtype = torch.bfloat16, enabled = autocast),
+    ):
+        loss = _statistics_load_balancing_loss(lambda *a: None)(tuple(logits), E, 4, None)
+    assert {t.data_ptr() for t in kept if t.numel() >= rows * E} == {t.data_ptr() for t in logits}
+    loss.backward()
+    assert all(x.grad is not None and x.grad.dtype == x.dtype for x in logits)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_statistics_stay_float32_under_autocast(masked):
+    """Training runs the loss under bfloat16 autocast, which would round the sums over all tokens."""
+    E, k, rows = 8, 2, 512
+    logits = [x.detach() for x in _logits(3, rows, E, torch.bfloat16)]
+    mask = torch.ones(1, rows, dtype = torch.long) if masked else None
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        stats = pp_native._router_statistics(tuple(logits), E, k, mask)
+    probs = sum(x.softmax(-1).float().sum(0) for x in logits)
+    torch.testing.assert_close(stats[E : 2 * E], probs, rtol = 1e-5, atol = 0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_experts_are_counted_as_float32_probabilities_rank_them(dtype):
+    """Main's float32 softmax under autocast. A flat router's probabilities tie in bfloat16; its logits do not."""
+    E, k, rows, L = 64, 8, 512, 6
+    logits = [(x.detach() * 0.2).to(dtype) for x in _logits(L, rows, E, torch.float32)]
+    expected = sum(
+        torch.bincount(x.float().softmax(-1).topk(k).indices.reshape(-1), minlength = E)
+        for x in logits
+    )
+    counts = pp_native._router_statistics(tuple(logits), E, k)[:E]
+    assert torch.equal(counts, expected.float())
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_a_chain_of_layers_runs_in_the_fewest_operations(monkeypatch, masked):
+    """40 layers at 8 per run are 5 top-k and 5 softmax calls, not 40."""
+    E, k, rows, L = 16, 4, 32, 40
+    monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", 8 * rows * E)
+    calls = []
+
+    class Count(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            calls.append(func.overloadpacket.__name__)
+            return func(*args, **(kwargs or {}))
+
+    mask = torch.ones(2, rows // 2, dtype = torch.long) if masked else None
+    with Count():
+        pp_native._router_statistics(tuple(_logits(L, rows, E, torch.bfloat16)), E, k, mask)
+    assert (calls.count("topk"), calls.count("_softmax")) == (5, 5)
+
+
+def test_compiled_loss_is_replaced_without_compiling(monkeypatch):
+    """Zoo's generated module holds the function wrapped in torch.compile: neither the check at load nor training runs
+    the wrapper."""
+    import functools
+
+    model = _tiny_qwen3_moe()
+    scope = _forward_globals(model)
+    plain = scope["load_balancing_loss_func"]
+
+    @functools.wraps(plain)
+    def compiled(*args, **kwargs):
+        raise AssertionError("compiled")
+
+    monkeypatch.setitem(scope, "load_balancing_loss_func", compiled)
+    assert install_statistics_load_balancing_loss(model)
+    aux, grads = _aux_and_router_grads(model, None)
+    assert torch.isfinite(aux) and grads
 
 
 def _tiny_qwen3_moe():
@@ -199,10 +287,7 @@ def test_installed_into_the_causal_lm_forward(monkeypatch, masked):
     mask = torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]]) if masked else None
     expected, expected_grads = _aux_and_router_grads(model, mask)
     monkeypatch.setitem(scope, "load_balancing_loss_func", original)  # restored after the test
-    installed = install_statistics_load_balancing_loss(model)
-    assert installed == ("one_hot" in original.__code__.co_names)
-    if not installed:
-        return
+    assert install_statistics_load_balancing_loss(model)
     assert scope["load_balancing_loss_func"]._unsloth_statistics_original is original
     assert install_statistics_load_balancing_loss(model)  # idempotent
     assert scope["load_balancing_loss_func"]._unsloth_statistics_original is original

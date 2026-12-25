@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sys
 import threading
 import time
 from typing import Any, Iterator, Optional
@@ -263,6 +264,52 @@ def _state_card(state: Any) -> Optional[int]:
     return None if device is None else _card(device)
 
 
+def _offloaded_parts_mib(state: Any) -> tuple[int, int]:
+    """(all weights in ordinary RAM, the largest part of the pipeline)."""
+    pipe = getattr(state, "pipe", None)
+    held = largest = 0
+    for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
+        module = getattr(pipe, name, None)
+        if callable(getattr(module, "parameters", None)):
+            sizes = [(p.numel() * p.element_size(), p.device.type) for p in module.parameters()]
+            held += sum(size for size, device in sizes if device == "cpu")
+            largest = max(largest, sum(size for size, _device in sizes))
+    return held >> 20, largest >> 20
+
+
+def _windows_room_mib(state: Any, index: int, available: int) -> Optional[int]:
+    """MiB that PyTorch may take for the next picture on a Ryzen AI PC under Windows; None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    import torch
+
+    from .diffusion_memory import (
+        OFFLOAD_MODEL,
+        _available_system_memory_mib,
+        _server_ram_mib,
+        system_ram_reserve_mib,
+        windows_apu_share_mib,
+    )
+
+    share = windows_apu_share_mib(index)
+    if share is None:
+        return 0  # unreadable: past the limit Windows ends the process, so only what PyTorch holds already
+    if available < system_ram_reserve_mib(available):
+        torch.cuda.empty_cache()  # another program took RAM since the last picture
+        available = _available_system_memory_mib() or available
+        share = windows_apu_share_mib(index) or share
+    held, largest = _offloaded_parts_mib(state)
+    if held:
+        # Weights the picture still reads from their files: Windows counts that RAM as free. The server itself: 1 GB.
+        available -= max(0, held + 1024 - _server_ram_mib())
+    room = available - system_ram_reserve_mib(available)
+    if getattr(state, "offload_policy", None) == OFFLOAD_MODEL:
+        # A part goes to the GPU whole, tiles do not help: rather leave 3 GB than fail (klein 4B in 16-bit).
+        part = largest + 1024 - (torch.cuda.memory_reserved(index) >> 20)
+        room = max(room, min(part, available - 3072))
+    return max(0, min(room, share[0]))
+
+
 def ram_is_limited() -> bool:
     return bool(_RAM_LIMITED)
 
@@ -285,7 +332,10 @@ def shared_ram_room(state: Any) -> Iterator[None]:
             if available is not None and rocm_is_integrated(device):
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
-                room = max(0, available - system_ram_reserve_mib(available)) << 20
+                room = _windows_room_mib(state, index, available)
+                if room is None:
+                    room = max(0, available - system_ram_reserve_mib(available))
+                room <<= 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
                 old = float(read(index)) if callable(read) else 1.0
                 total = torch.cuda.get_device_properties(index).total_memory
