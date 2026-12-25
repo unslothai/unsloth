@@ -19,8 +19,8 @@ import { orderRecommendedRows } from "../src/features/model-picker/components/mo
 const CPU_FIRST = [
   "unsloth/FLUX.2-klein-4B-GGUF",
   "unsloth/Z-Image-Turbo-GGUF",
-  "unsloth/flux-3-image-klein-GGUF",
   "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+  "unsloth/flux-3-image-klein-GGUF",
 ];
 const OTHER_HOSTS: HostClass[] = ["unknown", "gguf-only", "accelerated", "dense-quant"];
 

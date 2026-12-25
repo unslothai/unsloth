@@ -1240,12 +1240,12 @@ function curatedPerfSuffix(
 }
 
 /** Images on a PC without a graphics card: the models that finish a picture soonest lead, not the ones pinned for a
- *  graphics card. FLUX.2 klein 4B needs a third of the time of FLUX.3 klein (62 vs 194 s, 512 px, 4 CPU threads). */
+ *  graphics card. Same order on 3 machines, e.g. 111, 267, 277 and 347 s (512 px, 4 CPU threads, default steps). */
 const CPU_PINNED_IMAGE_GROUPS: readonly string[] = [
   "unsloth/FLUX.2-klein-4B",
   "unsloth/Z-Image-Turbo",
-  "black-forest-labs/flux-3-image-klein",
   "Qwen/Qwen-Image-2.1-Turbo",
+  "black-forest-labs/flux-3-image-klein",
 ];
 
 /** The groups that lead the model list on this host, in order. */
