@@ -86,7 +86,7 @@ function pdfFormFieldLines(
   return [...fields.values()];
 }
 
-// The server's OCR_MIN_CHARS: a page number or Bates stamp does not make a scanned page readable.
+// The server's OCR_MIN_CHARS: a page number or Bates stamp is not readable text.
 const SCANNED_PAGE_MAX_CHARS = 16;
 
 type Matrix = [number, number, number, number, number, number];
@@ -120,7 +120,7 @@ function* withMatrix(
       stack.push(ctm);
       ctm = compose(ctm, args?.[0]);
     } else if (fn === OPS.beginAnnotation) {
-      // From the page's own space: its rect transform, then its /Matrix. Annotations come last.
+      // From the page's own space: its rect transform, then its /Matrix.
       ctm = compose(compose([1, 0, 0, 1, 0, 0], args?.[2]), args?.[3]);
     } else yield [fn, args, ctm];
   }
@@ -147,20 +147,16 @@ function paintsPageImage(
   return false;
 }
 
-// An upright rule at x = `at` running from y = `from` to `to`, or a flat one at y = `at` from x = `from` to `to`.
 type PdfRule = { at: number; from: number; to: number };
 type PdfRules = { upright: PdfRule[]; flat: PdfRule[] };
 type PdfRow = { bounds: number[]; bottom: number; top: number; cells: string[]; line: number };
 
-// Stands for one table row while the text around it is normalized.
 const PDF_ROW_MARK = "\u0000";
-// Edges this close are one border: a thick or doubled rule, or two cells' sides. A wider filled shape is a background.
 const PDF_RULE_NEAR = 3;
 
 const nearPdfRules = (a: number[], b: number[]) =>
   a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= PDF_RULE_NEAR);
 
-/** The rules a page draws: the straight edges of stroked paths, and filled bars, sorted by `at`. */
 function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unknown[][]): PdfRules {
   const upright: PdfRule[] = [];
   const flat: PdfRule[] = [];
@@ -177,7 +173,7 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
     if (top - bottom <= within) flat.push({ at: (bottom + top) / 2, from: left, to: right });
   };
   for (const [fn, args, m] of withMatrix(OPS, fnArray, argsArray)) {
-    // pdf.js 5 lists a path as [the operator that paints it, [draw codes and points], bounds].
+    // pdf.js 5 lists a path as [paint operator, [draw codes and points], bounds].
     const paint = fn === OPS.constructPath ? (args?.[0] as number) : undefined;
     const stroked = strokes.has(paint!);
     const painted = stroked || paint === OPS.fill || paint === OPS.eoFill;
@@ -187,14 +183,13 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
       rule(Math.min(a[0]!, b[0]!), Math.min(a[1]!, b[1]!), Math.max(a[0]!, b[0]!), Math.max(a[1]!, b[1]!), 0.5);
     let start = [0, 0];
     let at = start;
-    // The shape being drawn, as left, bottom, right, top.
     let shape: number[] | null = null;
     const fill = () => {
       if (shape && !stroked) rule(shape[0]!, shape[1]!, shape[2]!, shape[3]!, PDF_RULE_NEAR);
       shape = null;
     };
     for (let i = 0; i < path.length; ) {
-      // 0 moves, 1 draws a line, 2 and 3 draw curves past two and one control points, 4 closes the shape.
+      // 0 moves, 1 draws a line, 2 and 3 draw curves past two and one control points, 4 closes.
       const code = path[i++];
       if (code === 4) {
         if (stroked) edge(at, start);
@@ -234,7 +229,6 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
 
 type PdfTextItem = { str: string; font: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
 
-// The letters and vowel marks of right-to-left scripts.
 const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
 const LETTER = /\p{L}/gu;
 // The characters that right-to-left text leaves in place beside digits: bidi classes ES, CS and ET.
@@ -251,7 +245,6 @@ function pdfPiece(item: PdfTextItem): PdfPiece {
   return { ...item, kind, hasEOL: false };
 }
 
-/** Whether `next` is drawn after `piece`, on its line and to its right, within `reach` times the type's height. */
 function drawnAfter(piece: PdfPiece, next: PdfPiece, reach: number): boolean {
   const em = Math.max(piece.height, next.height);
   const gap = next.x - piece.x - piece.width;
@@ -261,15 +254,13 @@ function drawnAfter(piece: PdfPiece, next: PdfPiece, reach: number): boolean {
   return piece.width && next.width ? next.x > piece.x && rise < em * 0.7 : gap > -em && rise < em;
 }
 
-/** Pieces that stand from left to right, in the order a right-to-left line is read. A left-to-right phrase and a
- *  number in it keep their own order. `turn`: a bracket is listed as it looks, which faces the other way. */
+/** Orders pieces to stand left to right as a right-to-left line is read; LTR phrases keep their order. `turn` mirrors brackets. */
 function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
   const is = (index: number, ...kinds: PdfPiece["kind"][]) => index < pieces.length && kinds.includes(pieces[index]!.kind);
   const words: PdfPiece[][] = [];
-  // Where the next right-to-left piece stands, and whether a left-to-right word comes before it.
   let stop = 0;
   let phrase = false;
-  // In the font of its digits, a sign in a piece of its own is one that right-to-left order has moved.
+  // A sign in a piece of its own, in another font than its digits, is one right-to-left order has moved.
   const isSign = (sign: number, digits: number, signs: RegExp) =>
     Math.max(sign, digits) < stop &&
     signs.test(pieces[sign]!.str) &&
@@ -286,7 +277,6 @@ function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
     else {
       const first = isSign(start, end, /^[\u2212±∓#\p{Sc}]$/u) ? end : start;
       if (is(first, "number")) {
-        // One number can be drawn in several pieces.
         for (let next = (end = first + 1); next < stop; end = ++next) {
           if (/^[.,:/\u2044\u066b\u066c]$/.test(pieces[next]!.str) || isSign(next, next - 1, /^[\u2212⁺⁻₊₋°′″]$/)) next++;
           if (!is(next, "number")) break;
@@ -303,15 +293,13 @@ function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
   return words.reverse().flat();
 }
 
-/** Chrome, InDesign and others draw a right-to-left line from left to right, piece by piece. pdf.js turns the
- *  letters inside each piece around but lists the pieces as they are drawn. */
+/** Chrome, InDesign and others draw right-to-left lines left to right, piece by piece; pdf.js reverses letters within a piece but lists pieces as drawn. */
 function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const all = page.map(({ str }) => str).join("");
   const letters = all.match(RTL_TEXT)?.length ?? 0;
   if (!letters) return page;
   const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
-  // Justified words can stand as far apart as the columns of a table, which a line without right-to-left words gives away.
-  // Words further apart than that are no row: a page number and a date in two corners.
+  // Justified words can sit as far apart as table columns (0.75 to 12 em); only lines without right-to-left words count.
   const lines: PdfPiece[][] = [[]];
   for (const item of page) {
     if (item.str.trim()) lines.at(-1)!.push(pdfPiece(item));
@@ -320,7 +308,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const isColumn = (word: PdfPiece, next?: PdfPiece) => next && !drawnAfter(word, next, 0.75) && drawnAfter(word, next, 12);
   const table = lines.some((line) => line.every(({ kind }) => kind !== "rtl") && line.some((word, i) => isColumn(word, line[i + 1])));
   const reach = rtlPage && !table ? 4 : 0.75;
-  // Runs drawn from left to right, each from its first word to its last, and between them the gaps and line ends.
+  // Runs drawn left to right, first word to last, alternating with the gaps and line ends between them.
   const runs: PdfPiece[][] = [];
   // Cells of a left-to-right row: a number at the right end of one is the next cell, not the start of its text.
   const cells = new Set<PdfPiece[]>();
@@ -331,9 +319,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
     const piece = pdfPiece(item);
     if (item.str.trim()) {
       if (!rtlPage && last) {
-        // Right-to-left text has the space before its comma as drawn, so this comma parts two items of a list.
         if (last.kind === "other" && /[,;]\s+$/.test([last, ...gap].map(({ str }) => str).join(""))) last.kind = "ltr";
-        // Words drawn from right to left: the last one is not beside what stands past the one before it.
         if (before && last.x + last.width < before.x + last.height * 0.1 && before.x < piece.x) last = undefined;
       }
       const run = last && drawnAfter(last, piece, reach) ? runs.at(-1)! : [];
@@ -344,7 +330,6 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
       const mark = run.at(-1);
       if (!run.length) runs.push(gap, run);
       else if (mark?.kind !== "mark" || piece.kind === "mark") run.push(...gap);
-      // A gap between a mark and its letter is a space only if the mark is listed with one. It comes before both.
       else if (mark.str !== mark.str.trim()) run.splice(-1, 1, ...gap, { ...mark, str: mark.str.trim() });
       run.push(piece);
       gap = [];
@@ -359,7 +344,6 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   const edges = runs.flatMap((run) => (run[0]?.str.trim() ? [[run[0].x, run.at(-1)!.x + run.at(-1)!.width] as const] : []));
   const left = Math.min(...edges.map(([start]) => start));
   const right = Math.max(...edges.map(([, end]) => end));
-  // A left-to-right line on a right-to-left page has mostly left-to-right letters and starts where others start.
   const isLtrLine = (run: PdfPiece[]) => {
     const line = run.map(({ str }) => str).join("");
     if ((line.match(RTL_TEXT)?.length ?? 0) * 2 >= (line.match(LETTER)?.length ?? 0)) return false;
@@ -385,7 +369,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
       }
       return pieces;
     });
-  // Some files list a bracket as it looks on the page, others as it was typed. It faces the words it holds.
+  // Files list brackets as drawn or as typed; keep the reading where more brackets face the words they hold.
   const facing = (pieces: PdfPiece[]) =>
     pieces
       .map(({ str, hasEOL }) => str + (hasEOL ? "\n" : ""))
@@ -395,8 +379,7 @@ function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
   return facing(plain) > facing(turned) ? plain : turned;
 }
 
-/** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
- *  Null unless every piece sits in such a cell and the cells share one rule above and one below. */
+/** The line as a ruled table row, or null unless every piece sits in a cell and the cells share one rule above and below. */
 function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<PdfRow, "line"> | null {
   const words = line.filter((item) => item.str.trim());
   const em = Math.max(0, ...words.map((item) => item.height));
@@ -415,7 +398,7 @@ function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<Pdf
       between += item.str;
       continue;
     }
-    // Placed before neighbours are joined: in a tight table the gap across a rule is no wider than a space.
+    // Slots are found before joining: in a tight table the gap across a rule is no wider than a space.
     const slot = bounds.filter((x) => x <= item.x).length - 1;
     if (slot < 0 || slot >= cells.length || item.x + item.width > bounds[slot + 1]!) return null;
     cells[slot] += (slot === last ? between : " ") + item.str;
@@ -427,7 +410,7 @@ function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<Pdf
   const enclosure = (i: number): [number, number] => {
     const across = (rule: PdfRule) =>
       rule.from <= bounds[i]! + PDF_RULE_NEAR && rule.to >= bounds[i + 1]! - PDF_RULE_NEAR;
-    // Walk out from the line to the nearest rule across the cell: a whole-page scan per cell freezes a dense sheet.
+    // Walk out to the nearest rule across the cell: a whole-page scan per cell freezes dense sheets.
     let down = (below < 0 ? flat.length : below) - 1;
     while (down >= 0 && !across(flat[down]!)) down--;
     let up = above < 0 ? flat.length : above;
@@ -439,12 +422,10 @@ function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<Pdf
   let end = first + 1;
   const [bottom, top] = enclosure(first);
   if (!Number.isFinite(bottom + top)) return null;
-  // Walk from the text to the table sides, not to unrelated uprights elsewhere on the page.
   for (const step of [-1, 1]) {
     for (let i = step < 0 ? first - 1 : end; i >= 0 && i < cells.length; i += step) {
       const [under, over] = enclosure(i);
       if (under === -Infinity && over === Infinity) break;
-      // A partially enclosed cell or one spanning rows makes the row ambiguous.
       if (Math.abs(under - bottom) > PDF_RULE_NEAR || Math.abs(over - top) > PDF_RULE_NEAR) return null;
       if (step < 0) first = i;
       else end = i + 1;
@@ -459,9 +440,7 @@ function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<Pdf
   };
 }
 
-/** The plain join of a page's items, except that each row of a ruled table with an empty cell, which the join
- *  would drop, becomes PDF_ROW_MARK and goes to `rows` with a tab per column. A table is rows stacked between the
- *  same upright rules, one with every cell filled. `listRules` runs only for a page with a line in two pieces. */
+/** The plain join of a page's items, except that rows of a ruled table with an empty cell become PDF_ROW_MARK and go to `rows`, tab-joined. */
 async function pdfPageText(
   page: PdfTextItem[],
   rows: string[],
@@ -494,8 +473,7 @@ async function pdfPageText(
     const { bounds, top } = table[0]!;
     const { bottom } = table.at(-1)!;
     const held = new Set(table.map((row) => row.line));
-    // Other text inside the outline leaves the rows uncertain: a merged cell's, or a second printed line between
-    // the same rules, which may be a wrapped cell or another row with no rule over it.
+    // Other text inside the outline leaves the rows uncertain: a merged cell, or a second line between the same rules.
     const stray = words.some(
       (line, index) =>
         !held.has(index) &&
@@ -510,7 +488,7 @@ async function pdfPageText(
       tabbed.set(row.line, row.cells.join("\t"));
     }
   }
-  // Each mark takes the row at the same place in `rows`, so rows go in the order their marks stand in the text.
+  // Rows go in the order their marks stand in the text.
   for (const line of [...tabbed.keys()].sort((a, b) => a - b)) rows.push(tabbed.get(line)!);
   return text.join("");
 }
@@ -565,7 +543,6 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     const withFields = (source: string[]) =>
       source.map((pageText, index) => [pageText, ...fields[index]!].filter(Boolean).join("\n"));
     pages = withFields(text);
-    // A scan's header or footer sits in the top or bottom tenth; any body text, even a slide title, means typed.
     const candidates = await Promise.all(
       items.map(async (page, index) => {
         const { view, rotate } = await pdf.getPage(index + 1);
@@ -584,7 +561,6 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
     ).then((indexes) => indexes.flat());
     if (candidates.length) {
       const { OPS } = await getResolvedPDFJS();
-      // Sequential, stopping at the first: listing a page's operators decodes its images.
       for (const index of candidates) {
         const page = await pdf.getPage(index + 1);
         hasScannedPage = await page
@@ -597,10 +573,8 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
         if (hasScannedPage) break;
       }
     }
-    // A scan goes to the server reader whole, so its tables are not looked for.
     if (!hasScannedPage) {
       const marked: string[] = [];
-      // One page at a time: listing a page's operators decodes its images.
       for (const [index, page] of items.entries()) {
         const listRules = async () => {
           const [{ OPS }, proxy] = await Promise.all([getResolvedPDFJS(), pdf.getPage(index + 1)]);

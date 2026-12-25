@@ -10,7 +10,6 @@ export type Readings<T = string> = Map<string, Promise<T>>;
 
 const stops = new WeakMap<Promise<unknown>, AbortController>();
 
-/** Forgets a removed attachment's reading, and ends it if it still runs. */
 export function dropReading<T>(readings: Readings<T>, id: string): void {
   const reading = readings.get(id);
   readings.delete(id);

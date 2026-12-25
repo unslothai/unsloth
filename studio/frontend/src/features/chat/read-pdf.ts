@@ -53,7 +53,7 @@ const MAX_WORKERS = 2;
 let reading = 0;
 const waiting: (() => void)[] = [];
 
-/** A worker of its own, because PDF.js never finishes some damaged files. Where none starts, the PDF is read here. */
+/** Reads in a worker of its own, since PDF.js never finishes some damaged files; reads here if none starts. */
 export async function readPdf(file: Blob, password?: string, signal?: AbortSignal): Promise<PdfText> {
   if (reading < MAX_WORKERS) reading++;
   else await new Promise<void>((next) => waiting.push(next));
