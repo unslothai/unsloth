@@ -3,7 +3,8 @@
 
 // Layout that plain text cannot show: x² would read as x2.
 const SHAPED =
-  "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable, mphantom, menclose";
+  "msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable, mphantom, menclose, " +
+  '[mathvariant="double-struck"], [mathvariant="script"], [mathvariant="fraktur"]';
 
 export function formulaText(formula: Element, mark = ""): string {
   const math = formula.querySelector("math")?.cloneNode(true) as Element | undefined;
@@ -19,7 +20,7 @@ export function formulaText(formula: Element, mark = ""): string {
     return source && `${mark}${source}${mark}`;
   }
   for (const gap of math.querySelectorAll("mspace")) {
-    gap.append(" ");
+    if (!/^(?:-|0+(?:\.0+)?[a-z])/.test(gap.getAttribute("width") ?? "")) gap.append(" ");
   }
   const shown = math.querySelector("semantics")?.firstElementChild;
   // KaTeX draws a minus sign a calculator can't read, puts U+2061 between "log" and "n", and ends a

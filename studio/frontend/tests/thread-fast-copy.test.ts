@@ -451,8 +451,10 @@ type FakeElement = {
   querySelector(selectors: string): FakeElement | null;
   querySelectorAll(selectors: string): FakeElement[];
   closest(selectors: string): FakeElement | null;
+  matches(selectors: string): boolean;
   contains(other: FakeNode | null): boolean;
   readonly previousSibling: FakeNode | null;
+  readonly children: FakeElement[];
   readonly firstElementChild: FakeElement | null;
   readonly lastElementChild: FakeElement | null;
   insertBefore(node: FakeNode, ref: FakeNode | null): FakeNode;
@@ -494,8 +496,8 @@ function matchesSelector(node: FakeElement, selectors: string): boolean {
       return node.tagName === "img" && node.attrs.has("alt");
     }
     if (/^[a-z]+$/.test(one)) return node.tagName === one;
-    const editable = /^\[contenteditable="(.*)"\]$/.exec(one);
-    if (editable) return node.attrs.get("contenteditable") === editable[1];
+    const exact = /^\[(contenteditable|mathvariant)="(.*)"\]$/.exec(one);
+    if (exact) return node.attrs.get(exact[1]!) === exact[2];
     if (one === '[style*="content-visibility"]') {
       return node.styleEntries.has("content-visibility");
     }
@@ -649,11 +651,15 @@ function el(
       }
       return null;
     },
+    matches: (selectors) => matchesSelector(node, selectors),
     contains: (other) =>
       other === node || isWithin(other?.parentNode ?? null, node),
     get previousSibling() {
       const siblings = node.parentNode?.childNodes ?? [];
       return siblings[siblings.indexOf(node) - 1] ?? null;
+    },
+    get children() {
+      return childNodes.filter((child) => child.nodeType === 1);
     },
     get firstElementChild() {
       return childNodes.find((child) => child.nodeType === 1) ?? null;
