@@ -4592,6 +4592,97 @@ def fix_transformers_fp8_unscaled_checkpoint_linears():
     quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
 
 
+def _bnb_dense_linear_patterns(model, tensor_names):
+    """The nn.Linear layers a bitsandbytes checkpoint stores unquantized, as exact skip patterns in this model's names."""
+    import torch.nn as nn
+
+    names = set(tensor_names)
+    packed = {
+        name[: name.index(marker)]
+        for name in names
+        for marker in (".weight.quant_state.bitsandbytes__", ".SCB")
+        if marker in name
+    }
+    dense = [
+        name for name in names if name.endswith(".weight") and name[: -len(".weight")] not in packed
+    ]
+    if not packed or not dense:
+        return []
+    from copy import deepcopy
+    from transformers import core_model_loading as loading
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    # A copy: renaming marks a transform as used, and the used ones are what saving reverses.
+    conversions = deepcopy(list(get_model_conversion_mapping(model) or []))
+    renamings = [c for c in conversions if isinstance(c, loading.WeightRenaming)]
+    converters = [c for c in conversions if isinstance(c, loading.WeightConverter)]
+    state_dict = model.state_dict()
+    prefix = getattr(model, "base_model_prefix", None)
+    linears = {name for name, module in model.named_modules() if isinstance(module, nn.Linear)}
+
+    def module_of(key):
+        renamed = loading.rename_source_key(key, renamings, converters, prefix, state_dict)[0]
+        return (renamed if renamed in state_dict else key)[: -len(".weight")]
+
+    kept = {module_of(key) for key in dense} & linears
+    # Two checkpoint keys can land on one module (tied or merged weights); a packed one decides.
+    kept -= {module_of(name + ".weight") for name in packed}
+    return [re.escape(name) + "$" for name in sorted(kept)]
+
+
+def fix_transformers_bnb_dense_checkpoint_linears():
+    """Keep Linear layers a bitsandbytes checkpoint stores unquantized out of Linear4bit / Linear8bitLt.
+
+    llm_int8_skip_modules names modules as they were called when the checkpoint was made. Under transformers 5 the
+    same modules have other paths (`model.layers.1.mlp` is `model.language_model.layers.1.mlp`, and Gemma 3's
+    `vision_tower.vision_model.encoder` lost a level), so the list missed them: such a layer became a Linear4bit around
+    a plain Parameter with no quant_state, which cannot be merged into 4-bit. The checkpoint itself says which are dense."""
+    try:
+        from transformers.quantizers import quantizer_bnb_4bit, quantizer_bnb_8bit
+
+        # transformers 4.x replaces layers by another function, which matches the old names.
+        from transformers.quantizers.quantizers_utils import should_convert_module  # noqa: F401
+        from transformers.core_model_loading import rename_source_key  # noqa: F401
+    except Exception:
+        return
+
+    def keep_dense(quantizer_cls):
+        method = getattr(quantizer_cls, "_process_model_before_weight_loading", None)
+        # On the class: other patches wrap this method again and drop what is stored on the function.
+        if method is None or "_unsloth_dense_linears" in vars(quantizer_cls):
+            return
+
+        @functools.wraps(method)
+        def _process_model_before_weight_loading(self, model, *args, **kwargs):
+            added = []
+            if getattr(self, "pre_quantized", False):
+                try:
+                    added = _bnb_dense_linear_patterns(
+                        model,
+                        _fp8_checkpoint_tensor_dtypes(
+                            kwargs.get("checkpoint_files"), getattr(model, "config", None)
+                        ),
+                    )
+                except Exception:
+                    added = []
+            if not added:
+                return method(self, model, *args, **kwargs)
+            find = self.get_modules_to_not_convert
+            # On the quantizer only: the config saved with the model keeps the checkpoint's own list, whose
+            # names fit the keys saving writes.
+            self.get_modules_to_not_convert = lambda *a, **k: [*find(*a, **k), *added]
+            try:
+                return method(self, model, *args, **kwargs)
+            finally:
+                vars(self).pop("get_modules_to_not_convert", None)
+
+        quantizer_cls._unsloth_dense_linears = True
+        quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
+
+    keep_dense(getattr(quantizer_bnb_4bit, "Bnb4BitHfQuantizer", None))
+    keep_dense(getattr(quantizer_bnb_8bit, "Bnb8BitHfQuantizer", None))
+
+
 _QUANTIZED_COMPANION_SUFFIXES = (
     "_packed",
     "_scale",
