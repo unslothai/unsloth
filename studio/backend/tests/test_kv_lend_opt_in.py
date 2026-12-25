@@ -7,6 +7,7 @@ NemoChonk on one 24 GB class CUDA card and Qwen4 UD-Q4_K_XL on one 16 GB class R
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -602,3 +603,114 @@ def test_forced_lending_prefers_the_row_measured_on_this_card(tmp_path, monkeypa
     for free in (FREE16, FREE12, FREE24):
         assert _run(new, G16, free = free)[1] == KEPT_SET
         assert _run(old, G16, free = free)[1] == {ENV: "20480", SHARE: "0"}
+
+
+PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
+DRAFTER = ["--spec-type", "draft-mtp", "--model-draft", "d.gguf"]
+KEEP_LAUNCHES = {
+    "gemma 8 GB": ([*G12, *DRAFTER, "--load-mode", "none"], {"free": (7841,)}),
+    "gemma 10 GB, no drafter": (G10, RTX3080),
+    "gemma 12 GB": ([*G12, *DRAFTER], {}),
+    "gemma 12 GB, no drafter": (G12, {}),
+    "gemma 16 GB": ([*G16, *DRAFTER], {"free": FREE16}),
+    "inkling 8 GB": (I8, {"free": (7841,), "arch": "inkling2"}),
+}
+
+
+def _repaired(binary: str) -> str:
+    lib = Path(binary).with_name("libllama.so.1.1.1")
+    lib.write_bytes(lib.read_bytes() + b"LLAMA_KV_LEND_DRAFT\0")
+    _clear()
+    return binary
+
+
+@pytest.mark.parametrize("name", KEEP_LAUNCHES)
+def test_kept_cache_leaves_the_logits_save_out_until_the_build_is_repaired(tmp_path, linux, name):
+    args, kw = KEEP_LAUNCHES[name]
+    binary = _build(tmp_path, kept = True)
+    env = _run(binary, args, **kw)[1]
+    assert env[f"{ENV}_KEEP"] == "2" and env[SHARE] == "0"
+    cmd = [binary, "-m", "m.gguf", *args]
+    assert lc._kv_lend_logits_env(cmd, env) == {**env, PRESERVE: "0"}
+    for own in ("0", "1"):
+        assert lc._kv_lend_logits_env(cmd, {**env, PRESERVE: own}) is None
+    assert lc._kv_lend_logits_env([_repaired(binary), *cmd[1:]], env) is None
+
+
+def test_shared_compute_buffers_lose_the_kept_cache_instead(tmp_path, monkeypatch):
+    cmd = [_build(tmp_path, kept = True), "-m", "m.gguf", *G12]
+    env = {ENV: "8192", f"{ENV}_KEEP": "2", f"{ENV}_STEP": "8192"}
+    for share in ({}, {SHARE: "1"}):
+        assert lc._kv_lend_logits_env(cmd, {**env, **share}) == {
+            ENV: "8192",
+            f"{ENV}_STEP": "8192",
+            **share,
+        }
+    monkeypatch.setenv(f"{ENV}_KEEP", "2")
+    assert lc._kv_lend_logits_env(cmd, env) is None
+
+
+def test_launches_without_the_kept_cache_are_left_alone(tmp_path):
+    cmd = [_build(tmp_path, kept = True), "-m", "m.gguf", *G12]
+    for env in (
+        {},
+        {SHARE: "0"},
+        {ENV: "20480", SHARE: "0"},
+        {ENV: "8192", f"{ENV}_KEEP": "0", SHARE: "0"},
+        {ENV: "0", f"{ENV}_KEEP": "2", SHARE: "0"},
+        {ENV: "x", f"{ENV}_KEEP": "2", SHARE: "0"},
+    ):
+        assert lc._kv_lend_logits_env(cmd, env) is None, env
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the stand-in server is a shell script")
+def test_a_retried_launch_gets_it_too(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    binary, seen = _build(tmp_path, kept = True), tmp_path / "seen"
+    Path(binary).write_text(f'#!/bin/sh\necho "${PRESERVE}" > "{seen}"\n')
+    Path(binary).chmod(0o755)
+    env = {**os.environ, ENV: "8192", f"{ENV}_KEEP": "2", SHARE: "0"}
+    b = lc.LlamaCppBackend()
+    try:
+        assert b._start_llama_process([binary, "-m", "m.gguf"], env, child_gpu_physical_ids = None)
+        b._process.wait(30)
+    finally:
+        b._kill_process()
+    assert seen.read_text().strip() == "0"
+
+
+def test_stored_launches_with_the_kept_cache_carry_it():
+    golden = Path(__file__).parent / "fixtures" / "launch_plan" / "golden.txt"
+    rows = [
+        r.split(" env=") for r in golden.read_text(encoding = "utf-8").splitlines() if f"{ENV}=" in r
+    ]
+    kept = [cell for cell, env in rows if f"{ENV}_KEEP=" in env]
+    stub = [cell for cell in kept if cell.split("  ")[0].endswith("|pin_oi_lib")]
+    assert len(kept) > len(stub) > 0
+    assert [cell for cell, env in rows if f"{PRESERVE}=0" in env] == stub
+
+
+def test_a_release_without_the_repair_still_gets_it(tmp_path):
+    """b13656-mix-852f67f and earlier free the logits too soon: the same launch, planned as an install of such a release."""
+    import json
+
+    import _launch_plan_harness as H
+
+    H.needs_fork()
+    release = json.loads(json.dumps(H.load_release()))
+    marker = lc._KV_LEND_SAMPLED_MARKER.decode()
+    for group in release["strings"]:
+        group["has"] = [name for name in group["has"] if marker not in name]
+    assert release != H.load_release()
+    old = tmp_path / "older_release.json"
+    old.write_text(json.dumps(release), encoding = "utf-8")
+    cells = [f"cuda-{system}|gemma4_26b_a4b_q4kxl|v16|g4|r64|auto" for system in ("linux", "win")]
+    new, older = H.plan_variants(
+        tmp_path / "plans",
+        [(cells, {}, {"LAUNCH_PLAN_RELEASE": path}) for path in ("1", str(old))],
+    )
+    for cell in cells:
+        env, was = new[cell][0]["env_added"], older[cell][0]["env_added"]
+        assert env[f"{ENV}_KEEP"] == was[f"{ENV}_KEEP"] and PRESERVE not in env
+        assert was[PRESERVE] == "0"
+        assert new[cell][2] == older[cell][2]

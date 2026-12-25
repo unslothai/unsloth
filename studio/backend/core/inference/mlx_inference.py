@@ -5969,6 +5969,7 @@ def _row_kwargs(request):
         stop = request.get("stop"),
         prompt_ids = request.get("prompt_ids"),
         penalty_window = request.get("penalty_window"),
+        thought_goes_on = request.get("thought_goes_on", False),
     )
 
 
@@ -7447,8 +7448,10 @@ class MLXInferenceBackend:
         limit = None,
         enable_thinking = None,
         resumes_thought = False,
+        goes_on = False,
     ):
-        """Reasoning budget for templated replies; a thinking reply is also capped to the window's room."""
+        """Reasoning budget for templated replies; a thinking reply is also capped to the window's
+        room, unless the next request ``goes_on`` with a thought the window cuts."""
         if not isinstance(prompt, str):
             return None
         if constraint is not None and not constraint.allows_reasoning:
@@ -7460,6 +7463,7 @@ class MLXInferenceBackend:
         closed = (getattr(self, "_thought_close", "") or "").strip()
         if (
             prompt_n is not None
+            and not goes_on
             and enable_thinking is not False
             and getattr(self, "_template_reasons", False)
             and not (closed and prompt.rstrip().endswith(closed))
@@ -8933,6 +8937,7 @@ class MLXInferenceBackend:
         computer_use = False,
         forced_tools = None,
         audios = None,
+        thought_goes_on = False,
     ) -> Generator[str, None, None]:
         """``audios`` are 16 kHz clips for the messages' ``{"type": "audio"}`` parts, in order."""
         if self._model is None:
@@ -9030,6 +9035,7 @@ class MLXInferenceBackend:
                 _adapter_state = _adapter_state,
                 stop = stop,
                 tool_protocol_active = tool_protocol_active,
+                thought_goes_on = thought_goes_on,
                 response_format = response_format,
                 reasoning_is_extracted = reasoning_is_extracted,
                 videos = videos,
@@ -9058,6 +9064,7 @@ class MLXInferenceBackend:
                 _adapter_state = _adapter_state,
                 stop = stop,
                 tool_protocol_active = tool_protocol_active,
+                thought_goes_on = thought_goes_on,
                 response_format = response_format,
                 reasoning_is_extracted = reasoning_is_extracted,
             )
@@ -9185,6 +9192,7 @@ class MLXInferenceBackend:
         logit_bias = None,
         _adapter_state = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         stop = None,
         response_format = None,
         reasoning_is_extracted = False,
@@ -9396,6 +9404,7 @@ class MLXInferenceBackend:
                 max_tokens = max_new_tokens,
                 enable_thinking = enable_thinking,
                 resumes_thought = _resumes_thought(messages, continue_final_message),
+                goes_on = thought_goes_on,
             )
             max_new_tokens, prompt_n = self._sized_generation(prompt, max_new_tokens, prompt_tokens)
             budget = self._reasoning_budget_processor(
@@ -9581,6 +9590,7 @@ class MLXInferenceBackend:
         logit_bias = None,
         stop = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         prompt_ids = None,
         penalty_window = None,
         response_format = None,
@@ -9768,6 +9778,7 @@ class MLXInferenceBackend:
                 max_tokens = max_new_tokens,
                 enable_thinking = enable_thinking,
                 resumes_thought = _resumes_thought(messages, continue_final_message),
+                goes_on = thought_goes_on,
             ),
         )
 
@@ -10066,6 +10077,7 @@ class MLXInferenceBackend:
         prompt_ids = None,
         penalty_window = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         response_format = None,
         reasoning_is_extracted = False,
         decodes_ids = False,
@@ -10153,6 +10165,7 @@ class MLXInferenceBackend:
             max_tokens = max_new_tokens,
             enable_thinking = enable_thinking,
             resumes_thought = _resumes_thought(messages, continue_final_message),
+            goes_on = thought_goes_on,
         )
         batch_ids = prompt if prompt_ids is not None else None
         if (
@@ -10264,6 +10277,7 @@ class MLXInferenceBackend:
         logit_bias = None,
         _adapter_state = None,
         tool_protocol_active = None,
+        thought_goes_on = False,
         stop = None,
         videos = None,
         response_format = None,
@@ -10318,6 +10332,7 @@ class MLXInferenceBackend:
             max_tokens = max_new_tokens,
             enable_thinking = enable_thinking,
             resumes_thought = _resumes_thought(messages, continue_final_message),
+            goes_on = thought_goes_on,
         )
         prepared_image_inputs = None
         sizing_ids = prompt_ids

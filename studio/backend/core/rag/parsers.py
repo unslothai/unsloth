@@ -612,6 +612,9 @@ class _Stripper(HTMLParser):
 
 
 def _html(raw: str) -> list[Page]:
+    from ..inference._html_to_md import _place_streamed_parts
+
+    raw = _place_streamed_parts(raw)
     parser = _Stripper(len(raw))
     parser.feed(raw)
     parser.close()
@@ -1256,6 +1259,14 @@ def pages_with_figures(
         doc.close()
 
 
+def fitting_dpi(rect, dpi: int) -> int:
+    """*dpi*, lowered for a page so large that its picture would take gigabytes."""
+    pixels = rect.width * rect.height * (dpi / 72) ** 2
+    if pixels <= config.IMAGE_MAX_PIXELS:
+        return dpi
+    return max(1, int(dpi * (config.IMAGE_MAX_PIXELS / pixels) ** 0.5))
+
+
 @mupdf_serialized
 def render_pdf_figure_tiles(
     path: str,
@@ -1305,7 +1316,7 @@ def render_pdf_figure_tiles(
                     )
             for index, clip in enumerate(clips):
                 try:
-                    pix = page.get_pixmap(dpi = dpi, clip = clip)
+                    pix = page.get_pixmap(dpi = fitting_dpi(clip, dpi), clip = clip)
                     is_full_page = fullpage and index == 0
                     out.append(
                         ParsedImage(
@@ -1350,7 +1361,8 @@ def render_pdf_pages(
         # Loads only the wanted pages: Translate renders one page per call.
         for num in sorted(n for n in wanted if 1 <= n <= doc.page_count):
             try:
-                pix = doc[num - 1].get_pixmap(dpi = dpi)
+                page = doc[num - 1]
+                pix = page.get_pixmap(dpi = fitting_dpi(page.rect, dpi))
                 out[num] = pix.tobytes("png")
             except Exception:
                 continue
@@ -1364,6 +1376,7 @@ _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _DOCX_MATH = frozenset((_M + "oMathPara", _M + "oMath"))
 # Runs not shown as body text; text boxes are read as blocks of their own.
+_DOCX_BOX = _W + "txbxContent"
 _DOCX_SKIP_RUNS_UNDER = frozenset(
     (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC + "Fallback")
 )
@@ -1441,6 +1454,52 @@ def _docx_inside(element, stop, tags) -> bool:
     return False
 
 
+def _docx_outside(element, wanted, tags):
+    """The descendants with a *wanted* tag that _docx_inside() does not find inside *tags*, without going into
+    those: paragraphs around text boxes would each read the whole of every box in them."""
+    stack = [iter(element)]
+    while stack:
+        node = next(stack[-1], None)
+        if node is None:
+            stack.pop()
+            continue
+        if node.tag in wanted:
+            yield node
+        if node.tag not in tags and not _docx_placeholder(node):
+            stack.append(iter(node))
+
+
+def _docx_keep_written_prompts(body) -> None:
+    """Make the prompt of an empty field ordinary text where a template's author wrote it ("[Your Name]")."""
+    for props in list(body.iter(_W + "sdtPr")):
+        flag = props.find(_W + "showingPlcHdr")
+        part = props.find(f"{_W}placeholder/{_W}docPart")
+        # Word's own prompts all come from building blocks with this name.
+        if None not in (flag, part) and not part.get(_W + "val", "").startswith(
+            "DefaultPlaceholder"
+        ):
+            props.remove(flag)
+
+
+def _docx_join_deleted_marks(body) -> None:
+    """A paragraph whose mark is tracked as deleted runs on into the next one, under that one's number."""
+    after = (_W + "p", _W + "tbl", _W + "sdt", _W + "customXml")
+    # Backwards, so a long chain moves each run once.
+    for p in reversed(list(body.iter(_W + "p"))):
+        if p.find(f"{_W}pPr/{_W}rPr/{_W}del") is None:
+            continue
+        following = next(p.itersiblings(*after), None)
+        if following is None or following.tag != _W + "p":
+            continue
+        props = following.find(_W + "pPr")
+        for child in reversed([child for child in p if child.tag != _W + "pPr"]):
+            if props is None:
+                following.insert(0, child)
+            else:
+                props.addnext(child)
+        p.getparent().remove(p)
+
+
 def _docx_unwrap_table_controls(body) -> None:
     # python-docx skips w:tr / w:tc wrapped in content controls (cover pages, repeating sections).
     for wrapper in list(body.iter(_W + "sdt", _W + "customXml")):
@@ -1450,15 +1509,12 @@ def _docx_unwrap_table_controls(body) -> None:
         content = wrapper.find(_W + "sdtContent") if wrapper.tag == _W + "sdt" else wrapper
         keep = (_W + "tr", _W + "tc", _W + "sdt", _W + "customXml")
         placeholder = _docx_placeholder(wrapper)
-        idx = parent.index(wrapper)
-        for i, child in enumerate(
-            [c for c in (content if content is not None else ()) if c.tag in keep]
-        ):
+        for child in [c for c in (content if content is not None else ()) if c.tag in keep]:
             if placeholder:  # keep the cells so columns line up, drop the prompt text
                 for tc in child.iter(_W + "tc"):
                     for el in [e for e in tc if e.tag != _W + "tcPr"]:
                         tc.remove(el)
-            parent.insert(idx + i, child)
+            wrapper.addprevious(child)  # by position, a long table would take quadratic time
         parent.remove(wrapper)
 
 
@@ -1470,9 +1526,9 @@ def _docx_blocks(element, parent):
     for child in element:
         if child.tag == _W + "p":
             yield Paragraph(child, parent)
-            for box in child.iter(_W + "txbxContent"):
+            if next(child.iter(_DOCX_BOX), None) is not None:
                 # Nested boxes are read with their outer box; fallback copies repeat the real one.
-                if not _docx_inside(box, child, _DOCX_SKIP_RUNS_UNDER):
+                for box in _docx_outside(child, (_DOCX_BOX,), _DOCX_SKIP_RUNS_UNDER):
                     yield from _docx_blocks(box, parent)
         elif child.tag == _W + "tbl":
             yield Table(child, parent)
@@ -1482,6 +1538,7 @@ def _docx_blocks(element, parent):
 
 
 def _docx_math_text(element) -> str:
+    # Mirrored by docxMathText in the frontend's office-math.ts; PowerPoint slides pass ElementTree nodes.
     tag = element.tag
     if tag in _DOCX_SKIP_RUNS_UNDER or _docx_placeholder(element):
         return ""
@@ -1540,13 +1597,13 @@ def _docx_math_text(element) -> str:
     if name == "d":
         return (
             prop("begChr", "(")
-            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.iterchildren(_M + "e"))
+            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.findall(_M + "e"))
             + prop("endChr", ")")
         )
     if name in _DOCX_MATH_ROWS:
         child, sep = _DOCX_MATH_ROWS[name]
-        return sep.join(_docx_math_text(c) for c in element.iterchildren(_M + child))
-    return "".join(_docx_math_text(child) for child in element.iterchildren("*"))
+        return sep.join(_docx_math_text(c) for c in element.findall(_M + child))
+    return "".join(_docx_math_text(child) for child in element.findall("*"))
 
 
 def _docx_checkbox(field) -> str:
@@ -1621,11 +1678,13 @@ def _docx_superscripts(p) -> list:
 def _docx_paragraph_text(paragraph) -> str:
     """Paragraph.text skips runs wrapped in w:ins, w:sdt, w:fldSimple, w:smartTag, and equations."""
     p = paragraph._p
-    nodes = (
-        node
-        for node in p.iter(_W + "r", *_DOCX_MATH)
-        if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
-    )
+    wanted = (_W + "r", *_DOCX_MATH)
+    if next(p.iter(_DOCX_BOX), None) is None:
+        nodes = (
+            node for node in p.iter(*wanted) if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
+        )
+    else:
+        nodes = _docx_outside(p, wanted, _DOCX_SKIP_RUNS_OR_MATH)
     superscripts = _docx_superscripts(p)
     if not superscripts:
         return "".join(
@@ -1899,8 +1958,8 @@ def _docx_row_grid_elements(tr):
 def _docx_clamp_grid(tbl) -> None:
     """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row and
     python-docx does not refuse the file over an unreadable one."""
-    # iter() still reaches nested tables' rows, but each row only spends its own declarations.
-    for tr in tbl.iter(_W + "tr"):
+    # Rows of nested tables are clamped when their own table is read.
+    for tr in tbl.tr_lst:
         budget = _DOCX_GRID_MAX
         for el in _docx_row_grid_elements(tr):
             floor = 1 if el.tag == _W + "gridSpan" else 0
@@ -1916,7 +1975,7 @@ def _docx_vertical_merge(tc) -> str | None:
     return value if value in ("restart", "continue") else None
 
 
-def _docx_table_rows(table) -> list[str]:
+def _docx_table_rows(table, budget) -> list[str]:
     """Cells joined by pipes, aligned to the layout grid; the locator splits anchors on pipes."""
     from docx.table import Table
     from docx.text.paragraph import Paragraph
@@ -1942,7 +2001,7 @@ def _docx_table_rows(table) -> list[str]:
             for item in () if hidden else _docx_blocks(tc, table):
                 if isinstance(item, Table):
                     after_table = True
-                    trailing.extend(_docx_table_rows(item))
+                    trailing.extend(_docx_table_rows(item, budget))
                 elif isinstance(item, Paragraph):
                     text = " ".join(_docx_paragraph_text(item).split())
                     if text:
@@ -1951,20 +2010,21 @@ def _docx_table_rows(table) -> list[str]:
             cells.extend([" ".join(field), *[""] * (tc.grid_span - 1)])
         merged_above = merged
         cells.extend([""] * getattr(row, "grid_cols_after", 0))
+        budget.widen(len(cells))
         if any(c.strip() for c in cells):
             rows.append(" | ".join(cells))
         rows.extend(trailing)
     return rows
 
 
-def _docx_flat_text(element, document) -> str:
+def _docx_flat_text(element, document, budget) -> str:
     """A note or comment on one line."""
     from docx.table import Table
 
     texts: list[str] = []
     for block in _docx_blocks(element, document):
         if isinstance(block, Table):
-            texts.extend(_docx_table_rows(block))
+            texts.extend(_docx_table_rows(block, budget))
         else:
             texts.append(" ".join(_docx_paragraph_text(block).split()))
     return " ".join(t for t in texts if t)
@@ -1976,66 +2036,68 @@ _WORD_MAIN_TYPES = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
     "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
 )
-# What the reader follows; the package's other parts never reach the text.
-_WORD_LINKS = frozenset(
-    ("officeDocument", "styles", "numbering", "footnotes", "endnotes", "comments")
-)
+_WORD_LINKS = ("styles", "numbering", "footnotes", "endnotes")
 _STRICT_WORD_NS = re.compile(
     rb"""(=\s*["'])http://purl\.oclc\.org/ooxml/(wordprocessingml|officeDocument)/(main|math|relationships)\b"""
 )
 
 
-def _readable_word_copy(path: str) -> io.BytesIO:
-    """The parts the reader follows, repacked for python-docx: it refuses ISO Strict files, and any file
-    with a link to a part that is missing, damaged or without a content type."""
-    from docx.opc.oxml import parse_xml
-    from lxml import etree
+def _readable_word_copy(path: str, comments: bool = False) -> io.BytesIO:
+    """The parts the reader follows, repacked for python-docx: by itself it unpacks every part, pictures too,
+    to any size, and refuses ISO Strict files and links to missing or damaged parts."""
+    from xml.sax.saxutils import quoteattr
+
+    from docx.opc.oxml import parse_xml, serialize_part_xml
 
     from .office_formats import _Archive
 
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
     copy = io.BytesIO()
-    pending = ["[Content_Types].xml", "_rels/.rels"]
-    seen = set(pending)
+    part = ""
+    followed = []
     with _Archive(path) as source, zipfile.ZipFile(copy, "w") as target:
-        while pending:
-            name = pending.pop()
-            data = _STRICT_WORD_NS.sub(
-                rb"\1http://schemas.openxmlformats.org/\2/2006/\3", source.read(name)
-            )
-            if name == "[Content_Types].xml":
-                root = parse_xml(data)
-                default = root.makeelement(
-                    root.tag.replace("}Types", "}Default"),
-                    {"Extension": "xml", "ContentType": "application/xml"},
+        types = parse_xml(source.markup("[Content_Types].xml"))
+        strict = False
+        for kinds in (("officeDocument",), (*_WORD_LINKS, "comments") if comments else _WORD_LINKS):
+            links = {}
+            for link_id, kind, name in source.relationships(part):
+                strict = strict or kind.startswith("http://purl.oclc.org/ooxml/")
+                kind = kind.rpartition("/")[2]
+                if kind in kinds and source.has(name):
+                    links.setdefault(kind, (link_id, name))
+            folder, _, base = part.rpartition("/")
+            target.writestr(
+                f"{folder}/_rels/{base}.rels".lstrip("/"),
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                + "".join(
+                    f"<Relationship Id={quoteattr(link_id)} Type={quoteattr(office + kind)} Target={quoteattr('/' + name)}/>"
+                    for kind, (link_id, name) in links.items()
                 )
-                root.insert(0, default)  # first, so the file's own default wins
-                data = etree.tostring(root)
-            elif name.endswith(".rels"):
-                root = parse_xml(data)
-                folder = posixpath.dirname(posixpath.dirname(f"/{name}"))
-                for link in root.findall("{*}Relationship"):
-                    part = posixpath.normpath(posixpath.join(folder, link.get("Target", "")))[1:]
-                    if (
-                        link.get("Type", "").rpartition("/")[2] not in _WORD_LINKS
-                        or not part.endswith(".xml")
-                        or not source.has(part)
-                    ):
-                        root.remove(link)
-                        continue
-                    links = posixpath.join(
-                        posixpath.dirname(part), "_rels", f"{posixpath.basename(part)}.rels"
+                + "</Relationships>",
+            )
+            for name in dict.fromkeys(name for _, name in links.values()):
+                data = source.markup(name)
+                if strict:
+                    data = _STRICT_WORD_NS.sub(
+                        rb"\1http://schemas.openxmlformats.org/\2/2006/\3", data
                     )
-                    for found in (part, links):
-                        if found not in seen and source.has(found):
-                            seen.add(found)
-                            pending.append(found)
-                data = etree.tostring(root)
-            target.writestr(name, data)
+                target.writestr(name, data)
+                followed.append(name)
+                part = name
+            if not links:
+                break
+        for extension in {posixpath.splitext(name)[1][1:] for name in followed} - {""}:
+            default = types.makeelement(
+                types.tag.replace("}Types", "}Default"),
+                {"Extension": extension, "ContentType": "application/xml"},
+            )
+            types.insert(0, default)  # first, so the file's own default wins
+        target.writestr("[Content_Types].xml", serialize_part_xml(types))
     copy.seek(0)
     return copy
 
 
-def _open_word(path: str):
+def _open_word(path: str, comments: bool = False):
     # docx.Document() rejects the macro and template main parts.
     import docx  # noqa: F401  (registers the part types)
     from docx.opc.constants import CONTENT_TYPE as CT
@@ -2045,10 +2107,7 @@ def _open_word(path: str):
 
     for content_type in _WORD_MAIN_TYPES:
         PartFactory.part_type_for.setdefault(content_type, DocumentPart)
-    try:
-        part = Package.open(path).main_document_part
-    except Exception:
-        part = Package.open(_readable_word_copy(path)).main_document_part
+    part = Package.open(_readable_word_copy(path, comments)).main_document_part
     if part.content_type not in (CT.WML_DOCUMENT_MAIN, *_WORD_MAIN_TYPES):
         raise ValueError(
             f"file '{os.path.basename(path)}' is not a Word file, content type is '{part.content_type}'"
@@ -2056,18 +2115,24 @@ def _open_word(path: str):
     return part.document
 
 
-def _docx(path: str) -> list[Page]:
+def _docx(path: str, written_prompts: bool = False) -> list[Page]:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    from .office_formats import _Budget
+
     document = _open_word(path)
+    budget = _Budget()
     lines: list[str] = []
+    if written_prompts:
+        _docx_keep_written_prompts(document.element.body)
     _docx_unwrap_table_controls(document.element.body)
+    _docx_join_deleted_marks(document.element.body)
     try:
         _docx_number_lists(document)
     except Exception as exc:
         logger.warning("Could not number lists in %s: %s", os.path.basename(path), exc)
-    label_notes = _docx_mark_notes(document)
+    label_notes = _docx_mark_notes(document, budget)
     # Walk body content in document order: paragraphs alone drop tables entirely.
     for block in _docx_blocks(document.element.body, document):
         if isinstance(block, Paragraph):
@@ -2075,7 +2140,7 @@ def _docx(path: str) -> list[Page]:
             if text.strip():
                 lines.append(text)
         elif isinstance(block, Table):
-            lines.extend(_docx_table_rows(block))
+            lines.extend(_docx_table_rows(block, budget))
     return [_page(label_notes("\n".join(lines)), None)]
 
 
@@ -2083,17 +2148,22 @@ _MAX_COMMENTED_CHARS = 200
 
 
 def word_comments(path: str) -> list[Page]:
-    """Reviewers' comments in a Word file, each with its author and the words it is on. Not part of
-    parse(): an index or a translation holds only the document's own text."""
-    if os.path.splitext(path)[1].lower() not in _WORD_EXTS:
-        return []
+    """Reviewers' comments in a Word file, each with its author and the words it is on."""
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
 
-    document = _open_word(path)
-    comments = _docx_related(document, RT.COMMENTS)
+    from .office_formats import _Budget
+
+    try:
+        document = _open_word(path, comments = True)
+        comments = _docx_related(document, RT.COMMENTS)
+    except Exception as exc:
+        logger.warning("Could not read the comments in %s: %s", os.path.basename(path), exc)
+        return []
     if comments is None:
         return []
+    budget = _Budget()
     body = document.element.body
+    _docx_keep_written_prompts(body)
     hidden = _DOCX_SKIP_RUNS_UNDER - {_W + "txbxContent"}
     start, end = _W + "commentRangeStart", _W + "commentRangeEnd"
     quotes: dict[str, str] = {}
@@ -2105,13 +2175,13 @@ def word_comments(path: str) -> list[Page]:
             active.discard(node.get(_W + "id"))
         elif active and not _docx_inside(node, body, hidden):
             text = " " if node.tag == _W + "p" else _docx_math_text(node)
-            for comment_id in tuple(active):
+            for comment_id in tuple(active) if text else ():
                 quotes[comment_id] = quotes.get(comment_id, "") + text
                 if len(quotes[comment_id]) > _MAX_COMMENTED_CHARS:
                     active.discard(comment_id)
     lines = []
     for comment in comments.iterchildren(_W + "comment"):
-        text = _docx_flat_text(comment, document)
+        text = _docx_flat_text(comment, document, budget)
         if not text:
             continue
         author = (comment.get(_W + "author") or "").strip()
@@ -2159,7 +2229,7 @@ def _list_number(n: int, fmt: str | None) -> str:
     return text if lower else text.upper()
 
 
-def _docx_mark_notes(document):
+def _docx_mark_notes(document, budget):
     """Sentinels after body note references; the returned function labels the surviving ones (1, 2 / i, ii) and appends the notes."""
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
     from docx.oxml import OxmlElement
@@ -2176,7 +2246,7 @@ def _docx_mark_notes(document):
         for note in notes.iterchildren(_W + kind):
             if note.get(_W + "type", "normal") != "normal":
                 continue
-            bodies[note.get(_W + "id")] = _docx_flat_text(note, document)
+            bodies[note.get(_W + "id")] = _docx_flat_text(note, document, budget)
         if bodies:
             kinds.append((kind, label, bodies))
     if not kinds:
@@ -2488,6 +2558,14 @@ def parse(path: str, *, want_images: bool = False):
         return (pages, []) if want_images else pages
 
     raise ValueError(f"unsupported file type: {ext}")
+
+
+def parse_for_chat(path: str) -> list[Page]:
+    """parse(), and in a Word file also the reviewers' comments and the prompts its author wrote. An index or
+    a translation holds only the document's own text."""
+    if os.path.splitext(path)[1].lower() not in _WORD_EXTS:
+        return parse(path)
+    return _docx(path, written_prompts = True) + word_comments(path)
 
 
 _OFFICE_TEMPLATE_EXTS = {".dot": ".doc", ".pot": ".ppt"}

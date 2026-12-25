@@ -30,6 +30,21 @@ def test_progress_and_saved_result(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_a_transcript_can_stay_out_of_history(monkeypatch):
+    saved = []
+    monkeypatch.setattr(transcript_stream.transcript_gallery, "save", lambda *a: saved.append(a))
+
+    async def scenario():
+        async def transcribe(progress):
+            return {"text": "a private word", "model": "tiny"}
+
+        stream = transcript_stream.stream_transcript(transcribe, "clip", persist = False)
+        return [json.loads(line) async for line in stream]
+
+    last = asyncio.run(scenario())[-1]
+    assert (last["text"], last["record"], saved) == ("a private word", None, [])
+
+
 def test_phases_are_never_throttled(monkeypatch):
     monkeypatch.setattr(transcript_stream.transcript_gallery, "save", lambda result, title: {})
 

@@ -313,6 +313,7 @@ def _run_export_security_gates(
     # a LoRA's base code is gated too, scanned as one unit by one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
+
         _rc = evaluate_remote_code_consent_for_targets(
             security_targets,
             hf_token = hf_token,
@@ -330,6 +331,20 @@ def _run_export_security_gates(
                     "message": _rc.blocked_message("Checkpoint"),
                     "error_kind": "remote_code_blocked",
                     "remote_code": _rc.response_payload(),
+                    "ts": time.time(),
+                },
+            )
+            return False
+        from core.inference.science_packages import add_what_model_code_imports
+
+        refusal = add_what_model_code_imports(_rc)
+        if refusal:
+            _send_response(
+                resp_queue,
+                {
+                    "type": "loaded",
+                    "success": False,
+                    "message": refusal,
                     "ts": time.time(),
                 },
             )
@@ -760,6 +775,8 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
     os.environ["PYTHONWARNINGS"] = "ignore"  # suppress C-level warnings before imports
     # Unbuffered output from child Python (e.g. GGUF converter) so prints surface live.
     os.environ["PYTHONUNBUFFERED"] = "1"
+    # load_checkpoint retries by itself: with the smaller reserve of an export, and not when offload_layers is 0.
+    os.environ["UNSLOTH_4BIT_AUTO_OFFLOAD"] = "0"
     # tqdm uses a 10s mininterval on a non-tty stdout, so bars look frozen behind the pipe; force frequent flushes
     os.environ.setdefault("TQDM_MININTERVAL", "0.5")
 

@@ -2233,6 +2233,30 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
 _packed_efficient_ok = _constant_probe(_packed_efficient_ok_eager)
 
 
+def _packed_block_shards() -> int:
+    """Context parallel shards of one packed row: 1 without it, 0 when the blocks must stay uncompiled."""
+    manager = get_cp_manager()
+    if manager is None:
+        return 1
+    if (
+        manager.backend != "ulysses"
+        or os.environ.get("UNSLOTH_CP_PACKED_BLOCK_COMPILE", "1") == "0"
+    ):
+        return 0
+    return manager.size
+
+
+def _cp_attention_heads(n_heads, n_kv_heads, shards):
+    """The query and key/value heads of one rank's attention, None when they do not split evenly."""
+    from .ulysses import ulysses_head_plan
+
+    try:
+        plan = ulysses_head_plan(n_heads, n_kv_heads, shards)
+    except ValueError:
+        return None
+    return plan.local_heads, plan.local_kv_heads
+
+
 def _packed_block_kernel(layer, hidden_states) -> bool:
     """A traceable varlen kernel exists for this layer's packed rows (host checks, eager)."""
     attention = getattr(layer, "self_attn", None)
@@ -2241,8 +2265,7 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
         config is None
         or any(hasattr(layer, name) for name in ("mamba", "linear_attn", "mixer"))
         or getattr(config, "attn_logit_softcapping", None)
-        or _ring_attention_active()
-        or get_cp_manager() is not None
+        or _packed_block_shards() == 0
         or _DEVICE_BACKENDS is not None
         or torch.are_deterministic_algorithms_enabled()
         or hidden_states.dtype not in (torch.float16, torch.bfloat16)
@@ -2290,6 +2313,12 @@ def _packed_attention_dims(attention, config):
             )
     if not all(isinstance(n, int) for n in (head_dim, n_heads, n_kv_heads)):
         return None
+    shards = _packed_block_shards()
+    if shards > 1:
+        heads = _cp_attention_heads(n_heads, n_kv_heads, shards)
+        if heads is None:
+            return None
+        n_heads, n_kv_heads = heads
     window = getattr(config, "sliding_window", None)
     window = window if isinstance(window, int) and window > 0 else None
     return head_dim, n_heads, n_kv_heads, window
@@ -2398,9 +2427,11 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         or hidden_states.shape[1] < 2
     ):
         return None
-    total = hidden_states.shape[1]
+    shards = _packed_block_shards()
+    # Packed lengths count the whole row, of which a context parallel rank holds one shard.
+    total = hidden_states.shape[1] * max(shards, 1)
     device = hidden_states.device
-    static = _packed_static_layout(total)
+    static = shards == 1 and _packed_static_layout(total)
     # The SDPA flash / mem-efficient switches, the efficient opt-in and deterministic mode decide
     # eligibility, so a cache hit must see them too.
     key = (
@@ -2408,6 +2439,7 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         static,
         seq_lengths._version,
         total,
+        shards,
         device,
         type(layer),
         hidden_states.dtype,
@@ -2442,7 +2474,8 @@ def prepare_packed_block(layer, hidden_states, kwargs):
                     total,
                     attention.__dict__.get(
                         "_unsloth_tp_heads", attention.config.num_attention_heads
-                    ),
+                    )
+                    // shards,
                     attention.head_dim,
                 ):
                     cu_seqlens = cu_seqlens.to(device = device, dtype = torch.int32)
@@ -2592,7 +2625,48 @@ def run_attention(
             K,
             V,
         )
+    if _ROCM_SDPA_GUARD and manager is None:
+        out = _rocm_tiled(config, context, Q, K, V)
+        if out is not None:
+            return out
     return _run_attention(config = config, context = context, Q = Q, K = K, V = V)
+
+
+def _rocm_tiled(config, context, Q, K, V):
+    """Eager causal calls on Radeon cards: Unsloth's own kernel, or None for the usual route."""
+    sdpa_kwargs = config.sdpa_kwargs or {}
+    if (
+        config.backend != SDPA
+        or _compiling()
+        or not context.is_causal
+        or context.prefix_seg_info is not None
+        or isinstance(context.seq_info, PackedVarlen)
+        or context.kv_seq_len != context.q_len
+        or set(sdpa_kwargs) - {"scale", "dropout_p"}
+        or sdpa_kwargs.get("dropout_p")
+        or _configured_softcap(config)
+    ):
+        return None
+    from ..kernels.rocm_attention import rocm_tiled_attention
+
+    cu_seqlens, mask = None, context.attention_mask
+    if mask is not None and (
+        not isinstance(mask, Tensor) or mask.requires_grad or context.seq_info is not None
+    ):
+        return None
+    if context.seq_info is not None:
+        if Q.shape[0] != 1:
+            return None
+        cu_seqlens = cover_padded_cu_seqlens(context.seq_info, Q.shape[-2])[0].to(Q.device)
+    return rocm_tiled_attention(
+        Q,
+        K,
+        V,
+        cu_seqlens = cu_seqlens,
+        attention_mask = mask,
+        sliding_window = context.sliding_window,
+        scale = sdpa_kwargs.get("scale"),
+    )
 
 
 def _run_attention_as(traced, config, context, Q, K, V):

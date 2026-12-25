@@ -88,6 +88,10 @@ def _comments(path) -> str:
     return "\n".join(page.text for page in parsers.word_comments(str(path)))
 
 
+def _chat(path) -> str:
+    return "\n".join(page.text for page in parsers.parse_for_chat(str(path)))
+
+
 def _commented(text, comment_id = 1):
     return f'<w:commentRangeStart w:id="{comment_id}"/>{_r(text)}<w:commentRangeEnd w:id="{comment_id}"/>'
 
@@ -162,6 +166,29 @@ def test_a_damaged_part_the_reader_does_not_need_does_not_refuse_the_file(tmp_pa
     assert _text(path) == "Hello"
 
 
+def test_damaged_comments_do_not_cost_the_document_its_text(tmp_path):
+    path = _word(tmp_path, f"<w:p>{_commented('Hello')}</w:p>", comments = _comment("Check"))
+    path.write_bytes(path.read_bytes().replace(b"Check", b"Chock"))
+    assert _chat(path) == _text(path) == "Hello"
+
+
+def test_a_followed_part_needs_no_content_type_of_its_own(tmp_path):
+    path = _word(
+        tmp_path,
+        f'<w:p>{_r("Hello")}<w:r><w:footnoteReference w:id="1"/></w:r></w:p>',
+        links = (("footnotes", "notes.part"),),
+        members = {
+            "word/notes.part": f'<w:footnotes {_NS}><w:footnote w:id="1">{_p("Note")}</w:footnote></w:footnotes>'
+        },
+    )
+    assert _text(path) == "Hello[1]\nFootnotes\n[1] Note"
+
+
+def test_text_that_quotes_a_strict_namespace_is_left_as_written(tmp_path):
+    text = 'xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"'
+    assert _text(_word(tmp_path, _p(text))) == text
+
+
 def test_a_damaged_document_is_still_refused(tmp_path):
     path = _word(tmp_path, _p("Hello"))
     path.write_bytes(path.read_bytes().replace(b"Hello", b"Jello"))
@@ -213,6 +240,29 @@ def test_only_a_reader_that_asks_gets_the_comments(rag_home, tmp_path):
     assert result["text"] == '12%\n\nComments\n[Comment by Sam on "12%": Check]'
     assert result["truncated"] is False
     assert extract()["text"] == "12%"
+
+
+@pytest.mark.parametrize(
+    "building_block, chat",
+    [
+        ("9A1B7C", "Dear [Your Name],"),
+        ("DefaultPlaceholder_-1854013440", "Dear ,"),
+        (None, "Dear ,"),
+    ],
+)
+def test_chat_reads_the_prompts_a_template_author_wrote(tmp_path, building_block, chat):
+    placeholder = (
+        f'<w:placeholder><w:docPart w:val="{building_block}"/></w:placeholder>'
+        if building_block
+        else ""
+    )
+    field = (
+        f"<w:sdt><w:sdtPr>{placeholder}<w:showingPlcHdr/></w:sdtPr>"
+        f'<w:sdtContent>{_r("[Your Name]")}</w:sdtContent></w:sdt>'
+    )
+    path = _word(tmp_path, f'<w:p>{_r("Dear ")}{field}{_r(",")}</w:p>')
+    assert _chat(path) == chat
+    assert _text(path) == "Dear ,"
 
 
 _MERGED = "<w:vMerge/>"
@@ -327,6 +377,17 @@ def test_a_tracked_deleted_item_does_not_count(tmp_path):
     )
     lines = _list(tmp_path, _abstract(_DECIMAL) + _NUM, _item("a"), deleted, _item("b"))
     assert [line for line in lines if line] == ["1. a", "2. b"]
+
+
+def test_an_item_with_a_deleted_paragraph_mark_runs_on_into_the_next(tmp_path):
+    mark = '<w:rPr><w:del w:id="1" w:author="x"/></w:rPr>'
+    items = (_item("a"), _item("kept, ", extra = mark), _item("also, ", extra = mark), _item("b"))
+    lines = _list(tmp_path, _abstract(_DECIMAL) + _NUM, *items, _item("c"))
+    assert lines == ["1. a", "2. kept, also, b", "3. c"]
+    table = f"<w:tbl>{_row(_cell('x'))}</w:tbl>"
+    assert (
+        _text(_word(tmp_path, _p("before", mark) + table + _p("last", mark))) == "before\nx\nlast"
+    )
 
 
 @pytest.mark.parametrize("restart, last", [("1", "1. c"), ("0", "3. c")])

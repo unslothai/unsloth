@@ -613,6 +613,10 @@ def upload_thread_document(
     subject: str = Depends(get_current_subject),
 ) -> dict:
     _require_rag()
+    from storage.studio_db import chat_thread_deleted
+
+    if chat_thread_deleted(thread_id):
+        raise HTTPException(status_code = 404, detail = "Chat not found")
     stored_path, filename, content_hash = _resolve_document_upload(
         file, native_path_lease, config.MEDIA_SOURCE_EXTS
     )
@@ -627,6 +631,10 @@ def upload_thread_document(
             caption = caption,
             content_hash = content_hash,
         )
+    # The delete can commit after the check above.
+    if chat_thread_deleted(thread_id):
+        _discard_document(document_id)
+        raise HTTPException(status_code = 404, detail = "Chat not found")
     return {"documentId": document_id, "jobId": job_id, "filename": filename}
 
 
@@ -1082,7 +1090,7 @@ _EXTRACT_TEXT_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TEXT_EXTS = frozenset(".png .jpg .jpeg .webp .gif .bmp .tif .tiff".split())
 # A letter page at OCR_DPI, as PDF OCR sends.
 _IMAGE_MAX_PIXELS = int(8.5 * 11 * config.OCR_DPI**2)
-_IMAGE_DECODE_MAX_PIXELS = 50_000_000
+_IMAGE_DECODE_MAX_PIXELS = config.IMAGE_MAX_PIXELS
 
 
 def _image_png(opened) -> bytes:
@@ -1312,9 +1320,7 @@ def extract_text(
             result["blocks"] = blocks
         return result
     try:
-        pages = parsers.parse(stored_path)
-        if comments:
-            pages += parsers.word_comments(stored_path)
+        pages = (parsers.parse_for_chat if comments else parsers.parse)(stored_path)
         scanned_text, unread, kept = _scanned_page_text(stored_path, pages, max_chars)
     except ImportError as exc:
         raise HTTPException(status_code = 503, detail = f"{filename} could not be read: {exc}") from exc

@@ -35,6 +35,12 @@ def _requirement_lines(path: pathlib.Path) -> list[str]:
     return out
 
 
+def _studio_extra() -> list[str]:
+    """Without its reference to the Windows limits: Studio installs read constraints.txt instead."""
+    entries = _load_pyproject()["project"]["optional-dependencies"]["studio"]
+    return [entry for entry in entries if not entry.startswith("unsloth[studio-windows-limits]")]
+
+
 def _normalise(name: str) -> str:
     """PEP 503 normalisation, so PyJWT/pyjwt and nest_asyncio/nest-asyncio match."""
     head = name
@@ -99,8 +105,7 @@ def test_huggingface_extra_contains_no_diffusers_vcs_reference():
 
 
 def test_studio_extra_matches_requirements_file():
-    extras = _load_pyproject()["project"]["optional-dependencies"]
-    extra = sorted(_normalise(entry) for entry in extras["studio"])
+    extra = sorted(_normalise(entry) for entry in _studio_extra())
     required = sorted(_normalise(entry) for entry in _requirement_lines(STUDIO_TXT))
 
     missing = sorted(set(required) - set(extra))
@@ -137,9 +142,14 @@ def _specs(entries: list[str]) -> set[tuple[str, str, str]]:
 
 def test_studio_extra_matches_requirement_versions():
     """Compare versions and markers, not just names: bare extras let pip resolve a different stack."""
-    extras = _load_pyproject()["project"]["optional-dependencies"]
-    extra = _specs(extras["studio"])
+    extra = _specs(_studio_extra())
     required = _specs(_requirement_lines(STUDIO_TXT))
+    # Matplotlib is checked apart: Windows gets it without contourpy from extras-no-deps.txt.
+    ours = {row for row in required if row[0] == "matplotlib"}
+    theirs = {row for row in extra if row[0] == "matplotlib"}
+    assert {row[:2] for row in ours} == {row[:2] for row in theirs}
+    assert [row[2] for row in ours] == ['sys_platform != "win32"']
+    required, extra = required - ours, extra - theirs
 
     missing = sorted(required - extra)
     surplus = sorted(extra - required)

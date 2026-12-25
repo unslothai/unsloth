@@ -165,8 +165,7 @@ ROCM_KERNEL_CONFIGS: dict = {
         64: {"bm": 128, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
     # R9700, Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): gfx1151's short config was within 1%
-    # of a 60-config sweep's best, 2.68 / 2.88 ms per call vs 5.69 / 6.15 ms for AOTriton flash. Head dim 128 only and
-    # no long variant: neither was measured on gfx1201.
+    # of a 60-config sweep's best, 2.68 / 2.88 ms per call vs 5.69 / 6.15 ms for AOTriton flash. Head dim 128 only.
     "gfx1201": {
         128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
@@ -174,6 +173,17 @@ ROCM_KERNEL_CONFIGS: dict = {
 # gfx1200 / gfx1100: gfx1201's config won or was within 3% of a 49-config sweep (Qwen-Image-2.1 1024^2, Triton 3.6).
 ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
+# R9700, 15431 rows, 56 heads: 128-row tiles + block V^T 54.5 ms per call vs 58.6, same bytes (gfx1201 only measured).
+ROCM_KERNEL_CONFIGS["gfx1201"] = {
+    128: {
+        **ROCM_KERNEL_CONFIGS["gfx1201"][128],
+        "long_keys": 8000,
+        "long": {"bm": 128},
+        # 24 heads (16800 rows) 2.6% slower, 32 heads (8300 to 24600 rows) within 2%, 56 heads 6-7% faster
+        "long_heads": (56,),
+        "long_vblk_heads": (56,),
+    },
+}
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).
 _TRITON_SM80: dict = {
@@ -660,7 +670,7 @@ def select_config(config: dict, keys: int) -> dict:
     return {
         key: value
         for key, value in chosen.items()
-        if key not in ("long_keys", "long", "long_vblk_heads")
+        if key not in ("long_keys", "long", "long_heads", "long_vblk_heads")
     }
 
 
@@ -1619,6 +1629,7 @@ def _call_route(q: Any, k: Any, v: Any) -> tuple:
     impl, config = _serving(index, D)
     if config is None:
         return "no kernel config for this card", index, None, None
+    config = _for_heads(config, H)
     if (index, D) in _BROKEN:
         return "kernel failed on this card", index, impl, config
     return None, index, impl, config
@@ -1654,6 +1665,12 @@ def _long_ready(index: int, head_dim: int, impl: Optional[str], q: Any, k: Any, 
     return (index, head_dim, impl) not in _LONG_BROKEN and all(
         (index, head_dim, str(x.dtype), impl) in _LONG_VERIFIED for x in (q, k, v)
     )
+
+
+def _for_heads(config: dict, heads: int) -> dict:
+    """``config``, without its long variant where that lists other head counts (``long_heads``)."""
+    listed = config.get("long_heads")
+    return config if not listed or int(heads) in listed else select_config(config, 0)
 
 
 def _uses_long(config: Optional[dict], keys: int) -> bool:
@@ -1695,7 +1712,7 @@ def _run(
     index = q.device.index if q.device.index is not None else torch.cuda.current_device()
     if not config:
         head_dim = int(q.shape[-1])
-        config = device_config(index, head_dim, impl)
+        config = _for_heads(device_config(index, head_dim, impl), int(q.shape[2]))
         if _uses_long(config, k.shape[1]) and not _long_ready(index, head_dim, impl, q, k, v):
             config = select_config(config, 0)
     if impl == "triton":

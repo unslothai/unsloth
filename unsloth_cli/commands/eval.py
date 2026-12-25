@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from importlib.metadata import PackageNotFoundError, version
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path, PureWindowsPath
 from typing import Dict, List, Optional, Tuple
 
@@ -109,6 +109,17 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
             f"The adapter {model} names a base model on a network share ({base!r}). Refusing to "
             "load it: download the base model and pass it with --base-model."
         )
+
+
+def _keep_onednn_off_broken_amx() -> None:
+    """Load by path: importing unsloth here would change the hf-backend evaluation."""
+    path = Path(__file__).resolve().parents[2] / "unsloth" / "_onednn_amx_env.py"
+    if sys.platform != "win32" or not path.is_file():
+        return
+    spec = spec_from_file_location("_unsloth_onednn_amx_env", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install()
 
 
 def _guard_peft_bin_on_old_torch() -> None:
@@ -993,6 +1004,8 @@ def evaluate(
             "multi-process launches (accelerate/torchrun) are not supported with "
             f"--backend {backend}. Use --backend hf for multi-GPU evaluation."
         )
+
+    _keep_onednn_off_broken_amx()
 
     import inspect
 

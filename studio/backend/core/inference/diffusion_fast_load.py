@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
-from . import page_read_ahead
+from . import card_room_ahead, page_read_ahead
 
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
@@ -24,6 +24,7 @@ FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
 # "0": a Windows ROCm integrated GPU keeps the stock per-tensor ``.to()`` (see _windows_rocm_igpu_ring)
 FAST_UPLOAD_WINDOWS_IGPU_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_WINDOWS_IGPU"
+FAST_UPLOAD_SPARK_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_SPARK"
 _SWITCH_OFF = ("0", "off", "false", "no")
 
 _PREFETCH_THREADS = 8
@@ -612,8 +613,13 @@ def start_load_prefetch(
     cache_dir: Optional[str] = None,
     logger: Any = None,
     variant: Optional[str] = None,
+    target: Any = None,
+    resident_with: Optional[Iterable[str]] = None,
 ) -> Optional[LoadPrefetch]:
-    """Prefetch what a diffusers pipeline load of ``base`` will read. Never raises."""
+    """Prefetch what a diffusers pipeline load of ``base`` will read. Never raises.
+
+    ``resident_with``: the text encoder files read beside it when the whole model stays on the card (None: it does not);
+    the card's memory for a hosted denoiser and these files is then taken ahead (``card_room_ahead``)."""
     if not prefetch_enabled():
         return None
     try:
@@ -623,21 +629,27 @@ def start_load_prefetch(
         seeded = False
         if prequant_scheme:
             from .diffusion_denoiser_prequant import denoiser_prequant_source
-            source = denoiser_prequant_source(
-                fam,
-                prequant_scheme,
-                base_repo = prequant_base_repo or base,
-                path_override = prequant_path_override,
-                # Only a cached file is prefetched, so its header is judged from the cache, never the Hub.
-                local_files_only = True,
-                cache_dir = cache_dir,
-            )
-            if source is not None:
-                location = None
+            from .diffusion_prequant import _NATIVE_CONVROT_READ, cached_checkpoint_path
+            from .diffusion_rocm_hosted_int8 import rocm_convrot_source, rocm_native_read_scope
+
+            location = None
+            # A Radeon reads the hosted ConvRot file itself; outside its scope only the dense shards are found.
+            with rocm_native_read_scope(target, prequant_scheme):
+                source = denoiser_prequant_source(
+                    fam,
+                    prequant_scheme,
+                    base_repo = prequant_base_repo or base,
+                    path_override = prequant_path_override,
+                    # Only a cached file is prefetched, so its header is judged from the cache, never the Hub.
+                    local_files_only = True,
+                    cache_dir = cache_dir,
+                )
                 if getattr(source, "kind", None) == "repo":
-                    from .diffusion_prequant import cached_checkpoint_path
+                    if _NATIVE_CONVROT_READ.get():
+                        source = rocm_convrot_source(source) or source
                     location = cached_checkpoint_path(source, cache_dir = cache_dir)
-                else:
+            if source is not None:
+                if getattr(source, "kind", None) != "repo":
                     location = getattr(source, "location", None)
                 if location and os.path.isfile(str(location)):
                     paths.append(str(location))
@@ -660,6 +672,10 @@ def start_load_prefetch(
         )
         if native:
             paths.append(native)
+        if seeded and native is None and resident_with is not None:
+            card_room_ahead.start(
+                [*paths, *resident_with], getattr(target, "torch_device", None), logger
+            )
         return start_prefetch(paths, logger = logger)
     except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint
         if logger is not None:
@@ -773,6 +789,44 @@ def _windows_rocm_igpu_ring(device: Any) -> bool:
     from .host_pinning import rocm_is_integrated
 
     return rocm_is_integrated(device)
+
+
+def _mapped_only_ring(device: Any) -> bool:
+    """RTX Spark: the ring takes only mapped-file weights, as the stock ``.to()`` faults those in on one thread."""
+    if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_SPARK_ENV):
+        return False
+    from .host_pinning import cuda_is_integrated
+
+    return cuda_is_integrated(device)
+
+
+def _with_mapped_weights(sources: list[Any], groups: list[list[Any]]) -> list[Any]:
+    from .mapped_file_read import mapped_file_reader
+
+    reader = mapped_file_reader(sources)
+    if reader is None:
+        return []
+    try:
+        wanted = {id(t) for t in sources if reader.holds(t)}
+    finally:
+        reader.close()
+    for parts in groups:
+        if any(id(part) in wanted for part in parts):
+            wanted.update(id(part) for part in parts)
+    return [t for t in sources if id(t) in wanted]
+
+
+def mapped_upload(
+    modules: Sequence[Any],
+    device: Any,
+    logger: Any = None,
+) -> Any:
+    try:
+        import torch
+        wanted = torch.device(device).type == "cuda" and _mapped_only_ring(device)
+    except Exception:  # noqa: BLE001
+        wanted = False
+    return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
 
 
 def _host_room_for(nbytes: int) -> tuple[bool, str]:
@@ -943,14 +997,15 @@ def fast_upload(
 ) -> Iterator[int]:
     """Inside the block, Tensor.to from CPU goes through a ring upload; placement itself is unchanged."""
     staged: dict[int, tuple[Any, Any]] = {}
-    mode = None
+    mode = copies = None
+    failed = False
+    ahead = 0
     try:
         if fast_upload_enabled():
             import torch
             from .host_pinning import host_pinning_allowed
 
             target = torch.device(device)
-            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead, except on Windows ROCm.
             pinning_ok = (
                 target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target)
             )
@@ -960,7 +1015,13 @@ def fast_upload(
                 and torch.cuda.is_available()
                 and _windows_rocm_igpu_ring(target)
             )
-            if pinning_ok or windows_igpu:
+            mapped_only = (
+                not (pinning_ok or windows_igpu)
+                and target.type == "cuda"
+                and torch.cuda.is_available()
+                and _mapped_only_ring(target)
+            )
+            if pinning_ok or windows_igpu or mapped_only:
                 if target.index is None:
                     target = torch.device("cuda", torch.cuda.current_device())
                 sources = _upload_candidates(modules, target)
@@ -971,8 +1032,13 @@ def fast_upload(
                         if id(part) not in known:
                             known.add(id(part))
                             sources.append(part)
+                if mapped_only:
+                    sources = _with_mapped_weights(sources, [parts[3] for parts in subclasses])
                 total = sum(t.numel() * t.element_size() for t in sources)
-                room, room_reason = (True, "") if not windows_igpu else _host_room_for(total)
+                ahead = card_room_ahead.hand_over()
+                room, room_reason = (
+                    (True, "") if not windows_igpu else _host_room_for(max(0, total - ahead))
+                )
                 if not room:
                     sources = []
                     if logger is not None:
@@ -994,6 +1060,8 @@ def fast_upload(
                     finally:
                         if reader is not None:
                             reader.close()
+                    if ahead:
+                        torch.cuda.empty_cache()  # blocks no weight went into
                     staged = {id(src): (src, dst) for src, dst in zip(sources, copies)}
                     wrapped = {
                         id(tensor): (tensor, names, ctx, inner)
@@ -1014,7 +1082,10 @@ def fast_upload(
     except Exception as exc:  # noqa: BLE001 - the stock .to() still runs inside the block
         if logger is not None:
             logger.warning("diffusion.fast_upload: falling back to the stock copy (%s)", exc)
-        staged, mode = {}, None
+        failed = True
+    if failed:
+        # out here the traceback no longer holds the partial device copies: the stock copy needs that memory
+        staged, mode, copies = {}, None, None
         try:
             import torch
             torch.cuda.empty_cache()
@@ -1022,6 +1093,8 @@ def fast_upload(
             pass
     if mode is None:
         yield 0
+        if ahead:
+            torch.cuda.empty_cache()  # what the stock copy left of it
         return
     with mode:
         yield len(staged)

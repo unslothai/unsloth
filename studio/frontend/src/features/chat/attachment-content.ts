@@ -27,7 +27,9 @@ import {
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 import { readRtfAttachmentContent } from "./rtf";
+import { childElements, docxNoteText } from "../../lib/office-math";
 import { pdfDataOptions } from "../../lib/pdf-data";
+import { listNumber } from "../../lib/list-number";
 
 export type AttachmentTextLabel =
   | "PDF"
@@ -730,81 +732,218 @@ const WORDPROCESSINGML_NAMESPACES = new Set([
   "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
   "http://purl.oclc.org/ooxml/wordprocessingml/main",
 ]);
-const DOCX_NOTE_BREAKS = new Set(["p", "tab", "br", "cr"]);
-const DOCX_NOTE_SKIP = new Set(["del", "moveFrom", "rt", "Fallback"]);
 
-function childElements(node: Node, ns: string, name: string): Element[] {
-  return Array.from(node.childNodes).filter(
-    (child): child is Element =>
-      child.nodeType === 1 &&
-      (child as Element).localName === name &&
-      (child as Element).namespaceURI === ns,
-  );
+function wordValue(node: Element | undefined, name: string): string | undefined {
+  const ns = node?.namespaceURI ?? "";
+  return (node && childElements(node, ns, name)[0]?.getAttributeNS(ns, "val")) || undefined;
 }
 
-/** An unfilled content control holds Word's prompt, not a value. */
-function isDocxPlaceholder(element: Element, ns: string): boolean {
-  const flag = childElements(element, ns, "sdtPr").flatMap((pr) =>
-    childElements(pr, ns, "showingPlcHdr"),
-  )[0];
-  return (
-    flag !== undefined &&
-    !["0", "false", "off"].includes(flag.getAttributeNS(ns, "val") ?? "")
-  );
+// Labels are an extra: a numbering part this cannot read leaves the text as Mammoth reads it.
+function writeDocxListNumberParts(parts: Record<string, Uint8Array>): Record<string, Uint8Array> | null {
+  try {
+    return injectDocxListNumbers(parts);
+  } catch {
+    return null;
+  }
 }
 
-function docxNoteText(node: Node, ns: string): string {
-  let text = "";
-  for (const child of Array.from(node.childNodes)) {
-    if (child.nodeType !== 1) continue;
-    const element = child as Element;
-    const name = element.localName;
-    if (DOCX_NOTE_SKIP.has(name)) continue;
-    if (name === "sdt" && isDocxPlaceholder(element, ns)) continue;
-    if (name === "t" && element.namespaceURI === ns) {
-      text += element.textContent ?? "";
-    } else if (name === "noBreakHyphen") {
-      text += "-";
-    } else {
-      text +=
-        (DOCX_NOTE_BREAKS.has(name) ? " " : "") + docxNoteText(element, ns);
+function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string, Uint8Array> | null {
+  const resolve = (targets: string[] | undefined, fallback: string) =>
+    targets?.find((path) => Object.hasOwn(parts, path)) ?? fallback;
+  const main = resolve(readDocxXmlTargets(parts[DOCX_PACKAGE_RELATIONSHIPS], "").get(DOCX_MAIN_DOCUMENT_TYPE), DOCX_MAIN_DOCUMENT_FALLBACK);
+  const targets = readDocxXmlTargets(parts[docxRelationshipsPath(main)], main.slice(0, Math.max(0, main.lastIndexOf("/"))));
+  const parse = (path: string) => {
+    const bytes = Object.hasOwn(parts, path) ? parts[path] : undefined;
+    if (!bytes) return null;
+    const doc = new DOMParser().parseFromString(strFromU8(bytes), "application/xml");
+    const root = doc.documentElement;
+    if (!WORDPROCESSINGML_NAMESPACES.has(root?.namespaceURI ?? "") || doc.getElementsByTagName("parsererror").length) return null;
+    return { doc, root, w: root.namespaceURI ?? "" };
+  };
+  const related = (name: string) => parse(resolve(targets.get(`${DOCX_RELATIONSHIP_NAMESPACE}${name}`), `word/${name}.xml`));
+  const numbering = related("numbering");
+  const body = numbering && parse(main);
+  if (!numbering || !body) return null;
+
+  const byId = (parent: Element, ns: string, name: string, id: string) =>
+    new Map(childElements(parent, ns, name).map((node) => [node.getAttributeNS(ns, id) ?? "", node]));
+  const n = numbering.w;
+  const abstracts = byId(numbering.root, n, "abstractNum", "abstractNumId");
+  const nums = byId(numbering.root, n, "num", "numId");
+  const styles = related("styles");
+  const styleById = styles ? byId(styles.root, styles.w, "style", "styleId") : new Map<string, Element>();
+  const defaultStyle = [...styleById].find(
+    ([, style]) => style.getAttributeNS(style.namespaceURI ?? "", "type") === "paragraph" &&
+      ["1", "true", "on"].includes(style.getAttributeNS(style.namespaceURI ?? "", "default") ?? ""),
+  )?.[0];
+  // numId and ilvl inherit through basedOn independently, like any other paragraph property.
+  const styleNumbering = new Map<string, string | undefined>();
+  const styleNum = (id: string | undefined, name: "numId" | "ilvl", depth = 0): string | undefined => {
+    if (id === undefined) return undefined;
+    const key = `${name}:${id}`;
+    if (styleNumbering.has(key)) return styleNumbering.get(key);
+    const style = styleById.get(id);
+    if (!style || depth > 20) return undefined;
+    const pPr = childElements(style, style.namespaceURI ?? "", "pPr")[0];
+    const numPr = pPr && childElements(pPr, style.namespaceURI ?? "", "numPr")[0];
+    const value = wordValue(numPr, name) ?? styleNum(wordValue(style, "basedOn"), name, depth + 1);
+    styleNumbering.set(key, value);
+    return value;
+  };
+
+  type Level = { lvl?: Element; start: number; format?: string; restart?: string; legal: boolean; text: string };
+  const firstByLevel = (nodes: Element[]) => {
+    const byLevel = new Map<string, Element>();
+    for (const node of nodes) {
+      const at = node.getAttributeNS(n, "ilvl") ?? "";
+      if (!byLevel.has(at)) byLevel.set(at, node);
+    }
+    return byLevel;
+  };
+  const definedLevels = new Map<string, Map<string, Element>>();
+  type Instance = { abstractId: string; levels: Level[]; restarts: number[]; byStyle: Map<string, number> };
+  const instances = new Map<string, Instance | undefined>();
+  // A list defined through a numbering style (numStyleLink) takes its levels from that style's list.
+  const linkedAbstract = (id: string, depth = 0): string => {
+    const numId = styleNum(wordValue(abstracts.get(id), "numStyleLink"), "numId");
+    if (numId === undefined || depth > 5) return id;
+    const target = wordValue(nums.get(numId), "abstractNumId");
+    return target === undefined || target === id ? id : linkedAbstract(target, depth + 1);
+  };
+  const instance = (numId: string): Instance | undefined => {
+    if (instances.has(numId)) return instances.get(numId);
+    const num = nums.get(numId);
+    const abstractId = linkedAbstract(wordValue(num, "abstractNumId") ?? "");
+    const abstract = abstracts.get(abstractId);
+    let resolved: Instance | undefined;
+    if (num && abstract) {
+      const overrides = firstByLevel(childElements(num, n, "lvlOverride"));
+      const defined = definedLevels.get(abstractId) ?? firstByLevel(childElements(abstract, n, "lvl"));
+      definedLevels.set(abstractId, defined);
+      const levels = Array.from({ length: 9 }, (_, index): Level => {
+        const override = overrides.get(String(index));
+        const lvl = (override && childElements(override, n, "lvl")[0]) ?? defined.get(String(index));
+        return {
+          lvl,
+          start: Number(wordValue(override, "startOverride") ?? wordValue(lvl, "start") ?? 0) || 0,
+          format: wordValue(lvl, "numFmt"),
+          restart: wordValue(lvl, "lvlRestart"),
+          // isLgl (legal numbering) shows every level's number in Arabic digits: "Section 1.01" under "Article I".
+          legal: !!lvl && childElements(lvl, n, "isLgl").some((node) => !/^(?:0|false|off)$/.test(node.getAttributeNS(n, "val") ?? "")),
+          text: wordValue(lvl, "lvlText") ?? "",
+        };
+      });
+      const restarts = Array.from(overrides.entries())
+        .filter(([at, node]) => /^[0-8]$/.test(at) && childElements(node, n, "startOverride").length)
+        .map(([at]) => Number(at));
+      const byStyle = new Map<string, number>();
+      levels.forEach(({ lvl }, index) => {
+        const style = wordValue(lvl, "pStyle");
+        if (style !== undefined && !byStyle.has(style)) byStyle.set(style, index);
+      });
+      resolved = { abstractId, levels, restarts, byStyle };
+    }
+    instances.set(numId, resolved);
+    return resolved;
+  };
+  const W15 = "http://schemas.microsoft.com/office/word/2012/wordml";
+  const restartsAfterBreak = new Set(
+    Array.from(abstracts.entries())
+      .filter(([, node]) => /^(?:1|true|on)$/.test(node.getAttributeNS(W15, "restartNumberingAfterBreak") ?? ""))
+      .map(([id]) => linkedAbstract(id)),
+  );
+
+  const counters = new Map<string, (number | undefined)[]>();
+  const restartable = new Set<string>();
+  const started = new Set<string>();
+  const { doc, w } = body;
+  const tag = (local: string) => (body.root.prefix ? `${body.root.prefix}:${local}` : local);
+  let found = false;
+  let budget = 1 << 20;
+  // Mammoth folds an item whose paragraph mark is tracked-deleted into the next one, so the number goes before both.
+  let folded: Element | undefined;
+  const label = (p: Element, pPr: Element | undefined) => {
+    const mark = pPr && childElements(pPr, w, "rPr")[0];
+    const first = folded?.parentNode === p.parentNode ? folded : undefined;
+    folded = mark && childElements(mark, w, "del").length ? (first ?? p) : undefined;
+    if (folded || (mark && childElements(mark, w, "moveFrom").length)) return;
+    const direct = pPr && childElements(pPr, w, "numPr")[0];
+    const styleId = wordValue(pPr, "pStyle") ?? defaultStyle;
+    const numId = wordValue(direct, "numId") ?? styleNum(styleId, "numId");
+    const list = numId === undefined ? undefined : instance(numId);
+    if (!list) return;
+    const { abstractId, levels, restarts, byStyle } = list;
+    // A heading style's numPr often names only the list; the level linked to its style supplies ilvl.
+    let linked: number | undefined;
+    for (let style = styleId, depth = 0; style !== undefined && linked === undefined && depth <= 20; depth++) {
+      linked = byStyle.get(style);
+      style = wordValue(styleById.get(style), "basedOn");
+    }
+    const ilvl = Math.min(8, Math.max(0, Math.trunc(Number(wordValue(direct, "ilvl") ?? styleNum(styleId, "ilvl") ?? linked ?? 0) || 0)));
+    const { lvl, format, legal, text } = levels[ilvl];
+    if (!lvl) return;
+    // Word shares counters across instances of one abstract; a startOverride restarts them once.
+    const counts = counters.get(abstractId) ?? [];
+    counters.set(abstractId, counts);
+    if (restartsAfterBreak.has(abstractId)) restartable.add(abstractId);
+    if (!started.has(numId!)) {
+      started.add(numId!);
+      for (const at of restarts) if (at < counts.length) counts.length = at;
+    }
+    for (let i = 0; i < ilvl; i++) counts[i] ??= levels[i].start;
+    const current = counts[ilvl];
+    counts[ilvl] = current === undefined ? levels[ilvl].start : current + 1;
+    // A deeper level restarts after any shallower one unless lvlRestart (1-based, 0 = never) says otherwise.
+    for (let i = ilvl + 1; i < counts.length; i++) {
+      const restart = levels[i].restart;
+      if (restart === undefined || ilvl < Number(restart)) counts[i] = undefined;
+    }
+    if (format === "bullet" || text.length > 256) return;
+    let value = "";
+    for (const [index, piece] of text.split(/%([1-9])/).entries()) {
+      if (index % 2 === 0) value += piece;
+      else {
+        const { start, format } = levels[Number(piece) - 1];
+        value += listNumber(counts[Number(piece) - 1] ?? start, legal && format !== "none" && !format?.startsWith("decimal") ? "decimal" : format);
+      }
+      if (value.length > 256) return;
+    }
+    found = true;
+    if (!value.trim()) return;
+    budget -= value.length;
+    if (budget < 0) return;
+    const run = doc.createElementNS(w, tag("r"));
+    const t = doc.createElementNS(w, tag("t"));
+    t.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
+    t.appendChild(doc.createTextNode(`${value} `));
+    run.appendChild(t);
+    const at = first ?? p;
+    const properties = childElements(at, w, "pPr")[0];
+    at.insertBefore(run, properties ? properties.nextSibling : at.firstChild);
+  };
+  // Mammoth reads only mc:Fallback, so paragraphs under mc:Choice must not count twice.
+  const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+  const paragraphs: Element[] = [];
+  const stack: Element[] = [doc.documentElement];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.localName === "Choice" && node.namespaceURI === MC) continue;
+    if (node.localName === "p" && node.namespaceURI === w) paragraphs.push(node);
+    const kids = Array.from(node.childNodes).filter((child): child is Element => child.nodeType === ELEMENT_NODE);
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+  }
+  for (const p of paragraphs) {
+    const pPr = childElements(p, w, "pPr")[0];
+    label(p, pPr);
+    if (budget < 0) return null;
+    // w15:restartNumberingAfterBreak
+    if (pPr && restartable.size && childElements(pPr, w, "sectPr").length) {
+      for (const id of restartable) counters.delete(id);
+      restartable.clear();
     }
   }
-  return text;
-}
-
-function listNumber(n: number, format: string | undefined): string {
-  const lower = format?.startsWith("lower");
-  // Out-of-range counters read as decimals, like CSS (roman stops at 3999); this also bounds the loops below.
-  const limit = format?.endsWith("Roman") ? 3999 : Number.MAX_SAFE_INTEGER;
-  if (n < 1 || n > limit || !Number.isInteger(n) || !(lower || format?.startsWith("upper"))) return String(n);
-  let text = "";
-  if (format!.endsWith("Roman")) text = romanNumeral(n);
-  // CSS lower-alpha is bijective: z, aa, ab.
-  else for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) text = String.fromCharCode(97 + ((k - 1) % 26)) + text;
-  return lower ? text : text.toUpperCase();
-}
-
-function romanNumeral(n: number): string {
-  let out = "";
-  for (const [value, digits] of [
-    [1000, "m"],
-    [900, "cm"],
-    [500, "d"],
-    [400, "cd"],
-    [100, "c"],
-    [90, "xc"],
-    [50, "l"],
-    [40, "xl"],
-    [10, "x"],
-    [9, "ix"],
-    [5, "v"],
-    [4, "iv"],
-    [1, "i"],
-  ] as const) {
-    for (; n >= value; n -= value) out += digits;
-  }
-  return out;
+  if (!found) return null;
+  return { [main]: strToU8(new XMLSerializer().serializeToString(doc)) };
 }
 
 const XML_TOKEN_RE =
@@ -837,7 +976,7 @@ export function repackDocxPreviewArchive(
   bytes: Uint8Array,
   maxParagraphs: number,
   { keptImagesOnly = false } = {},
-): { archive: Uint8Array; truncated: boolean; header: string; footer: string } {
+): { archive: Uint8Array; numbered: boolean; truncated: boolean; header: string; footer: string } {
   const archive = unpackDocxEntries(filename, bytes, keptImagesOnly);
   const mainDocument = assertDocxPartSizes(filename, archive);
   const main = archive.entries[mainDocument];
@@ -846,9 +985,11 @@ export function repackDocxPreviewArchive(
   if (keptImagesOnly && main) {
     addKeptDocxImages(bytes, archive, mainDocument, cut ?? strFromU8(main));
   }
+  const numbers = writeDocxListNumberParts(archive.entries);
   const margin = (kind: "header" | "footer") => (keptImagesOnly || !main ? "" : docxMarginText(archive, mainDocument, strFromU8(main), kind));
   return {
-    archive: zipSync(archive.entries, { level: 0 }),
+    archive: zipSync({ ...archive.entries, ...numbers }, { level: 0 }),
+    numbered: numbers !== null,
     truncated: cut !== null,
     header: margin("header"),
     footer: margin("footer"),
@@ -1683,7 +1824,7 @@ export async function extractOfficeAttachmentText(
       if (budget.cut) break;
       const lines = [budget.take(`Slide ${slide.number}`)];
       for (const box of slide.boxes) {
-        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.text));
+        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.number ? `${p.number} ${p.text}` : p.text));
         if (box.caption) lines.push(budget.take(box.caption));
         for (const row of box.table ?? []) lines.push(row.map((cell) => budget.take(cell)).join("\t"));
       }
@@ -1699,7 +1840,7 @@ export async function extractOfficeAttachmentText(
       const lines = [budget.take(`Sheet: ${sheet.name}`)];
       for (const row of sheet.rows) {
         if (!row || budget.cut) continue;
-        const line = Array.from(row, (cell) => budget.take(cell?.text ?? "")).join("\t").trimEnd();
+        const line = Array.from(row, (cell) => budget.take(cell?.plain ?? cell?.text ?? "")).join("\t").trimEnd();
         if (line) lines.push(line);
       }
       if (sheet.truncated) {

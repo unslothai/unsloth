@@ -320,6 +320,41 @@ def test_counts_captures_refusals_and_recompiles_separately(host, llama):
     assert sum(g.replays for g in host.graphs) == 2 * 8
 
 
+@pytest.mark.parametrize("bsz, many", [(1, False), (4, False), (4, True)])
+def test_expert_cache_replays_every_step_plain_graphs_replay(host, llama, monkeypatch, bsz, many):
+    ids, mask = _ids(llama, bsz)
+    _both(llama, ids, mask)
+    plain = GG.stats(llama)
+
+    caches, cuts = [], []
+    capture = GG._capture
+
+    def seen(state, key, forward, kwargs, leaves, cache):
+        caches.append(GG._self_attention_cache(cache))
+        return capture(state, key, forward, kwargs, leaves, cache)
+
+    def between_fills(pool, fn, experts):
+        cuts.append(experts)
+        return host.record(pool, fn, caches[-1])
+
+    monkeypatch.setattr(GG, "_capture", seen)
+    monkeypatch.setattr(GG, "_record_between_fills", between_fills)
+    experts = types.SimpleNamespace(cut = None, serial = 1, many = lambda tokens: many)
+    swap = types.SimpleNamespace(blocks = [0], _experts = experts)
+    monkeypatch.setitem(llama.__dict__, "_unsloth_block_swap", swap)
+    s = _both(llama, ids, mask)
+    _fresh(llama)
+    if many:
+        assert (
+            not cuts
+            and s["replays"] == 0
+            and list(s["refusals"]) == ["offload_layers streams whole expert stacks in this step"]
+        )
+        return
+    assert cuts == [experts] and s["captures"] == 1 and s["refusals"] == {}, s
+    assert s["replays"] == plain["replays"] == 8, (s, plain)
+
+
 def test_graph_path_runs_the_compiled_variant_eager_runs(host, llama):
     """A compiled region on the step's args (zoo's create_causal_mask) guards on inference-ness and
     strides: the graph path must reuse the eager variant and logits; Dynamo's global guard covers
@@ -519,6 +554,17 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
     assert s["capture_errors"] == [(reason, s["capture_errors"][0][1])], s
     assert "test_generic_decode_graphs.py" in s["capture_errors"][0][1], s
     assert s["eager_steps"] == 8, s
+
+
+def test_layers_streamed_from_host_ram_are_not_recorded(host, llama, monkeypatch):
+    from unsloth.models import _decode_promote
+
+    asked = []
+    monkeypatch.setattr(_decode_promote, "streams_layers", lambda model: asked.append(1) or True)
+    s = _both(llama, *_ids(llama))
+    reason = "offload_layers streams layers from host RAM in this step"
+    assert s["captures"] == 0 and s["capture_errors"] == [] and not host.graphs, s
+    assert len(asked) == 1 and s["refusals"] == {reason: 9} and s["eager_steps"] == 9, s
 
 
 def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):

@@ -9,7 +9,7 @@ import logging
 import os
 
 from . import config
-from .parsers import mupdf_serialized
+from .parsers import fitting_dpi, mupdf_serialized
 
 logger = logging.getLogger(__name__)
 _UNREADABLE_PAGES = "Could not read scanned PDF pages: "
@@ -48,7 +48,7 @@ def local_ocr_configured() -> bool:
 def _ocr_textpage(page):
     return page.get_textpage_ocr(
         language = os.environ.get("RAG_OCR_LANGUAGE", "eng"),
-        dpi = config.OCR_DPI,
+        dpi = fitting_dpi(page.rect, config.OCR_DPI),
         full = True,
         tessdata = os.environ.get("TESSDATA_PREFIX") or None,
     )

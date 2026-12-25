@@ -15,6 +15,7 @@ on:
       - 'tests/studio/test_frontend_dep_removal.py'
 
       - 'tests/studio/playwright_strip_ansi_smoke.py'
+      - 'tests/studio/playwright_slide_text.py'
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
@@ -35,12 +36,14 @@ on:
       - 'tests/studio/playwright_data_settings.py'
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
+      - 'tests/studio/playwright_slide_tables.py'
       - 'tests/studio/playwright_project_folders.py'
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
       - 'tests/studio/playwright_browser_agent_names.py'
       - 'tests/studio/playwright_browser_agent_enter.py'
+      - 'tests/studio/playwright_browser_agent_targets.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -92,6 +95,7 @@ on:
       - 'scripts/check_frontend_dep_removal.py'
       - 'tests/studio/test_frontend_dep_removal.py'
       - 'tests/studio/playwright_strip_ansi_smoke.py'
+      - 'tests/studio/playwright_slide_text.py'
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
@@ -112,12 +116,14 @@ on:
       - 'tests/studio/playwright_data_settings.py'
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
+      - 'tests/studio/playwright_slide_tables.py'
       - 'tests/studio/playwright_project_folders.py'
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
       - 'tests/studio/playwright_browser_agent_names.py'
       - 'tests/studio/playwright_browser_agent_enter.py'
+      - 'tests/studio/playwright_browser_agent_targets.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -587,6 +593,7 @@ jobs:
             run_check browser_agent_read 5m python3 tests/studio/playwright_browser_agent_read.py
             run_check browser_agent_names 5m python3 tests/studio/playwright_browser_agent_names.py
             run_check browser_agent_enter 5m python3 tests/studio/playwright_browser_agent_enter.py
+            run_check browser_agent_targets 5m python3 tests/studio/playwright_browser_agent_targets.py
             run_check long_chat_renders 5m python3 tests/studio/playwright_long_chat_renders.py
             # A drag step moves one node; the other nodes of the graph must not re-render.
             run_check recipe_drag_renders 5m python3 tests/studio/playwright_recipe_drag_renders.py
@@ -736,9 +743,11 @@ jobs:
               PW_OUT=logs/settings_tabs_blocked_report.json \
               python3 tests/studio/playwright_settings_tabs.py
             run_check find_in_page python3 tests/studio/playwright_find_in_page.py
+            run_check slide_tables python3 tests/studio/playwright_slide_tables.py
             run_check keyboard_shortcuts python3 tests/studio/playwright_keyboard_shortcuts.py
             run_check strip_ansi env PW_BROWSER=chromium \
               python3 tests/studio/playwright_strip_ansi_smoke.py
+            run_check slide_text python3 tests/studio/playwright_slide_text.py
             # --kill-after outlasts the harness's 20 s stop so its Vite server is not orphaned.
             run_check composer_icons timeout --kill-after=30s 180s \
               python3 tests/studio/playwright_composer_icons.py chromium

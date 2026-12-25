@@ -49,7 +49,7 @@ def _shared_setup_3(monkeypatch):
         monkeypatch,
         [
             [_sse({"content": _HALF_AN_ANSWER}), _finish("length"), _done()]
-            for _ in range(_MAX_LENGTH_CONTINUATIONS + 3)
+            for _ in range(_CUT_REPLY_TOKENS // 4096 + 3)
         ],
         payloads,
     )
@@ -92,6 +92,7 @@ if _BACKEND_DIR not in sys.path:
 from core.inference.context_window import _reply_floor
 from core.inference.llama_cpp import (
     _CONTINUE_TRUNCATED_ANSWER_STATUS,
+    _CUT_REPLY_TOKENS,
     _MAX_LENGTH_CONTINUATIONS,
     LlamaCppBackend,
 )
@@ -299,12 +300,15 @@ def test_an_echo_is_kept_as_is_rather_than_continued(monkeypatch):
     assert len(payloads) == 1, "an echo was continued instead of being left alone"
 
 
-def test_continuation_is_capped(monkeypatch):
+@pytest.mark.parametrize("window", [4096, 131072])
+def test_continuation_is_capped(monkeypatch, window):
     backend, payloads = _shared_setup_3(monkeypatch)
+    backend._effective_context_length = window
 
     _run(backend)
 
-    assert len(payloads) == _MAX_LENGTH_CONTINUATIONS + 1
+    more = max(_MAX_LENGTH_CONTINUATIONS, _CUT_REPLY_TOKENS // window)
+    assert len(payloads) == more + 1
 
 
 def test_a_clean_stop_is_never_continued(monkeypatch):

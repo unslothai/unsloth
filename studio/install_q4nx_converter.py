@@ -21,7 +21,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import urllib.request
 from pathlib import Path
@@ -150,8 +149,7 @@ def install(
         if existing is not None:
             return existing
         root.mkdir(parents = True, exist_ok = True)
-        with tempfile.TemporaryDirectory(prefix = ".q4nx-install-", dir = root) as scratch:
-            scratch_dir = Path(scratch)
+        with core.staging_dir(root, ".q4nx-install-") as scratch_dir:
             archive = scratch_dir / "converter.tar.gz"
             _download(
                 url or archive_url(pins),
