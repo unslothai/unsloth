@@ -2469,16 +2469,19 @@ def packed_gguf_lora_forward(proj, x, args, kwargs):
     if not _is_compiling():
         PACKED_GGUF_LORA_STATS["fused"] += 1
     shape, X = x.shape, x if x.dtype is dtype else x.to(dtype)
-    from ..models.gguf_packed import recompute_dense_weight
-
-    dense = recompute_dense_weight(proj.base_layer, dtype, X.numel() // shape[-1])
-    if dense is not None:
-        W, W_quant = dense, None
     # LoRA_W's backward reads (batch, tokens, hidden).
     out = _apply(LoRA_W, X if len(shape) == 3 else X.reshape(1, -1, shape[-1]), W, W_quant, A, B, S)
     if proj.base_layer.bias is not None:
         out = out + proj.base_layer.bias.to(dtype)
     return out if len(shape) == 3 else out.reshape(*shape[:-1], out.shape[-1])
+
+
+def int8_gguf_lora_forward(proj, x, args, kwargs):
+    """`packed_gguf_lora_forward` where the base runs as int8. On the packed blocks PEFT's forward is about 1% faster on
+    narrow models (Gemma 4 E2B, RTX 5090)."""
+    if "_unsloth_gguf_int8_codes" not in proj.base_layer.__dict__:
+        return None
+    return packed_gguf_lora_forward(proj, x, args, kwargs)
 
 
 IDENTITY_DROPOUT = torch.nn.Identity

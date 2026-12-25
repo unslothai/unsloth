@@ -5,7 +5,6 @@
 than half a rounding step of the base output is kept, in the output and in the input gradient."""
 
 import contextlib
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,6 +25,9 @@ SMALL = 0.0002
 @pytest.fixture(autouse = True)
 def _unsloth_peft_forwards(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(
+        "UNSLOTH_GGUF_FUSED_LORA", "1"
+    )  # on the packed blocks too: the CPU has no int8 kernels
     saved = [(cls, cls.__dict__.get("forward")) for cls, _, _ in compiler.get_lora_layer_modules()]
     compiler.patch_lora_forwards({})
     FL.PACKED_GGUF_LORA_STATS.clear()
@@ -192,51 +194,18 @@ def test_compiled(name):
         assert 0.9 < share < 1.1
 
 
-@pytest.mark.parametrize("name", list(BASES))
-def test_a_compiled_recompute_decodes_the_weight_once(name, monkeypatch):
-    """A checkpoint's second forward keeps the decoded weight for its backward, with the same bits."""
-    model, layer = _lora(BASES[name]())
+def test_by_default_only_an_int8_base_takes_the_fused_op(monkeypatch):
+    """On the packed blocks PEFT's forward runs, bit for bit as before."""
     x, dy = _data(300)
-    base, decodes = layer.base_layer, []
-
-    def dequantize(*args):
-        decodes.append(1)
-        return gp.gguf_ops().dequantize(*args)
-
-    ops = SimpleNamespace(linear = gp.gguf_ops().linear, dequantize = dequantize)
-    shared = (ops, base.weight_packed, base.ggml_type, [N, K], None, False)
-    monkeypatch.setattr(gp, "_compiling", lambda: True)
-    monkeypatch.setattr(gp, "_shared_graph_args", lambda module, inverse = None: shared)
-    want = _run(model, x, dy)
-    monkeypatch.setattr(gp, "_reuse_recompute_weight", lambda: True)
-    decodes.clear()
-    got = _run(model, x, dy)
-    assert len(decodes) == 1
-    assert all(torch.equal(a, b) for a, b in zip(got, want))
-    with torch.no_grad(), torch.autocast("cpu", dtype = torch.bfloat16):
-        model(x)
-    assert len(decodes) == 1
-
-
-@pytest.mark.parametrize("name", list(BASES))
-def test_compiled_recompute(name, monkeypatch):
-    if not FL.TRACE_LORA_FUNCTIONS:
-        pytest.skip("LoRA functions are traced from torch 2.11 on")
-    model, layer = _lora(BASES[name]())
-    x, dy = _data(300)
-    base = layer.base_layer
-    shared = (gp.gguf_ops(), base.weight_packed, base.ggml_type, [N, K], None, False)
-    monkeypatch.setattr(gp, "_shared_graph_args", lambda module, inverse = None: shared)
-    runs = []
-    for again in (False, True):
-        monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [again])
-        torch._dynamo.reset()
-        layer.zero_grad()
-        compiled = torch.compile(layer, backend = "aot_eager", fullgraph = True)
-        out = _run(compiled, x, dy)
-        runs.append((*out, *(p.grad.clone() for p in layer.parameters() if p.grad is not None)))
-    assert len(runs[0]) == 4
-    assert all(torch.equal(a, b) for a, b in zip(*runs))
+    monkeypatch.setenv("UNSLOTH_GGUF_FUSED_LORA", "auto")
+    model, layer = _lora(_gguf("Q4_K"))
+    plain, _ = _lora(_gguf("Q4_K"), enable = False)
+    for got, want in zip(_run(model, x, dy), _run(plain, x, dy)):
+        assert torch.equal(got, want)
+    assert FL.PACKED_GGUF_LORA_STATS["fused"] == 0
+    layer.base_layer.__dict__["_unsloth_gguf_int8_codes"] = ()
+    _run(model, x, dy)
+    assert FL.PACKED_GGUF_LORA_STATS["fused"] == 1
 
 
 def test_the_state_of_a_gguf_base_adds_the_lora_first():

@@ -674,26 +674,6 @@ def _shared_weight(shared, dtype, rows):
     return torch.ops.unsloth.gguf_cached_dense(packed, ggml_type, shape, dtype, inverse, rows)
 
 
-def recompute_dense_weight(module, dtype, rows):
-    """In a compiled layer's checkpoint recompute: the decoded weight, for this forward and the backward that follows it,
-    as `UnslothGGUFLinear.forward` keeps it (one decode, not two). None elsewhere: the packed blocks are read."""
-    if (
-        not _compiling()
-        or not torch.is_grad_enabled()
-        or not _reuse_recompute_weight()
-        or "_unsloth_gguf_int8_codes" in module.__dict__
-        or "_unsloth_gguf_packed_home" in module.__dict__
-        or _keeps_output(module, module._parameters["weight_packed"])
-    ):
-        return None
-    shared = _shared_graph_args(module, module._inverse_permutation())
-    if shared is None:
-        return None
-    weight = _shared_weight(shared, dtype, rows)
-    _count_kept_weight(weight.device, weight.numel() * weight.element_size())
-    return weight
-
-
 class _GGUFLinearFunction(torch.autograd.Function):
     """Frozen packed base: forward and dX only. Nothing 16-bit is saved for backward and dX decodes again, except
     in a gradient-checkpoint recompute (`keep_weight`), whose backward follows at once: the decoded weight is
@@ -1313,22 +1293,25 @@ def _peft_forward_asks_base():
 
 
 def mark_gguf_fused_lora(model):
-    """FastModel: PEFT layers on a packed GGUF base train through the fused LoRA op. Returns the layers marked."""
-    from ..kernels.fast_lora import packed_gguf_lora_forward
+    """FastModel: PEFT layers on a packed GGUF base train through the fused LoRA op while the base is int8
+    (UNSLOTH_GGUF_FUSED_LORA=1: on the packed blocks too, 0: never). Returns the layers marked."""
+    from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
     try:
         from .float8_training import _block_swapped_modules
         swapped = _block_swapped_modules(model)
     except Exception:
         swapped = set()
-    wanted = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "1") != "0" and _peft_forward_asks_base()
+    mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
+    wanted = mode != "0" and _peft_forward_asks_base()
+    forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
     marked = 0
     for module in model.modules():
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear) or "lora_A" not in module._modules:
             continue
         if wanted and id(base) not in swapped:
-            base.__dict__["_unsloth_fused_lora_forward"] = packed_gguf_lora_forward
+            base.__dict__["_unsloth_fused_lora_forward"] = forward
             marked += 1
         else:
             base.__dict__.pop("_unsloth_fused_lora_forward", None)
