@@ -592,7 +592,7 @@ async function transcribing() {
   return { view, options, events, finish, fail, upload: () => upload };
 }
 
-function sendWaits(threadEmpty: boolean, audioUpload: Upload) {
+function composerConsts() {
   const source = ts.createSourceFile("thread.tsx", threadSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const consts = new Map<string, string>();
   const visit = (node: ts.Node) => {
@@ -600,10 +600,15 @@ function sendWaits(threadEmpty: boolean, audioUpload: Upload) {
     ts.forEachChild(node, visit);
   };
   visit(source);
+  return consts;
+}
+
+function sendWaits(draftEmpty: boolean, audioUpload: Upload) {
+  const consts = composerConsts();
   const flags = ["awaitingTranscript", "hasMaterializingAudioAttachments"].filter((name) => consts.has(name));
   const code = `${flags.map((name) => `const ${name} = ${consts.get(name)};`).join("\n")} return ${consts.get("shouldBlockSend")};`;
   const deps = {
-    threadEmpty,
+    draftEmpty,
     audioUpload,
     drainingAudio: false,
     nativeDrop: {},
@@ -674,13 +679,53 @@ for (const [what, was, next, dropped] of [
   });
 }
 
+for (const [what, threadId, remoteId, dropped] of [
+  ["a saved chat is asked for, before it loads", "saved", undefined, true],
+  ["its own thread is saved", "own", "own", false],
+] as [string, string, string | undefined, boolean][]) {
+  test(`a docked first message is ${dropped ? "dropped" : "kept"}, never sent early, when ${what}`, async () => {
+    const { useDraftReplaced } = loadWithStubs<{ useDraftReplaced: (draft: object, onReplaced: () => void) => void }>(
+      new URL("../src/features/chat/hooks/use-draft-replaced.ts", import.meta.url),
+      { react, "../utils/draft-project-pick": { isCarriedDraftChat: () => false } },
+    );
+    const draft = /useDraftReplaced\(\s*(\{[^}]*\})/.exec(threadSource)![1];
+    const consts = composerConsts();
+    const names = ["threadEmpty", "draftEmpty", "requestedThread", "awaitingTranscript"].filter((name) => consts.has(name));
+    const code = `${names.map((name) => `const ${name} = ${consts.get(name)};`).join("\n")} return { draft: ${draft}, awaitingTranscript };`;
+    const state = { thread: { isEmpty: true, isLoading: false }, threads: { mainThreadId: "local" } };
+    const composer = {
+      threadId: undefined as string | undefined,
+      threadListItemRemoteId: undefined as string | undefined,
+      newChatNonce: "a" as string | null,
+      composerIdentity: "local",
+      incognito: false,
+      audioUpload: { transcribingRecording: true },
+      useAuiState: (select: (from: typeof state) => unknown) => select(state),
+    };
+    let waits = false;
+    let drops = 0;
+    const onReplaced = () => void drops++;
+    const view = open(() => {
+      const shown = new Function(...Object.keys(composer), ts.transpile(code, { target: ts.ScriptTarget.ES2022 }))(...Object.values(composer));
+      waits = shown.awaitingTranscript;
+      useDraftReplaced(shown.draft, onReplaced);
+      return null;
+    });
+    await view.settle();
+    assert.deepEqual([waits, drops], [true, 0]);
+    Object.assign(composer, { threadId, threadListItemRemoteId: remoteId, newChatNonce: null });
+    await view.settle();
+    assert.deepEqual([waits, drops], [true, dropped ? 1 : 0]);
+  });
+}
+
 test("the composer drops the held send of a new chat only, and Temporary chat does not stop a recording", () => {
-  assert.match(threadSource, /onRecordingLost: threadEmpty \? cancelHeldSend : undefined,/);
+  assert.match(threadSource, /onRecordingLost: draftEmpty \? cancelHeldSend : undefined,/);
   assert.match(threadSource, /const cancelHeldSend = useCallback\(\(\) => cancelQueuedSendRef\.current\?\.\(\), \[\]\);/);
   assert.match(threadSource, /useChatAudioUpload\(\{\s*owner: composerIdentity,/);
   assert.match(
     threadSource,
-    /useDraftReplaced\(\s*\{ thread: composerIdentity, nonce: newChatNonce, temporary: incognito, empty: threadEmpty \},\s*cancelQueuedSend,/,
+    /useDraftReplaced\(\s*\{ thread: requestedThread, nonce: newChatNonce, temporary: incognito, empty: draftEmpty \},\s*cancelQueuedSend,/,
   );
   assert.match(threadSource, /if \(text !== composer\.getState\(\)\.text\) cancelHeldSend\(\);\s*composer\.setText\(text\);/);
 });

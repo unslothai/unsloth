@@ -4129,6 +4129,10 @@ const Composer: FC<{
     [aui],
   );
   const cancelHeldSend = useCallback(() => cancelQueuedSendRef.current?.(), []);
+  // Unlike threadEmpty, still true while another chat was asked for but this draft is on screen.
+  const draftEmpty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
+  const requestedThread =
+    threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: composerIdentity,
@@ -4138,10 +4142,10 @@ const Composer: FC<{
     writeDraft: writeAudioUploadDraft,
     focusDraft: focusAudioUploadDraft,
     attachTranscript: attachRecordingTranscript,
-    onRecordingLost: threadEmpty ? cancelHeldSend : undefined,
+    onRecordingLost: draftEmpty ? cancelHeldSend : undefined,
   });
   // The first message swaps this box for the docked one, which would stop the transcription.
-  const awaitingTranscript = threadEmpty && audioUpload.transcribingRecording;
+  const awaitingTranscript = draftEmpty && audioUpload.transcribingRecording;
   const hasMaterializingAudioAttachments = drainingAudio || awaitingTranscript;
   const hasMaterializingAttachments =
     hasMaterializingImageAttachments ||
@@ -5356,7 +5360,7 @@ const Composer: FC<{
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
   useDraftReplaced(
-    { thread: composerIdentity, nonce: newChatNonce, temporary: incognito, empty: threadEmpty },
+    { thread: requestedThread, nonce: newChatNonce, temporary: incognito, empty: draftEmpty },
     cancelQueuedSend,
   );
 
