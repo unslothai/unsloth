@@ -216,5 +216,5 @@ def test_filter_transforms_hold_mostly_new_audio(rate, monkeypatch):
     monkeypatch.setattr(np.fft, "rfft", lambda x, n: sizes.append(n) or rfft(x, n))
     signal = np.zeros(1 << 21, np.float32)
     assert sum(map(len, am._fft_convolve(signal, kernel))) == len(signal)
-    # Not counted: the kernel and one block, as the last may be nearly empty.
+    # sizes[0] is the kernel and sizes[1] the first block; neither is counted.
     assert sum(sizes[2:]) < 1.7 * len(signal)
