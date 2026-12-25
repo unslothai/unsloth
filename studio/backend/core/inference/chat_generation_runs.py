@@ -421,7 +421,6 @@ def _minimum_lease_seconds() -> float:
 
 
 def _applied_lease_timeout(configured: float) -> float:
-    """Kept separate from the warning wrapper, since renewal consults it on every keep-alive."""
     if configured <= 0.0:
         return 0.0
     return max(configured, _minimum_lease_seconds())
@@ -819,6 +818,7 @@ class ChatGenerationSupervisor:
                 raise RuntimeError("Local generation did not return an event stream")
             decoder = SSEDecoder()
             last_keepalive = time.monotonic()
+            renew_interval = _renew_interval_seconds()
             next_raw_task = asyncio.create_task(iterator.__anext__())
             while True:
                 timeout = None
@@ -829,7 +829,6 @@ class ChatGenerationSupervisor:
                     else:
                         timeout = _EVENT_FLUSH_SECONDS - since_flush
                 # Wake to renew the lease across a first-token wait the backend is still inside its own deadline for.
-                renew_interval = _renew_interval_seconds()
                 timeout = renew_interval if timeout is None else min(timeout, renew_interval)
                 waiting = {next_raw_task} if len(pending) < _MAX_PENDING_EVENTS else set()
                 if write_task is not None:
@@ -871,7 +870,7 @@ class ChatGenerationSupervisor:
                         or _PREFILL_PROGRESS_MARKER in text
                     ):
                         now_s = time.monotonic()
-                        if now_s - last_keepalive >= _renew_interval_seconds():
+                        if now_s - last_keepalive >= renew_interval:
                             last_keepalive = now_s
                             await self._try_touch_progress(run_id)
                 for encoded in events:
