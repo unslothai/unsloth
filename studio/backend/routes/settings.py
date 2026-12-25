@@ -4713,6 +4713,7 @@ class TrustedToolFoldersResponse(BaseModel):
 class ChatMemoryPayload(BaseModel):
     enabled: Optional[StrictBool] = None
     text: Optional[StrictStr] = None
+    base_text: Optional[StrictStr] = None
 
 
 class ChatMemoryResponse(BaseModel):
@@ -5187,10 +5188,14 @@ def update_chat_memory(
     from utils.paths.storage_roots import RetiredAccountError
 
     try:
-        if payload.text is not None:
+        if payload.text is not None and payload.base_text is not None:
+            agents_md.replace_memory(payload.text, payload.base_text)
+        elif payload.text is not None:
             agents_md.write_memory(payload.text)
         if payload.enabled is not None:
             agents_md.set_memory_enabled(payload.enabled)
+    except agents_md.MemoryChanged as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
     except (ValueError, OSError, RetiredAccountError) as exc:
         raise log_and_http_error(
             exc,

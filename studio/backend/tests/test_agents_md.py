@@ -281,6 +281,15 @@ def test_memory_route_reads_writes_and_needs_a_ui_session(home):
     assert too_big.status_code == 400 and "32 KiB" in too_big.json()["detail"]
     assert client.put("/chat-memory", json = {"enabled": "no"}).status_code == 422
 
+    base = saved["text"]
+    assert client.put("/chat-memory", json = {"text": "Be brief.", "base_text": base}).is_success
+    stale = client.put("/chat-memory", json = {"text": "Use pnpm.", "base_text": base})
+    assert agents_md.read_memory() == "Be brief.\n"
+    assert stale.status_code == 409
+    again = client.put("/chat-memory", json = {"text": " Be brief.\r\n", "base_text": base})
+    assert again.status_code == 200, "a repeated save is not a conflict"
+    assert client.put("/chat-memory", json = {"text": base}).json()["text"] == "I use uv.\n"
+
     via_key["value"] = True
     assert client.put("/chat-memory", json = {"text": "planted"}).status_code == 403
     assert agents_md.read_memory() == "I use uv.\n"

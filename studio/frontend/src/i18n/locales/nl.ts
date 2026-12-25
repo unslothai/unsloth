@@ -4529,6 +4529,8 @@ export const nl = {
         size: "{used} / {max} KB",
         save: "Opslaan",
         saved: "Geheugen opgeslagen",
+        changedElsewhere: "Deze tekst is ergens anders gewijzigd, dus die van jou is niet opgeslagen. De opgeslagen tekst staat hieronder. Sla opnieuw op om die door jouw tekst te vervangen, of annuleer om die te behouden.",
+        savedText: "Opgeslagen tekst",
         loadError: "Kan geheugen niet laden.",
         saveError: "Kan geheugen niet opslaan.",
         keywords:

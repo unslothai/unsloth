@@ -9,6 +9,7 @@ import logging
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -124,9 +125,30 @@ def read_memory() -> str:
     return raw.decode("utf-8", errors = "ignore")
 
 
+class MemoryChanged(Exception):
+    pass
+
+
+_replace_lock = threading.Lock()
+
+
+def _memory_body(text: str) -> str:
+    return text.replace("\r\n", "\n").strip()
+
+
+def replace_memory(text: str, base: str) -> str:
+    """``write_memory``, unless the saved text is no longer the ``base`` this edit started from."""
+    with _replace_lock:
+        if _memory_body(read_memory()) not in (_memory_body(base), _memory_body(text)):
+            raise MemoryChanged(
+                "Custom instructions were changed somewhere else. Load the latest text and try again."
+            )
+        return write_memory(text)
+
+
 def write_memory(text: str) -> str:
     """Replace the global file with ``text``; empty text removes it. Saving the same text twice is a no-op."""
-    body = text.replace("\r\n", "\n").strip()
+    body = _memory_body(text)
     data = (body + "\n").encode("utf-8") if body else b""
     limit = max_agents_md_bytes()
     if len(data) > limit:
