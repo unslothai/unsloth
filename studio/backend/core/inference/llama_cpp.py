@@ -9,6 +9,7 @@ OpenAI-compatible /v1/chat/completions endpoint.
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from core.inference import llama_server_preempt as _preempt
+from core.inference import pc_restart_guard
 import ast
 import atexit
 import base64
@@ -3921,7 +3922,7 @@ def _gguf_active_tool_names(active_tools: list[dict]) -> list[str]:
 
 
 # Lookbehind excludes the Mistral [CALL_ID]...[ARGS] shape.
-_GGUF_REHEARSAL_ARGS_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]+)\[ARGS\]")
+_GGUF_REHEARSAL_ARGS_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]{1,128})\[ARGS\]")
 
 
 def _gguf_rehearsal_signal_pos(text: str, active_tools: list[dict]) -> int:
@@ -17090,6 +17091,10 @@ def _qwen35_27b_with_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (_extra_args_n_parallel(cmd, env) or 1) > 1
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
     # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
@@ -17827,6 +17832,29 @@ _PIN_OPT_INS = (
         backends = frozenset({"rocm"}),
         when = _planned_without_fit,
         value = "0",
+    ),
+    # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one; a longer one gets every fourth step.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        single_gpu = False,
+        when = _several_slots,
+        host = _x86_64_linux,
+        value = "25",
+    ),
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _several_slots,
+        host = _x86_64_linux,
+        cpu_only = True,
+        value = "25",
     ),
 )
 
@@ -38495,6 +38523,7 @@ class LlamaCppBackend:
                 self._close_attempt_log()
                 self._health_wait_cancelled = True
                 return False
+            self._note_restart_guard()
             _spawned = subprocess.Popen(
                 cmd,
                 stdout = subprocess.PIPE,
@@ -43309,6 +43338,7 @@ class LlamaCppBackend:
                 self._close_attempt_log()
                 self._health_wait_cancelled = True
                 return False
+            self._note_restart_guard()
             # PDEATHSIG follows the forking thread; the MTP-crash reload's thread exits.
             _spawned = _spawn_on_lifetime_thread(
                 lambda: subprocess.Popen(
@@ -43381,6 +43411,7 @@ class LlamaCppBackend:
             )
 
         _load_entry_epoch = self._unload_epoch
+        self._restart_guard_intent = intent
         download_cancel_event = (
             _CombinedCancelEvent(self._cancel_event, load_cancel_event)
             if load_cancel_event is not None
@@ -57321,10 +57352,12 @@ class LlamaCppBackend:
                     _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
                     if _preserve is not None:
                         self._preserve_thinking_default = _preserve
-                    reasoning_kw = {
-                        **(reasoning_kw or {}),
-                        "preserve_thinking": self._preserve_thinking_default,
-                    }
+                    # An always-on model is never told "off": left alone, llama.cpp keeps its thoughts.
+                    if reasoning_kw is not None or self._preserve_thinking_default:
+                        reasoning_kw = {
+                            **(reasoning_kw or {}),
+                            "preserve_thinking": self._preserve_thinking_default,
+                        }
                 if reasoning_kw is not None:
                     _reasoning_args = _build_launch_reasoning_args(server_caps, reasoning_kw)
                     cmd.extend(_reasoning_args)
@@ -60764,6 +60797,7 @@ class LlamaCppBackend:
                                 self._close_attempt_log()
                                 self._health_wait_cancelled = True
                                 return False
+                            self._note_restart_guard()
                             _spawned = _spawn_on_lifetime_thread(
                                 lambda: subprocess.Popen(
                                     _spawn_argv,
@@ -65006,6 +65040,7 @@ class LlamaCppBackend:
         self._child_gpu_physical_ids = None
         if self._process is None:
             self._planned_vram_mib = {}
+            pc_restart_guard.note_unload(self)
             return
         # Teardown records the process by identity: the reference stays set across the waits below.
         terminable = hasattr(self._process, "terminate")
@@ -65076,6 +65111,7 @@ class LlamaCppBackend:
                     pass
             self._process = None
             self._planned_vram_mib = {}
+            pc_restart_guard.note_unload(self)
             # Remove the pidfile only once exit is confirmed; with no child handle drop it as before.
             if getattr(self, "_owns_pidfile", True) and (
                 _killed_pid is None or _exited or not _owns_child
@@ -65171,6 +65207,15 @@ class LlamaCppBackend:
         if not held:
             return 0, 0
         return held, media_unallocated_mib().get(0, 0) + (_mlx_chat_unallocated_mib() or 0)
+
+    def _note_restart_guard(self) -> None:
+        intent = getattr(self, "_restart_guard_intent", None)
+        if intent is None:
+            return
+        context = pc_restart_guard.asked_context(
+            intent.n_ctx, parse_ctx_override(intent.extra_args)
+        )
+        pc_restart_guard.note_load(self, intent.model_identifier, intent.hf_variant, context)
 
     def _note_server_pid(self, pid: int) -> None:
         if getattr(self, "_owns_pidfile", True):
