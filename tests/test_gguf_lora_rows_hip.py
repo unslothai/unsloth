@@ -203,9 +203,10 @@ def test_products_match_float64(monkeypatch, ggml_type, N, K, R, dtype):
                 want = want + 0.5 * (X.double() @ A.double().t()) @ B.double().t()
             want = want if bias is None else want + bias.double()
             got = L.gguf_lora_rows(X, packed, ggml_type, N, A, B, 0.5, bias)
-            error = (got.double() - want).norm(dim = 1) / want.norm(dim = 1)
-            # One rounding, of the result.
-            assert error.max() < (2.5e-3 if dtype is torch.bfloat16 else 6e-4), (rows, error.max())
+            # One rounding, of the result: as close as the exact product rounded to 16 bits.
+            norm = want.norm(dim = 1)
+            error, best = ((t.double() - want).norm(dim = 1) / norm for t in (got, want.to(dtype)))
+            assert (error <= 1.01 * best + 1e-5).all(), (rows, error.max(), best.max())
             wide = torch.full((rows, N + 24), 7.0, dtype = dtype, device = "cuda")
             L.gguf_lora_rows(X, packed, ggml_type, N, A, B, 0.5, bias, wide[:, :N])
             assert torch.equal(wide[:, :N], got) and (wide[:, N:] == 7).all()
@@ -219,25 +220,27 @@ def test_products_match_float64(monkeypatch, ggml_type, N, K, R, dtype):
 @pytest.mark.parametrize("rows", [1, 4])
 @pytest.mark.parametrize("ggml_type", [12, 14], ids = ["Q4_K", "Q6_K"])
 def test_a_small_lora_keeps_its_effect(monkeypatch, ggml_type, rows):
-    """A LoRA of 0.02% of the weight, half a rounding step or less."""
+    """A LoRA of 0.02% of the weight, half a rounding step or less: as much of it arrives as after rounding the exact
+    product once, which is about all of it."""
     from unsloth_zoo.gguf_kernels.reference import dequantize_reference
 
     monkeypatch.setattr(L, "_ENV", "all")
     packed = _packed(ggml_type, 512, 1024)
-    size = (
-        dequantize_reference(packed, ggml_type, (512, 1024)).double().square().mean().sqrt().item()
-    )
-    got = want = 0.0
+    W = dequantize_reference(packed, ggml_type, (512, 1024)).double()
+    size, W, packed = W.square().mean().sqrt().item(), W.cuda(), packed.cuda()
+    got = exact = want = 0.0
     for seed in range(24):
         g = torch.Generator().manual_seed(seed)
         X = torch.randn(rows, 1024, generator = g).to(torch.bfloat16).cuda()
         A = torch.randn(16, 1024, generator = g).to(torch.bfloat16).cuda()
         B = (torch.randn(512, 16, generator = g) * 2e-4 * size / 4).to(torch.bfloat16).cuda()
-        exact = (X.double() @ A.double().t()) @ B.double().t()
-        call = lambda b: L.gguf_lora_rows(X, packed.cuda(), ggml_type, 512, A, b, 1.0).double()
-        got += ((call(B) - call(B * 0)) * exact).sum().item()
-        want += exact.square().sum().item()
-    assert got / want == pytest.approx(1, abs = 0.06)
+        lora, base = (X.double() @ A.double().t()) @ B.double().t(), X.double() @ W.t()
+        call = lambda b: L.gguf_lora_rows(X, packed, ggml_type, 512, A, b, 1.0).double()
+        once = lambda t: t.to(torch.bfloat16).double()
+        got += ((call(B) - call(B * 0)) * lora).sum().item()
+        exact += ((once(base + lora) - once(base)) * lora).sum().item()
+        want += lora.square().sum().item()
+    assert got / want == pytest.approx(exact / want, abs = 0.02) and got / want > 0.85
 
 
 @gpu

@@ -370,9 +370,14 @@ def runs_on(index):
 _FORCED = None
 
 
-def _config(M, K, gfx):
-    """(row tiles, column tiles, splits of K)"""
-    return _FORCED or NF4._config(M, K, gfx)
+def _config(K):
+    """(row tiles, column tiles, splits of K). One row tile also for 9 to 16 rows on gfx11: two are 10 to 30% slower."""
+    if _FORCED is not None:
+        return _FORCED
+    units, split = K // 64, 8
+    while split > 1 and units < 2 * split:
+        split //= 2
+    return 1, 2, split
 
 
 def _kernel(index, bf16, ggml_type, config, rank_tiles):
@@ -430,7 +435,7 @@ def gguf_lora_rows(
     ):
         return None
     gfx = 12 if H.arch(index).startswith("gfx12") else 11
-    config = _config(M, K, gfx)
+    config = _config(K)
     with torch.cuda.device(index):
         function = _kernel(index, X.dtype is torch.bfloat16, ggml_type, config, max(1, -(R // -16)))
         if out is None:
