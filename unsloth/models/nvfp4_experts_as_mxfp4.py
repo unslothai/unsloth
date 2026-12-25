@@ -42,7 +42,7 @@ def _codes(weight):
 
 def _mxfp4_scales(name, scale, scale_2):
     product = scale[...].float() * scale_2[...].float()
-    mantissa, exponent = torch.frexp(product)
+    mantissa = torch.frexp(product).mantissa
     left, right = product[..., 0::2], product[..., 1::2]
     if left.shape != right.shape or not bool(
         ((mantissa == 0.5) | (product == 0)).all() and (left == right).all()
@@ -51,10 +51,9 @@ def _mxfp4_scales(name, scale, scale_2):
             f"Unsloth: the NVFP4 scales of `{name}` do not fit MXFP4 (one power of two for 32 values), the only "
             "4-bit format this model's experts run in. Load the original FP8 repo of this model instead."
         )
-    # exponent - 1 is the power of two; e8m0 stores it plus 127. It has no 0: a scale of 0 becomes 2^-64.
-    out = (exponent[..., 0::2] + 126).clamp_(0, 254).masked_fill_(left == 0, 63).to(torch.uint8)
+    scales = left.masked_fill(left == 0, 2.0**-64)  # e8m0 has no 0
     e8m0 = getattr(torch, "float8_e8m0fnu", None)
-    return out if e8m0 is None else out.view(e8m0)
+    return scales if e8m0 is None else scales.to(e8m0)
 
 
 def _e4m3_rows(weight):

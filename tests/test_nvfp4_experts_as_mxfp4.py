@@ -107,6 +107,20 @@ def test_a_zero_scale_stays_zero():
     assert torch.equal(values[0, 32:], torch.full((32,), 6 * 2.0**-13))
 
 
+def test_scales_convert_on_a_torch_without_e8m0(monkeypatch):
+    from unsloth.models.deepseek_v41 import convert
+
+    codes, scale = _mxfp4(8, 64, torch.Generator().manual_seed(0))
+    name = "layers.0.ffn.experts.0.w1"
+    stored = _as_nvidia({name + ".weight": codes, name + ".scale": scale})
+    want, want_bytes = _values(codes, scale), scale.view(torch.uint8).clone()
+    monkeypatch.delattr(torch, "float8_e8m0fnu")
+    shown = nv.as_mxfp4_experts(stored)
+    got = shown[name + ".weight"][...], shown[name + ".scale"][...]
+    assert torch.equal(convert._dequant_fp4(*got).float(), want.to(torch.bfloat16).float())
+    assert torch.equal(convert._pack_fp4(*got)[1], want_bytes)
+
+
 def test_a_copy_that_older_versions_converted_wrongly_is_converted_again(tmp_path, monkeypatch):
     from unsloth.models.deepseek_v41 import convert
 
