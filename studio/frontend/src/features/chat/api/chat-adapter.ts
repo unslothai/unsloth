@@ -417,6 +417,7 @@ import { withComparePaneQwenSampling } from "../utils/qwen-params";
 import {
   shouldPreserveFullOutput,
   toolOutputKey,
+  SIDE_CHAT_TOOL_SCOPE,
   toolPaneScope,
   toolThreadScope,
 } from "../tool-output-scope";
@@ -5217,6 +5218,9 @@ export function createOpenAIStreamAdapter(
         ? isThreadIncognito(resolvedThreadId) ||
           (resolvedThreadId === runtime.activeThreadId && runtime.incognito)
         : runtime.incognito;
+      // A side chat carries the temporary mark too, but its pictures stay in Images.
+      const temporaryChatField =
+        browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -6068,7 +6072,7 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages)
+          ? withSandboxAttachmentPaths(survivingMessages, sandboxSessionId)
           : { messages: survivingMessages, sandboxAttachments: [] };
       // The backend Gemini translator rebuilds functionCall/functionResponse parts from these.
       // A character chat's turns carry the speaker names, notes and turn instructions.
@@ -6555,6 +6559,7 @@ export function createOpenAIStreamAdapter(
               messages: outboundMessages,
               // Same run in both registries, or the stop-chats prompt counts it twice.
               ...(resolvedThreadId ? { thread_id: resolvedThreadId } : {}),
+              ...temporaryChatField,
               stream: false,
               temperature: params.temperature,
               top_p: params.topP,
@@ -8046,6 +8051,7 @@ export function createOpenAIStreamAdapter(
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
+              requestPayload = { ...requestPayload, ...temporaryChatField };
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun && !characterRun.assistant) {
