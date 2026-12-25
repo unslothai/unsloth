@@ -293,9 +293,14 @@ def _connection_reads_pictures(config: dict, model: str) -> bool:
     if provider_type == "openai_codex":
         return "image" in (cached_catalog_model_inputs("openai", model) or ())
     info = get_provider_info(provider_type) or {}
-    return provider_type not in _SELF_HOSTED_PROVIDERS and _external_takes_mcp_images(
+    if provider_type in _SELF_HOSTED_PROVIDERS or not _external_takes_mcp_images(
         provider_type, bool(info.get("supports_vision")), model, info
-    )
+    ):
+        return False
+    if model in (info.get("model_capabilities") or {}):
+        return True
+    inputs = cached_catalog_model_inputs(provider_type, model)
+    return inputs is None or "image" in inputs
 
 
 _CHAT_SAMPLING_FIELDS = {

@@ -5107,6 +5107,10 @@ def test_a_run_gets_the_newest_eight_photos_of_its_chat(monkeypatch):
     ("provider_type", "model", "sees"),
     [
         ("openai", "gpt-5-mini", True),
+        ("openai", "o3-mini", False),
+        ("openai", "gpt-text", False),
+        ("openai", "gpt-unlisted", True),
+        ("deepseek", "deepseek-flash", True),
         ("deepseek", "deepseek-v4-pro", False),
         ("huggingface", "org/unknown", False),
         ("ollama", "qwen3:0.6b", False),
@@ -5116,7 +5120,17 @@ def test_a_run_gets_the_newest_eight_photos_of_its_chat(monkeypatch):
 def test_a_connection_gets_the_photos_only_when_it_is_known_to_read_them(
     monkeypatch, provider_type, model, sees
 ):
+    from routes import providers as provider_routes
     from storage import providers_db
+
+    text, pictures = {"input": ["text"]}, {"input": ["text", "image"]}
+    catalog = {
+        "openai": {"gpt-5-mini": pictures, "gpt-text": text},
+        "deepseek": {"deepseek-flash": text},
+    }
+    monkeypatch.setattr(
+        provider_routes, "_model_catalog_cache", {"fetched_at": 0, "providers": catalog}
+    )
 
     config = {
         "id": "conn-1",
