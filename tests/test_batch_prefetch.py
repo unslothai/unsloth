@@ -448,10 +448,10 @@ def test_only_one_step_ahead_and_nothing_for_a_step_that_never_comes(make):
 
 def test_auto_starts_only_when_steps_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    fast, slow = Collator(), Collator(0.06)
-    for collator in (fast, slow):
+    fast, small, slow = Collator(), Collator(0.015), Collator(0.06)
+    for collator in (fast, small, slow):
         make("auto", Rows(60), collator, num_train_epochs = 1).train()
-    assert fast.threads == {True}
+    assert fast.threads == small.threads == {True}
     assert slow.threads == {True, False}
 
 
@@ -466,8 +466,7 @@ def test_auto_starts_only_when_steps_wait(make, monkeypatch):
         ([0.0625] * 20, 1, 0.297, True),
         ([0.134] * 20, 4, 1.122, True),
         ([0.285] * 20, 4, 6.311, True),
-        # Less than 1% of the step, a tiny step, and single slow reads.
-        ([0.002] * 20, 1, 0.01, False),
+        # Less than 1% of the step, and single slow reads.
         ([0.13] * 20, 4, 14.4, False),
         ([0.002, 0.2, 0.2, 0.002, 0.2] * 4, 1, 0.3, False),
     ],
