@@ -335,9 +335,7 @@ def _is_clock_call(node: ast.AST) -> bool:
 
 
 def _allowance(node: ast.AST, holder: ast.AST | None) -> float | None:
-    """Seconds a deadline (`clock() + 240`, inline or by name) allows from now; None if it is not one.
-
-    `clock() < deadline` is then the absolute bound `elapsed < 240`. Of several values the smallest counts."""
+    """Seconds a deadline (`clock() + 240`, inline or by name) allows; None if not one or bound other than by `=`."""
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         for clock, extra in ((node.left, node.right), (node.right, node.left)):
             if _is_clock_call(clock) and isinstance(extra, ast.Constant):
@@ -360,7 +358,6 @@ def _allowance(node: ast.AST, holder: ast.AST | None) -> float | None:
         and len(inner.targets) == 1
         and getattr(inner.targets[0], "id", None) == node.id
     ]
-    # Set in any other way (a loop, a parameter, `+=`): unknown, so it stays one duration against another.
     if not values or len(values) != len(stored) or None in values:
         return None
     return min(values)
@@ -620,7 +617,6 @@ def test_the_scan_finds_all_three_shapes(tmp_path):
     )
     assert not _fragile_timing_asserts(roomy), _fragile_timing_asserts(roomy)
 
-    # A deadline is read as the seconds it allows; one set in any other way stays a comparison of durations.
     deadlines = {
         "roomy, by name": (
             "    deadline = time.monotonic() + 240\n",
