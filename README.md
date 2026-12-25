@@ -31,7 +31,7 @@ Download the native Unsloth Desktop app for your operating system:
     <td><a href='https://github.com/unslothai/unsloth/releases/latest/download/Unsloth-Desktop-Windows.exe'>Download</a></td>
   </tr>
   <tr>
-    <td><b>macOS</b></td>
+    <td><b>macOS (Apple Silicon)</b></td>
     <td><a href='https://github.com/unslothai/unsloth/releases/latest/download/Unsloth-Desktop-MacOS.dmg'>Download</a></td>
   </tr>
   <tr>
@@ -56,6 +56,7 @@ Or if you prefer to install manually:
 ```bash
 curl -fsSL https://unsloth.ai/install.sh | sh
 ```
+> **Note (Intel Macs):** Unsloth Desktop requires Apple Silicon. Intel Macs can use the terminal installer above for GGUF CPU chat (training and MLX are not supported on Intel Macs).
 
 #### Windows:
 ```powershell
@@ -141,7 +142,7 @@ Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/downlo
     <td><a href='https://github.com/unslothai/unsloth/releases/latest/download/Unsloth-Desktop-Windows.exe'>Download</a></td>
   </tr>
   <tr>
-    <td><b>macOS</b></td>
+    <td><b>macOS (Apple Silicon)</b></td>
     <td><a href='https://github.com/unslothai/unsloth/releases/latest/download/Unsloth-Desktop-MacOS.dmg'>Download</a></td>
   </tr>
   <tr>
@@ -166,6 +167,7 @@ For Desktop's local HTTP port, set `UNSLOTH_DESKTOP_PORT=9000` in its launch env
 ```bash
 curl -fsSL https://unsloth.ai/install.sh | sh
 ```
+> **Note (Intel Macs):** Unsloth Desktop requires Apple Silicon. Intel Macs can use the terminal installer above for GGUF CPU chat (training and MLX are not supported on Intel Macs).
 
 #### Windows:
 ```powershell
