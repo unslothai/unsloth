@@ -22331,6 +22331,10 @@ class DiffusionBackend:
                             reference_pixels = guard_reference_pixels,
                             cfg = guard_cfg,
                             itemsize = 4 if "32" in str(state.dtype) else 2,
+                            prompts = [p for p, _ in jobs]
+                            + ([kwargs.get("negative_prompt")] if guard_cfg is not False else []),
+                            pictures = [im.size for im in (init_pil, *ref_extra)],
+                            resolution = ref_resolution,
                             logger = logger,
                         )
                     if verdict is None:
