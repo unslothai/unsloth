@@ -118,6 +118,13 @@ def make(tmp_path, monkeypatch):
         return installed(self, *args, **kwargs)
 
     Prefetching.train = train_in_mode
+    looped = Prefetching.evaluation_loop
+
+    def evaluate_in_mode(self, *args, **kwargs):
+        monkeypatch.setenv("UNSLOTH_BATCH_PREFETCH", self.mode)
+        return looped(self, *args, **kwargs)
+
+    Prefetching.evaluation_loop = evaluate_in_mode
 
     def build(
         mode,
@@ -311,6 +318,95 @@ def test_a_first_random_draw_on_the_thread_ends_the_prefetch(make):
     train(head)
     assert losses(base) == losses(head)
     assert calls[2:10] == [False] * 8 and all(calls[13:]) and len(calls) == 40
+
+
+@pytest.mark.parametrize("data", [Rows, Stream])
+@pytest.mark.parametrize("batch", [1, 4])
+def test_evaluate_and_predict_give_the_same_result(make, data, batch):
+    results = {}
+    for mode in ("0", "1"):
+        trainer = make(mode, evaluate = data(), per_device_eval_batch_size = batch)
+        metrics = trainer.evaluate()
+        out = trainer.predict(data(15))
+        results[mode] = (
+            metrics["eval_loss"],
+            out.metrics["test_loss"],
+            out.predictions,
+            out.label_ids,
+        )
+        seen = trainer.data_collator.seen
+        results[mode] += (torch.cat(seen).numpy(),)
+        assert trainer.data_collator.threads == ({True} if mode == "0" else {True, False})
+        assert not trainer.data_collator.overlaps
+        assert not alive()
+        names = [type(c).__name__ for c in trainer.callback_handler.callbacks]
+        assert not [n for n in names if "Prefetch" in n]
+    for before, after in zip(*results.values()):
+        assert (before == after).all() if hasattr(before, "shape") else before == after
+
+
+def test_evaluation_during_training_changes_nothing(make):
+    options = {"eval_strategy": "steps", "eval_steps": 2, "per_device_eval_batch_size": 3}
+    base, head = (make(mode, evaluate = Rows(13), **options) for mode in ("0", "1"))
+    train(base)
+    train(head)
+    # Training batches wait while an evaluation runs, so only the order of building differs.
+    assert losses(base) == losses(head) and losses(base)
+    for x, y in zip(base.model.parameters(), head.model.parameters()):
+        assert torch.equal(x, y)
+    scores = [
+        [r["eval_loss"] for r in t.state.log_history if "eval_loss" in r] for t in (base, head)
+    ]
+    assert scores[0] == scores[1] and scores[0]
+    assert head.data_collator.threads == {True, False}
+
+
+def test_an_evaluation_error_comes_with_its_message_and_leaves_nothing(make):
+    trainer = make("1", evaluate = Rows(20, fail_at = 17), per_device_eval_batch_size = 2)
+    with pytest.raises(ValueError, match = "row 17 is broken"):
+        trainer.evaluate()
+    assert len(trainer.data_collator.seen) == 8 and not alive()
+    assert not [c for c in trainer.callback_handler.callbacks if "Prefetch" in type(c).__name__]
+    trainer.eval_dataset = Rows(20)
+    assert trainer.evaluate()["eval_loss"] > 0
+
+
+def test_metrics_of_each_batch_find_the_collator_idle(make):
+    collator, busy = Collator(0.01), []
+    trainer = make(
+        "1",
+        evaluate = Rows(20),
+        collator = collator,
+        per_device_eval_batch_size = 2,
+        batch_eval_metrics = True,
+    )
+
+    def compute_metrics(prediction, compute_result):
+        busy.append(collator.inside)
+        return {"rows": len(prediction.predictions)}
+
+    trainer.compute_metrics = compute_metrics
+    trainer.evaluate()
+    assert len(busy) == 10 and not any(busy)
+    assert collator.threads == {True, False}
+
+
+def test_random_numbers_in_evaluation_stay_on_the_main_thread(make):
+    torch.manual_seed(5)
+    trainer = make("1", evaluate = Rows(20), collator = Collator(draw = True))
+    trainer.args.per_device_eval_batch_size = 2
+    prefetch.STATS["ahead"] = 0
+    trainer.evaluate()
+    assert trainer.data_collator.threads == {True} and prefetch.STATS["ahead"] == 0
+
+
+def test_auto_evaluation_starts_only_when_batches_wait(make, monkeypatch):
+    monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
+    for seconds, threads in ((0.0, {True}), (0.02, {True, False})):
+        trainer = make("auto", evaluate = Rows(20), collator = Collator(seconds))
+        trainer.args.per_device_eval_batch_size = 2
+        trainer.evaluate()
+        assert trainer.data_collator.threads == threads
 
 
 def test_arrays_and_images_count_towards_the_ram_limit():

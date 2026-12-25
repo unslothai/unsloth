@@ -137,9 +137,9 @@ class _Run:
         guard_tokenizers()
         self.engaged = True
 
-    def step_end(self, state):
+    def step_end(self, last_step = False):
         now = time.perf_counter()
-        self.last_step = 0 < state.max_steps <= state.global_step + 1
+        self.last_step = last_step
         if self.iterator is not None:
             self.iterator.wait_idle()
         if self.step_began is not None and not self.engaged and self.mode == "auto":
@@ -375,12 +375,22 @@ def _callback(run):
             self.loader = train_dataloader if attach(train_dataloader, run) else None
 
         def on_step_end(self, args, state, control, **kwargs):
-            run.step_end(state)
+            run.step_end(0 < state.max_steps <= state.global_step + 1)
 
         def on_train_end(self, args, state, control, **kwargs):
             run.close()
 
     return BatchPrefetchCallback()
+
+
+def _evaluation_callback(run):
+    from transformers import TrainerCallback
+    class EvaluationBatchPrefetchCallback(TrainerCallback):
+        def on_prediction_step(self, args, state, control, **kwargs):
+            # The thread is idle from here to the next batch: compute_metrics may use the tokenizer then.
+            run.step_end()
+
+    return EvaluationBatchPrefetchCallback()
 
 
 def _wanted(trainer):
@@ -391,6 +401,37 @@ def _wanted(trainer):
     if mode == "auto" and getattr(getattr(args, "device", None), "type", "cpu") == "cpu":
         return None
     return mode
+
+
+def _on_cpu(trainer):
+    return getattr(getattr(trainer.args, "device", None), "type", "cpu") == "cpu"
+
+
+def _evaluation_with_prefetch(evaluation_loop):
+    @functools.wraps(evaluation_loop)
+    def evaluation_loop_with_prefetch(self, dataloader, *args, **kwargs):
+        mode = _wanted(self)
+        if (
+            mode is None
+            or getattr(self, "callback_handler", None) is None
+            or hasattr(_torch_loader(dataloader), "_unsloth_prefetch_run")
+        ):
+            return evaluation_loop(self, dataloader, *args, **kwargs)
+        run = _Run(mode, 1, on_cpu = _on_cpu(self))
+        if not attach(dataloader, run):
+            return evaluation_loop(self, dataloader, *args, **kwargs)
+        callback = _evaluation_callback(run)
+        callbacks = self.callback_handler.callbacks
+        callbacks.insert(0, callback)
+        try:
+            return evaluation_loop(self, dataloader, *args, **kwargs)
+        finally:
+            run.close()
+            detach(dataloader)
+            if callback in callbacks:
+                callbacks.remove(callback)
+
+    return evaluation_loop_with_prefetch
 
 
 def install(Trainer = None):
@@ -409,7 +450,7 @@ def install(Trainer = None):
         run = _Run(
             mode,
             int(getattr(self.args, "gradient_accumulation_steps", 1) or 1),
-            on_cpu = getattr(getattr(self.args, "device", None), "type", "cpu") == "cpu",
+            on_cpu = _on_cpu(self),
         )
         callback = _callback(run)
         callbacks = self.callback_handler.callbacks
@@ -424,6 +465,7 @@ def install(Trainer = None):
                 callbacks.remove(callback)
 
     Trainer.train = train_with_prefetch
+    Trainer.evaluation_loop = _evaluation_with_prefetch(Trainer.evaluation_loop)
     Trainer._unsloth_batch_prefetch = True
 
     skip = getattr(module, "skip_first_batches", None)
