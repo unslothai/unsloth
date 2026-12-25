@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { terminalJobStatus } from "../src/features/rag/types/rag.ts";
 import type {
@@ -753,6 +754,30 @@ test("a temporary chat left while its file is prepared uploads nothing", async (
       assert.deepEqual(app.errors, !temporary && fails ? ["Couldn't upload report.pdf"] : []);
     }
   }
+});
+
+test("a retried file of a temporary chat is cancelled like its first upload", async () => {
+  const vision = deferred<object>();
+  let prepared = 0;
+  const app = harness({
+    scope: { type: "thread", threadId: "t", temporary: true },
+    vision: async () => (prepared++ ? vision.promise : {}),
+    failUploads: 1,
+  });
+  await app.render().upload([report()]);
+  const sent = app.uploads.length;
+  const hook = app.render();
+  const retried = hook.retry(hook.documents[0]!.id);
+  await flush();
+  assert.equal(prepared, 2);
+  app.dispose();
+  vision.resolve({});
+  await retried;
+  assert.equal(app.uploads.length, sent);
+  assert.match(
+    readSrc("features/rag/components/thread-documents-bar.tsx"),
+    /temporary: isThreadIncognito\(effectiveThreadId\)/,
+  );
 });
 
 test("a job that answers after sign-out says nothing to the next account", async () => {

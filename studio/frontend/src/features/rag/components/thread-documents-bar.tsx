@@ -1060,7 +1060,12 @@ export function ThreadDocumentsBar({
     canRetry,
   } = useRagDocuments(
     effectiveThreadId && ragEnabled && ragSource.type === "thread"
-      ? { type: "thread", threadId: effectiveThreadId }
+      ? {
+          type: "thread",
+          threadId: effectiveThreadId,
+          // A retry uploads under this scope.
+          temporary: isThreadIncognito(effectiveThreadId),
+        }
       : null,
     lister,
   );
