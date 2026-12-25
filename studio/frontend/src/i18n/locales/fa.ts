@@ -262,7 +262,7 @@ export const fa = {
       planSave: "ذخیره به‌صورت Markdown",
       planSaveFailed: "ذخیرهٔ کارها ممکن نشد",
       openResearch: "باز شدن خودکار پژوهش",
-      openResearchDescription: "باز کردن این پنل هنگام شروع",
+      openResearchDescription: "باز کردن این پنل هنگام شروع پژوهش عمیق",
       side: "گفتگوی کناری",
       sideDescription: "دربارهٔ این گفتگو بپرسید بی‌آنکه چیزی به آن اضافه شود",
       sideNew: "گفتگوی کناری جدید",

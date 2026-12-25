@@ -254,7 +254,7 @@ export const fr = {
       planSave: "Enregistrer en Markdown",
       planSaveFailed: "Impossible d'enregistrer la liste À faire",
       openResearch: "Ouvrir la recherche automatiquement",
-      openResearchDescription: "Ouvrir ce panneau à son lancement",
+      openResearchDescription: "Ouvrir ce panneau au lancement d’une recherche approfondie",
       side: "Discussion annexe",
       sideDescription: "Posez une question sur cette discussion sans rien y ajouter",
       sideNew: "Nouvelle discussion annexe",

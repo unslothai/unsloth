@@ -255,7 +255,7 @@ export const he = {
       planSave: "שמור כ-Markdown",
       planSaveFailed: "לא ניתן לשמור את המשימות",
       openResearch: "פתיחת מחקר אוטומטית",
-      openResearchDescription: "פתיחת החלונית כשהוא מתחיל",
+      openResearchDescription: "פתיחת החלונית כשמחקר מעמיק מתחיל",
       side: "צ'אט צדדי",
       sideDescription: "שאלו על הצ'אט הזה בלי להוסיף לו",
       sideNew: "צ'אט צדדי חדש",

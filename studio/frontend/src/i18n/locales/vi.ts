@@ -262,7 +262,7 @@ export const vi = {
       planSave: "Lưu dạng Markdown",
       planSaveFailed: "Không thể lưu danh sách việc cần làm",
       openResearch: "Tự động mở nghiên cứu",
-      openResearchDescription: "Mở bảng này khi bắt đầu",
+      openResearchDescription: "Mở bảng này khi nghiên cứu sâu bắt đầu",
       side: "Trò chuyện phụ",
       sideDescription: "Hỏi về cuộc trò chuyện này mà không thêm gì vào",
       sideNew: "Trò chuyện phụ mới",

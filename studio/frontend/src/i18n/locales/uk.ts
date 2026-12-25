@@ -262,7 +262,7 @@ export const uk = {
       planSave: "Зберегти як Markdown",
       planSaveFailed: "Не вдалося зберегти завдання",
       openResearch: "Автовідкриття дослідження",
-      openResearchDescription: "Відкривати панель на початку",
+      openResearchDescription: "Відкривати панель на початку глибокого дослідження",
       side: "Бічний чат",
       sideDescription: "Запитайте про цей чат, нічого до нього не додаючи",
       sideNew: "Новий бічний чат",

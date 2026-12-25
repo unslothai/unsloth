@@ -254,7 +254,7 @@ export const ru = {
       planSave: "Сохранить как Markdown",
       planSaveFailed: "Не удалось сохранить задачи",
       openResearch: "Автооткрытие исследования",
-      openResearchDescription: "Открывать панель при запуске",
+      openResearchDescription: "Открывать панель при запуске глубокого исследования",
       side: "Побочный чат",
       sideDescription: "Спросите об этом чате, ничего в него не добавляя",
       sideNew: "Новый побочный чат",

@@ -254,7 +254,7 @@ export const zhCN = {
       planSave: "保存为 Markdown",
       planSaveFailed: "无法保存待办",
       openResearch: "自动打开研究",
-      openResearchDescription: "开始时打开此面板",
+      openResearchDescription: "深度研究开始时打开此面板",
       side: "旁聊",
       sideDescription: "询问此对话而不添加到其中",
       sideNew: "新旁聊",

@@ -252,7 +252,7 @@ export const sv = {
       planSave: "Spara som Markdown",
       planSaveFailed: "Det gick inte att spara att göra-listan",
       openResearch: "Öppna research automatiskt",
-      openResearchDescription: "Öppna panelen när den startar",
+      openResearchDescription: "Öppna panelen när djupgående research startar",
       side: "Sidochatt",
       sideDescription: "Fråga om den här chatten utan att lägga till något",
       sideNew: "Ny sidochatt",

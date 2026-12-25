@@ -254,7 +254,7 @@ export const ar = {
       planSave: "حفظ بتنسيق Markdown",
       planSaveFailed: "تعذّر حفظ المهام",
       openResearch: "فتح البحث تلقائيًا",
-      openResearchDescription: "فتح هذه اللوحة عند بدئه",
+      openResearchDescription: "فتح هذه اللوحة عند بدء البحث المتعمق",
       side: "محادثة جانبية",
       sideDescription: "اسأل عن هذه المحادثة دون الإضافة إليها",
       sideNew: "محادثة جانبية جديدة",

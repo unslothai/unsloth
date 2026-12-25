@@ -255,7 +255,7 @@ export const ja = {
       planSave: "Markdown として保存",
       planSaveFailed: "ToDo を保存できませんでした",
       openResearch: "リサーチを自動で開く",
-      openResearchDescription: "開始時にこのパネルを開く",
+      openResearchDescription: "ディープリサーチの開始時にこのパネルを開く",
       side: "サイドチャット",
       sideDescription: "このチャットに追加せずに質問できます",
       sideNew: "新しいサイドチャット",

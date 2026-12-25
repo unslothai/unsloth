@@ -254,7 +254,7 @@ export const hi = {
       planSave: "Markdown के रूप में सेव करें",
       planSaveFailed: "टू-डू सेव नहीं हो सके",
       openResearch: "रिसर्च अपने-आप खोलें",
-      openResearchDescription: "शुरू होने पर यह पैनल खोलें",
+      openResearchDescription: "गहन शोध शुरू होने पर यह पैनल खोलें",
       side: "साइड चैट",
       sideDescription: "इस चैट में कुछ जोड़े बिना इसके बारे में पूछें",
       sideNew: "नई साइड चैट",

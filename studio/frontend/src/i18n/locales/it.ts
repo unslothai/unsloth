@@ -251,7 +251,7 @@ export const it = {
       planSave: "Salva come Markdown",
       planSaveFailed: "Impossibile salvare l'elenco Da fare",
       openResearch: "Apri ricerca automaticamente",
-      openResearchDescription: "Apri questo pannello all’avvio",
+      openResearchDescription: "Apri questo pannello quando inizia la ricerca approfondita",
       side: "Chat laterale",
       sideDescription: "Chiedi di questa chat senza aggiungervi nulla",
       sideNew: "Nuova chat laterale",

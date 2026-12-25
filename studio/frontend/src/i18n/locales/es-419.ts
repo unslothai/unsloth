@@ -263,7 +263,7 @@ export const es419 = {
       planSave: "Guardar como Markdown",
       planSaveFailed: "No se pudieron guardar las tareas",
       openResearch: "Abrir investigación automáticamente",
-      openResearchDescription: "Abrir este panel cuando empiece",
+      openResearchDescription: "Abrir este panel cuando empiece la investigación profunda",
       side: "Chat lateral",
       sideDescription: "Pregunta sobre este chat sin agregar nada",
       sideNew: "Nuevo chat lateral",

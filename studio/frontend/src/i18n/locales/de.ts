@@ -254,7 +254,7 @@ export const de = {
       planSave: "Als Markdown speichern",
       planSaveFailed: "Die To-dos konnten nicht gespeichert werden",
       openResearch: "Recherche automatisch öffnen",
-      openResearchDescription: "Diese Leiste beim Start öffnen",
+      openResearchDescription: "Diese Leiste öffnen, wenn die Tiefenrecherche startet",
       side: "Nebenchat",
       sideDescription: "Frag zu diesem Chat, ohne etwas hinzuzufügen",
       sideNew: "Neuer Nebenchat",

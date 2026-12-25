@@ -254,7 +254,7 @@ export const ko = {
       planSave: "Markdown으로 저장",
       planSaveFailed: "할 일을 저장할 수 없습니다",
       openResearch: "리서치 자동 열기",
-      openResearchDescription: "시작되면 이 패널 열기",
+      openResearchDescription: "심층 리서치가 시작되면 이 패널 열기",
       side: "사이드 채팅",
       sideDescription: "이 채팅에 추가하지 않고 질문하기",
       sideNew: "새 사이드 채팅",

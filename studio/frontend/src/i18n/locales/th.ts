@@ -259,7 +259,7 @@ export const th = {
       planSave: "บันทึกเป็น Markdown",
       planSaveFailed: "บันทึกสิ่งที่ต้องทำไม่ได้",
       openResearch: "เปิดการค้นคว้าอัตโนมัติ",
-      openResearchDescription: "เปิดแผงนี้เมื่อเริ่ม",
+      openResearchDescription: "เปิดแผงนี้เมื่อการวิจัยเชิงลึกเริ่ม",
       side: "แชตข้าง",
       sideDescription: "ถามเกี่ยวกับแชตนี้โดยไม่เพิ่มอะไรลงไป",
       sideNew: "แชตข้างใหม่",

@@ -258,7 +258,7 @@ export const zhTW = {
       planSave: "儲存為 Markdown",
       planSaveFailed: "無法儲存待辦",
       openResearch: "自動開啟研究",
-      openResearchDescription: "開始時開啟此面板",
+      openResearchDescription: "深度研究開始時開啟此面板",
       side: "旁聊",
       sideDescription: "詢問此對話而不加入其中",
       sideNew: "新旁聊",

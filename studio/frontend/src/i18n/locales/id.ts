@@ -262,7 +262,7 @@ export const id = {
       planSave: "Simpan sebagai Markdown",
       planSaveFailed: "Tidak dapat menyimpan tugas",
       openResearch: "Buka riset otomatis",
-      openResearchDescription: "Buka panel ini saat dimulai",
+      openResearchDescription: "Buka panel ini saat riset mendalam dimulai",
       side: "Chat samping",
       sideDescription: "Tanyakan tentang chat ini tanpa menambahkannya",
       sideNew: "Chat samping baru",

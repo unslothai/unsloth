@@ -269,7 +269,7 @@ export const en = {
       planSave: "Save as Markdown",
       planSaveFailed: "Couldn't save the to-dos",
       openResearch: "Auto-open research",
-      openResearchDescription: "Open this panel when it starts",
+      openResearchDescription: "Open this panel when deep research starts",
       side: "Side chat",
       sideDescription: "Ask about this chat without adding to it",
       sideNew: "New side chat",

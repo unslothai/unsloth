@@ -262,7 +262,7 @@ export const nl = {
       planSave: "Opslaan als Markdown",
       planSaveFailed: "De taken konden niet worden opgeslagen",
       openResearch: "Onderzoek automatisch openen",
-      openResearchDescription: "Open dit paneel bij de start",
+      openResearchDescription: "Open dit paneel als diepgaand onderzoek start",
       side: "Zijchat",
       sideDescription: "Vraag iets over deze chat zonder er iets aan toe te voegen",
       sideNew: "Nieuwe zijchat",

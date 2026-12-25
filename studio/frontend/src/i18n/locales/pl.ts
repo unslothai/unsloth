@@ -262,7 +262,7 @@ export const pl = {
       planSave: "Zapisz jako Markdown",
       planSaveFailed: "Nie udało się zapisać listy do zrobienia",
       openResearch: "Otwieraj badanie automatycznie",
-      openResearchDescription: "Otwórz ten panel po rozpoczęciu",
+      openResearchDescription: "Otwórz ten panel po rozpoczęciu pogłębionego badania",
       side: "Czat boczny",
       sideDescription: "Zapytaj o ten czat, nic do niego nie dodając",
       sideNew: "Nowy czat boczny",

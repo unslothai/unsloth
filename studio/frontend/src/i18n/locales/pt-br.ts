@@ -254,7 +254,7 @@ export const ptBR = {
       planSave: "Salvar como Markdown",
       planSaveFailed: "Não foi possível salvar as tarefas",
       openResearch: "Abrir pesquisa automaticamente",
-      openResearchDescription: "Abrir este painel ao começar",
+      openResearchDescription: "Abrir este painel quando a pesquisa profunda começar",
       side: "Chat lateral",
       sideDescription: "Pergunte sobre este chat sem adicionar nada a ele",
       sideNew: "Novo chat lateral",

@@ -262,7 +262,7 @@ export const tr = {
       planSave: "Markdown olarak kaydet",
       planSaveFailed: "Yapılacaklar kaydedilemedi",
       openResearch: "Araştırmayı otomatik aç",
-      openResearchDescription: "Başladığında bu paneli aç",
+      openResearchDescription: "Derin araştırma başladığında bu paneli aç",
       side: "Yan sohbet",
       sideDescription: "Bu sohbete bir şey eklemeden onunla ilgili soru sorun",
       sideNew: "Yeni yan sohbet",

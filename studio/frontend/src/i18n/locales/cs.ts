@@ -262,7 +262,7 @@ export const cs = {
       planSave: "Uložit jako Markdown",
       planSaveFailed: "Úkoly se nepodařilo uložit",
       openResearch: "Otevírat výzkum automaticky",
-      openResearchDescription: "Otevřít tento panel při spuštění",
+      openResearchDescription: "Otevřít tento panel při spuštění hloubkového průzkumu",
       side: "Vedlejší chat",
       sideDescription: "Zeptejte se na tento chat, aniž byste do něj něco přidali",
       sideNew: "Nový vedlejší chat",
