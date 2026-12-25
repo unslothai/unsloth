@@ -728,6 +728,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
                 hosted_plain = True,
             ),
+            # 4B (Qwen3-4B, 3 x 2560) only; the 9B is not measured. BFL's fp8 file and our GGUFs keep this layer in bf16.
+            int8_float_input = (("context_embedder", 7680),),
             preview_factors = "flux2",
             # The KV checkpoint is no base or variant here (its GGUFs take the 9B's companions), but its own repo
             # loads as a pipeline and its quantised files tag it as their base.
