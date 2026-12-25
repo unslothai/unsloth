@@ -3,6 +3,7 @@
 
 """Radeon: causal attention through Unsloth's tiled kernels (unsloth/kernels/rocm_attention.py)."""
 
+import importlib.util
 import sys
 import types
 
@@ -267,7 +268,12 @@ def _check_one_graph(backend, device, dtype, tolerance):
 
 def test_one_graph_serves_every_row_length(monkeypatch):
     """The op traces without a graph break and with symbolic lengths (a CPU stand-in for the kernels)."""
-    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+    name = "unsloth.kernels.large_head_attention"
+    # Torch runs an op from the copy of the file loaded last, and other tests load copies: be the last.
+    spec = importlib.util.spec_from_file_location(name, pytest.importorskip(name).__file__)
+    lh = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, lh)
+    spec.loader.exec_module(lh)
 
     def keep(lo, hi, total):
         cols = torch.arange(total)
