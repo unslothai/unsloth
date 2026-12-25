@@ -108,6 +108,23 @@ def test_a_control_character_in_a_stored_value_is_dropped_too():
     assert "--top-k" in kept
 
 
+def test_poisoned_value_after_kept_flag_does_not_pop_preceding_flag():
+    kept, dropped = _lsa.drop_managed_flags(
+        [
+            "--no-warmup",
+            "--mlock",
+            "--chat-template",
+            "a\x00b",
+            "--grammar",
+            "\ud800",
+            "--flash-attn",
+        ]
+    )
+
+    assert kept == ["--no-warmup", "--mlock", "--flash-attn"]
+    assert dropped == ["--chat-template", "<value>", "--grammar", "<value>"]
+
+
 def test_the_inherited_load_path_drops_only_the_denied_flag(monkeypatch):
     import routes.inference as inference_route
 

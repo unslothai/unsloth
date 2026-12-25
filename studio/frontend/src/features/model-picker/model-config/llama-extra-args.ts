@@ -116,15 +116,29 @@ function valueIsAttached(token: string, flag: string): boolean {
   return raw.replace(UNDERSCORE, "-") !== flag;
 }
 
-function takesNextToken(
+function ownedValueCount(
+  tokens: readonly string[],
+  index: number,
   token: string,
   flag: string,
-  next: string | undefined,
-): boolean {
-  if (valueIsAttached(token, flag)) {
-    return false;
+): number {
+  const attached = valueIsAttached(token, flag);
+  const maxValues =
+    TWO_VALUE_FLAGS.has(flag) || OPTIONAL_SECOND_VALUE_FLAGS.has(flag)
+      ? attached
+        ? 1
+        : 2
+      : attached
+        ? 0
+        : 1;
+  let count = 0;
+  while (count < maxValues && index + 1 + count < tokens.length) {
+    if (extraArgFlagName(tokens[index + 1 + count]) !== null) {
+      break;
+    }
+    count += 1;
   }
-  return next !== undefined && extraArgFlagName(next) === null;
+  return count;
 }
 
 /** Mirrors drop_managed_flags so an install upgraded across a denylist change still loads; a flag
@@ -135,21 +149,20 @@ export function sanitizeStoredExtraArgs(
   limits?: { maxBytes?: number; windowsCommandBudget?: number },
 ): string[] {
   const kept: string[] = [];
-  let skipNext = false;
+  let skipRemaining = 0;
   for (const [index, token] of tokens.entries()) {
-    if (skipNext) {
-      skipNext = false;
+    if (skipRemaining > 0) {
+      skipRemaining -= 1;
       continue;
     }
     const flag = extraArgFlagName(token);
-    const next = tokens[index + 1];
     if (flag !== null && managed.has(flag)) {
-      skipNext = takesNextToken(token, flag, next);
+      skipRemaining = ownedValueCount(tokens, index, token, flag);
       continue;
     }
     if (isUnusableInArgv(token)) {
       if (flag !== null) {
-        skipNext = takesNextToken(token, flag, next);
+        skipRemaining = ownedValueCount(tokens, index, token, flag);
       } else if (
         kept.length > 0 &&
         extraArgFlagName(kept[kept.length - 1]) !== null
@@ -158,13 +171,19 @@ export function sanitizeStoredExtraArgs(
       }
       continue;
     }
-    if (
-      flag !== null &&
-      takesNextToken(token, flag, next) &&
-      next !== undefined &&
-      isUnusableInArgv(next)
-    ) {
-      continue;
+    if (flag !== null) {
+      const owned = ownedValueCount(tokens, index, token, flag);
+      let hasUnusableValue = false;
+      for (let offset = 1; offset <= owned; offset += 1) {
+        if (isUnusableInArgv(tokens[index + offset])) {
+          hasUnusableValue = true;
+          break;
+        }
+      }
+      if (hasUnusableValue) {
+        skipRemaining = owned;
+        continue;
+      }
     }
     kept.push(token);
   }
@@ -269,6 +288,10 @@ function dropUnvalidatableTokens(tokens: readonly string[]): string[] {
     }
     if (token.includes("=")) {
       // llama.cpp looks up the whole token, so "--top-k=20" is an unknown option.
+      droppedOwes =
+        TWO_VALUE_FLAGS.has(flag) || OPTIONAL_SECOND_VALUE_FLAGS.has(flag)
+          ? 1
+          : 0;
       pending = 0;
       twoValuePending = 0;
       ownerAt = -1;
@@ -276,7 +299,15 @@ function dropUnvalidatableTokens(tokens: readonly string[]): string[] {
     }
     if (token !== token.trim()) {
       // Padding is part of the looked-up token; drop its value too or it becomes positional.
-      droppedOwes = valueIsAttached(token, flag) ? 0 : 1;
+      const attached = valueIsAttached(token, flag);
+      droppedOwes =
+        TWO_VALUE_FLAGS.has(flag) || OPTIONAL_SECOND_VALUE_FLAGS.has(flag)
+          ? attached
+            ? 1
+            : 2
+          : attached
+            ? 0
+            : 1;
       pending = 0;
       twoValuePending = 0;
       ownerAt = -1;
@@ -309,10 +340,10 @@ export function dropManagedExtraArgs(
   managed: ReadonlySet<string>,
 ): string[] {
   const kept: string[] = [];
-  let skipNext = false;
+  let skipRemaining = 0;
   for (const [index, token] of tokens.entries()) {
-    if (skipNext) {
-      skipNext = false;
+    if (skipRemaining > 0) {
+      skipRemaining -= 1;
       continue;
     }
     const flag = extraArgFlagName(token);
@@ -320,7 +351,7 @@ export function dropManagedExtraArgs(
       kept.push(token);
       continue;
     }
-    skipNext = takesNextToken(token, flag, tokens[index + 1]);
+    skipRemaining = ownedValueCount(tokens, index, token, flag);
   }
   return kept;
 }
