@@ -5966,3 +5966,33 @@ def test_only_the_names_beside_a_tools_pictures_go():
     assert without_image_names(
         "user: Image file a.png:\n\n\nImage file b.png:\n\nImages returned by the tool call above: (2 of 3)\nHi"
     ) == ("user: Images returned by the tool call above: (2 of 3)\nHi")
+
+
+def test_a_turn_found_only_by_its_meaning_comes_before_matches_on_common_words(conn, monkeypatch):
+    fact = "Dentist checkup moved, now Thursday."
+    talk = [
+        m for n in range(9) for m in _turn(f"What do I have to do for the {n} of it", "That is it.")
+    ]
+    _archive(_turn(fact, "Noted.") + talk)
+    (gold,) = [r["id"] for r in conn.execute("SELECT id FROM chunks WHERE text LIKE '%dentist%'")]
+    rest = [r["id"] for r in conn.execute("SELECT id FROM chunks WHERE id != ?", (gold,))]
+    near = [retrieval.Hit(i, 1.0 - n / 100) for n, i in enumerate([gold, *rest])]
+    monkeypatch.setattr(retrieval, "retrieve_dense", lambda *_args, **_kwargs: near)
+    scope = store.conversation_archive_scope(THREAD)
+
+    def order(query):
+        return [
+            h.chunk_id
+            for h in conversation_archive._candidates(conn, scope, query, None, 8, THREAD)
+        ]
+
+    query = "When do I have to go for the appointment with my teeth"
+    assert order(query)[0] == gold
+    # A match on the question's own words still comes first.
+    assert order("Is it the 7 of it")[0] != gold
+
+    def no_model(*_args, **_kwargs):
+        raise retrieval.embeddings.EmbeddingModelDownloadRequiredError("not downloaded")
+
+    monkeypatch.setattr(retrieval, "retrieve_dense", no_model)
+    assert order(query)

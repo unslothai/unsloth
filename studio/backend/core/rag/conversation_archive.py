@@ -2828,20 +2828,13 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
             seen.add(hit.chunk_id)
         if len(hits) >= fetch:
             break
-    if len(hits) < fetch:
+    # What only the meaning finds comes next: fused with a match on every common word, it came last.
+    for mode in ("lexical",) if _rest_hung and _resting() else ("dense", "lexical"):
+        if len(hits) >= fetch:
+            break
         try:
-            seen = {hit.chunk_id for hit in hits}
-            # Legs sized to the fetch: at the default 30 each, widening past 60 reads as an exhausted archive.
-            legs = max(fetch, config.TOP_K_LEXICAL, config.TOP_K_DENSE)
             for hit in retrieval.retrieve_hybrid(
-                conn,
-                scope,
-                query,
-                k = fetch,
-                model_name = model,
-                mode = "lexical" if _rest_hung and _resting() else "hybrid",
-                lexical_k = legs,
-                dense_k = legs,
+                conn, scope, query, k = fetch, model_name = model, mode = mode
             ):
                 if hit.chunk_id not in seen:
                     hits.append(hit)
@@ -2856,6 +2849,7 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
             logger.warning(
                 "conversation_archive.dense_unavailable thread_id=%s", thread_id, exc_info = True
             )
+            break
     return hits
 
 
