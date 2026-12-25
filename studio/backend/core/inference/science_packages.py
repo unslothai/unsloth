@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows Studio is installed without these packages; code that needs one adds it, except with Smart App Control on."""
+"""Windows Studio is installed without these packages. Code that needs one adds it; with Smart App Control on only
+contourpy, since it always refuses the others."""
 
 from __future__ import annotations
 
@@ -21,7 +22,10 @@ from utils.code_integrity import smart_app_control_is_on
 
 logger = get_logger(__name__)
 
-_PACKAGES = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
+_REFUSED = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
+# matplotlib needs contourpy for contour plots only. Smart App Control accepted 1.4.0 on some PCs, so it is tried.
+_PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0"}
+_CONTOUR = re.compile(r"\.(?:tri)?contourf?\b")
 _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([^\n;#"']+))""")
 # A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.
 _SCRIPT = re.compile(r"""(?<![^\s"'|<>&;])[^\s"'|<>&;]+\.py\b""")
@@ -40,7 +44,7 @@ _failed: dict[str, float] = {}
 
 
 def _imported(code: str) -> set[str]:
-    names = set()
+    names = {"contourpy"} if _CONTOUR.search(code) else set()
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
@@ -158,9 +162,10 @@ def add_what_code_imports(
                 names |= _imported(file.read(1_000_000))
         except (OSError, ValueError):
             pass
-    if names and smart_app_control_is_on():
+    refused = names & _REFUSED.keys()
+    if refused and smart_app_control_is_on():
         return (
-            f"Not run: {_listed(names)} cannot be used on this PC. Windows Smart App Control is on and refuses files "
+            f"Not run: {_listed(refused)} cannot be used on this PC. Windows Smart App Control is on and refuses files "
             "of it. Write the code without it, for example with numpy, pandas or torch."
         )
     _add(names, cancel_event)
@@ -224,7 +229,7 @@ def _loads(source: str) -> tuple[set[str], set[str]]:
             )
             continue
         todo.extend(ast.iter_child_nodes(node))
-    return packages & _PACKAGES.keys(), beside
+    return packages & _REFUSED.keys(), beside
 
 
 def _model_cannot_load_without(files) -> set[str]:

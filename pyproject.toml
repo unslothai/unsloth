@@ -234,8 +234,6 @@ huggingfacenotorch = [
     "accelerate>=0.34.1",
     "peft>=0.18.0,!=0.11.0",
     "huggingface_hub>=0.34.0",
-    # Rust extension with no win_arm64 wheel; only used under HF_HUB_ENABLE_HF_TRANSFER=1.
-    "hf_transfer ; sys_platform != 'win32' or platform_machine != 'ARM64'",
     # 0.39 is the floor the diffusion stack assumes (Krea2Pipeline, Flux2, Z-Image).
     # Conditional because diffusers dropped Python 3.9 in 0.37.
     "diffusers>=0.39.0 ; python_version >= '3.10'",
@@ -1079,7 +1077,6 @@ colab-new = [
     "numpy",
     "protobuf",
     "huggingface_hub>=0.34.0",
-    "hf_transfer",
     "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
     "unsloth[triton]",
     "sentence-transformers",

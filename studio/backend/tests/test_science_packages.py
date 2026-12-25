@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import inspect
 import ntpath
+import re
 import subprocess
 import sys
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -45,10 +47,27 @@ def windows(monkeypatch):
         ("print('import scipy is a text')", set()),
         ('doc = """\nimport scipy\n"""\nimport numba', {"numba"}),
         ("import scipy\nprint(", {"scipy"}),
+        ("import matplotlib.pyplot as plt\nplt.contourf(x, y, z)", {"contourpy"}),
+        ('python -c "import matplotlib.pyplot as plt; plt.tricontour(x, y, z)"', {"contourpy"}),
+        ("import cv2\nc, _ = cv2.findContours(a, 1, 2)\ncv2.drawContours(a, c, -1, 0)", set()),
     ],
 )
 def test_what_code_imports(code, names):
     assert science._imported(code) == names
+
+
+def test_the_chat_gets_the_version_that_studio_fixes_for_windows():
+    from packaging.requirements import Requirement
+
+    file = Path(__file__).parents[1] / "requirements" / "single-env" / "constraints.txt"
+    fixed = {
+        row.name: {spec.version for spec in row.specifier}
+        for row in map(Requirement, re.findall(r"(?m)^\S+==.*win32.*$", file.read_text("utf-8")))
+    }
+    limited = [Requirement(value) for value in science._PACKAGES.values() if "<=" in value]
+    assert limited
+    for asked in limited:
+        assert {spec.version for spec in asked.specifier} == fixed[asked.name]
 
 
 def test_installs_once_and_only_what_is_missing(windows):
@@ -131,6 +150,14 @@ def test_with_smart_app_control_on_the_code_does_not_run(windows, monkeypatch):
     assert "scikit-learn" in science.add_what_code_imports("from sklearn import svm")
     assert science.add_what_code_imports("import numpy") is None
     assert windows == []
+
+
+def test_with_smart_app_control_on_contour_plots_still_get_their_package(windows, monkeypatch):
+    monkeypatch.setattr(science, "smart_app_control_is_on", lambda: True)
+    assert science.add_what_code_imports("ax.contour(z)") is None
+    assert windows == [["contourpy"]]
+    refusal = science.add_what_code_imports("import scipy\nax.contour(z)")
+    assert "scipy" in refusal and "contourpy" not in refusal
 
 
 @pytest.mark.parametrize("fails", ["exit code", "exception"])

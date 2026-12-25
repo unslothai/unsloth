@@ -144,6 +144,12 @@ def test_studio_extra_matches_requirement_versions():
     """Compare versions and markers, not just names: bare extras let pip resolve a different stack."""
     extra = _specs(_studio_extra())
     required = _specs(_requirement_lines(STUDIO_TXT))
+    # Windows gets matplotlib without contourpy from extras-no-deps.txt; an extra cannot leave a dependency out.
+    ours = {row for row in required if row[0] == "matplotlib"}
+    theirs = {row for row in extra if row[0] == "matplotlib"}
+    assert {row[:2] for row in ours} == {row[:2] for row in theirs}
+    assert [row[2] for row in ours] == ['sys_platform != "win32"']
+    required, extra = required - ours, extra - theirs
 
     missing = sorted(required - extra)
     surplus = sorted(extra - required)
