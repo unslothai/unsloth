@@ -1070,7 +1070,7 @@ _SAME_PASS_NEIGHBOURS = 3
 
 
 def _installed_by_studio(last_pass_ms: float, wanted: set, asked: set) -> set:
-    """*asked*: what every pass installs when missing, so an older one is Studio's without a burst."""
+    """*asked*: what every pass installed when missing until it was dropped; one from then is Studio's without a burst."""
     from bisect import bisect_left, bisect_right
     from importlib.metadata import distributions
 
