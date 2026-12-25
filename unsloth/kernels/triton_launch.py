@@ -27,6 +27,7 @@ except ImportError:
 
 __all__ = [
     "launch",
+    "launch_eager",
     "relaunch",
     "tag_compile_cache",
     "sync_compile_cache_tag_to_workers",
@@ -52,6 +53,7 @@ _ENABLED = (
     and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
 )
 _CACHE = {}
+_KERNELS = {}  # keeps every cached kernel alive: the key holds its id (hashing a JITFunction runs Python code)
 _knobs = getattr(triton, "knobs", None)
 
 
@@ -102,21 +104,25 @@ def relaunch(entry, grid, device_index, args):
     return True
 
 
+def _number_key(arg):
+    return (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
+
+
 def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
     """kernel[grid](*args, **constexprs, **options) on the current stream of device_index, which
     must be the current device. args are the runtime arguments in signature order, before every
-    constexpr: n_tensors tensors, then integers or floats. Returns the cache entry relaunch() takes, or None."""
+    constexpr: n_tensors tensors, then numbers and tensors in any order. Returns the cache entry relaunch() takes, or None."""
     global _ENABLED
     if _ENABLED and not _hooks_set():
         key = (
-            kernel,
+            id(kernel),
             device_index,
             tuple(constexprs.values()),
             tuple(options.values()),
             tuple(map(_tensor_key, args[:n_tensors])),
             tuple(
                 [
-                    (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
+                    _tensor_key(arg) if isinstance(arg, torch.Tensor) else _number_key(arg)
                     for arg in args[n_tensors:]
                 ]
             ),
@@ -148,11 +154,22 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
             names = kernel.arg_names[len(args) :]
             if len(names) == len(constexprs):
                 compiled.run  # loads the module now, so the fast path never does
+                _KERNELS[id(kernel)] = kernel
                 entry = _CACHE[key] = (compiled, tuple(constexprs[name] for name in names))
                 return entry
         return None
     kernel[grid](*args, **constexprs, **options)
     return None
+
+
+def launch_eager(kernel, grid, args, n_tensors, constexprs, device, **options):
+    """launch() for a plain call on a GPU, kernel[grid] while compiling and everywhere else."""
+    # is_compiling first: Dynamo must not read (and guard on) the mutable _ENABLED.
+    if not torch.compiler.is_compiling() and _ENABLED and device.type == "cuda":
+        if isinstance(kernel, triton.runtime.jit.JITFunction):
+            launch(kernel, grid, args, n_tensors, constexprs, device.index, **options)
+            return
+    kernel[grid](*args, **constexprs, **options)
 
 
 try:
