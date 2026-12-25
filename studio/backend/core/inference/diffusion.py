@@ -560,7 +560,7 @@ from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
-from . import page_read_ahead
+from . import card_room_ahead, page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     start_load_prefetch,
@@ -9133,7 +9133,9 @@ class DiffusionBackend:
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
             from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+
             hand_media_imports_to_load("image load", logger)
+            page_read_ahead.speed_chosen(kwargs.get("speed_mode"))
             gate_torch_stack_import("image load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
@@ -14443,6 +14445,25 @@ class DiffusionBackend:
                                     )
                                     else ()
                                 )
+                                _te_files = (
+                                    te_precast_files(
+                                        fam,
+                                        fetch_base,
+                                        text_encoder_quant,
+                                        target,
+                                        cache_dir = hub_cache_dir(),
+                                    )
+                                    if _te_replaced
+                                    else ()
+                                )
+                                # Unset is Auto. Speed off by hand keeps MIOpen's own solver tables: nothing opens
+                                # Studio's before it. Earlier it would hold up the imports instead of the card.
+                                if (
+                                    speed_mode is None
+                                    or normalize_speed_mode(speed_mode) != SPEED_OFF
+                                ):
+                                    from .diffusion_rocm_miopen_db import warm_ahead
+                                    warm_ahead(getattr(target, "device", None), logger)
                                 self._load_prefetch = start_load_prefetch(
                                     fam,
                                     _base_local_dir or fetch_base,
@@ -14462,17 +14483,10 @@ class DiffusionBackend:
                                     cache_dir = hub_cache_dir(),
                                     logger = logger,
                                     variant = _fp16_variant,
-                                )
-                                _te_files = (
-                                    te_precast_files(
-                                        fam,
-                                        fetch_base,
-                                        text_encoder_quant,
-                                        target,
-                                        cache_dir = hub_cache_dir(),
-                                    )
-                                    if _te_replaced
-                                    else ()
+                                    target = target,
+                                    resident_with = (
+                                        _te_files if plan.offload_policy == OFFLOAD_NONE else None
+                                    ),
                                 )
                                 page_read_ahead.note(_te_files)
                                 self._load_te_prefetch = start_te_prefetch(
@@ -14620,6 +14634,7 @@ class DiffusionBackend:
                                             seed_source, next(iter(seeded.values()), None)
                                         )
                                     else:
+                                        card_room_ahead.drop()  # taken for the file that was not read
                                         # The plan was priced on the seed landing, so re-plan at bf16 without it.
                                         from utils.native_path_leases import redact_native_paths
 
@@ -16810,6 +16825,8 @@ class DiffusionBackend:
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode
                     request_background_encoder_pins(pipe)
+                    if plan.offload_policy != OFFLOAD_NONE:
+                        card_room_ahead.drop()
                     # TP placement is atomic: a placement that cannot keep the shards resident uninstalls TP and
                     # places the unsplit denoiser with the plan it had before TP
                     (effective_policy, effective_tiling), plan = _tp2_place(
@@ -17215,6 +17232,7 @@ class DiffusionBackend:
                 finally:
                     self._stop_load_prefetch()
                     self._stop_te_prefetch()
+                    card_room_ahead.drop()
                     if pending_cache_write is not None:
                         try:
                             if state_committed:
