@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
+
+fix_transformers_awq_gptqmodel_meta_import()
+del fix_transformers_awq_gptqmodel_meta_import
+
 from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 
 separate_avx2_compile_cache()
@@ -635,6 +640,17 @@ def _cpu_load(
         return FastLanguageModel.from_pretrained(
             *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
         )
+    # As on GPU: config, model and tokenizer share one parse of the GGUF's metadata.
+    with _gguf_packed_module()._gguf_metadata_memo():
+        return _cpu_load_gguf(handling, *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+
+
+def _cpu_load_gguf(
+    handling,
+    *args,
+    unsloth_tiled_mlp = False,
+    **kwargs,
+):
     if kwargs.get("gguf_packed"):
         return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
     try:
@@ -964,6 +980,14 @@ except ImportError:
             raise ImportError("Unsloth: CPU training needs TRL. Install it with `pip install trl`.")
 
     _SFTTrainer = _SFTConfig
+
+
+try:
+    from ._row_tools import patch_trl_row_tools
+    patch_trl_row_tools()
+    del patch_trl_row_tools
+except ImportError:
+    pass
 
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)

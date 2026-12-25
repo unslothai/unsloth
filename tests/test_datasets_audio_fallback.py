@@ -103,25 +103,119 @@ def test_an_m4a_row_decodes_through_pyav(broken_torchcodec):
     assert 0.4 <= float(np.abs(array).max()) <= 0.6
 
 
-@pytest.mark.parametrize("shape", ["absent", "broken"])
-def test_resampling_works_without_a_usable_librosa(broken_torchcodec, monkeypatch, tmp_path, shape):
+@pytest.mark.parametrize("without", [("soxr",), ("soxr", "torch")])
+@pytest.mark.parametrize("rate, target", [(16000, 24000), (22050, 16000), (48000, 16000)])
+def test_resampling_works_without_soxr(monkeypatch, without, rate, target):
+    import sys
+
+    soxr = pytest.importorskip("soxr")
+    pytest.importorskip("av")
+    monkeypatch.setattr(sys, "platform", "win32")
+    for name in without:
+        monkeypatch.setitem(sys.modules, name, None)
+    array = (0.5 * np.sin(2 * np.pi * 440 * np.arange(rate) / rate)).astype(np.float32)
+    out = import_fixes._audio_resample(array, rate, target)
+    real = soxr.resample(array, rate, target, quality = "soxr_hq")
+    assert len(out) == target and out.dtype == np.float32
+    middle = slice(target // 10, -target // 10)
+    assert np.abs(out[middle] - real[middle]).max() < 1e-3
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("soxr", ["absent", "broken"])
+def test_without_soxr_other_systems_resample_through_pyav(monkeypatch, tmp_path, platform, soxr):
     import sys
 
     pytest.importorskip("av")
-    if shape == "absent":
-        monkeypatch.setitem(sys.modules, "librosa", None)
-    else:
-        # An old librosa beside numpy 2 raises AttributeError at import; that must reach PyAV too.
-        (tmp_path / "librosa.py").write_text(
-            "raise AttributeError('np.complex was removed')\n", encoding = "utf-8"
-        )
-        monkeypatch.delitem(sys.modules, "librosa", raising = False)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(import_fixes, "_audio_resample_filter", lambda *a: pytest.fail("torch"))
+    monkeypatch.setitem(sys.modules, "soxr", None)
+    if soxr == "broken":
+        (tmp_path / "soxr.py").write_text("raise AttributeError('_ARRAY_API')\n", encoding = "utf-8")
+        monkeypatch.delitem(sys.modules, "soxr")
         monkeypatch.syspath_prepend(str(tmp_path))
     out = import_fixes._audio_resample(np.zeros(1600, dtype = np.float32), 16000, 24000)
-    assert len(out) == pytest.approx(2400, abs = 8)
+    assert len(out) == 2400
+
+
+def test_smart_app_control_is_not_asked_about_soxr(monkeypatch):
+    import sys
+
+    pytest.importorskip("torch")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: True)
+    monkeypatch.delitem(sys.modules, "soxr", raising = False)
+    import_fixes._audio_resample(np.zeros(1600, dtype = np.float32), 16000, 24000)
+    assert "soxr" not in sys.modules
+
+
+@pytest.mark.parametrize("rate", [8000, 16000, 22050, 44100, 48000])
+@pytest.mark.parametrize("seconds", [0.01, 1.3, 30])
+def test_resampling_gives_librosas_numbers(monkeypatch, rate, seconds):
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
+    librosa = pytest.importorskip("librosa")
+    array = np.random.default_rng(0).standard_normal(int(rate * seconds)).astype(np.float32) * 0.1
+    for target in (16000, 22050, 24000):
+        if target != rate:
+            out = import_fixes._audio_resample(array, rate, target)
+            real = librosa.resample(array, orig_sr = rate, target_sr = target)
+            assert out.dtype == real.dtype
+            np.testing.assert_array_equal(out, real)
+
+
+@pytest.mark.parametrize("rate, target", [(44100, 16000), (17090, 16000), (16000, 24000)])
+def test_the_filter_in_plain_torch_gives_torchaudios_numbers(monkeypatch, rate, target):
+    import sys
+
+    torch = pytest.importorskip("torch")
+    functional = pytest.importorskip("torchaudio.functional")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "soxr", None)
+    array = np.random.default_rng(0).standard_normal(rate // 2).astype(np.float32) * 0.1
+    real = functional.resample(
+        torch.from_numpy(array),
+        rate,
+        target,
+        lowpass_filter_width = 128,
+        rolloff = 0.97,
+        resampling_method = "sinc_interp_kaiser",
+    ).numpy()
+    out = import_fixes._audio_resample(array, rate, target)
+    assert len(out) == len(real) and np.abs(out - real).max() < 1e-4
+
+
+@pytest.mark.parametrize("without", [(), ("soxr",), ("soxr", "torch")])
+@pytest.mark.parametrize("samples", [0, 1, 16, 40])
+def test_a_few_samples_resample_too(monkeypatch, without, samples):
+    """Windows on ARM has neither soxr nor torchaudio, and PyAV gives nothing for a few samples."""
+    import sys
+
+    pytest.importorskip("av" if without else "soxr")
+    monkeypatch.setattr(sys, "platform", "win32")
+    for name in without:
+        monkeypatch.setitem(sys.modules, name, None)
+    out = import_fixes._audio_resample(np.zeros(samples, dtype = np.float32), 8000, 16000)
+    assert len(out) == 2 * samples and out.dtype == np.float32
+
+
+def test_an_odd_rate_builds_no_filter_of_gigabytes(monkeypatch):
+    import sys
+
+    pytest.importorskip("av")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "soxr", None)
+    assert import_fixes._audio_resample_filter(44099, 16000) == (None, 0)
+    out = import_fixes._audio_resample(np.zeros(44099, dtype = np.float32), 44099, 16000)
+    assert len(out) == 16000
+
+
+def test_resampling_refuses_audio_that_is_not_finite():
+    with pytest.raises(ValueError, match = "finite"):
+        import_fixes._audio_resample(np.array([0.0, np.nan], dtype = np.float32), 16000, 24000)
 
 
 def test_a_working_torchcodec_is_left_alone(monkeypatch):
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
     from datasets import config
     from datasets.features.audio import Audio
 
@@ -195,6 +289,7 @@ def test_a_wheel_that_raises_anything_at_import_is_disabled(
     broken_torchcodec, monkeypatch, tmp_path
 ):
     # A damaged torchcodec can raise anything, so every failure disables it the same way.
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
     import sys
 
     pkg = tmp_path / "torchcodec"
@@ -383,6 +478,7 @@ def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
     broken_torchcodec, monkeypatch, tmp_path, core
 ):
     """0.16 and later import without FFmpeg."""
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
     import sys
     import warnings
 
@@ -514,14 +610,16 @@ def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
     import av.filter
 
     row = _m4a_bytes()
-    monkeypatch.setitem(sys.modules, "librosa", None)  # resample through PyAV
+    monkeypatch.setitem(sys.modules, "soxr", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
     gc.collect()
     gc.disable()
     try:
         for _ in range(3):
             array, rate = import_fixes._audio_decode_with_av(io.BytesIO(row))
             assert len(import_fixes._audio_resample(array, rate, 16000)) > 15000
-        assert not [o for o in gc.get_objects() if isinstance(o, av.filter.Graph)]
+        # Not isinstance: it follows weakref proxies, and Numba leaves dead ones behind.
+        assert not [o for o in gc.get_objects() if issubclass(type(o), av.filter.Graph)]
     finally:
         gc.enable()
 

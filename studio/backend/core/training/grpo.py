@@ -64,6 +64,10 @@ class _AutoReference(str):
     """An automatic `ground_truth` column: only a cell with one answer counts, as in reward_model."""
 
 
+class _AutoCompletion(str):
+    """A prompt-completion pair supplies one reply, never a whole dialogue."""
+
+
 def _single_answer(value: Any) -> Any:
     """A scalar answer, also as the only item of a list or of {"target": ...}; None for several or none."""
     if isinstance(value, dict):
@@ -99,6 +103,8 @@ def _holds_json_dicts(answer: Any) -> bool:
 
 def _answer_text(value: Any, column: Any = None) -> str:
     """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
+        return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
     if isinstance(value, dict) and "content" not in value:
@@ -287,6 +293,84 @@ def _trailing_fraction(text: str, number_end: int):
     return False
 
 
+# Matched against a whole factor, so a subexpression never replaces a sum.
+_DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_ROOT_OR_PI = _re.compile(
+    rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
+    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*(?:\{{(-?{_DECIMAL})\}}|\((-?{_DECIMAL})\)|(-?{_DECIMAL})))"
+)
+
+
+def _root_or_pi_number(text: str):
+    """Use False for unsupported symbolic expressions and None for invalid real values."""
+    markers = ("sqrt", "√", "pi", "π")
+    if not any(mark in text for mark in markers):
+        return parse_number(text)
+    # Closing prose or a lone "\]" may follow the answer line.
+    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
+    answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    answer = answer.strip().rstrip(".,").strip()
+    if answer.endswith("</answer>"):
+        answer = answer[:-9].rpartition("<answer>")[2].strip()
+    answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
+    if not any(mark in answer for mark in markers):
+        return parse_number(text)
+    if len(answer) > 256:
+        return False
+    for left, right in (
+        ("$$", "$$"),
+        ("$", "$"),
+        (r"\(", r"\)"),
+        (r"\[", r"\]"),
+        (r"\boxed{", "}"),
+    ):
+        if answer.startswith(left) and answer.endswith(right):
+            answer = answer[len(left) : -len(right)].strip()
+    answer = answer.replace(r"\,", " ")
+    fraction = _re.fullmatch(r"([+-]?)\s*\\[dt]?frac\s*\{(.+)\}\s*\{(.+)\}", answer)
+    if fraction:
+        sign, top, bottom = fraction.groups()
+    else:
+        top, slash, bottom = answer.partition("/")
+        sign = ""
+        if not slash:
+            bottom = "1"
+
+    def factor(part):
+        part = part.strip()
+        if _re.fullmatch(rf"[+-]?{_DECIMAL}", part):
+            return float(part)
+        match = _ROOT_OR_PI.fullmatch(part)
+        if not match:
+            return False
+        prefix, scale, braced, parenthesized, bare = match.groups()
+        root = braced or parenthesized or bare
+        value = math.pi if root is None else math.sqrt(float(root))
+        return (-1 if prefix == "-" else 1) * float(scale or 1) * value
+
+    try:
+        a, b = factor(top), factor(bottom)
+        if a is False or b is False:
+            # Plain "pi" can also occur in prose ("spin", "pi is about 3.14").
+            if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+                return parse_number(text)
+            return False
+        if not b or not math.isfinite(b):
+            return None
+        value = (-a if sign == "-" else a) / b
+        return value if math.isfinite(value) else None
+    except ValueError:
+        return None
+
+
+def _numeric_values(reference: str, text: str):
+    # If either side is unsupported, both keep the last-number extraction so equal answers still match.
+    want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
+    if want is False or got is False:
+        return parse_number(reference), parse_number(text)
+    return want, got
+
+
 def parse_number(value: Any) -> Optional[float]:
     """The last number in value: commas, a currency sign and a trailing % are tolerated."""
     text = _completion_text(value) if not isinstance(value, (int, float)) else value
@@ -372,10 +456,9 @@ def _numeric_match(spec: dict) -> Callable:
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
             reference = extract_answer(answer, "auto") if answer is not None else ""
-            want = parse_number(reference)
             # last_number takes the full text: parse_number needs the context around the number.
             text = extract_answer(completion, "full" if mode == "last_number" else mode)
-            got = parse_number(text)
+            want, got = _numeric_values(reference, text)
             if want is None or got is None:
                 scores.append(0.0)
                 continue
@@ -607,6 +690,13 @@ def resolve_columns(
                 names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
+            # TRL prompt-completion data. A rollout next to a grading spec isn't a reference.
+            if (
+                prompt == "prompt"
+                and "completion" in columns
+                and not ("ground_truth" in columns or "reward_model" in columns)
+            ):
+                names.append(_AutoCompletion("completion"))
         answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
@@ -804,6 +894,18 @@ def _tool_keys_in_use(dataset, column: str) -> set:
         if any(pc.any(mask).as_py() for mask in used):
             return set(_TOOL_FIELDS)
     return set()
+
+
+def tools_cell(example: dict) -> Optional[str]:
+    """JSON text, because Arrow would give each function the parameter names of all the others."""
+    from utils.datasets.chat_templates import _row_tools
+
+    tools = _row_tools(example["tools"])
+    return json.dumps(tools, ensure_ascii = False) if tools else None
+
+
+def row_tools_kwargs(row: dict) -> dict:
+    return {"tools": json.loads(row["tools"])} if row.get("tools") else {}
 
 
 def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
@@ -1017,6 +1119,8 @@ def build_prompt_dataset(
             out["answer"] = _answer_text(example[answer_col], answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
+        if keeps_tools:
+            out["tools"] = tools_cell(example)
         return out
 
     from datasets import Value
@@ -1026,6 +1130,9 @@ def build_prompt_dataset(
     features = {"prompt": turn_features(dataset, [prompt_col], tool_keys)}
     if answer_col is not None or answer_from_messages:
         features["answer"] = text
+    keeps_tools = "tools" in columns and "tools" not in (prompt_col, answer_col, *(choice or ()))
+    if keeps_tools:
+        features["tools"] = text
     mapped = map_rows(
         dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
     )
@@ -1101,10 +1208,19 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
     return kwargs
 
 
-def prompt_token_count(tokenizer, messages: list) -> int:
+def text_token_count(tokenizer, text: str) -> int:
+    # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
+    inner = getattr(tokenizer, "tokenizer", None)
+    ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
+    return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
+
+
+def prompt_token_count(tokenizer, messages: list, **template_kwargs) -> int:
     """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
     try:
-        text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
+        text = tokenizer.apply_chat_template(
+            messages, tokenize = False, add_generation_prompt = True, **template_kwargs
+        )
     except Exception as exc:
         if not any(m.get("role") == "tool" for m in messages):
             raise
@@ -1112,17 +1228,17 @@ def prompt_token_count(tokenizer, messages: list) -> int:
             "This model's chat template cannot show tool results, which this dataset's prompts hold "
             f"({exc}). Pick a model with tool calling, or a dataset without tool turns."
         ) from exc
-    # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
-    inner = getattr(tokenizer, "tokenizer", None)
-    ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
-    return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
+    return text_token_count(tokenizer, text)
 
 
 def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):
     """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front
     (TRL's own advice); on older TRL nothing reaches its truncation. Returns (dataset, dropped)."""
     kept = dataset.filter(
-        lambda example: prompt_token_count(tokenizer, example["prompt"]) <= max_prompt_length,
+        lambda example: (
+            prompt_token_count(tokenizer, example["prompt"], **row_tools_kwargs(example))
+            <= max_prompt_length
+        ),
         desc = "Dropping GRPO prompts over max_prompt_length",
     )
     dropped = len(dataset) - len(kept)

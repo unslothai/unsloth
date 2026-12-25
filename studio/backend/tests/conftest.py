@@ -16,6 +16,13 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
+_amx = _iso.parents[3] / "unsloth" / "_onednn_amx_env.py"
+if _amx.is_file():
+    _spec = _ilu.spec_from_file_location("_unsloth_onednn_amx_env", _amx)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _mod.install()
+
 import collections
 import contextlib
 import errno
@@ -29,6 +36,24 @@ import types
 from pathlib import Path
 
 import pytest
+
+_importorskip = pytest.importorskip
+
+
+@functools.wraps(_importorskip)
+def _importorskip_no_stand_in(modname, *args, **kwargs):
+    """On Apple Silicon unsloth_zoo puts a stand-in for Triton into this process; child processes have none."""
+    __tracebackhide__ = True
+    module = _importorskip(modname, *args, **kwargs)
+    held = sys.modules.get("triton") if modname.partition(".")[0] == "triton" else None
+    if getattr(held, "__name__", None) == "unsloth_zoo.stubs.triton_stub":
+        raise pytest.skip.Exception(
+            "needs triton, this is unsloth_zoo's stand-in", allow_module_level = True
+        )
+    return module
+
+
+pytest.importorskip = _importorskip_no_stand_in
 
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
@@ -251,6 +276,15 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
         monkeypatch.setattr(module, "_INGEST_FAILED", False)
+        monkeypatch.setattr(module, "_UNREACHABLE", False, raising = False)
+
+
+@pytest.fixture(autouse = True)
+def _no_preview_owner_left_by_another_test(monkeypatch):
+    """A model switch marks the slot preview-owned for the whole process; later chat requests are then checked early."""
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_preview_resident_ident"):
+        monkeypatch.setattr(module, "_preview_resident_ident", None)
 
 
 @pytest.fixture(autouse = True)
@@ -287,6 +321,18 @@ def _no_leaked_missing_patch_helpers():
     module = sys.modules.get("core.inference.diffusion_patch_backend")
     if getattr(module, "_HELPERS", None) == {}:
         module._HELPERS = None
+
+
+@pytest.fixture
+def tool_clock(monkeypatch):
+    """The clock tool calls are timed with; a fake tool moves ``tool_clock[0]`` to be slow."""
+    from types import SimpleNamespace
+
+    from core.inference import tool_loop_controller
+
+    now = [0.0]
+    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(perf_counter = lambda: now[0]))
+    return now
 
 
 @pytest.fixture
@@ -971,6 +1017,12 @@ def _isolate_xet_health_state():
     hf_xet_health.clear_xet_health()
     yield
     hf_xet_health.clear_xet_health()
+
+
+@pytest.fixture(autouse = True)
+def _no_background_whisper_install(monkeypatch):
+    from utils import whisper_cpp_update
+    monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
 
 
 @pytest.fixture(autouse = True)

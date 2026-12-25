@@ -215,7 +215,7 @@ def _namespace() -> Any:
     if not _STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _STORE.append(Namespace("rocm_block_compile", _SOURCES))
+            _STORE.append(Namespace("rocm_block_compile", _SOURCES, quant_sources = False))
         except Exception:  # noqa: BLE001
             _STORE.append(None)
     return _STORE[0]

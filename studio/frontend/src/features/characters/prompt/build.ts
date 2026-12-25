@@ -234,6 +234,12 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 
 const isHiddenTurn = (meta: RoleplayMessageMeta | null | undefined) => meta?.kind === "opening" || meta?.kind === "turn";
 
+export function systemText(sections: readonly PromptSection[]): string {
+  return sections
+    .map((section, index) => (index === 0 ? section.text : `## ${section.label}\n${section.text}`))
+    .join("\n\n");
+}
+
 type Expand = (value: string, options?: { char?: string; original?: string; turn?: boolean }) => string;
 
 /** Fired lore for the whole cast, newest chat first, under one shared budget. */
@@ -443,9 +449,7 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
     cast, speaker, group, persona: input.persona, personaName, user, steadyChar, scene: input.scene, lore, expand,
     examples: options.examples ?? "always",
   });
-  const system = sections
-    .map((section, index) => (index === 0 ? section.text : `## ${section.label}\n${section.text}`))
-    .join("\n\n");
+  const system = systemText(sections);
 
   // An unanswered hidden turn (no greeting) would put two user turns in a row, which strict templates reject.
   const sent = history.map((entry, index) => !isHiddenTurn(entry.meta) || history[index + 1]?.role !== "user");

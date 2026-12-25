@@ -677,6 +677,57 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+def _equation_deck(path):
+    ns = (
+        f'{P} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    )
+    run = lambda text: f"<a:r><a:t>{text}</a:t></a:r>"
+    sp = lambda body: f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
+    cell = lambda body: f"<a:tc><a:txBody><a:p>{body}</a:p></a:txBody></a:tc>"
+    table = lambda body: (
+        "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>"
+        f"<a:tr>{cell(run('Speed'))}{cell(body)}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    either = lambda choice, fallback: (
+        f'<mc:AlternateContent><mc:Choice Requires="a14">{choice}</mc:Choice>'
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+    square = (
+        "<m:sSup><m:e><m:r><a:rPr/><m:t>v</m:t></m:r></m:e>"
+        "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+    )
+    half = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>"
+    bracket = f'<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e>{half}</m:e><m:e>{square}</m:e></m:d>'
+    math = lambda body: f"<a14:m><m:oMathPara><m:oMath>{body}</m:oMath></m:oMathPara></a14:m>"
+    with zipfile.ZipFile(build_pptx(path.with_name("plain.pptx"))) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Energy is ") + math(half + square) + run(" at all speeds")), sp(run(" ")))
+        + either(table(math(square)), table(run(" ")))
+        + either(sp(math(bracket)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Explain ") + math(square)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:notes>"
+    )
+    return _zip(path, members)
+
+
+def test_pptx_reads_equations_where_they_sit(tmp_path):
+    deck = _equation_deck(tmp_path / "deck.pptx")
+    expected = (
+        "Energy is \\frac{1}{2}v^{2} at all speeds\nSpeed | v^{2}\n[\\frac{1}{2}|v^{2}]"
+        "\nNotes:\nExplain v^{2}"
+    )
+    assert _text(deck) == expected
+    assert _text(_strict(deck, tmp_path / "strict.pptx")) == expected
+
+
 def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
     path = _odf(
         tmp_path / "image.odt",
@@ -1598,6 +1649,74 @@ def test_msg_reads_a_string_html_body(tmp_path, plain):
     assert _text(path).strip() == "Café zebramarker"
 
 
+def test_pptx_lists_keep_their_numbers_and_letters(tmp_path):
+    def p(
+        text,
+        bullet = "",
+        level = 0,
+    ):
+        run = f"<a:r><a:t>{text}</a:t></a:r>" if text else ""
+        return f'<a:p><a:pPr lvl="{level}">{bullet}</a:pPr>{run}</a:p>'
+
+    def auto(kind = "arabicPeriod", start = None):
+        return f'<a:buAutoNum type="{kind}"' + (f' startAt="{start}"/>' if start else "/>")
+
+    box = lambda *paragraphs: f"<p:sp><p:txBody>{''.join(paragraphs)}</p:txBody></p:sp>"
+    cell = lambda *paragraphs: f"<a:tc><a:txBody>{''.join(paragraphs)}</a:txBody></a:tc>"
+    dash = '<a:buChar char="-"/>'
+    slide = (
+        box(p("Goals"), p("five", auto(start = 5)), p("six", auto(start = 5)))
+        + box(p("yes", auto("alphaUcParenR")), p("no", auto("alphaUcParenR")))
+        + box(
+            p("one", auto()),
+            p("deeper", dash, 1),
+            p("inner", auto("alphaLcPeriod"), 1),
+            p(""),
+            p("two", auto()),
+            p("inner again", auto("alphaLcPeriod"), 1),
+            p("a plain line"),
+            p("one again", auto()),
+        )
+        + box(
+            *(p(text, auto("romanLcParenBoth")) for text in ("x", "y")), p("z", auto("arabicPlain"))
+        )
+        + "<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>"
+        + cell(p("first", auto()), p("second", auto()))
+        + cell(p("other", auto()))
+        + "</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {P}><p:cSld><p:spTree>{slide}</p:spTree></p:cSld></p:sld>"
+    )
+    notes = box(p("say", auto("arabicParenR", 3)), p("then", auto("arabicParenR", 3)))
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {P}><p:cSld><p:spTree>{notes}</p:spTree></p:cSld></p:notes>"
+    )
+    assert _text(_zip(tmp_path / "lists.pptx", members)).split("\n") == [
+        "Goals",
+        "5. five",
+        "6. six",
+        "A) yes",
+        "B) no",
+        "1. one",
+        "deeper",
+        "a. inner",
+        "2. two",
+        "a. inner again",
+        "a plain line",
+        "1. one again",
+        "(i) x",
+        "(ii) y",
+        "1 z",
+        "1. first 2. second | 1. other",
+        "Notes:",
+        "3) say",
+        "4) then",
+    ]
+
+
 def test_pptx_reads_smartart_labels(tmp_path):
     members = {}
     with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
@@ -1693,6 +1812,10 @@ def _strict(source, target):
         (
             b"http://schemas.openxmlformats.org/officeDocument/2006/relationships",
             b"http://purl.oclc.org/ooxml/officeDocument/relationships",
+        ),
+        (
+            b"http://schemas.openxmlformats.org/officeDocument/2006/math",
+            b"http://purl.oclc.org/ooxml/officeDocument/math",
         ),
     ]
     with zipfile.ZipFile(source) as z:

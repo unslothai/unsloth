@@ -2712,6 +2712,8 @@ async def scan_diffusion_controlnets(
                 "families": list(e.families),
                 "control_types": list(e.control_types),
                 "is_union": e.is_union,
+                "size_bytes": e.size_bytes,
+                "downloaded": diffusion_controlnet.is_downloaded(e),
             }
             for e in entries
         ],

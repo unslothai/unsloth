@@ -91,9 +91,11 @@ def test_a_short_web_search_says_at_its_fields_what_they_take():
 
 
 def test_more_room_says_more():
-    sizes = [_tokens(fit_tool_descriptions(EVERY_TOOL, window)) for window in (4096, 8192, 16_384)]
-    assert sizes == sorted(sizes) and sizes[0] < sizes[1] < sizes[2]
-    assert sizes[1] <= 8192 * TOOLS_SHARE * 1.05
+    sizes = [
+        _tokens(fit_tool_descriptions(EVERY_TOOL, window)) for window in (4096, 10_240, 16_384)
+    ]
+    assert sizes[0] < sizes[1] < sizes[2]
+    assert sizes[1] <= 10_240 * TOOLS_SHARE * 1.05
 
 
 def test_the_same_window_always_gets_the_same_words():
