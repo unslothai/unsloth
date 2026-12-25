@@ -1468,3 +1468,37 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
         "model.safetensors",
         "pytorch_model.bin",
     ]
+
+
+def test_a_failed_push_leaves_no_merge_beside_a_temp_folder_in_ram(tmp_path, monkeypatch):
+    import gc
+    import os
+    import types
+    import unittest.mock
+
+    import huggingface_hub
+
+    import unsloth.save
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    monkeypatch.setattr(unsloth.save, "_temporary_merge_parent", lambda: str(disk))
+    seen = []
+
+    def upload(folder_path, **kwargs):
+        seen.append(folder_path)
+        assert os.path.isfile(os.path.join(folder_path, "config.json"))
+        raise OSError("upload failed")
+
+    api = unittest.mock.MagicMock()
+    api.create_repo.return_value = types.SimpleNamespace(repo_id = "someone/inkling-merged")
+    api.upload_folder = upload
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: api)
+    with pytest.raises(OSError, match = "upload failed"):
+        _inkling2().save_inkling2_merged_16bit(
+            model, None, "inkling-merged", push_to_hub = True, token = "hf_x"
+        )
+    gc.collect()
+    assert os.path.dirname(seen[0]) == str(disk)
+    assert os.listdir(disk) == []

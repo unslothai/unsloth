@@ -80,10 +80,7 @@ import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-p
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
 import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
-import {
-  keepDraftForProject,
-  useStartInProject,
-} from "@/features/chat/components/folder-chooser";
+import { useStartInProject } from "@/features/chat/components/folder-chooser";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import { observeReplyPaint } from "@/components/assistant-ui/reply-paint";
 import { observeDistantRow } from "@/components/assistant-ui/distant-rows";
@@ -663,6 +660,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/shallow";
 import { extractTaggedText, updateThreadMessage } from "@/features/chat/utils/update-thread-message";
+import { useWindowForm } from "@/stores/window-drafts";
 import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -7406,11 +7404,6 @@ const ComposerToolsMenu: FC<{
   const { projects } = useChatProjects();
   const recentProjects = sortProjectsByActivity(projects).slice(0, 3);
   const startInProject = useStartInProject();
-  const openProject = (projectId: string) => {
-    keepDraftForProject(projectId);
-    useChatRuntimeStore.getState().setActiveProjectId(projectId);
-    navigate({ to: "/chat", search: { project: projectId } });
-  };
 
   const startCompare = useCallback(() => {
     const store = useChatRuntimeStore.getState();
@@ -7803,7 +7796,7 @@ const ComposerToolsMenu: FC<{
             recentProjects.map((project) => (
               <DropdownMenuItem
                 key={project.id}
-                onSelect={() => openProject(project.id)}
+                onSelect={() => void startInProject(project.id)}
               >
                 <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
                 <span className="truncate">{project.name}</span>
@@ -9138,6 +9131,14 @@ const AssistantMessage: FC = () => {
   const editingId = useChatRuntimeStore((s) => s.editingMessageId);
   const setEditingId = useChatRuntimeStore((s) => s.setEditingMessageId);
   const isEditing = editingId === messageId;
+  const edit = useWindowForm(isEditing ? `reply:${messageId}` : null, () => ({
+    text: isEditing ? extractTaggedText(messageContent ?? []) : "",
+  }));
+  const [editText, setEditText] = edit.field("text");
+  const closeEdit = () => {
+    edit.forget();
+    setEditingId(null);
+  };
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -9148,12 +9149,11 @@ const AssistantMessage: FC = () => {
       el.style.height = `${el.scrollHeight}px`;
     }
   }, []);
-  const markdownPaste = useMarkdownPaste(
-    useCallback((next: string) => {
-      if (textareaRef.current) textareaRef.current.value = next;
-      adjustHeight();
-    }, [adjustHeight]),
-  );
+  const markdownPaste = useMarkdownPaste((next) => {
+    if (textareaRef.current) textareaRef.current.value = next;
+    setEditText(next);
+    adjustHeight();
+  });
 
   useEffect(() => {
     if (isEditing) setTimeout(adjustHeight, 0);
@@ -9182,6 +9182,7 @@ const AssistantMessage: FC = () => {
         newText: finalText,
         isIncognito: incognito,
       });
+      edit.forget();
     } catch (error) {
       console.error("UI: Error during save:", error);
       toast.error(translate("messageActions.toast.saveEditsFailed"));
@@ -9212,7 +9213,8 @@ const AssistantMessage: FC = () => {
           <div className="aui-assistant-edit-root flex w-full flex-col overflow-hidden rounded-3xl bg-muted pb-3">
             <textarea
               ref={textareaRef}
-              defaultValue={extractTaggedText(messageContent ?? [])}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
               className="block min-h-14 w-full max-h-[70dvh] resize-none overflow-y-auto bg-transparent p-4 text-foreground text-sm font-[450] outline-none"
               autoFocus
               onInput={adjustHeight}
@@ -9223,12 +9225,12 @@ const AssistantMessage: FC = () => {
                   handleSave();
                 }
                 if (e.key === 'Escape') {
-                  setEditingId(null); // UX: Close editor on Escape
+                  closeEdit(); // UX: Close editor on Escape
                 }
               }}
             />
             <div className="mx-3 flex items-center gap-2 self-end">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setEditingId(null)}>{t("common.cancel")}</Button>
+              <Button type="button" size="sm" variant="ghost" onClick={closeEdit}>{t("common.cancel")}</Button>
               <Button type="button" size="sm" onClick={handleSave}>{t("common.save")}</Button>
             </div>
           </div>

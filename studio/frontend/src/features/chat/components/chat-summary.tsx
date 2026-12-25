@@ -103,13 +103,30 @@ import { useTaskList } from "./task-list";
 import { openAppsPage } from "@/features/connectors";
 import { useEnabledMcpServersStore } from "../stores/enabled-mcp-servers-store";
 
-const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean }>(() => ({
+const useSummaryStore = create<{
+  sources: SummarySource[];
+  hasMessages: boolean;
+  shownId: string | null;
+  unsentId: string | null;
+}>(() => ({
   sources: [],
   hasMessages: false,
+  shownId: null,
+  unsentId: null,
 }));
 
 export function chatHasMessages(): boolean {
   return useSummaryStore.getState().hasMessages;
+}
+
+/** The saved chat on screen. */
+export function shownChatId(): string | null {
+  return useSummaryStore.getState().shownId;
+}
+
+/** The chat on screen when it was saved before its first message, as adding documents does. */
+export function savedUnsentChatId(): string | null {
+  return useSummaryStore.getState().unsentId;
 }
 
 export function useChatHasMessages(): boolean {
@@ -119,13 +136,17 @@ export function useChatHasMessages(): boolean {
 export function SummaryBridge() {
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
+  const shownId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? null);
+  const unsentId = useAuiState(({ thread, threadListItem }) =>
+    thread.isEmpty && !thread.isLoading ? (threadListItem.remoteId ?? null) : null,
+  );
   const shown = useChatActive();
   const threadId = useAuiState(({ threadListItem }) => threadListItem.id);
   const sourcesOf = useRef<string | null>(null);
   useEffect(() => {
     if (!shown) {
       sourcesOf.current = null;
-      useSummaryStore.setState({ sources: [], hasMessages: false });
+      useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null });
     } else if (settled) {
       sourcesOf.current = threadId;
       useSummaryStore.setState({ sources: threadSources(settled) });
@@ -135,9 +156,13 @@ export function SummaryBridge() {
     }
   }, [settled, shown, threadId]);
   useEffect(() => {
-    if (shown) useSummaryStore.setState({ hasMessages });
-  }, [hasMessages, shown]);
-  useEffect(() => () => useSummaryStore.setState({ sources: [], hasMessages: false }), []);
+    if (shown) useSummaryStore.setState({ hasMessages, shownId, unsentId });
+  }, [hasMessages, shownId, unsentId, shown]);
+  useEffect(
+    () => () =>
+      useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null }),
+    [],
+  );
   return null;
 }
 

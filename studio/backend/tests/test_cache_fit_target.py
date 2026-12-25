@@ -198,8 +198,8 @@ def test_24gb_leaves_the_dflash_setting_alone(monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_launch_plans(tmp_path):
-    # 8 GB plans run without a drafter.
-    want = {QWEN4.format(8): "512", QWEN4.format(10): "1024", QWEN4.format(12): "1024"}
+    small = str(L._QWEN4_SMALL_CACHE_FIT_TARGET_MIB)
+    want = {QWEN4.format(8): small, QWEN4.format(10): "1024", QWEN4.format(12): "1024"}
     want["rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto"] = "512"
     plans = H.plan_variants(tmp_path, [([*want], {}, {})])[0]
     assert {c: H.flag(plans[c][2], "--fit-target") for c in want} == want

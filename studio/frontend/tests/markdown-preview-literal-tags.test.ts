@@ -15,6 +15,7 @@ import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts"
 import * as mermaidPlugin from "../src/components/assistant-ui/mermaid-plugin.ts";
 import * as inertComponents from "../src/components/markdown/inert-components.ts";
 import type * as MarkdownPreviewModule from "../src/components/markdown/markdown-preview.tsx";
+import * as cjkEmphasis from "../src/lib/cjk-emphasis.ts";
 import * as escapedInlineMath from "../src/lib/escaped-inline-math.ts";
 import * as latex from "../src/lib/latex.ts";
 import * as markdownDataImages from "../src/lib/markdown-data-images.ts";
@@ -42,6 +43,7 @@ const shared = {
   react: React,
   "react/jsx-runtime": jsxRuntime,
   streamdown,
+  "@/lib/cjk-emphasis": cjkEmphasis,
   "@/lib/markdown-data-images": markdownDataImages,
 };
 const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
@@ -114,6 +116,15 @@ test("markdown previews keep placeholders and generic types as text", () => {
       name,
     );
     assert.match(html, /<p>&lt;your-api-key&gt;<\/p>/, name);
+  }
+});
+
+test("markdown previews show bold next to Japanese and Korean", () => {
+  for (const [name, render] of Object.entries(SURFACES)) {
+    const html = render("睡眠には**「休息」**が大切です。이는 **대체율(MRTS)**과 같다.");
+    assert.match(html, /data-streamdown="strong"[^>]*>「休息」</, name);
+    assert.match(html, /data-streamdown="strong"[^>]*>대체율\(MRTS\)</, name);
+    assert.doesNotMatch(html, /\*\*/, name);
   }
 });
 
