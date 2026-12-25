@@ -253,7 +253,6 @@ fn reveal_main_window(app: tauri::AppHandle) {
     show_main_window(&app);
 }
 
-/// An on / off setting in a file of its own; `label` names it in log and error texts.
 struct OnOffPreference {
     file: &'static str,
     label: &'static str,
