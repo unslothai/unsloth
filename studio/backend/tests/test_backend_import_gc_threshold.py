@@ -46,8 +46,10 @@ def test_the_threshold_is_raised_before_the_import_and_only_when_gc_runs():
     assert src.count("gc.set_threshold(") == 2
 
 
-@pytest.mark.parametrize("loaded, frozen", [((), True), (("torch",), False), (("mlx",), False)])
-def test_what_the_import_built_is_frozen_unless_a_model_may_exist(monkeypatch, loaded, frozen):
+@pytest.mark.parametrize(
+    "loaded, frozen", [(None, True), ("torch", False), ("mlx", False), ("IPython", False)]
+)
+def test_what_the_import_built_is_frozen_only_in_studios_own_process(monkeypatch, loaded, frozen):
     """A full collection over the imported app stops every reply; a notebook's own models must stay collectable."""
     body = next(
         node.body
@@ -63,10 +65,10 @@ def test_what_the_import_built_is_frozen_unless_a_model_may_exist(monkeypatch, l
     app = types.ModuleType("main")
     app.app = app.setup_frontend = app._desktop_owner = app._IS_COLAB = None
     monkeypatch.setitem(sys.modules, "main", app)
-    for name in ("torch", "mlx"):
+    for name in ("torch", "mlx", "IPython"):
         monkeypatch.delitem(sys.modules, name, raising = False)
-    for name in loaded:
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    if loaded:
+        monkeypatch.setitem(sys.modules, loaded, types.ModuleType(loaded))
     gc.unfreeze()
     threshold = gc.get_threshold()
     try:

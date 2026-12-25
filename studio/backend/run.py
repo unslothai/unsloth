@@ -2819,14 +2819,14 @@ def run_server(
     _gc_threshold = gc.get_threshold()
     if _gc_threshold[0]:
         gc.set_threshold(max(_gc_threshold[0], 100_000), *_gc_threshold[1:])
-    _model_may_exist = "torch" in sys.modules or "mlx" in sys.modules
+    _shared_process = any(name in sys.modules for name in ("torch", "mlx", "IPython"))
     try:
         from main import app, setup_frontend, _desktop_owner, _IS_COLAB
     finally:
         gc.set_threshold(*_gc_threshold)
     # Modules and routes only, never garbage: out of full collections, which stop every reply for ~0.4 s.
-    # Not in a notebook that has models: a frozen one in a cycle would never be freed.
-    if not _model_may_exist:
+    # Not in a notebook: its models would freeze too (gc_thawed() refreezes them), and one in a cycle never frees.
+    if not _shared_process:
         gc.freeze()
 
     # A callable, re-asked at shutdown. On app.state: main.py must not import this module.
