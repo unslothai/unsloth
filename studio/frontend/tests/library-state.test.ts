@@ -191,6 +191,7 @@ function loadStore(
   session: { epoch: number } = { epoch: 0 },
   starsUndone: string[] = [],
   prepareChatAttachmentDeletion: (attachmentId: string) => Promise<void> = async () => {},
+  unstarred: string[] = [],
 ) {
   return loadWithStubs<{
     useLibraryStore: zustand.UseBoundStore<
@@ -226,7 +227,10 @@ function loadStore(
         getState: () => ({
           begin: () => ({}),
           adopt: (_: unknown, ids: unknown) => ids,
-          mark: (id: string) => ({ settle: () => {}, undo: () => starsUndone.push(id) }),
+          mark: (id: string, favorite: boolean) => {
+            if (!favorite) unstarred.push(id);
+            return { settle: () => {}, undo: () => starsUndone.push(id) };
+          },
         }),
       },
     },
@@ -394,6 +398,28 @@ test("deleting a chat attachment tells an open chat to drop every version of it"
     { messageId: "m:1", attachmentId: "content-part-x" },
     { messageId: "m:2", attachmentId: "content-part-x" },
   ]);
+});
+
+test("deleting a newer version of a chat file drops the card and star of the oldest", async () => {
+  const unstarred: string[] = [];
+  const store = loadStore(
+    {
+      getLibrary: async () => ({
+        items: [{ ...item("attachment:q1:a"), favorite: true }, item("attachment:q3:a")],
+        folders: [],
+      }),
+      deleteLibraryItem: async () => ["attachment:q1:a", "attachment:q2:a"],
+    },
+    [],
+    { epoch: 0 },
+    [],
+    undefined,
+    unstarred,
+  );
+  await store.getState().refresh();
+  await store.getState().removeItem("attachment:q2:a");
+  assert.deepEqual(store.getState().items.map(({ id }) => id), ["attachment:q3:a"]);
+  assert.ok(unstarred.includes("attachment:q1:a"));
 });
 
 test("a chat attachment is not deleted when an open chat could not drop it afterwards", async () => {

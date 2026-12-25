@@ -6649,12 +6649,16 @@ def _record_chat_attachment_tombstone(
     )
 
 
-def _attachment_content(attachments_json: Optional[str], attachment_id: str) -> Any:
+def _attachment_hashes(attachments_json: Optional[str]) -> dict[str, str]:
+    hashes: dict[str, str] = {}
     attachments = _json_loads(attachments_json, None)
     for attachment in attachments if isinstance(attachments, list) else []:
-        if isinstance(attachment, dict) and str(attachment.get("id") or "") == attachment_id:
-            return attachment.get("content")
-    return None
+        if isinstance(attachment, dict):
+            content = json.dumps(attachment.get("content"), sort_keys = True)
+            hashes.setdefault(
+                str(attachment.get("id") or ""), hashlib.sha256(content.encode()).hexdigest()
+            )
+    return hashes
 
 
 # Both sides of a Compare are sent by one click; nobody uploads the same file again this fast.
@@ -6686,20 +6690,18 @@ def _same_question_groups(conn: sqlite3.Connection, rows: list) -> list[list]:
     return groups
 
 
-def _same_content_groups(conn: sqlite3.Connection, rows: list) -> list[list]:
-    groups: list[tuple[Any, list]] = []
+def _same_content_groups(
+    conn: sqlite3.Connection, rows: list, hashes: dict[str, dict[str, str]]
+) -> list[list]:
+    groups: dict[Optional[str], list] = {}
     for row in rows:
-        stored = conn.execute(
-            "SELECT attachments_json FROM chat_messages WHERE id = ?", (row["id"],)
-        ).fetchone()
-        content = _attachment_content(stored["attachments_json"], row["attachment_id"])
-        for known, group in groups:
-            if known == content:
-                group.append(row)
-                break
-        else:
-            groups.append((content, [row]))
-    return [group for _, group in groups]
+        if row["id"] not in hashes:
+            stored = conn.execute(
+                "SELECT attachments_json FROM chat_messages WHERE id = ?", (row["id"],)
+            ).fetchone()
+            hashes[row["id"]] = _attachment_hashes(stored["attachments_json"])
+        groups.setdefault(hashes[row["id"]].get(row["attachment_id"]), []).append(row)
+    return list(groups.values())
 
 
 def _chat_attachment_version_groups(
@@ -6726,6 +6728,7 @@ def _chat_attachment_version_groups(
     ):
         held.setdefault((row["chat"], row["attachment_id"]), []).append(row)
     groups: list[list] = []
+    hashes: dict[str, dict[str, str]] = {}
     for (_, held_id), rows in held.items():
         # A Compare upload's id is its hash, and chats from early 2026 have the file's name as its
         # id: a second upload can share either. Any other id is one upload's own.
@@ -6733,7 +6736,7 @@ def _chat_attachment_version_groups(
         if len(rows) == 1 or not (by_name or held_id.startswith(_CONTENT_PART_ID_PREFIX)):
             groups.append(rows)
             continue
-        for same in _same_content_groups(conn, rows) if by_name else [rows]:
+        for same in _same_content_groups(conn, rows, hashes) if by_name else [rows]:
             groups.extend(_same_question_groups(conn, same))
     return groups
 
