@@ -693,6 +693,9 @@ def _load_h3_modular(backend, *, hf_token = None):
 
 
 class _FakeLtx25Encoder:
+    def __init__(self, te_quant = None):
+        self.config = {"te_quant": te_quant}
+
     def wait_ready(self, cancel = None):
         return {}
 
@@ -735,7 +738,8 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     monkeypatch.setattr(diffusion_manual_cast, "_CLASSES", {})
     # LTX-2.5's Gemma 4 encoder is a spawned worker on the transformers sidecar: never start one here.
     monkeypatch.setattr(
-        "core.inference.video_ltx25.start_text_encoder", lambda **_kw: _FakeLtx25Encoder()
+        "core.inference.video_ltx25.start_text_encoder",
+        lambda **kw: _FakeLtx25Encoder(kw.get("te_quant")),
     )
     monkeypatch.setattr("core.inference.video_ltx25.attach_to_pipeline", lambda *_a, **_kw: None)
     # MP4 encode needs real frames + PyAV; the contract under test is the byte handoff, so stub the encoder.
@@ -1837,6 +1841,25 @@ def test_hv15_cancel_unwinds_scheduler_loop(fake_runtime):
     assert pipe.scheduler.step.__func__ is _FakeHV15Scheduler.step
     # The exception unwound pipe.__call__ before its own cleanup, so generate() must have freed the offload hooks itself.
     assert pipe.hooks_freed == 1
+
+
+@pytest.mark.parametrize("offload_policy, freed", [("model", 1), ("group", 0), ("none", 0)])
+def test_a_failed_clip_leaves_no_offloaded_part_on_the_card(fake_runtime, offload_policy, freed):
+    backend = VideoBackend()
+    backend.load_pipeline(
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v",
+        model_kind = "pipeline",
+    )
+    backend._state = replace(backend._state, offload_policy = offload_policy)
+    pipe = _FakeHV15Pipeline.instance
+
+    def fail(n):
+        raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    pipe.scheduler.on_step = fail
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        backend.generate(prompt = "a fox", steps = 4)
+    assert pipe.hooks_freed == freed
 
 
 def test_cancel_during_export_discards_clip(fake_runtime, monkeypatch):
@@ -8846,9 +8869,8 @@ def test_h3_reference_video_trim_seeks_and_stops_both_decoders(monkeypatch):
             return self.inner.seek(*args, **kwargs)
 
         def decode(self, *args, **kwargs):
-            media_type = "video" if "video" in kwargs else "audio"
             for frame in self.inner.decode(*args, **kwargs):
-                self.decoded[media_type] += 1
+                self.decoded["video" if isinstance(frame, av.VideoFrame) else "audio"] += 1
                 yield frame
 
         def __enter__(self):
@@ -8858,6 +8880,7 @@ def test_h3_reference_video_trim_seeks_and_stops_both_decoders(monkeypatch):
         def __exit__(self, *args):
             return self.inner.__exit__(*args)
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in counts decode()
     monkeypatch.setattr(av, "open", _CountingContainer)
     frames, waveform, sample_rate = decode_h3_reference_video(
         blob,
@@ -9240,6 +9263,7 @@ def test_h3_reference_video_falls_back_when_timestamps_are_missing(monkeypatch):
         def __exit__(self, *exc):
             return self._container.__exit__(*exc)
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in replaces decode()
     monkeypatch.setattr(av, "open", lambda *a, **k: _PtsLess(real_open(*a, **k)))
 
     frames, _, _ = h3.decode_h3_reference_video(
@@ -10566,18 +10590,17 @@ def test_plan_is_unchanged_when_no_text_encoder_quant_is_requested(fake_runtime,
         if fam.modular_workflow:
             continue
         calls.clear()
-        # "none": a family with te_quant_auto takes its hosted encoder on an unset request, which
+        # "none": te_quant_auto families and LTX-2.5 take a confirmed hosted encoder on an unset request, which
         # test_default_load_budgets_the_hosted_encoder_its_family_defaults_to covers.
         VideoBackend().load_pipeline(
             fam.base_repo,
             model_kind = "pipeline",
-            text_encoder_quant = "none" if fam.te_quant_auto else None,
+            text_encoder_quant = "none" if fam.te_quant_auto or fam.name == "ltx-2.5" else None,
         )
         # LTX-2.5's encoder runs in a second process; its CUDA context is priced on top of the table.
         from core.inference.video_ltx25 import LTX25_WORKER_RESIDENT_GB
 
         extra_gb = LTX25_WORKER_RESIDENT_GB if fam.name == "ltx-2.5" else 0.0
-        # LTX-2.5's unset request keeps its bf16 encoder (int8 is opt-in), so it is priced at the table too.
         components = list(fam.bf16_components_gb)
         assert calls[0]["model_dense_mib"] == int(
             (sum(components) + extra_gb) * _MIB_PER_GB

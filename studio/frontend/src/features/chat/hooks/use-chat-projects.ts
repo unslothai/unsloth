@@ -18,6 +18,7 @@ import {
   updateStoredChatProject,
 } from "../utils/chat-history-storage";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
+import { reportMovedFiles } from "../utils/moved-files-toast";
 import { offerToDeleteKeptSandboxes } from "../utils/offer-kept-sandbox-files";
 import type { SidebarItem } from "./use-chat-sidebar-items";
 import { readFullListProjectActivity } from "./use-sidebar-row-pages";
@@ -206,5 +207,5 @@ export async function moveChatItemToProject(
   item: SidebarItem,
   projectId: string | null,
 ): Promise<void> {
-  await moveStoredChatItemToProject(item, projectId);
+  reportMovedFiles(await moveStoredChatItemToProject(item, projectId));
 }

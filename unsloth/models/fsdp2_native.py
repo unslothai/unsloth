@@ -2979,9 +2979,9 @@ def _refuse_block_swap(model):
         what = "'auto'" if auto else str(swapped)
         raise ValueError(
             f"Unsloth: offload_layers = {what} (this rank swapped {swapped} decoder layers to host "
-            "RAM) cannot be combined with native FSDP2 (UNSLOTH_FSDP2=1), which shards the weights "
-            "itself and cannot wrap swapped layers. Load with offload_layers = 0 (and "
-            "get_peft_model(offload_layers = 0)), or launch without UNSLOTH_FSDP2."
+            "RAM) cannot be combined with native FSDP2 (UNSLOTH_FSDP2=1) once the layers are swapped: there "
+            "is nothing left on the GPU to shard. Set UNSLOTH_FSDP2=1 (or UNSLOTH_PARALLEL) before loading, "
+            "which shards first and offloads after, or launch without UNSLOTH_FSDP2."
         )
 
 
@@ -3076,14 +3076,22 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         torch.cuda.set_device(device)
     _warn_nccl2_memory(dist, device)
     mesh = config.mesh if config.mesh is not None else _default_mesh(device, dist)
+    from . import layout_offload
     from .fsdp2_load import begin_shard, finish_shard, gather_replicated
 
+    # offload_layers: who moves the layers, the same on every rank.
+    config = layout_offload.fsdp2_config(
+        model, config, lambda ok: _agree_over_ranks(dist, device, [ok], config.mesh)[0]
+    )
     # fsdp2_sharded_loading chunks -> full-shape meta placeholders until fully_shard (empty otherwise).
     pending, config = begin_shard(model, mesh, config)
     _sync_trainable_from_first_rank(model, dist, device, config.mesh)
     param_dtype = _resolve_param_dtype(model, config)
     mp_policy = MixedPrecisionPolicy(param_dtype = param_dtype, reduce_dtype = config.reduce_dtype)
     _patch_recompute_input_cast()  # before any fully_shard registers FSDPState._pre_forward
+    from .adafactor_sharded import install_sharded_adafactor
+
+    install_sharded_adafactor()
     offload_policy = None
     if config.cpu_offload:
         offload_policy = _cpu_offload_policy(config, device)
@@ -3604,6 +3612,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         f"{str(gather_dtype).replace('torch.', '') if gather_dtype is not None else 'as stored'}, reduce dtype "
         f"{str(config.reduce_dtype).replace('torch.', '')}{note}."
     )
+    layout_offload.install(model)  # x tensor / pipeline parallel: this rank's whole frozen weights
     return model
 
 
@@ -7681,6 +7690,9 @@ def _install_trainer_hooks():
             or getattr(self, "is_fsdp_enabled", False)
         ):
             return original_load_optimizer(self, checkpoint, *args, **kwargs)
+        from .adafactor_sharded import refuse_adafactor_on_another_layout
+
+        refuse_adafactor_on_another_layout(self, checkpoint)
         local = [
             _resolve_dcp_dir(os.path.join(checkpoint, _OPTIMIZER_DCP_DIR)) is not None,
             os.path.isfile(os.path.join(checkpoint, _OPTIMIZER_NAME)),
@@ -8695,8 +8707,7 @@ def _refuse_q_galore(training_args):
 def _refuse_projection_optim(training_args):
     """GaLore and APOLLO (optim = 'galore_*' / 'apollo_*', layerwise or not) project whole 2-D weights,
     like Q-GaLore, and the layerwise variants register per-parameter post-gradient hooks that
-    transformers documents as single-GPU only. Adafactor (optim = 'adafactor') factors over whole rows
-    and columns. Native FSDP2 hands them DTensor shards."""
+    transformers documents as single-GPU only. Native FSDP2 hands them DTensor shards."""
     optim = getattr(training_args, "optim", None) if training_args is not None else None
     if optim is None:
         return
@@ -8707,13 +8718,6 @@ def _refuse_projection_optim(training_args):
             "APOLLO project whole 2-D weights (the layerwise variants are single-GPU only), and native "
             "FSDP2 hands the optimizer DTensor shards. Use optim = 'adamw_torch', or launch without "
             "UNSLOTH_FSDP2."
-        )
-    if "adafactor" in name:
-        raise ValueError(
-            f"Unsloth: native FSDP2 (UNSLOTH_FSDP2=1) cannot train with optim = '{name}': Adafactor "
-            "factors each weight's second moment over whole rows and columns, and native FSDP2 hands "
-            "the optimizer DTensor shards (its first step would fail). Use optim = 'adamw_torch' / "
-            "'adamw_torch_fused' / 'adamw_8bit' / 'paged_adamw_8bit', or launch without UNSLOTH_FSDP2."
         )
 
 

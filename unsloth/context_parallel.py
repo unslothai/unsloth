@@ -1049,6 +1049,9 @@ class ContextParallelManager:
         fsdp2: bool = False,
         layout = None,
     ):
+        if backend == "ulysses":
+            from .models._block_compile import pin_compile_on_one_rank
+            pin_compile_on_one_rank()
         self.size = size
         self.backend = backend
         self.rotate_method = rotate_method
@@ -3834,11 +3837,14 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             # Each peer generates its own share, so the gathers inside _generate see every row once.
             copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
             self.accelerator.__dict__[_ROLLOUT_COPIES] = 1
+            row_tools = getattr(self, "_unsloth_batch_tools", None)
+            self._unsloth_batch_tools = row_tools and row_tools[share]
             try:
                 with _manager_scope(None):
                     result = originals["_generate"](self, prompts[share], *args, **kwargs)
             finally:
                 self.accelerator.__dict__[_ROLLOUT_COPIES] = copies
+                self._unsloth_batch_tools = row_tools
             sizes = [share.stop - share.start] * manager.size
             merged = _gather_generation_shares(result, manager, device, sizes)
             if _all_processes_agree(merged is not _UNMERGEABLE, device):

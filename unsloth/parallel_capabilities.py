@@ -105,6 +105,9 @@ class Query:
     tiled: bool = False
     # offload_layers = N or "auto" (block swap).
     block_swap: bool = False
+    swapped_first: bool = (
+        False  # layers already swapped by a call that did not know of the layout that cuts them
+    )
 
 
 @dataclasses.dataclass(frozen = True)
@@ -150,7 +153,7 @@ def _cp_router_aux_formed(q) -> bool:
     )
 
 
-FSDP2_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
+OWN_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
 
 
 RULES = (
@@ -316,47 +319,46 @@ RULES = (
     ),
     Rule(
         "fsdp2 / tp x optimizer",
-        "Muon under native FSDP2 or tensor parallel",
+        "another library's Muon under native FSDP2 or tensor parallel",
         lambda q: "muon" in q.optim
         and q.optim != "torch.optim.muon"
-        and (q.tp > 1 or (q.fsdp2 and q.optim not in FSDP2_MUONS)),
+        and (q.tp > 1 or q.fsdp2)
+        and q.optim not in OWN_MUONS,
         "Muon orthogonalizes each weight matrix, and every rank holds only a shard of it, so a Muon that "
-        "reads the local tensors would orthogonalize the shards. Unsloth's Muon gathers FSDP2 rows "
-        "to an owner rank for both momentum formats, but does not gather tensor parallel shards",
-        "torch.optim.Muon (it steps DTensor shards as whole matrices), optim = 'muon' under FSDP2, "
+        "reads the local tensors would orthogonalize the shards. Unsloth's Muon gathers each matrix on one rank",
+        "optim = 'muon' or 'muon_8bit', torch.optim.Muon (it steps DTensor shards as whole matrices), "
         "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for another Muon",
     ),
     Rule(
-        "fsdp2 x optimizer",
-        "Adafactor under native FSDP2",
-        lambda q: q.fsdp2 and "adafactor" in q.optim,
+        "fsdp2 / tp x optimizer",
+        "torch.optim.Adafactor under native FSDP2 or tensor parallel",
+        lambda q: q.optim == "torch.optim.adafactor" and (q.fsdp2 or q.tp > 1),
         "Adafactor factors each weight's second moment into whole-row and whole-column means, and "
-        "every rank holds only a shard of the weight: transformers' and torch's Adafactor both fail "
-        "at the first step on DTensor shards",
-        "adamw_torch / adamw_torch_fused / adamw_8bit / paged_adamw_8bit, or DDP (dp without fsdp) "
-        "for Adafactor",
+        "every rank holds only a shard of the weight: torch's fails at the first step on DTensor shards",
+        "optim = 'adafactor' (transformers' Adafactor, whose sums Unsloth adds up over the ranks), or DDP",
     ),
     Rule(
         "ep x optimizer",
-        "Muon or Adafactor under expert parallel with trainable experts",
+        "another library's Muon or torch.optim.Adafactor under expert parallel with trainable experts",
         lambda q: q.ep > 1
         and q.ep_stacks
         and (q.expert_lora or q.mode == "full")
-        and ("muon" in q.optim or "adafactor" in q.optim),
+        and (
+            ("muon" in q.optim and q.optim not in OWN_MUONS) or q.optim == "torch.optim.adafactor"
+        ),
         "expert parallel leaves each rank only its experts' slice of every expert LoRA factor (and expert stack), "
         "as plain local tensors. Muon orthogonalizes and Adafactor factors and normalizes each parameter as a "
-        "whole, so on the slice they compute another update than one process does (a CPU gloo ep 2 gpt_oss "
-        "expert LoRA step at lr 1e-2 moved expert weights up to 4e-3 away from one process, AdamW 1e-6)",
-        "adamw_torch / adamw_torch_fused / adamw_8bit / adamw_4bit_unsloth under ep, LoRA without the routed "
-        "experts, or DDP (dp without ep) for Muon / Adafactor",
+        "whole, so on the slice they compute another update than one process does",
+        "optim = 'muon' / 'muon_8bit' / 'adafactor' (Unsloth's Muon and transformers' Adafactor read the whole "
+        "weight over the ranks), AdamW, or DDP (dp without ep)",
     ),
     Rule(
-        "fsdp2 x memory",
-        "block swap (offload_layers) under native FSDP2",
-        lambda q: q.fsdp2 and q.block_swap,
-        "block swap keeps decoder layers in host RAM behind placeholders it rebinds each step, and fully_shard "
-        "would turn those into DTensors (models/fsdp2_native.py refuses it in shard_model on every rank)",
-        "offload_layers = 0 at load (and get_peft_model(offload_layers = 0)), or launch without UNSLOTH_FSDP2",
+        "fsdp2 / tp / pp / ep x memory",
+        "offload_layers installed before the layout cuts the model",
+        lambda q: q.swapped_first and (q.fsdp2 or q.tp > 1 or q.pp > 1 or q.ep > 1),
+        "block swap keeps decoder layers in host RAM behind empty placeholders, which nothing can cut into "
+        "shards, stages or experts",
+        "set UNSLOTH_PARALLEL before from_pretrained: offload_layers then swaps what the layout leaves on each GPU",
     ),
     Rule(
         "tp x model",
@@ -418,15 +420,6 @@ RULES = (
         "models/ep_native.py apply_expert_parallel shards fused expert stacks by expert index and refuses a model "
         "with none (its reason follows the layout below)",
         "drop ep (DDP, or UNSLOTH_FSDP2=1, over the dp axis)",
-    ),
-    Rule(
-        "ep x memory",
-        "block swap (offload_layers) under expert parallel",
-        lambda q: q.ep > 1 and q.block_swap,
-        "block swap keeps decoder layers in host RAM behind placeholders it rebinds each step, while expert "
-        "parallel replaces each rank's expert parameters by its own slice (models/ep_native.py refuses it on "
-        "every rank); no run proves the two compose",
-        "offload_layers = 0 at load and in get_peft_model, or drop ep (DDP with offload_layers)",
     ),
 )
 
@@ -1732,10 +1725,18 @@ _LEGACY_CELLS = (
         note = _LEGACY_NOTE + "; resume: " + _TP_RESUME + "[tp2_fsdp2_dp2]",
     ),
 )
-# The refusal names the knob to turn off: dropping an axis is not the fix for a swapped model.
-_NO_BLOCK_SWAP = (
-    "; load with offload_layers = 0 (and get_peft_model(offload_layers = 0)) to run this layout"
-)
+# offload_layers under each axis (models/layout_offload.py): (test that holds loss and gradients against one process,
+# what the run measured on real cards). The swapper moves a layer's weights and leaves its arithmetic alone, so a
+# layout's own cell plus this one covers the two together (cell_status).
+_SWAP_TEST = "tests/test_layout_offload_nccl.py::test_offload_layers_matches_one_card"
+SWAP_AXES = {
+    "dp": _SWAP_TEST + "[dp]",
+    "cp": _SWAP_TEST + "[cp]",
+    "tp": _SWAP_TEST + "[tp]",
+    "pp": _SWAP_TEST + "[pp]",
+    "ep": _SWAP_TEST + "[ep]",
+    "fsdp2": _SWAP_TEST + "[fsdp2]",
+}
 CELLS = (
     CELLS
     + _moe_cells()
@@ -1793,24 +1794,6 @@ CELLS = (
             + "test_ep_four_bit_experts_quantized_on_load",
             _INKLING2_EP + "test_ep_env_trainer_matches_one_process",
             "eager: Inkling 2 trains with UNSLOTH_COMPILE_DISABLE=partial",
-        ),
-        Cell(
-            "block swap x tp",
-            {"block_swap": (True,), "tp": _AboveOne()},
-            None,
-            None,
-            None,
-            note = "models/tp_native.py has no block swap check and no run shards swapped layers yet"
-            + _NO_BLOCK_SWAP,
-        ),
-        Cell(
-            "block swap x pp",
-            {"block_swap": (True,), "pp": _AboveOne()},
-            None,
-            None,
-            None,
-            note = "models/pp_native.py has no block swap check and no run splits swapped layers yet"
-            + _NO_BLOCK_SWAP,
         ),
     )
 )
@@ -1877,6 +1860,16 @@ def _gated(query: Query) -> bool:
 
 def cell_status(query: Query) -> tuple:
     """("supported", cell) | ("unverified", reason) | ("single", None) for one axis alone or none."""
+    if query.block_swap:
+        # offload_layers = 0 is the layout's own cell; the swap adds nothing to refuse where its axis was measured.
+        axes = [k for k in ("dp", "cp", "tp", "pp", "ep") if getattr(query, k) > 1]
+        unproven = [k for k in axes + ["fsdp2"] * query.fsdp2 if k not in SWAP_AXES]
+        if unproven:
+            return (
+                "unverified",
+                f"offload_layers under {', '.join(unproven)} has no run against one card; load with offload_layers = 0",
+            )
+        return cell_status(dataclasses.replace(query, block_swap = False))
     # ep counts beside dp (its ranks are data parallel too): ep with anything no cell covers is not "single".
     axes = sum(1 for n in (query.tp, query.pp, query.cp, query.ep) if n > 1) + (query.dp > 1)
     for cell in CELLS:
@@ -2291,8 +2284,18 @@ def _tiled(model) -> bool:
         return False
 
 
+def _swapped_first(model) -> bool:
+    """A live swap that models/layout_offload.py did not install after the layout's cut."""
+    if not _block_swap(model):
+        return False
+    from .models.layout_offload import asked, installed
+
+    return not installed(model) and asked(model) is None
+
+
 def _block_swap(model) -> bool:
-    """As fsdp2_native._refuse_block_swap: "auto" counts even on a rank that swapped none."""
+    """offload_layers is on: swapped layers, an "auto" plan (also on a rank that swapped none), or a request a layout
+    that cuts the model takes up later."""
     if model is None or isinstance(model, str) or not callable(getattr(model, "modules", None)):
         return False
     try:
@@ -2300,6 +2303,8 @@ def _block_swap(model) -> bool:
             d = getattr(module, "__dict__", {})
             swapper = d.get("_unsloth_block_swap", None)
             if swapper is not None and len(getattr(swapper, "indices", None) or ()) > 0:
+                return True
+            if d.get("_unsloth_offload_layers_asked") or d.get("_unsloth_offload_layers_layout"):
                 return True
             if d.get("_unsloth_offload_layers_auto_ddp", False) or (
                 d.get("_unsloth_offload_layers_auto", None) is not None
@@ -2424,12 +2429,17 @@ def _optimizer_name(args, optimizer = None):
         if torch_muon is not None and (inner is torch_muon or isinstance(inner, torch_muon)):
             # DTensor math: its Newton-Schulz matmuls run on the whole matrix, so shards step exactly.
             return "torch.optim.muon"
+        torch_adafactor = getattr(sys.modules.get("torch.optim"), "Adafactor", None)
+        if torch_adafactor is not None and (
+            inner is torch_adafactor or isinstance(inner, torch_adafactor)
+        ):
+            return "torch.optim.adafactor"
         if isinstance(inner, type):
             return inner.__name__.lower()
         name = type(inner).__name__.lower()
         if getattr(inner, "_unsloth_muon_sr", False) and name == "unslothmuon":
             return "unslothmuon_8bit" if inner.__dict__.get("momentum_8bit", False) else name
-        if "muon" in name and name in FSDP2_MUONS:
+        if "muon" in name and name in OWN_MUONS:
             # Another library's class named like Unsloth's Muon: keep it apart.
             return f"{type(inner).__module__}.{name}".lower()
         return name
@@ -2519,6 +2529,7 @@ def query_from(
         optim = _optimizer_name(args, optimizer),
         tiled = _tiled(model),
         block_swap = _block_swap(model),
+        swapped_first = _swapped_first(model),
     )
 
 

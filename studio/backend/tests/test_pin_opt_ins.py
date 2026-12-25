@@ -29,9 +29,14 @@ ALL = (
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
+    "LLAMA_LOGITS_BSUM",
+    "LLAMA_LM_HOST_FAST",
+    "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_Q35_ORDER",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -44,15 +49,22 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_KV_LEND_DRAFT",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_HIP_PROMPT_DOWN_DMA",
     "GGML_CUDA_POOL_CROSS_FLUSH",
+    "GGML_HIP_MMVQ_WIDE",
+    "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
+    "GGML_HIP_PROMPT_GFX11",
     # gfx1200 with the expert cache
     "GGML_HIP_HC_PROMPT_FUSE",
     "GGML_HIP_GDN_CHUNK16",
@@ -67,7 +79,24 @@ ALL = (
     "GGML_HIP_HC_UPMIX",
     "LLAMA_QSA_BIT_MASK",
     "GGML_HIP_FA_256_GROUP",
+    "GGML_HIP_MOE_FFN_WMMA",
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
+    "GGML_HIP_FA_256_GROUP",
+    "GGML_HIP_PROMPT_GFX11",
+    "GGML_HIP_MOE_FFN_WMMA",
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_FA_256_GROUP",
+    "GGML_HIP_PROMPT_GFX11",
+    "GGML_HIP_MOE_FFN_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_SERVER_CKPT_MIN_SPAN",
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
+    "LLAMA_SWA_KV_MAX",
+    "GGML_HIP_FA_WMMA_512",
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -77,6 +106,7 @@ ALL = (
     "GGML_CPU_REPACK_MMID_GEMM",
     "LLAMA_MOE_CACHE_SEED",
     "GGML_CPU_Q8_THREE",
+    "LLAMA_MOE_PROMPT_STAGE_LOOP",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -316,6 +346,22 @@ def _gguf(
     return str(path)
 
 
+def _sized_gguf(
+    path: Path,
+    arch: str,
+    width: int,
+    mtp_layers: int = 1,
+) -> str:
+    name = arch.encode()
+    out = b"GGUF" + struct.pack("<IQQ", 3, 0, 3)
+    out += struct.pack("<Q", 20) + b"general.architecture" + struct.pack("<IQ", 8, len(name)) + name
+    for key, value in (("embedding_length", width), ("nextn_predict_layers", mtp_layers)):
+        raw = f"{arch}.{key}".encode()
+        out += struct.pack("<Q", len(raw)) + raw + struct.pack("<II", 4, value)
+    path.write_bytes(out)
+    return str(path)
+
+
 def _fp4(
     binary,
     model,
@@ -533,6 +579,97 @@ def test_mmq_few_multi_kill_switch(tmp_path, monkeypatch):
     assert done == ["GGML_CUDA_MMQ_FEW_MULTI"]
     done, _ = _run(binary, MTP, arch = "muse-glimmer", n_gpus = 2)
     assert done == []
+
+
+BSUM, HOST_FAST = "LLAMA_LOGITS_BSUM", "LLAMA_LM_HOST_FAST"
+SWITCH_LIBS = {"libllama.so.1.1.1": (HOST_FAST,), "libllama-common.so.1.1.1": (BSUM,)}
+
+
+@pytest.mark.parametrize(
+    "arch,args,free,want",
+    [
+        ("inkling2", [], 24100, BSUM),
+        ("inkling2", CACHE, 15900, BSUM),
+        ("gemma4", [*MTP, *CACHE], 15900, HOST_FAST),
+        ("gemma4", [*MTP, *CACHE], 11900, None),
+        ("gemma4", MTP, 24100, None),
+        ("qwen4exp", CACHE, 24100, None),
+        ("llama", CACHE, 24100, None),
+    ],
+)
+def test_draw_and_host_input_switches(tmp_path, monkeypatch, arch, args, free, want):
+    binary = _build(tmp_path, SWITCH_LIBS)
+
+    def switches(**kw):
+        got = _run(binary, args, arch = arch, gpu_free_mib = [free], **kw)[1]
+        return {k: v for k, v in got.items() if k in (BSUM, HOST_FAST)}
+
+    assert switches() == ({want: "1"} if want else {})
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert switches(backend = backend) == {}
+    if want:
+        assert switches(env = {want: "0"}) == {want: "0"}
+        monkeypatch.setenv(next(r.switch for r in lc._PIN_OPT_INS if r.env == want), "0")
+        assert switches() == {}
+
+
+FLOOR = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
+FLOOR_LIBS = {"libllama.so.1.1.1": (FLOOR,)}
+
+
+@pytest.mark.parametrize(
+    "arch,args,free,want",
+    [
+        ("qwen4exp", CACHE, 15900, "192"),
+        ("qwen4exp", CACHE, 24100, None),
+        ("qwen4exp", CACHE, 11900, None),
+        ("qwen4exp", [], 15900, None),
+        ("gemma4", CACHE, 15900, None),
+    ],
+)
+def test_prompt_free_floor_only_on_16_gb(tmp_path, monkeypatch, arch, args, free, want):
+    binary = _build(tmp_path, FLOOR_LIBS)
+
+    def value(**kw):
+        return _run(binary, args, arch = arch, gpu_free_mib = [free], **kw)[1].get(FLOOR)
+
+    assert value() == want
+    assert value(backend = "rocm") is None
+    assert value(env = {FLOOR: "300"}) == "300"
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert value() is None
+
+
+HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
+HEADROOM_LIBS = {"libggml-base.so.1.2.0": (HEADROOM,)}
+SPILLED = ["--fit", "on", "--fit-target", "512", *MTP]
+QWEN38 = {"LLAMA_MTP_VERIFY_KV": "1"}
+
+
+@pytest.mark.parametrize(
+    "args,env,free,want",
+    [
+        (SPILLED, QWEN38, 15900, "128"),
+        (SPILLED, {}, 15900, None),
+        (SPILLED, QWEN38, 24100, None),
+        (["--fit", "off", *MTP], QWEN38, 15900, None),
+        (["--fit", "on", "--fit-target", "1024", *MTP], QWEN38, 15900, None),
+        ([*SPILLED, *CACHE], QWEN38, 15900, None),
+    ],
+)
+def test_prefetch_headroom_only_for_a_spilled_qwen38(tmp_path, monkeypatch, args, env, free, want):
+    binary = _build(tmp_path, HEADROOM_LIBS)
+
+    def value(extra = None, **kw):
+        child = {**env, **(extra or {})}
+        kw = {"arch": "qwen35", "gpu_free_mib": [free], **kw}
+        return _run(binary, args, env = child, **kw)[1].get(HEADROOM)
+
+    assert value() == want
+    assert value(backend = "rocm") is None
+    assert value({HEADROOM: "300"}) == "300"
+    monkeypatch.setenv("UNSLOTH_QWEN38_PREFETCH_HEADROOM", "0")
+    assert value() is None
 
 
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
@@ -759,6 +896,125 @@ def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
     assert _run(binary, mtp, arch = "qwen35") == ([], {})
 
 
+def test_nemochonk_draft_head_on_the_windows_plans_for_32gb(tmp_path, monkeypatch):
+    mapped, head = "LLAMA_MOE_CACHE_INGRAPH_MAPPED", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
+    rows, share = "LLAMA_MTP_DRAFT_HEAD_EXTRA", "LLAMA_SHARE_COMPUTE_BUFFERS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (mapped, head, rows)})
+    plan = [*MTP, *CACHE]
+
+    def run(
+        args = plan,
+        shared = "1",
+        free = (30991,),
+        binary = binary,
+        **kw,
+    ):
+        env = {share: shared, **kw.pop("env", {})}
+        return _run(binary, args, env = env, arch = "nemochonk", gpu_free_mib = free, **kw)
+
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert run() == ([mapped, head], {share: "1", mapped: "1", head: "1", rows: "512"})
+    # 128 GB of RAM: the experts are loaded, not mapped
+    pinned = [*plan, "--load-mode", "none"]
+    assert run(pinned) == ([head], {share: "1", head: "1", rows: "512"})
+    assert run([*MTP, "--moe-cache-mib", "8704", "--load-mode", "none"])[0] == []
+    assert run(pinned, shared = "0")[0] == run([*CACHE, "--load-mode", "none"])[0] == []
+    assert run(shared = "0")[0] == run(CACHE)[0] == [mapped]
+    for free in ((24100,), (28672,), (33793,), (30991, 30991), None):
+        assert run(free = free)[0] == [mapped], free
+    assert run(n_gpus = 2)[0] == run(backend = "rocm")[0] == []
+    done, env = run(env = {rows: "0"})
+    assert head in done and env[rows] == "0"
+    assert run(env = {head: "0"})[1][head] == "0"
+    early = tmp_path / "early"
+    early.mkdir()
+    assert run(binary = _build(early, {"libllama.so.1.1.1": (mapped, head)}))[0] == [mapped]
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", "0")
+    assert run()[0] == [mapped]
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run()[0] == [mapped]
+
+
+STRIDE, LM_BATCH = "LLAMA_MOE_LAYER_MAJOR_STRIDE", "LLAMA_MOE_LAYER_MAJOR_BATCH"
+
+
+def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    binary = _build(tmp_path, {"libllama-common.so.1.1.1": (STRIDE,)})
+    card = {"arch": "nemochonk", "gpu_free_mib": (30991,)}
+    plan = ["--ubatch-size", "1536", *CACHE]
+    on = {STRIDE: "1", LM_BATCH: "8192"}
+    for args in (plan, [*plan, "-b", "2048"], [*plan, *MTP]):
+        assert _run(binary, args, **card) == ([STRIDE], on), args
+    log = {"LLAMA_MOE_LAYER_MAJOR_LOG": "1"}
+    assert _run(binary, plan, env = dict(log), **card) == ([STRIDE], {**log, **on})
+    # llama.cpp groups these itself, or runs without the Auto cache
+    for args in (["-ub", "1024"], ["-ub", "2048"], ["-ub", "1536", "-b", "3072"], ["-ub", "x"], []):
+        assert _run(binary, [*args, *CACHE], **card) == ([], {}), args
+    for args in (plan[:2], [*plan[:2], "--moe-cache-mib", "8704"]):
+        assert _run(binary, args, **card) == ([], {}), args
+    for other in (
+        {**card, "arch": "qwen4exp"},
+        {**card, "backend": "rocm"},
+        {**card, "n_gpus": 2},
+        {**card, "gpu_free_mib": (23400,)},
+        {**card, "gpu_free_mib": None},
+    ):
+        assert _run(binary, plan, **other) == ([], {}), other
+    for env in ({LM_BATCH: "4096"}, {"LLAMA_MOE_LAYER_MAJOR": "0"}, {STRIDE: "0"}):
+        assert _run(binary, plan, env = dict(env), **card) == ([], env)
+    for switch in ("UNSLOTH_MOE_PROMPT_GROUP_STRIDE", "UNSLOTH_MOE_GROUPS"):
+        monkeypatch.setenv(switch, "0")
+        assert _run(binary, plan, **card) == ([], {}), switch
+        monkeypatch.delenv(switch)
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert _run(binary, plan, **card) == ([], {})
+
+
+def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, {"libllama-common.so.1.1.1": (STRIDE,)})
+    lent = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
+
+    def groups(
+        ub = "1536",
+        extra = (),
+        env = lent,
+        model = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+        draft = MTP,
+        free = (11278,),
+        **kw,
+    ):
+        args = ["-m", model, "--ubatch-size", ub, "--parallel", "1", *CACHE, *draft, *extra]
+        got = _run(binary, args, env = dict(env), arch = "gemma4", gpu_free_mib = free, **kw)[1]
+        return got.get(STRIDE), got.get(LM_BATCH), got.get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB")
+
+    assert groups() == groups(extra = ["-b", "2048"]) == ("all", "4096", "288")
+    none = (None, None, None)
+    assert groups(ub = "2048") == groups(extra = ["-b", "3072"]) == none
+    assert groups(ub = "1120", free = (11100,)) == groups()
+    assert groups(extra = ["--parallel", "4"]) == groups(extra = ["--fit", "off"]) == none
+    assert groups(env = {}) == groups(env = {**lent, "LLAMA_KV_LEND_KEEP": "0"}) == none
+    assert groups(model = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf") == none
+    assert groups(free = (9680,)) == groups(free = (15900,)) == groups(free = None) == none
+    assert groups(backend = "rocm") == groups(n_gpus = 2) == none
+    assert groups(draft = ()) == none
+    assert groups(env = {**lent, LM_BATCH: "2048"}) == (None, "2048", None)
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE", "0")
+    assert groups() == none
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert groups() == none
+
+
+def test_nemochonk_prompt_groups_need_a_build_that_reads_the_switch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    binary = _build(tmp_path, {"libllama-common.so.1.1.1": (LM_BATCH,)})
+    args = ["-ub", "1536", *CACHE]
+    assert _run(binary, args, arch = "nemochonk", gpu_free_mib = (30991,)) == ([], {})
+
+
 def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
     binary = _build(tmp_path, NEW_LIBS)
     assert _run(binary, [], arch = "qwen35") == ([Q35], {Q35: "1"})
@@ -969,6 +1225,109 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
     assert _run(binary, [], hip_arch = "gfx1201", **q4) == ([], {})
 
 
+HIP_WIDE = "GGML_HIP_MMVQ_WIDE"
+WHOLE = ["-ngl", "-1", "--fit", "off"]
+
+
+def test_hip_mmvq_wide_qwen38_27b_mtp_on_one_gfx1201_card_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_WIDE, HIP_MULTI)})
+    on = ([HIP_WIDE, HIP_MULTI], {HIP_WIDE: "1", HIP_MULTI: "1"})
+    off = ([], {})
+    model = [*WHOLE, "-m", _sized_gguf(tmp_path / "27b.gguf", "qwen35", 5120)]
+    r9700 = {"arch": "qwen35", "backend": "rocm", "hip_arch": "gfx1201"}
+    assert _run(binary, [*MTP, *model], **r9700) == on
+    for args in ([], CACHE, DFLASH):
+        assert _run(binary, [*args, *model], **r9700) == off
+    for spilled in (["--fit", "on"], ["-ngl", "20"], ["-ngl", "0"]):
+        assert _run(binary, [*MTP, *model, *spilled], **r9700) == off
+    small = [*WHOLE, "-m", _sized_gguf(tmp_path / "9b.gguf", "qwen35", 4096)]
+    no_mtp = [*WHOLE, "-m", _sized_gguf(tmp_path / "no_mtp.gguf", "qwen35", 5120, 0)]
+    (tmp_path / "broken.gguf").write_bytes(b"GGUF")
+    for other in (
+        small,
+        no_mtp,
+        [*WHOLE, "-m", str(tmp_path / "broken.gguf")],
+        [*WHOLE, "-m", str(tmp_path / "none.gguf")],
+    ):
+        assert _run(binary, [*MTP, *other], **r9700) == off
+    for change in (
+        {"hip_arch": "gfx1200"},
+        {"hip_arch": "gfx1100"},
+        {"hip_arch": "gfx1151"},
+        {"hip_arch": None},
+        {"backend": "vulkan"},
+        {"backend": "cuda"},
+        {"n_gpus": 2},
+    ):
+        assert _run(binary, [*MTP, *model], **{**r9700, **change}) == off
+    assert _run(binary, [*MTP, *model], env = {HIP_WIDE: "0"}, **r9700) == ([], {HIP_WIDE: "0"})
+    monkeypatch.setenv("UNSLOTH_HIP_MMVQ_WIDE", "off")
+    assert _run(binary, [*MTP, *model], **r9700) == off
+    monkeypatch.delenv("UNSLOTH_HIP_MMVQ_WIDE")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [*MTP, *model], **r9700) == off
+
+
+def test_hip_mmvq_wide_leaves_the_other_models_as_they_were(tmp_path):
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_WIDE, HIP_MULTI)})
+    for arch in ("qwen4exp", "gemma4", "qwen35moe", "llama", "inkling2"):
+        model = [*WHOLE, "-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, 5120)]
+        kept = [HIP_MULTI] if arch in ("qwen4exp", "gemma4") else []
+        got = _run(binary, [*MTP, *model], arch = arch, backend = "rocm", hip_arch = "gfx1201")
+        assert got == (kept, dict.fromkeys(kept, "1"))
+
+
+def test_hip_mmvq_multi_for_qwen35_needs_a_library_with_wide(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_MULTI, HIP_UNROLL)})
+    model = [*WHOLE, "-m", _sized_gguf(tmp_path / "27b.gguf", "qwen35", 5120)]
+    got = _run(binary, [*MTP, *model], arch = "qwen35", backend = "rocm", hip_arch = "gfx1201")
+    assert got == ([], {})
+
+
+LEND_DRAFT = "LLAMA_KV_LEND_DRAFT"
+
+
+def test_kv_lend_draft_qwen4_mtp_on_a_16gb_rx_9060_xt_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    lends = ("LLAMA_KV_LEND", lc._KV_LEND_FREE_KEEP_MARKER.decode())
+    binary = _build(tmp_path, {"libllama.so": (*lends, LEND_DRAFT)})
+    args = [*MTP, "--moe-cache-mib", "auto", "-c", "145920", "-m", "Qwen4-35B-A3B-UD-Q4_K_XL.gguf"]
+    card = {"arch": "qwen4exp", "backend": "rocm", "hip_arch": "gfx1200", "gpu_free_mib": [15900]}
+
+    def on(
+        args = args,
+        build = binary,
+        env = None,
+        **change,
+    ):
+        return _run(build, args, env = env, **{**card, **change})[1].get(LEND_DRAFT)
+
+    assert on() == "1"
+    for change in (
+        {"backend": "cuda"},
+        {"backend": "vulkan"},
+        {"hip_arch": "gfx1201"},
+        {"hip_arch": None},
+        {"gpu_free_mib": [32000]},
+        {"arch": "gemma4"},
+        {"n_gpus": 2},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+    ):
+        assert on(**change) is None, change
+    assert on([a for a in args if a not in MTP]) is None
+    assert on([a.replace("Q4_K_XL", "IQ3_XXS") for a in args]) is None
+    assert on(env = {LEND_DRAFT: "0"}) == "0"
+    (tmp_path / "old").mkdir()
+    assert on(build = _build(tmp_path / "old", {"libllama.so": lends})) is None
+    monkeypatch.setenv("UNSLOTH_KV_LEND_DRAFT", "off")
+    assert on() is None
+    monkeypatch.delenv("UNSLOTH_KV_LEND_DRAFT")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert on() is None
+
+
 HIP_FA_512 = "GGML_HIP_FA_512_GROUP"
 
 
@@ -1003,6 +1362,60 @@ def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
         monkeypatch.delenv(switch)
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert _run(binary, [*whole, "-m", moe], **g4) == off
+
+
+SWA_MAX = "LLAMA_SWA_KV_MAX"
+
+
+def test_swa_kv_max_three_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libllama.so": (SWA_MAX,), "libggml-hip.so": ()})
+    on, off = ([SWA_MAX], {SWA_MAX: "1"}), ([], {})
+    fa = ["--flash-attn", "on", "-ngl", "-1", "--fit", "off"]
+    (tmp_path / "broken.gguf").write_bytes(b"GGUF")
+    unread = [["-m", str(tmp_path / name)] for name in ("broken.gguf", "none.gguf")]
+    for arch, width, others in (
+        ("gemma3", 3840, (2560, 2816, 5376)),
+        ("gemma4", 3840, ()),
+        ("gemma4", 2816, (1536, 2560, 5376)),
+    ):
+        rocm = {"arch": arch, "backend": "rocm", "hip_arch": "gfx1201"}
+        model = ["-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, width)]
+        for args in (fa, [*fa, *MTP], [*fa, "--parallel", "4", "--kv-unified"]):
+            assert _run(binary, [*args, *model], **rocm) == on
+        for other in others:
+            sized = ["-m", _sized_gguf(tmp_path / f"{arch}_{other}.gguf", arch, other)]
+            assert _run(binary, [*fa, *sized], **rocm) == off
+        for bad in unread:
+            assert _run(binary, [*fa, *bad], **rocm) == off
+        for gfx in ("gfx1200", "gfx1100", "gfx1151", "gfx1030", "", None):
+            assert _run(binary, [*fa, *model], **{**rocm, "hip_arch": gfx}) == off
+        spilled = (["--fit", "on"], CACHE, ["-ngl", "20"], ["-ngl", "0"])
+        for extra in (*spilled, ["--flash-attn", "off"], ["--cache-type-k", "q8_0"]):
+            assert _run(binary, [*fa, *extra, *model], **rocm) == off
+        for change in ({"backend": b} for b in ("cuda", "vulkan", "unified", "cpu", "unknown")):
+            assert _run(binary, [*fa, *model], **{**rocm, **change}) == off
+        assert _run(binary, [*fa, *model], n_gpus = 2, **rocm) == off
+        for value in ("0", "2"):
+            got = _run(binary, [*fa, *model], env = {SWA_MAX: value}, **rocm)
+            assert got == ([], {SWA_MAX: value})
+    for arch in ("gemma2", "gemma3n", "muse-glimmer", "inkling2", "qwen4exp"):
+        sized = ["-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, 2816)]
+        got = _run(binary, [*fa, *sized], arch = arch, backend = "rocm", hip_arch = "gfx1201")
+        assert got == off
+    monkeypatch.setenv("UNSLOTH_SWA_KV_MAX", "0")
+    assert _run(binary, [*fa, *model], **rocm) == off
+    monkeypatch.delenv("UNSLOTH_SWA_KV_MAX")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [*fa, *model], **rocm) == off
+
+
+def test_swa_kv_max_needs_a_llama_library_that_reads_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libllama.so": (), "libggml-hip.so": (SWA_MAX,)})
+    model = _sized_gguf(tmp_path / "m.gguf", "gemma4", 2816)
+    args = ["--flash-attn", "on", "-ngl", "-1", "--fit", "off", "-m", model]
+    assert _run(binary, args, arch = "gemma4", backend = "rocm", hip_arch = "gfx1201") == ([], {})
 
 
 def test_rx_9060_xt_is_known_without_rocm_torch():
@@ -1082,6 +1495,43 @@ def test_moe_reduce_col_grid_qwen4_on_strix_halo_rocm_only(tmp_path, monkeypatch
     assert _run(cuda, [], backend = "unified", **q4) == ([], {})
     monkeypatch.setenv("UNSLOTH_MOE_REDUCE_COL_GRID", "off")
     assert _run(binary, [], backend = "unified", **q4) == ([], {})
+
+
+FA512 = "GGML_HIP_FA_WMMA_512"
+FA512_MARK = "head-512 prompt attention (n_q > 8, 8+ query heads per K/V head)"
+
+
+def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libggml-hip.so": (FA512, FA512_MARK)})
+    gemma = {"arch": "gemma4", "hip_arch": "gfx1151"}
+    on = ([FA512], {FA512: "1"})
+    for backend in ("rocm", "unified"):
+        for args in ([], MTP):
+            assert _run(binary, args, backend = backend, **gemma) == on
+        for gfx in ("gfx1150", "gfx1201", "gfx1200", "gfx1100", "", None):
+            assert _run(binary, [], backend = backend, hip_arch = gfx) == ([], {})
+    for backend in ("cuda", "vulkan", "cpu", "unknown"):
+        assert _run(binary, [], backend = backend, **gemma) == ([], {})
+    for arch in ("qwen4exp", "inkling2", "nemochonk"):
+        assert _run(binary, [], arch = arch, backend = "rocm", hip_arch = "gfx1151") == ([], {})
+    assert _run(binary, ["-ngl", "0"], backend = "rocm", **gemma) == ([], {})
+    for value in ("0", "1"):
+        got = _run(binary, [], env = {FA512: value}, backend = "rocm", **gemma)
+        assert got == ([], {FA512: value})
+    # b13559 reads the switch too, but its sum loses 6% at 32K cells.
+    (tmp_path / "old").mkdir()
+    old_text = "head-512 prompt attention (n_q > 8, F16 K/V)"
+    old = _build(tmp_path / "old", {"libggml-hip.so": (FA512, old_text)})
+    assert _run(old, [], backend = "rocm", **gemma) == ([], {})
+    monkeypatch.setenv("UNSLOTH_HIP_FA_WMMA_512", "on")
+    assert _run(old, [], backend = "rocm", **gemma) == ([], {})
+    monkeypatch.setenv("UNSLOTH_HIP_FA_WMMA_512", "off")
+    assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
+    monkeypatch.delenv("UNSLOTH_HIP_FA_WMMA_512")
+    assert _run(binary, [], backend = "rocm", **gemma) == on
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
 
 
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):
@@ -1546,3 +1996,37 @@ def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "aarch64")
     assert run() == []
+
+
+STAGE_LOOP = "LLAMA_MOE_PROMPT_STAGE_LOOP"
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_uploads_looped_down_experts_early(tmp_path, x86, monkeypatch, arch):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (STAGE_LOOP,)})
+    assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000]) == ([STAGE_LOOP], {STAGE_LOOP: "1"})
+    for free in ([7600], [12000], None):
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = free)[0] == [], free
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert (
+            _run(binary, CACHE, arch = arch, backend = backend, gpu_free_mib = [15000])[0] == []
+        ), backend
+    assert _run(binary, CACHE, arch = arch, n_gpus = 2, gpu_free_mib = [15000])[0] == []
+    assert _run(binary, [*CACHE, "-ngl", "0"], arch = arch, gpu_free_mib = [15000])[0] == []
+    assert _run(binary, [], arch = arch, gpu_free_mib = [15000])[0] == []
+    _, env = _run(binary, CACHE, env = {STAGE_LOOP: "0"}, arch = arch, gpu_free_mib = [15000])
+    assert env == {STAGE_LOOP: "0"}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_INKLING_STAGE_LOOP", "off")
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
+
+
+def test_early_down_upload_leaves_other_models_and_older_builds_alone(tmp_path):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (STAGE_LOOP,)})
+    for arch in ("gemma4", "qwen4exp", "muse-glimmer", "nemochonk", "qwen35"):
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == [], arch
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libllama.so.1.1.1": ("LLAMA_MOE_PROMPT_STAGE_ANY",)})
+    assert _run(old, CACHE, arch = "inkling2", gpu_free_mib = [15000]) == ([], {})

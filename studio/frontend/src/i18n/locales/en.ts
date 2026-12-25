@@ -1546,6 +1546,11 @@ export const en = {
       failedToDeleteRun: "Failed to delete run",
       failedToRenameChat: "Failed to rename chat",
       failedToRenameRun: "Failed to rename run",
+      filesKept: "Not copied: {names}",
+      filesKeptDescription: "They stay in the chat's previous folder, where the model can no longer open them.",
+      filesKeptOwnFolder: "This project works in your own folder, so nothing was added to it. The files stay in the chat's previous folder, where the model can no longer open them.",
+      filesRenamed: "Copied under a new name: {names}",
+      filesRenamedDescription: "Another file already had the old name.",
     },
   },
   settings: {
@@ -1597,7 +1602,6 @@ export const en = {
       allowAlways: "Always allow",
       allSettings: "All settings",
       saveAnyway: "Save anyway",
-      turnAllOff: "Turn off apps and skills",
       yours: "Your connected apps",
       found: "From your other apps",
       popular: "Popular",
@@ -1607,7 +1611,9 @@ export const en = {
       searchConnectors: "Search apps",
       custom: "Add MCP server",
       add: "Add",
-      manageApps: "Manage Apps & Skills",
+      manageApps: "Manage Apps, MCP & Skills",
+      manageConnectedApps: "Manage connected apps",
+      manageMcpServers: "Manage MCP servers",
       moreAppsOn: "More apps on ({count})",
       connect: "Connect",
       signIn: "Sign in",
@@ -1925,7 +1931,6 @@ export const en = {
       fromAppsSection: "Import from another app",
       fromAppsDescription: "Detected on this computer. Review what to bring in before importing.",
       lastImported: "Last imported {when}",
-      reviewFirst: "Review available items before importing",
       recents: "Chats outside projects",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -1961,7 +1966,26 @@ export const en = {
       addedInstructions: "Instructions added to memory.",
       addedMcpServer: "1 MCP server added, turned off.",
       addedMcpServers: "{count} MCP servers added, turned off.",
-      notFound: "{source} chats were not found on this computer.",
+      notFound: "No other apps with chats were found on this computer.",
+      unreadable:
+        "{source} is here, but its chats could not be read. Close it and try again.",
+      checkingApps: "Looking for apps on this computer…",
+      llamaCppDescription:
+        "Its chats live in your browser, so export them first",
+      llamaCppTitle: "Import from llama.cpp",
+      llamaCppIntro:
+        "llama.cpp keeps chats inside the browser you use it in, where other apps cannot read them. Exporting them takes a moment.",
+      llamaCppOpen: "Open llama.cpp in the browser you chat in.",
+      llamaCppExport:
+        "Go to Settings > Data, pick Everything and click Export.",
+      llamaCppChoose:
+        "Choose the downloaded file here. Doing this again later only adds what is new.",
+      chooseFile: "Choose file…",
+      importAlreadyHere: "Already in Unsloth with nothing new: {count}.",
+      importKnown:
+        "Already in Unsloth: {updated} got new messages, {unchanged} had nothing new.",
+      skippedChats:
+        "Left out: {count} with no messages, or deleted from Unsloth before.",
       fromFileSection: "Import from files",
       importFiles: "Files…",
       importFolder: "Folder…",
@@ -2008,7 +2032,7 @@ export const en = {
       assistants: "Your assistants",
       voice: "Voice",
       connections: "Model providers",
-      connectors: "Apps & Skills",
+      connectors: "Apps, MCP & Skills",
       data: "Data & Archive",
       importExport: "Import & export",
       knowledge: "Knowledge",
@@ -2566,6 +2590,16 @@ export const en = {
         sttLoaded: "Loaded",
         sttUnavailable:
           "Not installed on this server. Run `unsloth studio update` to enable local dictation.",
+        sttWhisperCppPending:
+          "whisper.cpp is not installed yet, so dictation runs on Transformers. Studio installs it in the background as soon as a version fits.",
+        sttWhisperCppMissing:
+          "whisper.cpp is not installed, so dictation runs on Transformers.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp is missing files, so dictation runs on Transformers.",
+        sttWhisperCppRepair:
+          "Run `unsloth studio update` to repair it.",
+        sttWhisperCppFailed:
+          "whisper.cpp failed, so dictation runs on Transformers until Studio restarts.",
         sttRetry: "Retry",
         sttDownloadChecking: "Checking download status…",
         sttNotDownloaded: "Not downloaded",
@@ -4073,7 +4107,8 @@ export const en = {
         browserUse: "Browser use",
         computerUse: "Computer use",
         chatWithFiles: "Chat with files (RAG)",
-        mcp: "Apps & Skills",
+        mcp: "MCP",
+        skills: "Skills",
         memory: "Memory",
         enhancePrompt: "Enhance prompt",
         savedPrompts: "Saved prompts",
@@ -4917,6 +4952,14 @@ export const en = {
         dockerPullThenRecreate:
           "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes. The volumes keep Unsloth's data:",
         dockerPullCommand: "docker pull command",
+        dockerDataNotKept:
+          "Unsloth's data is not on a named volume or a host folder, so your account, chats, projects and trained models are lost when this container is removed.",
+        dockerCopyData:
+          "To keep them, copy them into a new volume before moving to the newest image. The command stops Unsloth first. Files saved in other folders of the container are not copied. On Windows, run it in Command Prompt, because PowerShell can corrupt the copy:",
+        dockerCopyDataCommand: "Docker copy command",
+        dockerPullThenAddVolume:
+          "Then pull the newest image, remove the container and start it again with the same docker run command, adding the volume option below:",
+        dockerVolumeOption: "docker run volume option",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
           "Check whether a newer desktop app version is available.",
@@ -5952,6 +5995,9 @@ export const en = {
     notWorking: "Not working",
     none: "No skills yet.",
     needsTools: "Skills that run scripts also need {tools} on.",
+    manage: "Manage skills",
+    turnOff: "Turn off skills",
+    turnOn: "Turn on skills",
     title: "Skills",
     precedence: "~/.agents/skills takes precedence over ~/.claude/skills.",
     refresh: "Refresh",
@@ -7534,6 +7580,15 @@ export const en = {
       titleName: "Welcome, {name}",
       body: "Run and train open models, right on your computer.",
     },
+    import: {
+      title: "Bring your chats",
+      body: "Found on this computer. The originals stay where they are.",
+      doneTitle: "Imported",
+      doneBody: "Your chats are in the sidebar",
+      failed: "Could not import from {sources}. You can try again in Settings.",
+      partial:
+        "Some chats from {sources} could not be imported. You can try again in Settings.",
+    },
     profile: {
       label: "Your name",
       placeholder: "What should we call you?",
@@ -7694,18 +7749,11 @@ export const en = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Updating backend...",
-    updatingUnslothAndBackend: "Updating Unsloth and backend...",
-    downloadingApp: "Downloading app update...",
-    installing: "Installing update...",
+    updatingUnslothAndBackend: "Updating Unsloth and backend",
+    installing: "Installing update",
+    restartWhenDone: "Unsloth will restart when installation finishes.",
     failed: "Update failed",
-    updating: "Updating...",
-    updatingBackendDetail: "This may take a few minutes. Do not close the app.",
-    percentDownloaded: "{percent}% downloaded",
-    restartShortly: "The app will restart shortly.",
     failedDetail: "Something went wrong during the update.",
-    downloadingFile: "Downloading {file}",
-    downloadingAppLabel: "Downloading app update",
     skipRestart: "Skip & Restart",
     banner: {
       dismiss: "Dismiss app update notification",
@@ -8027,6 +8075,7 @@ export const en = {
       droppedImagesFailed: "Could not attach dropped images",
       droppedDocumentFailed: "Could not attach dropped document",
       audioReadFailed: "Could not read that audio file.",
+      loadChatFailed: "Could not load this chat",
       prepareAttachmentsFailed: "Could not prepare attachments",
       removeOrRetryFile: "Remove it or try again, then send your message.",
       sendWithoutFile: "Send without it",
@@ -8303,6 +8352,8 @@ export const en = {
     edit: "Edit",
     editResponse: "Edit response",
     continueResponse: "Continue response",
+    continueBlockedByTools: "Not available for replies that used tools",
+    continueBlockedBySources: "Not available for replies with cited sources",
     refresh: "Refresh",
     readAloud: "Read aloud",
     stopReading: "Stop reading",

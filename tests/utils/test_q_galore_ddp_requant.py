@@ -6,7 +6,6 @@
 import importlib.util
 import os
 import subprocess
-import sys
 
 import pytest
 import torch
@@ -28,6 +27,7 @@ def _projector():
 @pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason = "gloo is required")
 @pytest.mark.parametrize("weight_quant", [False, True])
 def test_replicas_stay_identical(tmp_path, weight_quant):
+    from spawned_exit import rank_command
     from tests._rendezvous_port import free_port
 
     port = str(free_port())
@@ -44,14 +44,9 @@ def test_replicas_stay_identical(tmp_path, weight_quant):
         )
         procs.append(
             subprocess.Popen(
-                [
-                    sys.executable,
-                    _WORKER,
-                    _ROOT,
-                    str(tmp_path / f"rank{rank}.pt"),
-                    "6",
-                    str(int(weight_quant)),
-                ],
+                rank_command(
+                    _WORKER, _ROOT, str(tmp_path / f"rank{rank}.pt"), "6", str(int(weight_quant))
+                ),
                 env = env,
                 stdout = subprocess.PIPE,
                 stderr = subprocess.STDOUT,

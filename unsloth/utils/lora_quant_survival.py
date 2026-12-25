@@ -10,7 +10,12 @@ import math
 
 import torch
 
-__all__ = ["lora_quant_survival", "report_lora_quant_survival", "SURVIVAL_WARN_BELOW"]
+__all__ = [
+    "lora_quant_survival",
+    "report_lora_quant_survival",
+    "write_lora_factors",
+    "SURVIVAL_WARN_BELOW",
+]
 
 SURVIVAL_WARN_BELOW = 0.5
 _MAX_LAYERS = 8
@@ -109,7 +114,8 @@ def _quantize(w, fmt, global_amax):
     raise ValueError(f"unknown format {fmt}")
 
 
-def _lora_layers(model):
+def _lora_layers(model, packed = False):
+    """Plain single-adapter LoRA layers. `packed`: also those whose base holds its weight under another name."""
     for name, module in model.named_modules():
         lora_A, lora_B = getattr(module, "lora_A", None), getattr(module, "lora_B", None)
         base = getattr(module, "base_layer", None)
@@ -117,7 +123,7 @@ def _lora_layers(model):
             lora_B, torch.nn.ModuleDict
         ):
             continue
-        if base is None or not isinstance(getattr(base, "weight", None), torch.Tensor):
+        if base is None or not (packed or isinstance(getattr(base, "weight", None), torch.Tensor)):
             continue
         adapters = [
             a for a in getattr(module, "active_adapters", []) or [] if a in lora_A and a in lora_B
@@ -132,6 +138,31 @@ def _lora_layers(model):
         if adapter in (getattr(module, "_unsloth_initial_lora", None) or {}):
             continue
         yield name, module, base, adapter
+
+
+@torch.no_grad()
+def write_lora_factors(model, path):
+    """Save each plain LoRA layer's factors (`<merged model's name>.lora_A` / `.lora_B`, scaling included) as safetensors
+    for a quantizer that rounds after the merge. Returns how many layers were written."""
+    tensors = {}
+    for name, module, _, adapter in _lora_layers(model, packed = True):
+        A, B = module.lora_A[adapter].weight, module.lora_B[adapter].weight
+        if A.dim() != 2 or B.dim() != 2 or A.is_meta or B.is_meta:
+            continue
+        name = name.removeprefix("base_model.model.")
+        scaling = float(module.scaling[adapter])
+        tensors[f"{name}.lora_A"] = A.detach().float().cpu().contiguous().clone()
+        tensors[f"{name}.lora_B"] = (B.detach().float() * scaling).cpu().contiguous()
+    if tensors:
+        from safetensors.torch import save_file
+        save_file(tensors, path)
+    return len(tensors) // 2
+
+
+def _already_on_grid(before, quantized):
+    """The unmerged weight is what the format decodes to, up to 16-bit rounding: a base trained in this very format."""
+    near = (before - quantized).abs() <= before.abs() * 2.0**-7
+    return bool(near.float().mean() > 0.9)
 
 
 def _base_weight(base):
@@ -154,10 +185,12 @@ def lora_quant_survival(
     max_layers = _MAX_LAYERS,
     max_rows = _MAX_ROWS,
     skip = None,
+    keeps_on_grid = False,
 ):
     """[(layer name, cos(D, dW), ||D|| / ||dW||)] for up to `max_layers` evenly spaced LoRA layers, or None
     when the format is not modelled or no plain 2-D LoRA layer is found. `skip(name, module)` drops
-    layers the export leaves unquantized; names are the merged model's."""
+    layers the export leaves unquantized; names are the merged model's. `keeps_on_grid`: leave out layers whose base
+    already is in this format, as the export rounds those so that the LoRA is kept."""
     fmt = _SCHEME_FORMATS.get(scheme)
     if fmt is None:
         return None
@@ -212,7 +245,10 @@ def lora_quant_survival(
             merged_amax = max(
                 merged_rows(i, i + 1024).abs().amax() for i in range(0, W.shape[0], 1024)
             )
-        q_delta = _quantize(merged, fmt, merged_amax) - _quantize(before, fmt, global_amax)
+        quantized = _quantize(before, fmt, global_amax)
+        if keeps_on_grid and _already_on_grid(before, quantized):
+            continue
+        q_delta = _quantize(merged, fmt, merged_amax) - quantized
         q_norm = q_delta.norm().item()
         cosine = (q_delta * dW).sum().item() / (q_norm * dW_norm) if q_norm > 0.0 else 0.0
         out.append((name, max(cosine, 0.0), q_norm / dW_norm))
@@ -231,12 +267,13 @@ def report_lora_quant_survival(
     log = print,
     warn = None,
     skip = None,
+    keeps_on_grid = False,
 ):
     """Log the median survival of the sampled layers and warn below SURVIVAL_WARN_BELOW. Never raises;
     returns the median, or None when nothing was measured."""
     warn = warn or log
     try:
-        ratios = lora_quant_survival(model, scheme, skip = skip)
+        ratios = lora_quant_survival(model, scheme, skip = skip, keeps_on_grid = keeps_on_grid)
     except Exception as error:
         log(f"Unsloth: could not estimate how much of the LoRA update survives {scheme}: {error!r}")
         return None

@@ -1404,6 +1404,87 @@ def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
         setattr(trainer_cls, name, wrapped)
 
 
+def _parkable_optimizer_bytes(trainer):
+    optimizer = getattr(trainer.optimizer, "optimizer", trainer.optimizer)
+    if not _optimizer_state_is_flat(optimizer):
+        return 0
+    tensors = {}
+    for group in optimizer.param_groups:
+        for param in group["params"]:
+            values = [*(optimizer.state.get(param) or {}).values(), getattr(param, "grad", None)]
+            tensors.update((id(value), value) for value in values if _is_parkable_tensor(value))
+    return sum(value.nbytes for value in tensors.values())
+
+
+def _host_ram_left():
+    """Host RAM that may still be taken after the reserve for the system; 0 when it cannot be read."""
+    try:
+        from unsloth_zoo.block_swap import host_offload_budget_bytes
+    except ImportError:
+        return 0
+    return host_offload_budget_bytes() or 0
+
+
+def _decode_promote():
+    from . import _decode_promote as module
+    return module
+
+
+def _start_rollout_parking(trainer):
+    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT = 1 parks the optimizer in host RAM for every rollout, 0 never; unset,
+    only when all offload_layers layers then fit on the GPU. Returns what _end_rollout_parking needs."""
+    rollout = {"record": None, "swapper": None, "model": getattr(trainer, "model", None)}
+    setting = os.environ.get("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "auto").strip().lower()
+    if setting not in ("1", "auto") or not _park_optimizer_enabled(trainer):
+        return rollout
+
+    def park():
+        # An outer torch.inference_mode() (eval between train calls) would make the pinned buffers and
+        # restored state inference tensors, which the next optimizer step cannot update in place.
+        with torch.inference_mode(False), torch.no_grad():
+            rollout["record"] = _park_optimizer_to_host(trainer)
+        if rollout["record"] is not None:
+            trainer._unsloth_park_count = getattr(trainer, "_unsloth_park_count", 0) + 1
+        return rollout["record"] is not None
+
+    def make_room(missing):
+        if rollout["record"] is not None:
+            return False
+        size = _parkable_optimizer_bytes(trainer)
+        # A second rollout reuses the host buffers of the first.
+        if size < missing or (
+            not getattr(trainer, "_unsloth_park_buffers", None) and _host_ram_left() < size
+        ):
+            return False
+        try:
+            return park()
+        except (RuntimeError, MemoryError):
+            # No host RAM after all. Nothing has moved yet: the state is swapped only once every copy is made.
+            trainer.__dict__.pop("_unsloth_park_buffers", None)
+            return False
+
+    if setting == "1":
+        park()
+        return rollout
+    rollout["swapper"] = _decode_promote()._live_swap(rollout["model"])
+    if rollout["swapper"] is not None:
+        rollout["swapper"].__dict__["_unsloth_make_room"] = make_room
+    return rollout
+
+
+def _end_rollout_parking(rollout):
+    if rollout["swapper"] is not None:
+        rollout["swapper"].__dict__.pop("_unsloth_make_room", None)
+    if rollout["record"] is None:
+        return
+    with torch.inference_mode(False), torch.no_grad():
+        try:
+            # Layers that the rollout moved to the GPU may sit where the optimizer was.
+            _decode_promote().demote_for_training(rollout["model"])
+        finally:
+            _restore_optimizer_from_host(rollout["record"])
+
+
 def _wrap_grpo_generate_and_score(trainer_cls):
     if not hasattr(trainer_cls, "_generate_and_score_completions"):
         return
@@ -1413,30 +1494,11 @@ def _wrap_grpo_generate_and_score(trainer_cls):
 
     def wrapped(self, *args, **kwargs):
         was_training = getattr(getattr(self, "model", None), "training", None)
-        parked = None
-        park = os.environ.get(
-            "UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "0"
-        ) == "1" and _park_optimizer_enabled(self)
-        # An outer torch.inference_mode() (eval between train calls) would make the pinned buffers and
-        # restored state inference tensors, which the next optimizer step cannot update in place.
-        inference_mode = getattr(torch, "inference_mode", None) if park else None
-        if park:
-            if inference_mode is not None:
-                with inference_mode(False), torch.no_grad():
-                    parked = _park_optimizer_to_host(self)
-            else:
-                parked = _park_optimizer_to_host(self)
-            if parked is not None:
-                self._unsloth_park_count = getattr(self, "_unsloth_park_count", 0) + 1
+        parking = _start_rollout_parking(self)
         try:
             return original(self, *args, **kwargs)
         finally:
-            if parked is not None:
-                if inference_mode is not None:
-                    with inference_mode(False), torch.no_grad():
-                        _restore_optimizer_from_host(parked)
-                else:
-                    _restore_optimizer_from_host(parked)
+            _end_rollout_parking(parking)
             if (
                 was_training is False
                 and hasattr(self, "model")
@@ -3402,11 +3464,19 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # Mixed precision training. bf16 only if the GPU supports it; V100/T4 use fp16.\n"
             # XPU keeps an explicit bf16 model in bf16 (emulated if need be), so autocast follows it.
             "    use_bf16_amp = (not float16) and (_bf16_supported() or (bfloat16 and _unsloth_device_type == 'xpu'))\n"
-            "    args.fp16 = not use_bf16_amp\n"
+            "    use_fp16_amp = not use_bf16_amp\n"
+            # Defer to the CPU backend: native bf16 only, never emulated (slow; fp16 over a bf16 model overflows).
+            "    if _unsloth_device_type == 'cpu' and not float16:\n"
+            "        from unsloth_zoo.cpu.runtime import cpu_autocast_dtype\n"
+            "        use_bf16_amp = cpu_autocast_dtype() == torch.bfloat16\n"
+            "        use_fp16_amp = float32 and cpu_autocast_dtype() == torch.float16\n"
+            "    amp = 'bf16' if use_bf16_amp else 'fp16' if use_fp16_amp else 'no'\n"
+            "    args.fp16 = use_fp16_amp\n"
             "    args.bf16 = use_bf16_amp\n"
-            "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16_amp else 'fp16'\n"
-            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16_amp else 'fp16'\n"
+            "    os.environ['ACCELERATE_MIXED_PRECISION'] = amp\n"
+            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = amp\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
+            "    print('Unsloth: Neither bf16 nor fp16 is set, so training uses ' + amp + ' mixed precision.')\n"
             "elif mixed_precision_dtype == 'bfloat16':\n"
             "    # Both False since bfloat16 full finetuning doesn't do any autocasting.\n"
             "    args.fp16 = False\n"
@@ -3880,6 +3950,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 )
             extra_args += max_length_check
         elif trainer_file in ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer"):
+            if trainer_file == "dpo_trainer":
+                extra_args += (
+                    "if getattr(args, 'padding_free', False) is True:\n"
+                    "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
+                    "    args.padding_free = _dpo_padding_free_allowed(model)\n"
+                )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.
             extra_args += (
                 "_unsloth_model_msl = getattr(model, 'max_seq_length', None)\n"
@@ -4955,6 +5031,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha / RoPE: {e}"
             )
 
+    if trainer_file in ("grpo_trainer", "rloo_trainer", "dpo_trainer"):
+        try:
+            from ._repeated_images import install_repeated_images
+            install_repeated_images(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not reuse {RLTrainer_name}'s processed images: {e}")
+
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
         # Both can score vLLM samples with the trainer, as GRPO does.
         try:
@@ -5824,6 +5907,9 @@ def patch_trl_rl_trainers():
     ]
     # Imported before the walk rebinds trl.trainer.sft_trainer.SFTTrainer, so GKDTrainer(SFTTrainer) keeps TRL's own base whatever the user's import order.
     experimental = _import_trl_experimental_trainers()
+    from .._row_tools import patch_trl_row_tools
+
+    patch_trl_row_tools()
     for trainer in all_trainers:
         try:
             _patch_trl_rl_trainers(trainer)
@@ -6332,6 +6418,7 @@ def _packing_honored(
     backbone,
     position_transform = None,
     packed_lengths = False,
+    compiled_blocks = True,
 ):
     # Runs the backbone the way the fused head does: a second packed sequence must match itself run alone far more
     # closely than when it can see the first one. Numeric, so it covers every attention and mixer implementation.
@@ -6351,7 +6438,11 @@ def _packing_honored(
     transform = position_transform or (lambda p: p)
     dtype = getattr(config, "torch_dtype", None) or params.dtype
     if dtype not in (torch.float16, torch.bfloat16):
-        dtype = torch.bfloat16 if params.dtype == torch.float32 else params.dtype
+        dtype = params.dtype
+        if dtype == torch.float32:
+            # Autocast refuses bfloat16 on cards without it (T4), which read as mixed documents.
+            bf16 = device.type != "cuda" or torch.cuda.is_bf16_supported()
+            dtype = torch.bfloat16 if bf16 else torch.float16
     training = [(module, module.training) for module in backbone.modules()]
     # Train mode as in the trainer (gpt-oss differs), dropout off for a deterministic compare.
     backbone.train()
@@ -6359,10 +6450,9 @@ def _packing_honored(
     for module in backbone.modules():
         if isinstance(module, torch.nn.modules.dropout._DropoutNd):
             module.training = False
-        # Functional attention dropout (`dropout_p = self.attention_dropout if self.training`).
-        for attr in ("attention_dropout", "dropout"):
-            value = getattr(module, attr, None)
-            if type(value) is float and value > 0:
+        # Functional dropout (`p = self.attention_dropout if self.training`, Seed-OSS's residual_dropout).
+        for attr, value in list(vars(module).items()):
+            if "dropout" in attr and type(value) is float and value > 0:
                 rates.append((module, attr, value))
                 setattr(module, attr, 0.0)
 
@@ -6393,7 +6483,7 @@ def _packing_honored(
     # Compiling every block for these short rows took minutes: the model runs uncompiled, one block per kind compiles.
     blocks = getattr(block_compile, "compiled_block_kinds", lambda model: [])(backbone)
     stock = functools.partial(quiet, stock = True) if blocks else quiet
-    check = _CompiledBlockCheck(blocks, first, quiet) if blocks else None
+    check = _CompiledBlockCheck(blocks, first, quiet) if blocks and compiled_blocks else None
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
         positions = torch.cat([arange(first), arange(second)], dim = 1)

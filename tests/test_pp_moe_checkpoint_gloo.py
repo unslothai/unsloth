@@ -6,9 +6,7 @@
 process. CPU gloo, fp32, tiny random checkpoints."""
 
 import os
-import socket
 import subprocess
-import sys
 
 import pytest
 import torch
@@ -167,6 +165,8 @@ def _train(
     aux,
     gpus = "",
 ):
+    from spawned_exit import rank_command
+
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
@@ -186,13 +186,11 @@ def _train(
         TOKENIZERS_PARALLELISM = "false",
     )
     if stages > 1:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        from tests._rendezvous_port import free_port
         env.update(
             UNSLOTH_PARALLEL = f"pp={stages}",
             MASTER_ADDR = "127.0.0.1",
-            MASTER_PORT = str(port),
+            MASTER_PORT = str(free_port()),
             WORLD_SIZE = str(stages),
             LOCAL_WORLD_SIZE = str(stages),
         )
@@ -208,15 +206,9 @@ def _train(
         logs.append(open(f"{out}.{rank}.log", "w+"))
         procs.append(
             subprocess.Popen(
-                [
-                    sys.executable,
-                    script,
-                    path,
-                    out,
-                    str(case.get("four", 0)),
-                    str(int(aux)),
-                    case["targets"],
-                ],
+                rank_command(
+                    script, path, out, str(case.get("four", 0)), str(int(aux)), case["targets"]
+                ),
                 env = ranked,
                 cwd = tmp,
                 stdout = logs[-1],
@@ -253,6 +245,7 @@ def _close(got, want, limit):
 def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
     pytest.importorskip("torch.distributed.pipelining")
     trl = pytest.importorskip("trl")
+    transformers = pytest.importorskip("transformers")
     if "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
         pytest.skip("this TRL's SFTConfig has no router_aux_loss_coef")
     four = CASES[case].get("four", 0)
@@ -260,7 +253,9 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
         pytest.importorskip("bitsandbytes")
     path = str(tmp_path / "model")
     _checkpoint(family, path)
-    for aux in (True, False) if family == "qwen3_moe" else (True,):
+    # transformers 4.x records no router logits for these two, so pipeline parallelism refuses their aux loss.
+    refused = family in ("olmoe", "qwen2_moe") and int(transformers.__version__.split(".")[0]) < 5
+    for aux in (True, False) if family == "qwen3_moe" else (not refused,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux)
         # Rows of different lengths per batch size: 4-bit experts round their products differently (1e-4).
@@ -313,7 +308,6 @@ def test_what_no_run_covers_stays_refused():
         {"compile": "block"},
         {"family": "glm4_moe"},
         {"mode": "full"},
-        {"block_swap": True},
         {"packing": True},
         {"tp": 2},
     ):

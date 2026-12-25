@@ -52,6 +52,7 @@ from core.inference.diffusion_families import (
     supported_family_names,
 )
 from core.inference import (
+    diffusion_gc_settle,
     finished_images,
     hub_reachability,
     hub_replay,
@@ -830,6 +831,21 @@ def exact_lokr_width(lokr_cls: type, quantized_cls: type):
         lokr_cls.from_linear = original
 
 
+def _set_text_window(model: Any, prompts: list) -> None:
+    """mflux cuts a Z-Image prompt at 512 tokens: widen the window for a longer one."""
+    from core.inference.diffusion_text_length import (
+        ZIMAGE_DEFAULT_TOKENS,
+        zimage_sequence_length,
+    )
+    try:
+        tokenizer = model.tokenizers["z_image"]
+        positions = model.transformer.rope_embedder.freqs_cis[0].shape[0]
+        length = zimage_sequence_length(tokenizer.tokenizer, [p or "" for p in prompts], positions)
+        tokenizer.max_length = length or ZIMAGE_DEFAULT_TOKENS
+    except Exception as exc:  # noqa: BLE001 - another mflux layout keeps its own window
+        logger.debug("mlx_diffusion.text_window: %s", exc)
+
+
 class MfluxRuntime:
     """The only code that imports mlx / mflux. Tests replace it with a fake (``backend.runtime_factory``)."""
 
@@ -1132,6 +1148,7 @@ class MfluxRuntime:
                 return cache[key]
             if getattr(model, "text_encoder", None) is None:
                 self.restore_text_encoder(model)
+            _set_text_window(model, [prompt, negative_prompt] if cfg else [prompt])
             value = original(prompt = prompt, negative_prompt = negative_prompt, guidance = guidance)
             if release:
                 # Materialized first: lazy embeddings would keep the encoder's weights alive.
@@ -1543,6 +1560,11 @@ class MlxDiffusionBackend:
         # Repos a cancelled load may still be reading until its worker is joined; see draining_repo_ids().
         self._draining_repos: dict[int, tuple[str, ...]] = {}
         self.last_timings: dict[str, Any] = {}
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
+
+    def _gc_settle_busy(self) -> bool:
+        loading = self._loading
+        return self._generate_lock.locked() or (loading is not None and loading.error is None)
 
     def _rt(self) -> Any:
         if self._runtime is None:
@@ -1556,6 +1578,7 @@ class MlxDiffusionBackend:
     # ── Load ─────────────────────────────────────────────────────────────────
 
     @pauses_background_embedding
+    @diffusion_gc_settle.quiet_load_request
     def begin_load(
         self,
         repo_id: str,
@@ -1663,6 +1686,7 @@ class MlxDiffusionBackend:
                 self._loading.fraction = fraction
 
     @_invalidates_gpu_memory("mlx diffusion load")
+    @diffusion_gc_settle.quiet_load
     def _run_load(
         self,
         *,
@@ -1941,6 +1965,7 @@ class MlxDiffusionBackend:
     # ── Generate ─────────────────────────────────────────────────────────────
 
     @holds_inference
+    @diffusion_gc_settle.quiet_first_render
     def generate(
         self,
         *,

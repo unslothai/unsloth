@@ -1837,7 +1837,7 @@ def _refuse_media_inputs(kwargs, what):
 
 
 def _tower_adapter_state(model, parts):
-    """Tower PEFT entries (never trained under text-only), saved by pp rank 0."""
+    """{adapter: {saved key: the live parameter}} of the towers' PEFT entries (never trained under text-only)."""
     adapters = list(getattr(model, "peft_config", {}) or {})
     if not adapters or not parts.towers:
         return None
@@ -1848,13 +1848,21 @@ def _tower_adapter_state(model, parts):
         name + "." for name, module in model.named_modules() if any(module is t for t in towers)
     )
     out = {}
-    with torch.no_grad():
-        for adapter in adapters:
-            state = get_peft_model_state_dict(model, adapter_name = adapter)
-            out[adapter] = {
-                k: v.detach().cpu().clone() for k, v in state.items() if k.startswith(prefixes)
-            }
+    live = model.state_dict(keep_vars = True)
+    for adapter in adapters:
+        state = get_peft_model_state_dict(model, state_dict = live, adapter_name = adapter)
+        out[adapter] = {k: v for k, v in state.items() if k.startswith(prefixes)}
     return out if any(out.values()) else None
+
+
+def _tower_trainables(model, parts):
+    """[(name, module order key)] of the towers' trainables; call before the stubs replace the towers."""
+    from .portable_resume import _trainables, _tree_keys
+
+    inside = {id(p) for _, _, module in parts.towers for p in module.parameters()}
+    names = [n for n, p in _trainables(model) if id(p) in inside]
+    keys = _tree_keys(model) if names else {}
+    return [(n, keys[n]) for n in names if n in keys]
 
 
 class _PPLayerTableSlice(nn.Module):
@@ -2817,7 +2825,9 @@ class PipelineParallel:
         self.replica = (
             None  # pp_env: the whole model is in place (for_inference / generate / exports)
         )
-        self._tower_adapter = None
+        self._tower_adapter = None  # pp rank 0: the CPU copy save_adapter writes
+        self._tower_live = None  # keep_replica: the kept towers' own parameters, on every rank
+        self._tower_trainables = []
         self.owned_layers = None
 
     # composition with FSDP2 (dp) / tensor parallelism (tp): every other mesh dimension must be applied
@@ -3660,6 +3670,41 @@ class PipelineParallel:
         self._merge_tower_adapter(merged)
         return merged
 
+    def restore_tower_adapter(self, checkpoint):
+        """Towers may be trained by an earlier image run: restore the checkpoint's values for saves, generate and
+        exports. pp rank 0 reads; all ranks raise on error."""
+        from .portable_resume import _all_gather_object
+
+        error, read = None, {}
+        try:
+            for adapter, state in (self._tower_adapter or {}).items():
+                from peft.utils.save_and_load import load_peft_weights
+
+                named = os.path.join(checkpoint, adapter)
+                saved = load_peft_weights(
+                    named if adapter != "default" and os.path.isdir(named) else checkpoint,
+                    device = "cpu",
+                )
+                read[adapter] = {
+                    k: saved[k].to(v.dtype).clone()
+                    for k, v in state.items()
+                    if k in saved and saved[k].shape == v.shape
+                }
+                state.update(read[adapter])
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+        every = _all_gather_object((error, read))
+        error = next((e for e, _ in every if e is not None), None)
+        if error is not None:
+            raise RuntimeError(
+                f"Unsloth: cannot read the vision / audio tower adapter of {checkpoint} ({error})."
+            )
+        read = next((r for _, r in every if r), {})
+        with torch.no_grad():
+            for adapter, state in (self._tower_live or {}).items():
+                for key, value in read.get(adapter, {}).items():
+                    state[key].data.copy_(value)
+
     def _merge_tower_adapter(self, merged):
         for adapter, state in (self._tower_adapter or {}).items():
             if adapter in merged:
@@ -3845,6 +3890,9 @@ def apply_pipeline_parallel(
             "Unsloth: apply_pipeline_parallel cannot split an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with pipeline parallel is not supported."
         )
+    if isinstance(model, nn.Module):
+        from .layout_offload import refuse_swapped
+        refuse_swapped(model, "pipeline parallel")
     _check_torch_pipelining()
     config = config or PPConfig()
     spec = schedule_spec(schedule)
@@ -3983,8 +4031,15 @@ def apply_pipeline_parallel(
     layers = parts.layers
     kept = [] if config.keep_replica else None
     if parts.towers:
-        if rank == 0:
-            pp_stage._tower_adapter = _tower_adapter_state(model, parts)
+        live = _tower_adapter_state(model, parts) if rank == 0 or kept is not None else None
+        if rank == 0 and live:
+            pp_stage._tower_adapter = {
+                adapter: {k: v.detach().cpu().clone() for k, v in state.items()}
+                for adapter, state in live.items()
+            }
+        if kept is not None:
+            pp_stage._tower_live = live
+        pp_stage._tower_trainables = _tower_trainables(model, parts)
         stubs = []
         for container, name, module in parts.towers:
             stub = _PPTowerStub(name, module)

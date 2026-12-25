@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from core.external_import import (
     clean_text,
     dashed,
     display_name,
+    file_stamp,
     file_times_ms,
     first_user_text,
     folder_name,
@@ -47,26 +49,40 @@ _REVISION = "notes"
 NO_FOLDER_SLUG = "no-folder"
 
 
-def _session_cwd(path: Path) -> str:
+def _read_cwd(path: Path) -> str:
     """The folder a session ran in; a ``relocated`` record moves it. Byte checks spare parsing every line."""
     cwd = relocated = ""
+    with path.open("rb") as handle:
+        for line in handle:
+            if (not cwd and b'"cwd"' in line) or b'"relocatedCwd"' in line:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get("type") == "relocated" and record.get("relocatedCwd"):
+                    relocated = str(record["relocatedCwd"])
+                elif not cwd and isinstance(record.get("cwd"), str):
+                    cwd = record["cwd"]
+    return relocated or cwd
+
+
+@lru_cache(maxsize = 16384)
+def _known_cwd(path: Path, stamp: tuple) -> str:
+    return _read_cwd(path)
+
+
+def _session_cwd(path: Path) -> str:
+    stamp = file_stamp(path)
     try:
-        with path.open("rb") as handle:
-            for line in handle:
-                if (not cwd and b'"cwd"' in line) or b'"relocatedCwd"' in line:
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(record, dict):
-                        continue
-                    if record.get("type") == "relocated" and record.get("relocatedCwd"):
-                        relocated = str(record["relocatedCwd"])
-                    elif not cwd and isinstance(record.get("cwd"), str):
-                        cwd = record["cwd"]
+        return _known_cwd(path, stamp) if stamp else _read_cwd(path)
     except OSError:
         return ""
-    return relocated or cwd
+
+
+def _is_session(path: Path) -> bool:
+    return path.suffix == ".jsonl" and not path.name.startswith("agent-") and path.is_file()
 
 
 def list_projects(home: Path) -> list[SourceProject]:
@@ -77,12 +93,12 @@ def list_projects(home: Path) -> list[SourceProject]:
     for entry in sorted(root.iterdir()):
         if not entry.is_dir() or entry.name.startswith("."):
             continue
-        for session in sorted(p for p in entry.iterdir() if p.is_file() and p.suffix == ".jsonl"):
+        for session in sorted(p for p in entry.iterdir() if _is_session(p)):
             cwd = _session_cwd(session)
             folder = project_root(cwd) if cwd else ""
             if folder is None:
                 slug, name = NO_FOLDER_SLUG, NO_FOLDER
-            elif folder and folder != cwd:
+            elif folder and (folder != cwd or dashed(folder).lower() == entry.name.lower()):
                 slug, name = dashed(folder), folder_name(folder)
             else:
                 # The folder name stays the key, so projects made by earlier builds keep their id.
@@ -106,7 +122,7 @@ def count_sessions(home: Path) -> int:
         for entry in root.iterdir()
         if entry.is_dir() and not entry.name.startswith(".")
         for p in entry.iterdir()
-        if p.suffix == ".jsonl" and p.is_file()
+        if _is_session(p)
     )
 
 
@@ -345,4 +361,5 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
 )

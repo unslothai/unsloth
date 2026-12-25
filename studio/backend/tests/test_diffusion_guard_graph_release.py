@@ -206,7 +206,9 @@ def test_generate_guard_releases_before_the_check():
     call = src.index("guard_kwargs = _release_graphs_for_guard(")
     check = src.index("verdict = raise_on_image_activation_shortfall(**guard_kwargs)")
     assert call < check
-    assert src.count("_release_graphs_for_guard(") == 2  # the definition and the generate call
+    assert (
+        src.count("_release_graphs_for_guard(") == 3
+    )  # the definition, the request, one image of a batch
 
 
 class _Wrapper:
