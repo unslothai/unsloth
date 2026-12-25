@@ -84,14 +84,13 @@ def vision_endpoint() -> tuple[str, str] | None:
 
 
 def vision_slots() -> int:
-    """Images the loaded vision model reads at once; one in process, where a lock serializes replies."""
     endpoint = vision_endpoint()
     if endpoint is None or endpoint[0] == _IN_PROCESS:
         return 1
     try:
         from routes.inference import get_llama_cpp_backend
         return max(1, int(get_llama_cpp_backend().effective_parallel_slots))
-    except Exception:  # noqa: BLE001 - never let discovery break ingestion
+    except Exception:  # noqa: BLE001
         return 1
 
 

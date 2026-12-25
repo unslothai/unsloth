@@ -471,7 +471,6 @@ def test_an_import_waiting_to_index_does_not_hold_up_an_upload(
 def test_scans_wait_for_the_vision_model_before_their_request_starts(
     rag_home, stub_embeddings, monkeypatch
 ):
-    """Queued in the server instead, the wait ran into the request's timeout and the scan failed."""
     from .test_rag_ocr_fallback import _image_only_pdf
 
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://local", "local"))
@@ -520,7 +519,6 @@ def test_scans_wait_for_the_vision_model_before_their_request_starts(
     for worker in workers:
         worker.join(60)
     assert {ingestion.get_job_status(job)["status"] for job in jobs} == {"completed"}
-    # The chat's scan is next, ahead of those of the folder that waited before it.
     assert peak == 1 and len(order) == 5 and "chat" in order[1]
     assert not ingestion._vision_turns._running and not ingestion._vision_turns._waiting
 
@@ -528,7 +526,6 @@ def test_scans_wait_for_the_vision_model_before_their_request_starts(
 def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
     rag_home, stub_embeddings, monkeypatch
 ):
-    """Each one in flight holds a database connection: hundreds ran the process out of open files."""
     monkeypatch.setattr(ingestion, "_UPLOADS_IN_FLIGHT", 3, raising = False)
     release, full, lock = threading.Event(), threading.Event(), threading.Lock()
     running = {"now": 0, "peak": 0}
@@ -555,14 +552,12 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
         started = [_upload(rag_home, many, f"{n}.txt") for n in range(12)]
         workers = [ingestion._workers[job] for _, job in started]
         assert full.wait(30)
-        # A file added to a chat meanwhile does not queue behind the folder.
         chat_doc, chat_job = _upload(rag_home, chat, "chat.txt")
         list(ingestion.job_events(chat_job))
         assert ingestion.get_job_status(chat_job)["status"] == "completed"
         states = [ingestion.get_job_status(job)["status"] for _, job in started]
         assert states.count("running") == 3 and states.count("pending") == 9
         assert all(ingestion.job_worker_alive(job) for _, job in started)
-        # Adding a file that still waits answers with its document, and one removed is not indexed.
         waiting = [n for n, state in enumerate(states) if state == "pending"]
         assert _upload(rag_home, many, f"{waiting[0]}.txt") == started[waiting[0]]
         conn = rag_db.get_connection()

@@ -36,13 +36,11 @@ _jobs_lock = threading.Lock()
 
 
 def _uploads_in_flight() -> int:
-    """Each upload being indexed holds up to three open files; macOS allows a process 256."""
     try:
         import resource
     except ImportError:
         return 128
     allowed = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-    # Past 128 nothing is gained: vision servers and embedding batches take at most 64 at once.
     return min(128, max(1, allowed // 8)) if allowed >= 0 else 128
 
 
@@ -161,8 +159,7 @@ def _progress(conn, job_id: str, stage: str, progress: float) -> None:
 
 
 class _VisionTurns:
-    """Uploads wait here for a free slot: in the vision server's queue, the wait would use up the request's
-    timeout. Destinations take turns, so a chat's scan does not wait for a folder."""
+    """Uploads wait here, not in the vision server's queue, where the wait would eat the request's timeout."""
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
@@ -1090,7 +1087,6 @@ def start_ingestion(
             _run(*args)
             return document_id, job_id
         with _jobs_lock:
-            # An import's documents wait for its stage_slots in here, so they never share a user's upload slots.
             slots = _upload_slots.setdefault(
                 stage_slots or account_key(scope), threading.Semaphore(_UPLOADS_IN_FLIGHT)
             )
