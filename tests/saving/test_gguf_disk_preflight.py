@@ -745,6 +745,11 @@ class TestTheRecipesIgnoredModulesStay16Bit:
 class TestTorchaoStagingSharesTheRedirectDestination:
     """Torchao staging and the redirect target share /tmp; one too small for both is refused."""
 
+    @pytest.fixture(autouse = True)
+    def kaggle(self, monkeypatch):
+        """Only there the temporary merge is made in the temp folder."""
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
+
     @pytest.fixture
     def redirected(self, monkeypatch, tmp_path):
         """A redirect that always fires, onto a real directory the test owns."""
