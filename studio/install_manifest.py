@@ -1211,7 +1211,9 @@ def dropped_packages(
     studio = _installed_by_studio(last_pass_ms, wanted, asked)
     theirs = [name for name in left if name not in studio]
     alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
-    needed_by = _needed_by(index, wanted | studio, alone)
+    # Every pass renews or links unsloth, so its time never shows it as ours. Studio asks for none of its
+    # extras, and studio-windows-limits names pywin32 and contourpy only to limit them.
+    needed_by = _needed_by(index, wanted | studio | {"unsloth"}, alone)
     if "torchcodec" in index and _torchcodec_needs_npp(index["torchcodec"][0]):
         for name in NPP_PACKAGES:
             needed_by.setdefault(name, set()).add("torchcodec")

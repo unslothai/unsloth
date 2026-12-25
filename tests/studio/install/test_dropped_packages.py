@@ -453,6 +453,20 @@ def test_npp_and_pywin32_leave_once_and_the_next_update_changes_nothing(venv, st
     assert (record.read_bytes(), record.stat().st_mtime_ns) == before
 
 
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_limits_that_unsloth_lists_do_not_keep_pywin32(venv, linked):
+    """Renewed by this pass from PyPI, or linked to a checkout by `studio update --local`."""
+    venv.add("pywin32")
+    venv.add("aiohttp")
+    limits = [f'{name}; extra == "studio-windows-limits"' for name in ("pywin32", "aiohttp")]
+    info = venv.add("unsloth", *limits, when = AFTER)
+    if linked:
+        (info / "direct_url.json").write_text('{"url": "file:///unsloth"}')
+    remove, settled = venv.ask()
+    assert remove == ["pywin32"]
+    assert "pywin32" not in settled
+
+
 @pytest.mark.parametrize("name, torch", [("nvidia-npp", "2.12.0+cu130"), ("pywin32", "2.12.0+cpu")])
 @pytest.mark.parametrize(
     "how, leaves",
