@@ -50,7 +50,7 @@ if (four or os.environ.get("TEST_UNSLOTH_EXPERTS") == "1") and not gpu:
     for patch in list(TEMPORARY_PATCHES):
         patch()
 model, tok = FastLanguageModel.from_pretrained(
-    path, max_seq_length = 1024 if gpu else 128, dtype = torch.float32, load_in_4bit = bool(four), **gc
+    path, max_seq_length = 1024 if gpu else 128, dtype = getattr(torch, os.environ.get("TEST_DTYPE", "float32")), load_in_4bit = bool(four), **gc
 )
 model = FastLanguageModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,

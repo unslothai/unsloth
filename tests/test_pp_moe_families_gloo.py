@@ -140,6 +140,10 @@ def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
     _save(family, path)
     aux = family.startswith("qwen")  # the others have no router loss, or train with it off
     extra = {"TEST_LONGEST_FIRST": "1", "TEST_WRAPPER": str(int(aux or family == "gemma4"))}
+    if family == "gemma4" and not four:
+        extra["TEST_DTYPE"] = (
+            "float64"  # float32 rounding grows over the steps: 5e-4 in the loss on some CPUs
+        )
     [one] = _train(str(tmp_path), "one", 1, path, CASES[case], aux, **extra)
     for compiled in (False, True) if torch.__version__ >= "2.13" else (False,):
         if compiled:
@@ -179,6 +183,8 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
         "packing": dict(packing = True, per_device_train_batch_size = 2, max_length = 48),
     }[mode]
     extra = dict(TEST_WRAPPER = "1", TEST_ROWS = "80", TEST_ARGS = json.dumps(args))
+    if family == "gemma4":
+        extra["TEST_DTYPE"] = "float64"  # as above
     aux = family != "gemma4" and mode == "padding_free"
     case = CASES["lora_experts"]
     [one] = _train(str(tmp_path), "one", 1, path, case, aux, **extra)
