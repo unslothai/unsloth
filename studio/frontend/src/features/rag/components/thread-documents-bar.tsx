@@ -1061,7 +1061,12 @@ export function ThreadDocumentsBar({
     canRetry,
   } = useRagDocuments(
     effectiveThreadId && ragEnabled && ragSource.type === "thread"
-      ? { type: "thread", threadId: effectiveThreadId }
+      ? {
+          type: "thread",
+          threadId: effectiveThreadId,
+          // A retry uploads under this scope.
+          temporary: isThreadIncognito(effectiveThreadId),
+        }
       : null,
     lister,
   );
@@ -1183,10 +1188,14 @@ export function ThreadDocumentsBar({
         );
         return;
       }
-      void upload(items, async () => ({
-        type: "thread",
-        threadId: await ensureThreadId(),
-      }));
+      void upload(items, async () => {
+        const threadId = await ensureThreadId();
+        return {
+          type: "thread",
+          threadId,
+          ...(isThreadIncognito(threadId) ? { temporary: true } : {}),
+        };
+      });
     },
     [ensureThreadId, projectId, sharesWithProject, upload, uploadToProject],
   );
