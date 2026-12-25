@@ -12,6 +12,8 @@ import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
 import torch
+import transformers
+from packaging.version import Version
 from torch.utils._python_dispatch import TorchDispatchMode
 from transformers import LlamaConfig, LlamaForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
@@ -181,5 +183,97 @@ def test_bound_is_the_largest_position(monkeypatch):
     seen.clear()
     _generate(model, 5, input_ids = ids[:, :4], attention_mask = torch.ones(2, 4, dtype = torch.long))
     assert [bound for bound, _ in seen] == [5, 6, 7, 8]
-    assert G.position_bound(own, 7) is None and G.full_mask(mask) is None
-    assert not hasattr(own, "_unsloth_position_bound") and not hasattr(mask, "_unsloth_full")
+    assert G.position_bound(model, own, True) is None and G.full_mask(model, mask, True) is None
+    assert not hasattr(own, "_unsloth_position_end") and not hasattr(mask, "_unsloth_full")
+
+
+def _recorder(monkeypatch, layers = 2):
+    """A stock model behind Unsloth's input preparation that logs (known, read) for each step."""
+    monkeypatch.setattr(L, "_cache_as_legacy_tuple", lambda cache: cache)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64, hidden_size = 32, intermediate_size = 64, num_hidden_layers = layers,
+            num_attention_heads = 4, num_key_value_heads = 2, eos_token_id = None,
+            bos_token_id = None, pad_token_id = 0,
+        )
+    ).eval()  # fmt: skip
+    stock = type(model).forward
+    model.steps = []
+
+    def forward(
+        self,
+        input_ids = None,
+        position_ids = None,
+        attention_mask = None,
+        **kwargs,
+    ):
+        for tensor, name, read in (
+            (position_ids, "_unsloth_position_end", lambda p: int(p.max()) + 1),
+            (attention_mask, "_unsloth_full", lambda m: bool((m == 1).all())),
+        ):
+            known = getattr(tensor, name, None)
+            if known is not None:
+                self.steps.append((name, known, read(tensor)))
+        return stock(
+            self, input_ids = input_ids, position_ids = position_ids, attention_mask = attention_mask, **kwargs
+        )  # fmt: skip
+
+    model.forward = types.MethodType(forward, model)
+    model.prepare_inputs_for_generation = types.MethodType(
+        L._fast_prepare_inputs_for_generation, model
+    )
+    return model
+
+
+@pytest.mark.parametrize("mode", ["greedy", "beams", "lookup", "assistant"])
+@pytest.mark.parametrize("padding", ["left", "right", "own"])
+def test_known_values_equal_a_read(mode, padding, monkeypatch):
+    """Beams, steps of several tokens, rejected candidates, an assistant inside the call, prompts padded on the right."""
+    if mode == "assistant" and Version(transformers.__version__) < Version("5.2.0"):
+        pytest.skip("transformers 4 rejects past_key_values for the assistant, before and after")
+    model = _recorder(monkeypatch)
+    rows = 1 if mode in ("lookup", "assistant") else 2
+    ids = torch.randint(1, 64, (rows, 7), generator = torch.Generator().manual_seed(1))
+    mask = torch.ones_like(ids)
+    if padding == "left":
+        mask[0, :3] = 0
+    elif padding == "right":
+        mask[:, 5:] = 0
+    kwargs = {
+        "greedy": {},
+        "beams": {"num_beams": 3},
+        "lookup": {"prompt_lookup_num_tokens": 3, "eos_token_id": 64},  # never generated
+    }.get(mode)
+    assistant = None
+    if kwargs is None:
+        assistant = _recorder(monkeypatch, layers = 1)
+        kwargs = {"assistant_model": assistant}
+    if padding == "own":
+        kwargs["position_ids"] = torch.arange(7).expand(rows, -1) + 100
+    _generate(model, 10, input_ids = ids, attention_mask = mask, **kwargs)
+    steps = model.steps + (assistant.steps if assistant is not None else [])
+    assert steps and all(known == read for _, known, read in steps), steps
+
+
+def test_mask_length_is_not_taken_as_a_position():
+    """The graphs' upper bound (padding counted) must not choose the rotary table of an eager step."""
+    position_ids = torch.tensor([[4], [2]])
+    position_ids._unsloth_position_bound = 9
+    assert G.step_positions(position_ids) == 5
+
+
+@pytest.mark.parametrize("sliding_window", [None, 4, 9])
+@pytest.mark.parametrize("padded", [False, True])
+def test_step_mask_is_the_stock_one(padded, sliding_window):
+    from unsloth.models._attn_mask_compat import _prepare_4d_causal_attention_mask_for_sdpa
+
+    mask = torch.ones(2, 7, dtype = torch.long)
+    if padded:
+        mask[0, :3] = 0
+    embeds = torch.zeros(2, 1, 4)
+    stock = _prepare_4d_causal_attention_mask_for_sdpa(mask, (2, 1), embeds, 6, sliding_window)
+    mask._unsloth_full = not padded
+    with _HostReads() as reads:
+        known = G.step_sdpa_mask(mask, (2, 1), embeds, 6, sliding_window)
+    assert reads.count == 0
+    assert (known is None) == (stock is None) and (stock is None or torch.equal(known, stock))

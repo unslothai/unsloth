@@ -713,14 +713,15 @@ def _fast_prepare_inputs_for_generation(
     if kwargs.get("position_ids", None) is None:
         if original_attention_mask is not None and original_attention_mask.dim() == 2:
             position_ids = original_attention_mask.long().cumsum(-1) - 1
+            # Before the fill: after right padding the next token continues the count, not the 1.
+            end = _decode_graphs.position_bound(self, position_ids, seq_length == 1)
             position_ids.masked_fill_(original_attention_mask == 0, 1)
             position_ids = position_ids[:, -seq_length:]
-            bound = _decode_graphs.position_bound(position_ids, original_attention_mask.shape[-1])
-            if bound is None and _decode_graphs.enabled():
+            if end is not None:
+                position_ids._unsloth_position_end = end
+            elif _decode_graphs.enabled():
                 # Positions from the mask stay below its length: graphed decode skips a host read.
-                bound = original_attention_mask.shape[-1]
-            if bound is not None:
-                position_ids._unsloth_position_bound = bound
+                position_ids._unsloth_position_bound = original_attention_mask.shape[-1]
             kwargs["position_ids"] = position_ids
         elif kwargs.get("cache_position", None) is not None:
             cp = kwargs["cache_position"]
@@ -732,12 +733,12 @@ def _fast_prepare_inputs_for_generation(
         position_ids = kwargs["position_ids"]
         kwargs["position_ids"] = _slice_position_ids(position_ids, seq_length)
         if position_ids.numel():
-            bound = _decode_graphs.position_bound(position_ids, position_ids.shape[-1])
-            if bound is not None:
-                kwargs["position_ids"]._unsloth_position_bound = bound
+            end = _decode_graphs.position_bound(self, position_ids, seq_length == 1)
+            if end is not None:
+                kwargs["position_ids"]._unsloth_position_end = end
 
     if attention_mask is original_attention_mask and getattr(attention_mask, "ndim", 0) == 2:
-        full = _decode_graphs.full_mask(attention_mask)
+        full = _decode_graphs.full_mask(self, attention_mask, seq_length == 1)
         if full is not None:
             attention_mask._unsloth_full = full
 
@@ -2131,7 +2132,7 @@ def _decode_step_mask(self, attention_mask, bsz, q_len, X, seq_len):
     """The decode step's attention mask: None, or a bool keep mask for every layer."""
     if attention_mask is None:
         return None
-    attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+    attention_mask = _decode_graphs.step_sdpa_mask(
         attention_mask,
         (bsz, q_len),
         X,
@@ -2187,7 +2188,7 @@ def _LlamaModel_fast_forward_inference(
             # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
             attention_mask = None
         elif attention_mask is not None:
-            attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask = _decode_graphs.step_sdpa_mask(
                 attention_mask,
                 (bsz, q_len),
                 X,
