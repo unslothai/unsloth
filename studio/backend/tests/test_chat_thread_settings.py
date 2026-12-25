@@ -45,7 +45,12 @@ SETTINGS = {
     "topP": None,
     "topPEdited": False,
     "maxTokens": 512,
-    "compare": {"preset": "Creative", "changed": ["maxTokens"], "recommended": ["topP"], "model": "org/a"},
+    "compare": {
+        "preset": "Creative",
+        "changed": ["maxTokens"],
+        "recommended": ["topP"],
+        "model": "org/a",
+    },
 }
 
 
