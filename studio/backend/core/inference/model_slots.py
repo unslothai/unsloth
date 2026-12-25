@@ -40,6 +40,7 @@ loading: Optional[tuple[ExtraSlot, str]] = None
 # Out of routing, server not yet stopped (saving or failed to stop): still priced, retried by drops.
 stuck: list[ExtraSlot] = []
 _claimed: list[ExtraSlot] = []
+_saving: list[ExtraSlot] = []
 primary_last_used = 0.0
 
 
@@ -207,8 +208,7 @@ def evict_these(victims, save_kv = None) -> list[ExtraSlot]:
     """Unload ``victims``, skipping any a request reached since they were picked."""
     dropped = []
     for victim in victims:
-        if claim_victim(victim):
-            drop(victim, save_kv)
+        if claim_victim(victim) and not drop(victim, save_kv):
             dropped.append(victim)
     return dropped
 
@@ -226,19 +226,32 @@ def routed_generation_count() -> int:
     return active_generations.count(None, elsewhere) if elsewhere else active_generations.count()
 
 
-def drop(slot: ExtraSlot, save_kv: Optional[Callable] = None) -> None:
+def drop(slot: ExtraSlot, save_kv: Optional[Callable] = None) -> bool:
+    """Whether the slot stays loaded: ``save_kv`` returned that its unload was called off."""
     with suppress(ValueError):
         slots.remove(slot)
     with lock:
         # Already stuck and not claimed: another teardown is saving it, or its teardown failed.
         saves = save_kv is not None and (slot not in stuck or slot in _claimed)
-        with suppress(ValueError):
-            _claimed.remove(slot)
-        if saves and slot not in stuck:
-            stuck.append(slot)
+        for held in (_claimed, _saving):
+            with suppress(ValueError):
+                held.remove(slot)
+        if saves:
+            _saving.append(slot)
+            if slot not in stuck:
+                stuck.append(slot)
     if saves:
-        save_kv(slot)
+        called_off = save_kv(slot)
+        with lock:
+            # Gone from _saving: another drop is tearing it down.
+            if slot in _saving:
+                _saving.remove(slot)
+                if called_off:
+                    stuck.remove(slot)
+                    slots.append(slot)
+                    return True
     _tear_down(slot)
+    return False
 
 
 def claim_to_save(victims) -> list[ExtraSlot]:
@@ -300,10 +313,10 @@ def _drop_where(
     filling = loading[0] if loading else None
     doomed = [slot for slot in list(slots) if predicate(slot, slot is filling)]
     retried = list(stuck)
-    failed = []
+    failed, kept = [], 0
     for slot in doomed:
         try:
-            drop(slot, save_kv)
+            kept += bool(drop(slot, save_kv))
         except Exception as exc:
             logger.warning("Could not unload an extra model: %s", exc)
             failed.append(exc)
@@ -314,7 +327,7 @@ def _drop_where(
             failed.append(exc)
     if strict and failed:
         raise RuntimeError(f"Could not unload {len(failed)} model(s) kept alongside") from failed[0]
-    return len(doomed)
+    return len(doomed) - kept
 
 
 def unload_extra_models(

@@ -22073,6 +22073,7 @@ async def load_model_gated(
                                 chat_swap_kv.kept_kv_saver(current_account_id()),
                             )
                         note_keyed([r for slot in dropped for r in reports.get(slot, ())])
+                        _raise_if_load_cancelled(attempt, impl_kwargs)
                         if not dropped:
                             # An active model off the short GPUs frees nothing there: load beside it.
                             if exc.capped or (

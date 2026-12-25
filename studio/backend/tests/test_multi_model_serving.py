@@ -92,6 +92,7 @@ def backends(monkeypatch):
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
     monkeypatch.setattr(model_slots, "stuck", [])
     monkeypatch.setattr(model_slots, "_claimed", [])
+    monkeypatch.setattr(model_slots, "_saving", [])
     return primary, extra
 
 
@@ -333,6 +334,35 @@ def test_turning_the_setting_off_saves_first_and_unloads_after_the_reply(backend
     assert response.enabled is False and model_slots.slots == [extra]
     asyncio.run(tasks())
     assert model_slots.slots == [] and model_slots.stuck == [extra] and model_slots.holds_vram()
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+def test_a_kept_model_stays_when_the_load_evicting_it_is_cancelled_mid_save(
+    backends, monkeypatch, handoff
+):
+    from core.inference import chat_swap_kv
+
+    _, extra = backends
+    cancelled = threading.Event()
+
+    def save(_should_abort):
+        cancelled.set()
+        if handoff:
+            model_slots.unload_extra_models(strict = True)
+        return {"gguf": "b", "dir": "", "slots": []}
+
+    stashed = []
+    monkeypatch.setattr("core.inference.llama_keepwarm.stash_unload_kv", stashed.append)
+    monkeypatch.setattr(chat_swap_kv, "_keep_kv", lambda origin: True)
+    monkeypatch.setattr(chat_swap_kv, "_chat_saver", lambda: (("b", None, "b"), save))
+    saver = chat_swap_kv.kept_kv_saver(extra.account, cancelled.is_set)
+
+    dropped = model_slots.evict_these([extra], saver)
+
+    assert dropped == ([extra] if handoff else [])
+    assert model_slots.slots == ([] if handoff else [extra])
+    assert extra.llama.is_loaded is not handoff
+    assert stashed == model_slots.stuck == model_slots._saving == []
 
 
 def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch, kept_saves):

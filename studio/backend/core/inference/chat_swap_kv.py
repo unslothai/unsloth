@@ -458,7 +458,12 @@ def kept_kv_saver(
 ):
     deadline = time.monotonic() + SWAP_KV_SAVE_BUDGET_S
     cancelled = cancelled or load_cancelled.get()
-    return lambda slot: _save_kept_kv(slot, deadline, account, cancelled, origin)
+
+    def save(slot) -> bool:
+        _save_kept_kv(slot, deadline, account, cancelled, origin)
+        return cancelled()
+
+    return save
 
 
 def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled, origin) -> None:
@@ -500,7 +505,7 @@ def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled, orig
         with lock:
             abort.set()
             manifest = saved[0] if saved else None
-        if manifest and _keep_kv(origin):
+        if manifest and _keep_kv(origin) and not cancelled():
             mlx = {"identity": identity} if identity[-1] == "mlx" else {}
             stash_unload_kv({**mlx, **manifest, "kept": slot.account, "origin": origin})
         else:
