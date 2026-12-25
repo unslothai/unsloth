@@ -475,6 +475,38 @@ def test_a_hosted_model_reads_what_its_published_window_holds(research_home, mon
     assert _attachment_block(prompts) == CONTRACT
 
 
+@pytest.mark.parametrize("route, whole", [(40_960, False), (200_000, True), (None, True)])
+def test_an_openrouter_route_narrower_than_the_catalog_sizes_the_attachment(
+    research_home, monkeypatch, route, whole
+):
+    from core import research_runs as worker
+    from core.inference.external_provider import ExternalProviderClient
+    from routes import providers
+
+    async def listing(self):
+        if route is None:
+            raise ValueError("no listing")
+        return [{"id": "big", "context_length": 200_000, "top_provider": {"context_length": route}}]
+
+    async def connection(run):
+        return ExternalProviderClient("openrouter", "https://openrouter.ai/api/v1", "key")
+
+    monkeypatch.setattr(ExternalProviderClient, "list_models", listing)
+    monkeypatch.setattr(worker, "_guarded_connection_client", connection)
+    monkeypatch.setattr(providers, "cached_catalog_model_context", lambda *_: 200_000)
+    text = CONTRACT * 3
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT, None, [_document(text, "contract.pdf")])],
+        provider = {"providerType": "openrouter", "providerId": "c1", "externalModel": "big"},
+    )
+
+    block = _attachment_block(prompts, "synthesis_audit")
+    assert (block == text) is whole
+    if not whole:
+        assert worker._MAX_ATTACHMENT_CHARS < len(block) < route * 3 // 2
+
+
 def test_a_silent_self_hosted_server_is_not_sized_by_the_catalog(research_home, monkeypatch):
     from core import research_runs as worker
     from routes import providers

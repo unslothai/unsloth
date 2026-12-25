@@ -981,11 +981,22 @@ async def _wall_clock_timeout(seconds: float | None) -> AsyncIterator[None]:
         handle.cancel()
 
 
-def _published_context_length(inference: dict[str, Any] | None) -> int | None:
+async def _published_context_length(run: dict) -> int | None:
     """A hosted model's catalogued window; a self-hosted server may serve less than it lists."""
-    provider_type = (inference or {}).get("providerType")
+    inference = _run_inference_request(run)
+    provider_type = inference.get("providerType")
     if not provider_type or provider_type in _SERVED_WINDOW_PROVIDERS:
         return None
+    if provider_type == "openrouter":
+        # Its default route can be narrower than the catalog; the listing is cached for an hour.
+        try:
+            client = await _guarded_connection_client(run)
+            if client is not None and (
+                listed := await client.catalog_context_window(inference["externalModel"])
+            ):
+                return listed
+        except Exception:
+            logger.debug("research.listed_window_probe_failed", exc_info = True)
     from routes.providers import cached_catalog_model_context
 
     return cached_catalog_model_context(provider_type, inference["externalModel"])
@@ -994,12 +1005,10 @@ def _published_context_length(inference: dict[str, Any] | None) -> int | None:
 def _prompt_char_budget(
     reserve_tokens: int,
     inference: dict[str, Any] | None = None,
-    published: bool = False,
+    published: int | None = None,
 ) -> int | None:
     """Prompt char budget; the output reserve is capped at half the window so a reserve cannot empty it."""
-    ctx = _loaded_context_length(inference)
-    if not ctx and published:
-        ctx = _published_context_length(inference)
+    ctx = _loaded_context_length(inference) or published
     if not ctx:
         return None
     reserve = min(reserve_tokens, max(1, ctx // 2))
@@ -3383,7 +3392,9 @@ class ResearchSupervisor:
             _bounded_synthesis_evidence(notes),
         ]
         window = _prompt_char_budget(
-            synthesis_max_tokens, _run_inference_request(run), published = True
+            synthesis_max_tokens,
+            _run_inference_request(run),
+            published = await _published_context_length(run) if attachments else None,
         )
         # The audit is written after the attachments are fitted, then joins them in the report prompt.
         audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
