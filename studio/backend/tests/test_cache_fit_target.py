@@ -302,6 +302,32 @@ def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor)
     assert env["LLAMA_KV_LEND"] == "8192" and env.get(FLOOR) == floor
 
 
+@pytest.mark.parametrize(
+    "cmd, env, reads, floor",
+    [
+        (_card24(), {}, True, "448"),
+        (_card24(), {}, False, None),
+        (_card24(), {FLOOR: "300"}, True, "300"),
+        (_card24("1740"), {}, True, None),
+        (_card24(ubatch = "1536"), {}, True, None),
+        (_card24(ctx = "32768"), {}, True, None),
+    ],
+)
+def test_qwen4_on_24gb_groups_prompts_with_the_measured_floor(
+    monkeypatch, linux, cmd, env, reads, floor
+):
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture, b._detected_gpu_free_mib = "qwen4exp", (24163,)
+    b._detected_gpu_total_mib = (24576,)
+    monkeypatch.setattr(L, "_pin_opt_in_env", lambda *a, **kw: [])
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda binary: "cuda", raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: reads)
+    out = b._pin_opt_in_spawn_env(cmd, env, (0,)) or env
+    assert out.get(FLOOR) == floor
+    monkeypatch.setenv(L._MEASURED_RESERVE_SWITCH, "0")
+    assert (b._pin_opt_in_spawn_env(cmd, env, (0,)) or env).get(FLOOR) == env.get(FLOOR)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path):
     def card(free, *extra, **env):

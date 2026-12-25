@@ -54,6 +54,7 @@ def plan(tmp_path_factory):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
@@ -508,6 +509,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
