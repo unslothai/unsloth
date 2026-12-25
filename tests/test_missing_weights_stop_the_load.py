@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A load that leaves weights of the model random stops (transformers 5 changed the message the old check looked for),
-and a load whose new weights are normal does not."""
+"""A load that leaves weights of a quantized repo random stops (transformers 5 changed the message the old check looked
+for). A 16-bit repo gets one warning, or stops when a kind of tensor is missing in every layer. New heads do neither."""
 
+import json
 import os
 
 import pytest
@@ -23,7 +24,7 @@ def guard():
     check.remove()
 
 
-def _moe():
+def _moe(layers = 2):
     config = transformers.Qwen3MoeConfig(
         vocab_size = 64,
         hidden_size = 32,
@@ -31,7 +32,7 @@ def _moe():
         moe_intermediate_size = 16,
         num_experts = 2,
         num_experts_per_tok = 1,
-        num_hidden_layers = 1,
+        num_hidden_layers = layers,
         num_attention_heads = 2,
         num_key_value_heads = 2,
         head_dim = 16,
@@ -54,20 +55,87 @@ def _save(
     return str(path)
 
 
-@pytest.mark.parametrize("drop", ["experts", "q_proj", "lm_head", "layernorm"])
-def test_missing_weights_stop_the_load(tmp_path, guard, drop):
-    path = _save(_moe(), tmp_path, drop)
-    with pytest.raises(Exception, match = "random|not initialized") as error:
-        transformers.Qwen3MoeForCausalLM.from_pretrained(path)
+def _load(path):
+    guard = RaiseUninitialized()
+    try:
+        return transformers.Qwen3MoeForCausalLM.from_pretrained(path)
+    finally:
+        guard.remove()
+
+
+def _quantized(path):
+    """Marks the repo as packed; its FP8 part is one projection, the rest is 16 bit."""
+    pytest.importorskip("compressed_tensors")
+    file = os.path.join(path, "config.json")
+    with open(file) as f:
+        config = json.load(f)
+    weights = dict(num_bits = 8, type = "float", symmetric = True, strategy = "channel", dynamic = False)
+    config["quantization_config"] = {
+        "quant_method": "compressed-tensors",
+        "format": "float-quantized",
+        "quantization_status": "compressed",
+        "config_groups": {
+            "group_0": {
+                "targets": ["re:.*layers.0.self_attn.o_proj$"],
+                "weights": weights,
+                "format": "float-quantized",
+            }
+        },
+        "ignore": ["lm_head"],
+    }
+    with open(file, "w") as f:
+        json.dump(config, f)
+    state = load_file(os.path.join(path, "model.safetensors"))
+    name = "model.layers.0.self_attn.o_proj.weight"
+    w = state[name].float()
+    scale = (w.abs().amax(1, keepdim = True) / 448).clamp(min = 1e-12)
+    state[name], state[name + "_scale"] = (w / scale).to(torch.float8_e4m3fn), scale
+    save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
+    return path
+
+
+@pytest.mark.parametrize("drop", ["experts", "self_attn.q_proj", "input_layernorm"])
+def test_a_kind_missing_in_every_layer_stops_the_load(tmp_path, drop):
+    with pytest.raises(Exception, match = "random values|not initialized") as error:
+        _load(_save(_moe(), tmp_path, drop))
     assert drop in str(error.value)
     if FIVE:
-        assert "UNSLOTH_WARN_UNINITIALIZED=0" in str(error.value)
+        assert str(error.value).endswith("UNSLOTH_WARN_UNINITIALIZED=0.")
 
 
-def test_the_switch_lets_it_go_on(tmp_path, guard, monkeypatch):
-    path = _save(_moe(), tmp_path, "experts")
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+@pytest.mark.parametrize(
+    "drop", ["layers.1.mlp.experts", "layers.0.self_attn.q_proj", "lm_head", "model.norm"]
+)
+def test_a_16_bit_repo_gets_one_warning(tmp_path, capsys, drop):
+    _load(_save(_moe(), tmp_path, drop))
+    out = capsys.readouterr().out
+    assert out.count("Unsloth: Warning:") == 1 and drop in out and "random values" in out
+    assert out.strip().endswith("UNSLOTH_WARN_UNINITIALIZED=0.")
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+@pytest.mark.parametrize("drop", ["layers.1.mlp.experts", "lm_head", "model.norm"])
+def test_a_quantized_repo_stops(tmp_path, capsys, drop):
+    _load(_quantized(_save(_moe(), tmp_path / "whole")))
+    assert "Unsloth: Warning:" not in capsys.readouterr().out
+    with pytest.raises(RuntimeError, match = "16-bit version") as error:
+        _load(_quantized(_save(_moe(), tmp_path / "part", drop)))
+    assert drop in str(error.value)
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_repo_requantized_on_load_still_counts_as_quantized(tmp_path):
+    path = _quantized(_save(_moe(), tmp_path))
+    assert mw._repo_is_quantized(path, None)
+    assert not mw._repo_is_quantized(_save(_moe(), tmp_path / "plain"), None)
+
+
+def test_the_switch_silences_both(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("UNSLOTH_WARN_UNINITIALIZED", "0")
-    transformers.Qwen3MoeForCausalLM.from_pretrained(path)
+    _load(_save(_moe(), tmp_path / "all", "experts"))
+    _load(_save(_moe(), tmp_path / "one", "layers.1.mlp.experts"))
+    assert "Unsloth:" not in capsys.readouterr().out
 
 
 def test_only_loads_by_unsloth_are_checked(tmp_path):
@@ -90,13 +158,15 @@ def test_complete_and_tied_models_load(tmp_path, guard):
     transformers.LlamaForCausalLM.from_pretrained(path)
 
 
-def test_a_new_task_head_is_normal_but_missing_experts_are_not(tmp_path, guard):
-    model = _moe()
-    load = transformers.Qwen3MoeForSequenceClassification.from_pretrained
-    load(_save(model, tmp_path / "whole"), num_labels = 3)
-    if FIVE:
-        with pytest.raises(RuntimeError, match = "experts"):
-            load(_save(model, tmp_path / "part", "experts"), num_labels = 3)
+def test_a_new_task_head_neither_stops_nor_warns(tmp_path, capsys):
+    guard = RaiseUninitialized()
+    try:
+        transformers.Qwen3MoeForSequenceClassification.from_pretrained(
+            _save(_moe(), tmp_path), num_labels = 3
+        )
+    finally:
+        guard.remove()
+    assert "Unsloth: Warning:" not in capsys.readouterr().out
 
 
 @pytest.mark.skipif(not FIVE, reason = "the transformers 4 check reads its own message")
@@ -120,10 +190,6 @@ def test_a_vision_part_left_out_as_a_whole_loads(tmp_path, guard):
     state = {k: v for k, v in state.items() if "multi_modal" not in k}
     save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
     transformers.Gemma3ForConditionalGeneration.from_pretrained(path)
-    # Half a vision tower is a broken checkpoint.
-    half = _save(model, tmp_path / "half", "encoder.layers")
-    with pytest.raises(RuntimeError, match = "vision"):
-        transformers.Gemma3ForConditionalGeneration.from_pretrained(half)
 
 
 def test_the_message_names_a_repo_that_works(monkeypatch):

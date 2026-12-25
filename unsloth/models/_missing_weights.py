@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Stop a load that leaves weights of the model at random numbers.
+"""Stop a load that leaves weights of a quantized repo at random numbers, and warn for a 16-bit repo.
 
 transformers 4 logs "Some weights of ... are newly initialized", which `RaiseUninitialized` (_utils.py) turns into an
 error. transformers 5 logs a table instead, so the same check reads its loading report here. It runs only while Unsloth
@@ -10,6 +10,7 @@ import contextlib
 import functools
 import os
 import re
+import sys
 import threading
 
 __all__ = [
@@ -31,6 +32,8 @@ _TASK_CLASS = re.compile(r"(?:Classification|QuestionAnswering|MultipleChoice|Re
 _OPTIONAL_PART = re.compile(
     r"^(.*?(?:^|\.)[^.]*(?:vision|visual|image|video|audio|speech|multi_modal|multimodal|mm_|mtp|nextn)[^.]*)(?:\.|$)"
 )
+# name = part, layer number, tensor
+_LAYER = re.compile(r"^((?:.*?\.)?(?:layers?|h|blocks?))\.(\d+)\.(.+)$")
 _QUANT_SUFFIX = re.compile(
     r"-(?:NVFP4|MXFP4|MXFP8|FP8|W4A16|W8A16|INT8|INT4|AWQ|GPTQ|bnb-4bit|unsloth-bnb-4bit)(?:[-_].*)?$",
     re.I,
@@ -87,25 +90,62 @@ def _repo_that_works(name):
     return None
 
 
-def _refuse(model, name, lost):
-    config = getattr(model, "config", None)
-    quantized = getattr(config, "quantization_config", None) is not None
-    works = _repo_that_works(name) if quantized else None
-    if works is not None:
-        instead = f'Load "{works}" with `load_in_4bit = True` instead.'
-    elif quantized:
-        instead = "Load the 16-bit version of this model instead, with `load_in_4bit = True` if memory is short."
-    else:
-        instead = (
-            "Check that the checkpoint is complete and belongs to this model, or update: "
-            "`pip install --upgrade unsloth unsloth_zoo transformers`."
-        )
+def _in_every_decoder_layer(model, lost):
+    """Lost names whose tensor is missing in every decoder layer that has it: all experts, all attention, ..."""
+    lost, layers = set(lost), {}
+    for name, _ in model.named_parameters(remove_duplicate = False):
+        m = _LAYER.match(name)
+        if m and _optional_part(name) is None and "encoder" not in m[1]:
+            layers.setdefault((m[1], m[3]), []).append(name)
+    return [name for names in layers.values() if lost.issuperset(names) for name in names]
+
+
+def _message(model, name, lost, quantized, stop):
     shown = ", ".join(f"`{n}`" for n in lost[:3])
-    raise RuntimeError(
-        f"Unsloth: `{name}` was not loaded: {len(lost)} weights of {type(model).__name__} were not found in the "
-        f"checkpoint and would be random, for example {shown}. {instead} To go on with random weights, set the "
-        "environment variable UNSLOTH_WARN_UNINITIALIZED=0."
+    count = f"{len(lost)} weights" if len(lost) > 1 else "1 weight"
+    if stop:
+        works = _repo_that_works(name) if quantized else None
+        if works is not None:
+            advice = f'Load "{works}" with `load_in_4bit = True` instead.'
+        elif quantized:
+            advice = "Load the 16-bit version of this model instead, with `load_in_4bit = True` if memory is short."
+        else:
+            advice = "Check that the checkpoint is complete and belongs to this model."
+        return (
+            f"Unsloth: `{name}` was not loaded. {count} of {type(model).__name__} are not in the checkpoint and would "
+            f"have random values, for example {shown}. {advice} To load it anyway, set the environment variable "
+            "UNSLOTH_WARN_UNINITIALIZED=0."
+        )
+    return (
+        f"Unsloth: Warning: {count} of `{name}` are not in the checkpoint and now have random values, for example "
+        f"{shown}. The model will give wrong answers unless you train them. Check that the checkpoint is complete and "
+        "belongs to this model. To hide this warning, set the environment variable UNSLOTH_WARN_UNINITIALIZED=0."
     )
+
+
+def _repo_is_quantized(name, load_config):
+    """Whether the checkpoint itself is quantized. Quantizing a 16-bit repo on load (load_in_4bit) does not count,
+    requantizing a packed repo on load does: then only the repo's own config still says so."""
+    if getattr(getattr(load_config, "hf_quantizer", None), "pre_quantized", False):
+        return True
+    try:
+        from transformers import PretrainedConfig
+        config, _ = PretrainedConfig.get_config_dict(name, local_files_only = True)
+    except Exception:
+        return False
+    return bool(config.get("quantization_config"))
+
+
+def _report(model, load_config, lost):
+    """Stop for a quantized repo, or when a kind of tensor is missing in every decoder layer; else warn after the load."""
+    name = getattr(load_config, "pretrained_model_name_or_path", None)
+    name = name or getattr(model.config, "_name_or_path", "")
+    quantized = _repo_is_quantized(name, load_config)
+    everywhere = [] if quantized else _in_every_decoder_layer(model, lost)
+    if quantized or everywhere:
+        first = everywhere + [n for n in lost if n not in set(everywhere)]
+        raise RuntimeError(_message(model, name, first, quantized, stop = True))
+    _active.warning = _message(model, name, lost, quantized, stop = False)
 
 
 def install_missing_weight_check():
@@ -128,8 +168,7 @@ def install_missing_weight_check():
         ):
             lost = lost_weights(model, missing)
             if lost:
-                name = getattr(load_config, "pretrained_model_name_or_path", None)
-                _refuse(model, name or getattr(model.config, "_name_or_path", ""), lost)
+                _report(model, load_config, lost)
         return loading_info
 
     _finalize_model_loading._unsloth_missing_weights = True
@@ -151,8 +190,12 @@ class missing_weight_check:
 
     def start(self):
         install_missing_weight_check()
+        _active.warning = None
         _active.depth = getattr(_active, "depth", 0) + 1
         return self
 
     def stop(self):
         _active.depth = max(0, getattr(_active, "depth", 0) - 1)
+        warning, _active.warning = getattr(_active, "warning", None), None
+        if warning and sys.exc_info()[0] is None:  # not when the load failed for another reason
+            print(warning)
