@@ -97,6 +97,14 @@ def test_marks_that_split_a_csv_equally_give_no_names(passage_with):
     assert "Car: model150; Engine, L: 2; Power, kW: 132; Weight, kg: 150" in passage
 
 
+def test_a_mark_inside_a_quoted_name_does_not_hide_the_names(passage_with):
+    text = "\n".join(
+        ['"Last, first name";Orders;Returns', *(f"Ann{i};{i};{i * 2}" for i in range(200))]
+    )
+    passage = passage_with("Ann150", "Orders of Ann150?", "people.csv", text)
+    assert "Last, first name: Ann150; Orders: 150; Returns: 300" in passage
+
+
 @pytest.mark.parametrize("first", ["n/a | n/a", "closed | pending"])
 def test_a_first_row_without_numbers_is_not_a_second_heading_line(passage_with, first):
     rows = "\n".join(f"shop{i} | North | {i} | {i * 2}" for i in range(200))
@@ -177,11 +185,20 @@ def test_only_the_rows_the_question_names_are_written_out(passage_with):
 
 
 def test_wide_rows_do_not_flood_the_prompt(passage_with):
-    heading = " | ".join(["Shop", *(f"Average weekly orders in region {i}" for i in range(10))])
+    heading = " | ".join(["Shop", *(f"Weekly orders {i}" for i in range(10))])
     rows = [" | ".join([f"shop{i} Porto", *(str(i + n) for n in range(10))]) for i in range(90)]
     text = "\n".join(["Sheet: Wide", heading, *rows])
     passage = passage_with("Porto | ", "Which shops are in Porto?", "wide.xlsx", text)
     assert 0 < passage.count("Shop: ") < passage.count(" Porto")
+
+
+def test_a_row_too_wide_to_write_out_is_sent_as_it_is(passage_with):
+    heading = " | ".join(
+        ["Shop", *(f"Average weekly orders in region {i} of all" for i in range(99))]
+    )
+    rows = [" | ".join([f"shop{i}", *(str(n % 10) for n in range(99))]) for i in range(40)]
+    text = "\n".join(["Sheet: Wide", heading, *rows])
+    assert rows[30] in passage_with("shop30", "Orders of shop30?", "wide.xlsx", text)
 
 
 @pytest.mark.parametrize(

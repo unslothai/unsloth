@@ -124,7 +124,11 @@ def _delimiter(lines: list[str], marks: str) -> str | None:
     if len(held) > 1:
         sample = [line for line in lines[first : first + _HEADING_LINES] if line]
         widths = {mark: [len(_cells(line, mark)) for line in sample] for mark in held}
-        held = [mark for mark in held if widths[mark].count(widths[mark][0]) * 2 > len(sample)]
+        held = [
+            mark
+            for mark, (width, *rest) in widths.items()
+            if width > 1 and rest.count(width) * 2 >= len(rest)
+        ]
     # "Power, kW;Weight, kg" over "132,0;2910,0" splits evenly at both marks.
     return held[0] if len(held) == 1 else None
 
@@ -271,11 +275,13 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
         sheet, lines = passages[chunk_id]
         table, cells = sheet.table_at(offset), sheet.cells_at(offset, lines[i])
         cut = not i and len(cells) < table.width
-        if room <= 0 or cut or len(table.names) < 3 or sum(map(bool, cells)) < 3:
+        if cut or len(table.names) < 3 or sum(map(bool, cells)) < 3:
             continue
         named = zip_longest(table.names, cells, fillvalue = "")
-        lines[i] = "; ".join(f"{name}: {cell}" if name else cell for name, cell in named if cell)
-        room -= len(lines[i])
+        line = "; ".join(f"{name}: {cell}" if name else cell for name, cell in named if cell)
+        if len(line) <= room:
+            lines[i] = line
+            room -= len(line)
 
     out = dict(rows)
     for chunk_id, (sheet, lines) in passages.items():
