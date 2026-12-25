@@ -203,12 +203,13 @@ def _desktop(monkeypatch, ram_gib, held_gib):
 
 @pytest.mark.parametrize(
     "ram_gib, desktop_gib, refused, second_run",
-    [(32, 1, True, False), (64, 1, False, False), (64, 2.8, False, True)],
+    [(32, 1, True, False), (64, 1, False, False), (64, 2.8, False, False), (64, 9, False, True)],
 )
 def test_a_gguf_gets_its_answer_before_the_download(
     monkeypatch, sizes, ram_gib, desktop_gib, refused, second_run
 ):
-    """64 GB: with a small desktop LTX-2.5 stays on the GPU and only its encoder streams, else its weights stream too."""
+    """64 GB: LTX-2.5 stays on the GPU and its encoder streams, next to a large desktop its connectors too; only a very
+    large one sends every weight to the RAM."""
     _pc(monkeypatch, ram_gib = ram_gib)
     _desktop(monkeypatch, ram_gib, desktop_gib)
     _target(monkeypatch)
@@ -340,7 +341,7 @@ def test_a_size_that_cannot_be_known_is_no_refusal(monkeypatch, sizes):
 
 
 @pytest.mark.parametrize(
-    "ram_gib, desktop_gib, loads", [(32, 1, []), (64, 1, [False]), (64, 2.8, [True])]
+    "ram_gib, desktop_gib, loads", [(32, 1, []), (64, 1, [False]), (64, 9, [True])]
 )
 def test_the_pages_load_downloads_only_what_it_can_hold(
     monkeypatch, sizes, ram_gib, desktop_gib, loads

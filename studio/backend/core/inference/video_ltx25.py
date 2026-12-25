@@ -87,6 +87,10 @@ LTX25_STAGED_LINUX_LONGEST = (1280, 704, 361)
 LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
 # 0: a load that Linux unified memory cannot hold with a resident encoder is refused, as before.
 LTX25_TE_LINUX_STAGED_ENV = "UNSLOTH_LTX25_TE_LINUX_STAGED"
+# connectors/ of the pack: read once per prompt, before step 0.
+LTX25_CONNECTORS_GB = 6.34
+# "0": a Ryzen AI PC under Linux that has no room for them loads every weight into ordinary RAM, as before.
+LTX25_CONNECTORS_LINUX_STAGED_ENV = "UNSLOTH_LTX25_CONNECTORS_LINUX_STAGED"
 # Auto: hosted int8 if confirmed, else bf16 (no load-time quant); env =0 keeps bf16, =1 int8.
 LTX25_TE_QUANT_DEFAULT = "int8"
 LTX25_TE_QUANT_ENV = "UNSLOTH_LTX25_TE_INT8"
@@ -851,6 +855,68 @@ def stage_encoder_on_linux(
     if te_scale >= 1.0 or (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
         return False
     return te_quant_is_auto(requested_quant) and unified_memory_shortfall(plan)
+
+
+def connectors_stay_in_file(
+    target: Any,
+    base: Optional[str],
+    loras: Any = (),
+) -> bool:
+    """Whether a Ryzen AI PC under Linux leaves the text connectors in their file too: asked only once the staged encoder
+    alone does not make the load fit. Not with a LoRA, which may be merged into them (private memory), nor for the
+    single-file release. Not NVIDIA's shared memory: never measured. Not Macs: at 36 GB the clip swapped 16 GB and never ended."""
+    env = (os.environ.get(LTX25_CONNECTORS_LINUX_STAGED_ENV) or "").strip().lower()
+    return (
+        getattr(target, "backend", None) == "rocm"
+        and env not in _OFF
+        and not loras
+        and not is_ltx25_single_file_base(base)
+    )
+
+
+def _empty_cuda_cache(*_args: Any) -> None:
+    import torch
+    torch.cuda.empty_cache()
+
+
+@contextlib.contextmanager
+def connectors_off_the_card(pipe: Any, device: Any):
+    """Around the placement: ``pipe.to`` skips the text connectors, then each of their layers copies its weights to
+    ``device`` for its own call and points back at the file. File pages are clean, so the system drops them when
+    short."""
+    connectors = getattr(pipe, "connectors", None)
+    if not callable(getattr(connectors, "modules", None)):
+        yield
+        return
+    from .rocm_shared_mapping import share_mapped_weights, shared_mapping_wanted
+
+    if shared_mapping_wanted():
+        # The placement does this for the parts it sees; these are copied from the file for every new prompt.
+        share_mapped_weights([connectors], logger)
+    # Not setattr: diffusers would record the missing part in the pipeline's config.
+    vars(pipe)["connectors"] = None
+    try:
+        yield
+    finally:
+        vars(pipe)["connectors"] = connectors
+    layers = 0
+    for module in connectors.modules():
+        if any(t is not None for t in (*module._parameters.values(), *module._buffers.values())):
+            loan = _UpsamplerOnload(device)
+            module.register_forward_pre_hook(
+                lambda mod, _args, loan = loan: loan.add(mod, children = False)
+            )
+            module.register_forward_hook(
+                lambda _mod, _args, _out, loan = loan: loan.restore(), always_call = True
+            )
+            layers += 1
+    if str(device).startswith("cuda"):
+        # Up to 2 GB of returned layer copies would stay in PyTorch's cache beside the denoise.
+        connectors.register_forward_hook(_empty_cuda_cache, always_call = True)
+    logger.info(
+        "video.ltx25: the text connectors stay on their file view, %d layers copy their weights for each new prompt",
+        layers,
+    )
 
 
 def staged_clip_room_mib(plan: Any) -> Optional[int]:
@@ -3089,9 +3155,13 @@ class _UpsamplerOnload:
         self.saved: list = []
         self.moved: dict = {}
 
-    def add(self, module: Any) -> None:
+    def add(
+        self,
+        module: Any,
+        children: bool = True,
+    ) -> None:
         import torch
-        for sub in module.modules():
+        for sub in module.modules() if children else (module,):
             for table, is_param in ((sub._parameters, True), (sub._buffers, False)):
                 for key, tensor in list(table.items()):
                     if tensor is None:

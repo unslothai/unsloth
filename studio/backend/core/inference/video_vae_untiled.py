@@ -51,6 +51,12 @@ _WINDOWS_FREE: ContextVar[Optional[int]] = ContextVar(
 )
 
 
+# On the VAE of a load that shares the RAM and fits only with parts of it left in their files: other programs hold part of
+# the pool, and ROCm's allocator took 1.3 to 1.6 times what the decode itself needs. The decode asks for what is really free,
+# with the generic allowance.
+TIGHT_POOL_ATTR = "_unsloth_tight_pool"
+
+
 def _enabled() -> bool:
     return os.environ.get(UNTILED_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
@@ -956,8 +962,11 @@ def install_untiled_decode(
         device: Any,
         card_budget: Optional[int],
     ) -> bool:
-        strict = _gains(need, card_budget) and _uses_measured_margin(
-            family, shape, itemsize, device
+        strict = need is not None and (
+            getattr(vae, TIGHT_POOL_ATTR, False)
+            or (
+                _gains(need, card_budget) and _uses_measured_margin(family, shape, itemsize, device)
+            )
         )
         return _plan_usable(
             plan,
@@ -1036,6 +1045,8 @@ def install_untiled_decode(
                 if budget is None:
                     budget = torch_free + _graph_room(pipe, device)
                     source = "free memory + graph pools"
+                elif getattr(vae, TIGHT_POOL_ATTR, False):
+                    budget = min(budget, free)
                 latch_new, extra = _natural(shape, itemsize, device, need, budget)
                 if logger is not None:
                     logger.info(
