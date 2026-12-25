@@ -36,7 +36,7 @@ try:
     import triton.language as tl
 
     @triton.jit
-    def _gate(LOGIT, s, DT: tl.constexpr):
+    def _gate(LOGIT, s, DT: tl.constexpr):  # DT: dtype of the streams, which the gate is rounded to
         x = tl.load(LOGIT + s).to(tl.float32)
         return (1.0 / (1.0 + tl.exp(-x))).to(DT).to(tl.float32)
 
@@ -238,7 +238,16 @@ try:
         tl.store(DX + row * WIDTH + c, dx.to(DX.dtype.element_ty), mask = mask)
 
     @triton.jit
-    def _gated_norm_kernel(X, GATE, WEIGHT, Y, H, EPS, R: tl.constexpr, DV: tl.constexpr):
+    def _gated_norm_kernel(
+        X,
+        GATE,
+        WEIGHT,
+        Y,
+        H,
+        EPS,
+        R: tl.constexpr,  # rows of X per output row; the last one is read
+        DV: tl.constexpr,  # values per head, one normalization
+    ):
         row, h = tl.program_id(0).to(tl.int64), tl.program_id(1)
         i = h * DV + tl.arange(0, DV)
         x = tl.load(X + (row * R + R - 1) * H * DV + i).to(tl.float32)

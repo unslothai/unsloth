@@ -8442,8 +8442,6 @@ export const es = {
     loadingSelectedGguf: "Cargando el modelo GGUF local seleccionado.",
     loadingDroppedGguf: "Cargando el modelo GGUF local soltado.",
     replacingWithDroppedGguf: "Sustituyendo por el modelo GGUF local soltado.",
-    imageSnippet: "Imagen",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nuevo chat en {name}",
       chats: "Chats",

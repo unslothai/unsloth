@@ -8816,8 +8816,6 @@ export const pl = {
     loadingSelectedGguf: "Wczytywanie wybranego lokalnego modelu GGUF.",
     loadingDroppedGguf: "Wczytywanie upuszczonego lokalnego modelu GGUF.",
     replacingWithDroppedGguf: "Zastępowanie upuszczonym lokalnym modelem GGUF.",
-    imageSnippet: "Obraz",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nowy czat w projekcie „{name}”",
       chats: "Czaty",

@@ -8455,8 +8455,6 @@ export const de = {
     loadingSelectedGguf: "Ausgewähltes lokales GGUF-Modell wird geladen.",
     loadingDroppedGguf: "Abgelegtes lokales GGUF-Modell wird geladen.",
     replacingWithDroppedGguf: "Wird durch abgelegtes lokales GGUF-Modell ersetzt.",
-    imageSnippet: "Bild",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Neuer Chat in {name}",
       chats: "Chats",

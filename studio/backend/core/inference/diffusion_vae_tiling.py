@@ -887,12 +887,20 @@ def _stock_whole(vae: Any, z: Any) -> Any:
     return rows[0] if len(rows) == 1 else torch.cat(rows)
 
 
+def _full_map_fraction() -> float:
+    """The share of free memory the whole map may take. All of it for a picture whose weights stay in a Ryzen AI PC's
+    RAM: a stock tile of 1024 px takes as much there (a 4.5 GiB convolution workspace in one piece, on top of its maps)
+    and can fail where the whole 2048 px map in row strips (3.8 GB in use) fits."""
+    from .rocm_card_room import ram_is_limited
+    return 1.0 if ram_is_limited() else FREE_FRACTION
+
+
 def full_map_decode(
     vae: Any,
     z: Any,
     return_dict: bool = True,
 ) -> Any:
-    """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``FREE_FRACTION`` of free
+    """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``_full_map_fraction`` of free
     memory (per-tile GroupNorm stats shift colour); None to tile."""
     try:
         from . import diffusion_vae_strips as strips
@@ -911,11 +919,12 @@ def full_map_decode(
             return None
         stock_need = stock_whole_mib(vae, z, free[1]) if _stock_whole_first(z) else None
         stock = stock_need is not None and stock_need <= FREE_FRACTION * free[0]
-        if not stock and need > FREE_FRACTION * free[0]:
+        fraction = _full_map_fraction()
+        if not stock and need > fraction * free[0]:
             _log_full_map_once(
                 vae,
                 False,
-                f"its peak ~{need:.0f} MiB exceeds {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free",
+                f"its peak ~{need:.0f} MiB exceeds {fraction:.0%} of the {free[0]:.0f} MiB free",
             )
             return None
     except Exception:  # noqa: BLE001 - unknown figures: the tiles
@@ -951,7 +960,7 @@ def full_map_decode(
         vae,
         True,
         ("in one stock forward, " if stock else "")
-        + f"peak ~{need:.0f} MiB fits {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free",
+        + f"peak ~{need:.0f} MiB fits {fraction:.0%} of the {free[0]:.0f} MiB free",
     )
     if not return_dict:
         return (dec,)

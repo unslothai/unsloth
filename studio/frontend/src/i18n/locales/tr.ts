@@ -8755,8 +8755,6 @@ export const tr = {
     loadingSelectedGguf: "Seçilen yerel GGUF modeli yükleniyor.",
     loadingDroppedGguf: "Bırakılan yerel GGUF modeli yükleniyor.",
     replacingWithDroppedGguf: "Bırakılan yerel GGUF modeliyle değiştiriliyor.",
-    imageSnippet: "Görsel",
-    audioSnippet: "Ses",
     project: {
       newChatIn: "{name} içinde yeni sohbet",
       chats: "Sohbetler",
