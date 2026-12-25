@@ -3934,8 +3934,10 @@ export function AppSidebar() {
     useChatRuntimeStore.getState().setActiveProjectId(projectId);
     const incognito = !projectId && newChatsStartTemporary();
     useChatRuntimeStore.getState().setIncognito(incognito);
-    const plain = () => navigate({ to: "/chat", search: chatSearchForProject(projectId) });
-    if (!(!projectId && !incognito && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
+    const plain = (ignoreBlocker = false) =>
+      navigate({ to: "/chat", search: chatSearchForProject(projectId), ignoreBlocker });
+    const openThread = (thread: string) => navigate({ to: "/chat", search: { thread }, ignoreBlocker: true });
+    if (!(!projectId && !incognito && newChatAsDefaultAssistant(router.history, openThread, () => plain(true)))) {
       plain();
     }
     closeMobileIfOpen();

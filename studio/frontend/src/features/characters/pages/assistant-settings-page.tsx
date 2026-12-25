@@ -36,6 +36,8 @@ interface Draft {
   model: CharacterModel | null;
 }
 
+const valueOf = (draft: Draft) => JSON.stringify([cleanAssistant(draft.assistant), draft.model]);
+
 export function AssistantSettingsPage({ characterId }: { characterId: string }) {
   const t = useT();
   const character = useCharactersStore((s) => s.characters[characterId]);
@@ -45,10 +47,10 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [fresh, setFresh] = useState(false);
   const [saving, setSaving] = useState(false);
-  // The draft as it was loaded, or as a running save sent it: leaving loses neither.
-  const settled = useRef<Draft | null>(null);
+  // The values as they were loaded, or as a running save sent them: leaving loses neither.
+  const settled = useRef<string | null>(null);
   const settle = (next: Draft) => {
-    settled.current = next;
+    settled.current = valueOf(next);
     setDraft(next);
   };
   useAppShellReadySignal();
@@ -77,15 +79,14 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const saved = useMemo(
     () =>
       character?.assistant
-        ? JSON.stringify([cleanAssistant(character.assistant), character.model ?? null])
+        ? valueOf({ assistant: character.assistant, model: character.model ?? null })
         : null,
     [character],
   );
-  const dirty =
-    draft !== null &&
-    saved !== null &&
-    saved !== JSON.stringify([cleanAssistant(draft.assistant), draft.model]);
-  const unsaved = () => dirty && draft !== settled.current;
+  const shown = draft && valueOf(draft);
+  const dirty = shown !== null && saved !== null && saved !== shown;
+  // While a save runs, `saved` is about to be replaced by what it sent.
+  const unsaved = () => (dirty || (saving && saved !== null)) && shown !== settled.current;
   const blocker = useBlocker({
     shouldBlockFn: unsaved,
     enableBeforeUnload: () => saving || unsaved(),
@@ -120,7 +121,8 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const setAssistant = (assistant: AssistantSettings) => setDraft({ ...draft, assistant });
   const save = async () => {
     setSaving(true);
-    settled.current = draft;
+    const sent = valueOf(draft);
+    settled.current = sent;
     try {
       const assistant = cleanAssistant(draft.assistant);
       const updated = await updateCharacter(
@@ -129,8 +131,8 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
       );
       useCharactersStore.getState().upsert(updated);
       const next = { assistant: updated.assistant ?? assistant, model: updated.model ?? null };
-      settled.current = next;
-      setDraft((current) => (current === draft ? next : current));
+      settled.current = valueOf(next);
+      setDraft((current) => (current && valueOf(current) === sent ? next : current));
       toast.success(t("characters.assistants.settingsSaved", { name: character.name }));
     } catch (error) {
       settled.current = null;

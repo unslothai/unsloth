@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
+import { createMemoryHistory } from "@tanstack/react-router";
+
 import { cleanAssistant } from "../src/features/characters/draft.ts";
+import { createNavigationNonce } from "../src/lib/navigation-nonce.ts";
 import { jsxRuntime, open, type Props, react, zustandCreate } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -132,6 +135,67 @@ test("leaving while the save runs does not ask, unless something was changed aft
   assert.equal(page.saves[0].patch.assistant.replyLanguage, undefined);
   assert.equal(page.shown().replyLanguage, "French", "a change made while saving is not dropped by it");
   assert.deepEqual(page.asks(), YES);
+});
+
+test("while the save runs, only values it did not send are asked about", async () => {
+  await page.change({ webSearch: false });
+  await page.click("common.save");
+  await page.change({ webSearch: true });
+  assert.deepEqual(page.asks(), YES, "the value from before the save is a newer edit");
+  await page.change({ webSearch: false });
+  assert.deepEqual(page.asks(), { leaving: false, reloading: true }, "changed back to what is being saved");
+  await page.change({ webSearch: true });
+  page.saves[0].finish();
+  await page.settle();
+  assert.equal(page.shown().webSearch, true);
+  assert.deepEqual(page.asks(), YES);
+});
+
+test("New chat with a default assistant creates its chat only once the page may be left", async () => {
+  const globals = globalThis as Props;
+  const before = { document: globals.document, window: globals.window };
+  globals.document = {};
+  globals.window = {
+    localStorage: { getItem: () => JSON.stringify({ state: { defaultAssistantId: "t" } }) },
+    addEventListener: () => undefined,
+  };
+  try {
+    const history = createMemoryHistory({ initialEntries: ["/characters/t/settings?tab=1"] });
+    let answer!: (blocked: boolean) => void;
+    const unblock = history.block({ blockerFn: () => new Promise((resolve) => (answer = resolve)) });
+    let created = 0;
+    const opened: string[] = [];
+    const { newChatAsDefaultAssistant } = loadWithStubs<Props>(new URL("../src/lib/default-assistant.ts", import.meta.url), {
+      "@/i18n": { translate: (key: string) => key },
+      "@/lib/toast": { toast: { error: () => undefined } },
+      "@/lib/navigation-nonce": { createNavigationNonce },
+      "@/features/characters/actions": { startCharacterChat: async () => `chat-${++created}` },
+    });
+    const newChat = () => newChatAsDefaultAssistant(history, (id: string) => opened.push(id), () => opened.push("plain"));
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+    assert.equal(newChat(), true);
+    await settle();
+    assert.equal(created, 0);
+    answer(true);
+    await settle();
+    assert.equal(created, 0, "Keep editing leaves no chat behind");
+
+    newChat();
+    await settle();
+    answer(false);
+    await settle();
+    assert.deepEqual([created, opened], [1, ["chat-1"]]);
+    assert.equal(history.location.href, "/characters/t/settings?tab=1");
+    assert.equal(history.length, 1);
+
+    unblock();
+    newChat();
+    await settle();
+    assert.deepEqual(opened, ["chat-1", "chat-2"]);
+  } finally {
+    Object.assign(globals, before);
+  }
 });
 
 test("a save that failed leaves something to ask about", async () => {
