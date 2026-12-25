@@ -213,7 +213,7 @@ function runtimeScope() {
     "readThreadCreationClaim", "useChatRuntimeStore", "trackStoredChatThreadRecord", factoryCode,
   )(
     () => undefined,
-    { getState: () => ({ params: {}, adoptDefaultThreadRun: () => {
+    { getState: () => ({ params: {}, draftMemoryOff: [], adoptDefaultThreadRun: () => {
       if (failInitialization) throw new Error("Initialization failed");
     } }) },
     () => {}, // Persistence is separate; exercise the actual synchronous ownership boundary.

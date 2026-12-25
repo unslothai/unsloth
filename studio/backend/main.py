@@ -70,6 +70,20 @@ try:
 except Exception:
     pass
 
+# Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
+try:
+    from utils.rocm_pal_env import (
+        apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
+    )
+    if _apply_linux_shared_ram_copy_default():
+        print(
+            "Unsloth: GPU_PINNED_MIN_XFER_SIZE=4194304, so that ROCm does not pin ordinary memory for copies on "
+            "this chip, which shares the RAM (UNSLOTH_ROCM_PIN_COPIES=1 keeps ROCm's default).",
+            file = sys.stderr,
+        )
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
@@ -1184,6 +1198,9 @@ async def lifespan(app: FastAPI):
     from core.inference.llama_keepwarm import idle_unload_loop, sweep_slot_save_dir
 
     sweep_slot_save_dir()
+    from core.inference.sd_cpp_lora_copies import sweep_leftovers
+
+    sweep_leftovers()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
 
     from core.external_import.sync import sync_loop as external_import_sync_loop
