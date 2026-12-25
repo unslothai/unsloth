@@ -292,6 +292,15 @@ def _archive_is_degraded() -> bool:
         return False
 
 
+def _archive_known_degraded() -> bool:
+    """For the price of a result: a short chat never needs the embedder, which loads for seconds."""
+    try:
+        from core.rag import conversation_archive
+        return conversation_archive.known_degraded()
+    except Exception:  # noqa: BLE001 -- unreadable flag counts as healthy
+        return False
+
+
 def _archive_write_failed() -> bool:
     try:
         from core.rag import conversation_archive
@@ -16550,11 +16559,23 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _nemochonk_measured_host(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """On Linux only with the experts loaded into RAM: the mapped plan (64 GB of RAM) is unmeasured."""
+    return sys.platform == "win32" or (_x86_64_linux() and _argv_loads_pinned(cmd, env))
+
+
+def _nemochonk_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _nemochonk_measured_host(cmd, env) and _uneven_prompt_batch(cmd, env)
+
+
 def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
-    return _moe_cache_on_mtp(cmd, env) and (
-        env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
-        or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+    return (
+        _nemochonk_measured_host(cmd, env)
+        and _moe_cache_on_mtp(cmd, env)
+        and (
+            env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
+            or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+        )
     )
 
 
@@ -17137,7 +17158,7 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # unslothai/llama.cpp#780. Measured on the Windows 32 GB plans for 64 GB (experts mapped) and 128 GB of RAM; Linux stays off.
+    # unslothai/llama.cpp#780. Measured on the 32 GB plans: Windows with 64 GB (experts mapped) and 128 GB of RAM, Linux with 128.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
@@ -17145,7 +17166,6 @@ _PIN_OPT_INS = (
         _NEMOCHONK_ARCHS,
         requires = (_SHARE_COMPUTE_BUFFERS_ENV,),
         when = _nemochonk_draft_head_plan,
-        host = lambda: sys.platform == "win32",
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
@@ -17304,15 +17324,14 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
-    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
+    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch, this once per 8192 tokens.
+    # RTX 5090, lowest free: Windows 575 MiB, Linux 289 (reserve 978, not 2048).
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
         "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
         _LLAMA_COMMON_LIB_GLOBS,
         _NEMOCHONK_ARCHS,
-        when = _uneven_prompt_batch,
-        host = lambda: sys.platform == "win32",
+        when = _nemochonk_prompt_groups,
         free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "8192"),),
     ),
@@ -72942,6 +72961,7 @@ class LlamaCppBackend:
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                             denial = decision.tool_denied_event(_decision_reason)
+                            tool_controller.record_refusal(_decision_reason)
                             yield denial
                             denied_message = {
                                 "role": "tool",
@@ -72991,7 +73011,7 @@ class LlamaCppBackend:
                         return (
                             not _iteration_can_reset
                             or not _request_uses_checkpoint(context_policy)
-                            or _archive_is_degraded()
+                            or _archive_known_degraded()
                         )
 
                     def _drop_preview(pending, headroom):

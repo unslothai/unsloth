@@ -2309,6 +2309,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 denial = decision.tool_denied_event(denied_reason)
+                controller.record_refusal(denied_reason)
                 yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
@@ -2600,7 +2601,11 @@ async def _stream_with_studio_tools(
             reprompts = 0
             fruitless_turns = 0
         # A listing released in this round still owes the model the declared tools.
-        elif not (held and controller.release_mcp_listing) and not controller.retrying_wrong_name:
+        elif (
+            not (held and controller.release_mcp_listing)
+            and not controller.retrying_wrong_name
+            and not controller.refused_unasked
+        ):
             fruitless_turns += 1
             if fruitless_turns >= _MAX_FRUITLESS_TURNS:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
