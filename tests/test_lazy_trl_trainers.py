@@ -173,6 +173,19 @@ print("RESULT " + json.dumps(Hasher.hash(names["rows"])))
 )
 
 
+@pytest.mark.parametrize("call", ["rl.patch_trl_rl_trainers()", "rl.PatchFastRL()"])
+def test_a_direct_call_builds_every_trainer_at_once(tmp_path, call):
+    code = """
+from unsloth.models import rl
+waiting = {file.replace("_trainer", "").replace("_", "") for file in lazy._PENDING}
+CALL
+built = {name[len("Unsloth"):-len("Trainer")].lower() for name in sys.modules if name.startswith("Unsloth")}
+print("RESULT " + json.dumps([len(waiting), sorted(waiting - built), len(lazy._PENDING), rl.PATCHED_TRAINER_BUILD_ERRORS]))
+"""
+    waiting, missing, pending, errors = _run(_HEAD + code.replace("CALL", call), tmp_path / "w")
+    assert waiting > 5 and not missing and not pending and not errors
+
+
 def test_a_function_that_uses_trl_keeps_its_dataset_cache(tmp_path):
     eager = _run(_DATASET_HASH, tmp_path / "e", UNSLOTH_LAZY_TRAINERS = "0")
     assert _run(_DATASET_HASH, tmp_path / "l") == eager

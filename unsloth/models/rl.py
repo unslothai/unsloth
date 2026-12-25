@@ -5942,7 +5942,8 @@ def _build_trl_trainer_when_asked(
 
 
 @_compile_versions_scope
-def patch_trl_rl_trainers():
+def patch_trl_rl_trainers(when_asked = False):
+    """Build Unsloth's version of every TRL trainer: now, or with `when_asked` each one when its class is first read."""
     import trl.trainer
 
     all_trainers = dir(trl.trainer)
@@ -5959,9 +5960,11 @@ def patch_trl_rl_trainers():
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
-    from ._lazy_trainers import lazy_trainers_enabled
+    from ._lazy_trainers import build_all, lazy_trainers_enabled
 
-    lazy = lazy_trainers_enabled()
+    lazy = when_asked and lazy_trainers_enabled()
+    if not lazy:
+        build_all()  # those the import left waiting
     for trainer in all_trainers:
         try:
             if lazy and trainer != "sft_trainer" and _build_trl_trainer_when_asked(trainer):
@@ -8558,7 +8561,11 @@ def patch_trl_async_distillation():
     trainer_class.get_batch_samples = get_batch_samples
 
 
-def PatchFastRL(algorithm = None, FastLanguageModel = None):
+def PatchFastRL(
+    algorithm = None,
+    FastLanguageModel = None,
+    trainers_when_asked = False,
+):
     if FastLanguageModel is not None:
         PatchRL(FastLanguageModel)
     # Under UNSLOTH_ALLOW_CPU=1 (CPU-only CI), skip TRL trainer rewriting so downstream inspect.getsource(trl.SFTTrainer) drift detectors see the pristine upstream class.
@@ -8589,7 +8596,7 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         patch_trl_tool_chat_templates()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch TRL tool-call chat template matching: {e}")
-    patch_trl_rl_trainers()
+    patch_trl_rl_trainers(when_asked = trainers_when_asked)
     patch_trl_openenv()
     patch_trl_vllm_generation()
     try:
