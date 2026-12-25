@@ -943,6 +943,77 @@ def test_held_out_decisions_count_every_clef_question():
     assert (_decision_count(laya), _decision_count(clef)) == (2, 4)
 
 
+def test_the_best_held_out_step_is_kept(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.training import decision_trainer
+
+    model = torch.nn.Linear(2, 1)
+    warnings = []
+    keep = decision_trainer._keep_best(model, warnings.append)
+
+    def evaluate(step, loss):
+        with torch.no_grad():
+            model.weight.fill_(float(step))
+        keep.on_evaluate(None, SimpleNamespace(global_step = step), None, metrics = {"eval_loss": loss})
+
+    evaluate(1, 1.0)
+    evaluate(2, 0.4)
+    evaluate(3, 0.7)
+    evaluate(4, float("nan"))
+    assert keep.evaluated == 4
+    assert keep.restore(4) == 2 and float(model.weight[0, 0]) == 2.0 and warnings == []
+    evaluate(5, 0.1)
+    assert keep.restore(5) == 5 and float(model.weight[0, 0]) == 5.0
+    monkeypatch.setattr(decision_trainer, "KEEP_BEST_MAX_BYTES", 0)
+    keep = decision_trainer._keep_best(model, warnings.append)
+    evaluate(1, 1.0)
+    evaluate(2, 0.4)
+    assert keep.restore(5) == 5 and float(model.weight[0, 0]) == 2.0
+    assert len(warnings) == 1 and "last step is saved" in warnings[0]
+
+
+def test_a_new_best_step_frees_the_old_copy_before_copying(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.training import decision_trainer
+
+    model = torch.nn.Linear(2, 1)
+    keep = decision_trainer._keep_best(model, lambda message: None)
+    held = []
+    to = torch.Tensor.to
+
+    def tracking_to(self, *args, **kwargs):
+        if kwargs.get("copy"):
+            held.append(keep.weights is not None)
+        return to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", tracking_to)
+    for step, loss in ((1, 1.0), (2, 0.4)):
+        keep.on_evaluate(None, SimpleNamespace(global_step = step), None, metrics = {"eval_loss": loss})
+    assert held and not any(held)
+    assert keep.step == 2 and keep.best == 0.4
+
+
+def test_the_best_held_out_step_is_kept_on_mlx(monkeypatch):
+    from types import SimpleNamespace
+
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    from core.training import decision_trainer
+
+    monkeypatch.setattr(decision_trainer, "_is_mlx", lambda: True)
+    model = nn.Linear(2, 1)
+    model.freeze(keys = "bias")
+    keep = decision_trainer._keep_best(model, lambda message: None)
+    for step, loss in ((1, 1.0), (2, 0.4), (3, 0.7)):
+        model.update({"weight": mx.full((1, 2), float(step)), "bias": mx.full((1,), float(step))})
+        keep.on_evaluate(None, SimpleNamespace(global_step = step), None, metrics = {"eval_loss": loss})
+    assert keep.restore(3) == 2
+    assert model.weight.tolist() == [[2.0, 2.0]]
+    assert model.bias.tolist() == [3.0] and list(keep.weights) == ["weight"]
+
+
 @pytest.mark.parametrize(
     "model_type, mlx, zoo_d1, head",
     [

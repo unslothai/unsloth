@@ -1981,7 +1981,7 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
     from core.systemone import catalog, laya_runtime
     from routes.systemone import MCP_PATH
 
-    clef_reason = catalog.clef_unsupported_reason(wait = False)
+    clef_reason = catalog.clef_unavailable_reason(wait = False)
     enabled = systemone_settings.get_enabled()
     runtime = laya_runtime.status()
     configured = catalog.default_checkpoint()
@@ -2010,9 +2010,11 @@ def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
         enabled_locked = systemone_settings.enabled_locked(),
         model = model,
         model_locked = systemone_settings.model_locked(),
-        # llama.cpp and MLX default to the GPU when no device is stored; report where they actually run.
+        # Clef defaults to the GPU on every runtime when no device is stored; report where it runs.
         device = systemone_settings.clef_device()
         if effective in ("llama.cpp", "mlx")
+        else "gpu"
+        if getattr(configured, "layout", None) == "clef" and clef_reason is None
         else systemone_settings.get_device(),
         device_locked = systemone_settings.device_locked(),
         gpu_available = gpu_available,
