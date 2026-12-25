@@ -2951,6 +2951,23 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
     return budget is not None and 0 <= denoiser <= budget
 
 
+def dense_denoiser_streams_unlocked(plan: Any, reclaimable_host_mib: int = 0) -> bool:
+    """Whether the 16-bit denoiser of ``plan`` leaves the card and host RAM cannot page-lock it: every step then waits
+    for the copy (a locked one runs beside the compute). An unsized plan answers False."""
+    if plan is None or plan_keeps_transformer_resident(plan):
+        return False
+    try:
+        if plan.device_memory.is_unified or _model_offload_fits_quantised(plan):
+            return False
+        est = plan.estimates
+        denoiser = int(est["model_dense_mib"]) - int(est["companion_dense_mib"])
+    except Exception:  # noqa: BLE001 - unsized: nothing shows that the copies are slow
+        return False
+    if denoiser <= 0 or _pin_budget_after_unload_mib(reclaimable_host_mib) is None:
+        return False
+    return not _torchao_stream_pinnable(plan, reclaimable_host_mib)
+
+
 def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
     """``torchao_stream_staged``, and the pageable host copy fits the same share of free host RAM a pin has to fit."""
     if not torchao_stream_staged():

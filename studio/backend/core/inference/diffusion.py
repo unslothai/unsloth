@@ -293,6 +293,7 @@ from .diffusion_memory import (
     denoiser_offload,
     agreed_placement,
     install_encode_release,
+    dense_denoiser_streams_unlocked,
     plan_keeps_transformer_resident,
     prequant_seed_device,
     raise_on_image_activation_shortfall,
@@ -5578,6 +5579,24 @@ def _rdna_auto_w8a8_after_failed_seed(
         return None
 
 
+# "0": no INT8 picture model without a compile, as before.
+UNCOMPILED_INT8_ENV = "UNSLOTH_DIFFUSION_UNCOMPILED_INT8"
+
+
+def _uncompiled_int8_runs(target: Any) -> bool:
+    """Whether torchao INT8 runs near 16-bit speed here without a compile (FLUX.2 klein 4B layers on an RTX 5070 Ti:
+    1.03x the bf16 step with our ``safe_int_mm``, 1.69x with torchao's own). NVIDIA in bf16 only."""
+    if (os.environ.get(UNCOMPILED_INT8_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        if getattr(target, "backend", None) != "cuda" or not dense_transformer_supported(target):
+            return False
+        from .diffusion_torchao_patches import eager_int_mm_ready
+        return eager_int_mm_ready()
+    except Exception:  # noqa: BLE001 - unanswerable keeps the refusal
+        return False
+
+
 def _pipeline_quant_uncompilable_reason(
     target: Any,
     fam: Any,
@@ -5585,18 +5604,21 @@ def _pipeline_quant_uncompilable_reason(
     *,
     model_kind: str,
     probe: bool = False,
+    scheme: Optional[str] = None,
 ) -> Optional[str]:
-    """Reason a PIPELINE load keeps dense weights (or None): uncompiled torchao is ~30x slower than
-    bf16; preflight (before eviction) and the loader (auto declines to bf16) both ask. speed=off
-    is absent on purpose (an engaged quant upgrades it to default); probe (loader only) runs the
-    ROCm compile probe."""
+    """Reason a PIPELINE load keeps dense weights (or None) because its transformer would not be compiled; preflight
+    (before eviction) and the loader (auto declines to bf16) both ask. ``scheme``: int8 needs no compile where
+    ``_uncompiled_int8_runs``; fp8 and the rest were never measured without one. speed=off is absent on purpose (an
+    engaged quant upgrades it to default); probe (loader only) runs the ROCm compile probe."""
     if model_kind != "pipeline":
+        return None
+    if scheme == TQ_INT8 and _uncompiled_int8_runs(target):
         return None
     # A string compare, not resolve_speed_mode: this runs on the route, where an unvalidated value must not raise.
     if str(speed_mode or "").strip().lower() == SPEED_EAGER:
         return (
-            "Speed is set to 'eager', and a quantised transformer that is not compiled runs far "
-            "slower than the bf16 weights it replaces. Pick a compiling speed mode to combine the two"
+            "Speed is set to 'eager', and this precision needs a compiled transformer. Pick a compiling speed mode "
+            "to combine the two"
         )
     if not compile_eligible(target, is_gguf = False, family = fam, probe = probe):
         from .._triton_guard import precision_blocked_reason  # noqa: PLC0415
@@ -5606,8 +5628,7 @@ def _pipeline_quant_uncompilable_reason(
             return blocked
         return (
             "this process cannot run a torch.compile (no Triton, TORCHDYNAMO_DISABLE, or a "
-            "family/device that does not compile), and a quantised transformer that is not "
-            "compiled runs far slower than the bf16 weights it replaces"
+            "family/device that does not compile), and this precision needs a compiled transformer"
         )
     return None
 
@@ -7473,7 +7494,7 @@ class DiffusionBackend:
                 reason = dense_transformer_unsupported_reason(target)
             elif (
                 uncompilable := _pipeline_quant_uncompilable_reason(
-                    target, fam, speed_mode, model_kind = model_kind
+                    target, fam, speed_mode, model_kind = model_kind, scheme = pinned
                 )
             ) is not None:
                 # Deterministic from the request: else the loader refuses only after the eviction and download.
@@ -10467,11 +10488,44 @@ class DiffusionBackend:
                         local_files_only = local_files_only,
                         text_encoder_quant = text_encoder_quant,
                     )
+                uncompiled_auto = False
                 if (
-                    _pipeline_quant_uncompilable_reason(target, fam, speed_mode, model_kind = kind)
+                    _pipeline_quant_uncompilable_reason(
+                        target, fam, speed_mode, model_kind = kind, scheme = mode
+                    )
                     is not None
                 ):
-                    return None
+                    if not auto or lora or balanced or forced_offload:
+                        return None
+                    int8_cached, full_cached = (
+                        denoiser_prequant_cached(
+                            fam,
+                            TQ_INT8,
+                            base_repo = base,
+                            path_override = transformer_prequant_path,
+                            cache_dir = hub_cache_dir(),
+                        ),
+                        self._released_transformer_on_disk(fetch_base, base, repo_id),
+                    )
+                    # One build on disk loads (the loader may still convert the full-size one): free RAM must not
+                    # start a second download.
+                    if full_cached and not int8_cached:
+                        return None
+                    if not self._auto_uncompiled_int8(
+                        target,
+                        fam,
+                        base,
+                        kind = kind,
+                        memory_mode = memory_mode,
+                        cpu_offload = cpu_offload,
+                        repo_id = repo_id,
+                        fetch_base = fetch_base,
+                        prequant_path = transformer_prequant_path,
+                        text_encoder_quant = None if local_files_only else text_encoder_quant,
+                        int8_only_on_disk = int8_cached and not full_cached,
+                    ):
+                        return None
+                    uncompiled_auto = True
                 # The scheme probe in _planned_quant_scheme waits ~4-5 s on a child (cold card): start that child now so it
                 # overlaps the diffusers import _auto_keeps_bf16_reason pays, and join it before free VRAM is read.
                 probe = start_probe_table_prewarm(str(getattr(target, "device", "cuda")))
@@ -10536,7 +10590,7 @@ class DiffusionBackend:
                     return None
                 # Under auto, a rung whose plan still offloads yields to the next resident rung; an explicit scheme is never swapped, only honored or refused.
                 rungs: list[str] = [scheme]
-                if auto and not forced_offload and not lora:
+                if auto and not forced_offload and not lora and not uncompiled_auto:
                     try:
                         from .diffusion_transformer_quant import auto_scheme_candidates
                         below = list(
@@ -10674,6 +10728,60 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
             logger.warning("diffusion.denoiser_prequant_plan_failed: %s", exc)
             return None
+
+    def _auto_uncompiled_int8(
+        self,
+        target: Any,
+        fam: Any,
+        base: Optional[str],
+        *,
+        kind: str,
+        memory_mode: Optional[str],
+        cpu_offload: bool,
+        repo_id: Optional[str],
+        fetch_base: Optional[str],
+        prequant_path: Optional[str] = None,
+        text_encoder_quant: Optional[str] = None,
+        int8_only_on_disk: bool = False,
+    ) -> bool:
+        """Whether AUTO takes int8 in a process that cannot compile: where the 16-bit denoiser would be copied from RAM
+        this PC cannot page-lock, or its int8 file is the only build on disk. Elsewhere int8 is no faster there."""
+        try:
+            if (
+                normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED
+                or _memory_request_forces_offload(memory_mode, cpu_offload)
+                or not _uncompiled_int8_runs(target)
+                or _planned_quant_scheme(
+                    fam, target, TQ_AUTO, base_repo = base, prequant_path = prequant_path
+                )
+                != TQ_INT8
+            ):
+                return False
+            if int8_only_on_disk:
+                return True
+            memory = snapshot_device_memory(target)
+            plan = self._bf16_table_plan(
+                target,
+                fam,
+                base or repo_id or "",
+                memory_mode,
+                cpu_offload,
+                kind = kind,
+                repo_id = repo_id,
+                fetch_base = fetch_base,
+                text_encoder_quant = text_encoder_quant,
+                device_memory_override = replace(memory, free_mib = memory.total_mib),
+            )
+            if not dense_denoiser_streams_unlocked(plan, self._outgoing_host_mib()):
+                return False
+        except Exception:  # noqa: BLE001 - unanswerable keeps bf16
+            return False
+        logger.info(
+            "diffusion.transformer_quant: auto takes int8 without a compile: the 16-bit transformer would be copied "
+            "from RAM that cannot be page-locked in every step (%s=0 keeps 16 bits)",
+            UNCOMPILED_INT8_ENV,
+        )
+        return True
 
     def _rocm_native_read_scope(self, fam: Any, kwargs: dict, scheme: Optional[str]) -> Any:
         """``rocm_native_read_scope`` for the load's card (``gpu_ordinal``); inactive when unanswerable."""
@@ -15635,9 +15743,31 @@ class DiffusionBackend:
                             None
                             if native_scheme is not None
                             else _pipeline_quant_uncompilable_reason(
-                                target, fam, speed_mode, model_kind = kind, probe = True
+                                target,
+                                fam,
+                                speed_mode,
+                                model_kind = kind,
+                                probe = True,
+                                scheme = transformer_quant_pinned,
                             )
                         )
+                        if (
+                            pipeline_quant_uncompilable is not None
+                            and transformer_quant == TQ_AUTO
+                            and not _has_active_lora(loras)
+                            and self._auto_uncompiled_int8(
+                                target,
+                                fam,
+                                base,
+                                kind = kind,
+                                memory_mode = memory_mode,
+                                cpu_offload = cpu_offload,
+                                repo_id = repo_id,
+                                fetch_base = fetch_base,
+                                text_encoder_quant = text_encoder_quant,
+                            )
+                        ):
+                            pipeline_quant_uncompilable = None
                         # from_pretrained widens a raw fp8/int8 checkpoint to bf16, erasing the one thing the blocker
                         # below reads, so recover it from the shard header (Ideogram's loader stamps its own).
                         # `fetch_base` too: a LOCAL diffusers directory stages nothing, so `_base_local_dir` is None
@@ -16001,7 +16131,7 @@ class DiffusionBackend:
                     )
                     split_refine = _SplitPreviewRefine()
                     split_expected = _layer_split_expected(pipe, plan, split_refine)
-                    # A torchao (or torchao-free resident) int8 DiT must be compiled: eager is ~30x slower, losing to GGUF.
+                    # A torchao (or torchao-free resident) int8 DiT compiles where it can.
                     if (comfy_compile or pipeline_seed_scheme is not None) and _has_active_lora(
                         loras
                     ):
@@ -16057,7 +16187,7 @@ class DiffusionBackend:
                     if quant_forces_compile and effective_speed == SPEED_OFF:
                         logger.info(
                             "diffusion.transformer_quant: forcing speed_mode=default "
-                            "(quantized transformer must be compiled; eager is ~30x slower)"
+                            "(a quantized transformer is compiled where this process can)"
                         )
                         effective_speed = SPEED_DEFAULT
                     if (
@@ -16569,10 +16699,15 @@ class DiffusionBackend:
                         and native_scheme is None
                         and not speed_applied.get("compiled")
                     ):
-                        # Compile did not engage: quantized transformer runs eager, far slower than the GGUF it replaced.
-                        logger.warning(
-                            "diffusion.transformer_quant: %s engaged but the transformer is NOT "
-                            "compiled; eager torchao quant is ~30x slower than GGUF here",
+                        # int8 costs about the 16-bit step then; the other schemes were never measured uncompiled.
+                        note = (
+                            logger.info
+                            if transformer_quant_engaged == TQ_INT8
+                            and _uncompiled_int8_runs(target)
+                            else logger.warning
+                        )
+                        note(
+                            "diffusion.transformer_quant: %s runs without a compile here",
                             transformer_quant_engaged,
                         )
                     # Before the cast and placement, so the unused tower is never cast or moved.
