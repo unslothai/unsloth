@@ -63,7 +63,7 @@ class Store:
         self.plan: Optional[list] = None
         self.copied = self.taken = 0
         self.budget: float = math.inf
-        self.stale = False
+        self.stale = False  # a failed attempt's chunks have other sizes: give them back first
         self.released = False
         self.keep_bytes = keep_bytes
         self.entries = entries
