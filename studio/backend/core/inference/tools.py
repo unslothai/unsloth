@@ -8313,8 +8313,10 @@ _WRAPPER_VALUE_FLAG_ALT = "|".join(
 
 
 def _command_prefix(flags: int) -> dict:
+    """Words allowed in front of a command word: per state, each kind of word and the state after it."""
     assignment = r"[A-Za-z_]\w*=[^\s;&|()]*\s+"
     redirection = re.compile(r"\d*(?:>>|<<<|<<|>&|<&|>|<)\s*[^\s;&|()]+\s+")
+    # Errs on the safe side: the word after a lone `>>` is read as its target and as the command.
     lone_operator = re.compile(r"\d*(?:>>|<<<?)\s+")
     wrapper = re.compile(
         r"(?:env|command|builtin|exec|time|nohup|nice|setsid|stdbuf|timeout|ionice|chroot"
