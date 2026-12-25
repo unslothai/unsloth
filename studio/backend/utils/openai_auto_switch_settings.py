@@ -14,6 +14,7 @@ from typing import Any, Mapping, Optional
 
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from core.inference.engine_specs import is_managed_engine
+from utils.bool_settings import coerce_bool as _coerce_bool
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.account_context import OWNER, AccountContext, current_account, is_owner_context, run_as
 
@@ -40,18 +41,6 @@ MIN_AUTO_UNLOAD_IDLE_SECONDS = 60
 _CACHE_TTL_S = 2.0
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, str], tuple[float, Any]] = {}
-
-
-def _coerce_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
 
 
 def _coerce_int(value: Any) -> int | None:
@@ -229,6 +218,28 @@ def get_auto_unload_api_only() -> bool:
     return parsed if parsed is not None else DEFAULT_AUTO_UNLOAD_API_ONLY
 
 
+def _parse_switch(value: Any, label: str) -> Optional[bool]:
+    if value is None:
+        return None
+    parsed = _coerce_bool(value)
+    if parsed is None:
+        raise ValueError(f"{label} must be true or false.")
+    return parsed
+
+
+def _parse_idle(value: Any, label: str) -> Optional[int]:
+    if value is None:
+        return None
+    seconds = _coerce_int(value)
+    if seconds is None:
+        raise ValueError(f"{label} idle seconds must be a non-negative integer.")
+    if 0 < seconds < MIN_AUTO_UNLOAD_IDLE_SECONDS:
+        raise ValueError(
+            f"{label} idle seconds must be 0 (off) or at least {MIN_AUTO_UNLOAD_IDLE_SECONDS}."
+        )
+    return seconds
+
+
 def set_openai_auto_switch(
     enabled: Any,
     idle_seconds: Any,
@@ -239,101 +250,34 @@ def set_openai_auto_switch(
     media_auto_switch: Any = None,
 ) -> tuple[bool, int, bool, bool, bool, int, bool]:
     """One-transaction write; ``None`` leaves a stored value untouched."""
-    parsed_enabled = None if enabled is None else _coerce_bool(enabled)
-    if enabled is not None and parsed_enabled is None:
-        raise ValueError("OpenAI auto-switch must be true or false.")
-    parsed_idle = None
-    if idle_seconds is not None:
-        parsed_idle = _coerce_int(idle_seconds)
-        if parsed_idle is None:
-            raise ValueError("Auto-unload idle seconds must be a non-negative integer.")
-        if 0 < parsed_idle < MIN_AUTO_UNLOAD_IDLE_SECONDS:
-            raise ValueError(
-                f"Auto-unload idle seconds must be 0 (off) or at least "
-                f"{MIN_AUTO_UNLOAD_IDLE_SECONDS}."
-            )
-    parsed_media_idle = None
-    if media_idle_seconds is not None:
-        parsed_media_idle = _coerce_int(media_idle_seconds)
-        if parsed_media_idle is None:
-            raise ValueError("Media auto-unload idle seconds must be a non-negative integer.")
-        if 0 < parsed_media_idle < MIN_AUTO_UNLOAD_IDLE_SECONDS:
-            raise ValueError(
-                f"Media auto-unload idle seconds must be 0 (off) or at least "
-                f"{MIN_AUTO_UNLOAD_IDLE_SECONDS}."
-            )
-    parsed_keep_kv = None
-    if keep_kv is not None:
-        parsed_keep_kv = _coerce_bool(keep_kv)
-        if parsed_keep_kv is None:
-            raise ValueError("Keep KV on idle unload must be true or false.")
-    parsed_auto_download = None
-    if auto_download is not None:
-        parsed_auto_download = _coerce_bool(auto_download)
-        if parsed_auto_download is None:
-            raise ValueError("Auto-download missing models must be true or false.")
-    parsed_api_only = None
-    if api_only is not None:
-        parsed_api_only = _coerce_bool(api_only)
-        if parsed_api_only is None:
-            raise ValueError("Auto-unload API-loaded only must be true or false.")
-    parsed_media_auto_switch = None
-    if media_auto_switch is not None:
-        parsed_media_auto_switch = _coerce_bool(media_auto_switch)
-        if parsed_media_auto_switch is None:
-            raise ValueError("Media auto-switch must be true or false.")
+    parsed = {
+        OPENAI_AUTO_SWITCH_SETTING_KEY: _parse_switch(enabled, "OpenAI auto-switch"),
+        AUTO_UNLOAD_IDLE_SETTING_KEY: _parse_idle(idle_seconds, "Auto-unload"),
+        MEDIA_AUTO_UNLOAD_IDLE_SETTING_KEY: _parse_idle(media_idle_seconds, "Media auto-unload"),
+        AUTO_UNLOAD_KEEP_KV_SETTING_KEY: _parse_switch(keep_kv, "Keep KV on idle unload"),
+        OPENAI_AUTO_DOWNLOAD_SETTING_KEY: _parse_switch(
+            auto_download, "Auto-download missing models"
+        ),
+        AUTO_UNLOAD_API_ONLY_SETTING_KEY: _parse_switch(api_only, "Auto-unload API-loaded only"),
+        MEDIA_AUTO_SWITCH_SETTING_KEY: _parse_switch(media_auto_switch, "Media auto-switch"),
+    }
+    updates = {key: value for key, value in parsed.items() if value is not None}
     from storage.studio_db import upsert_app_settings
 
-    updates: dict[str, Any] = {}
-    if parsed_enabled is not None:
-        updates[OPENAI_AUTO_SWITCH_SETTING_KEY] = parsed_enabled
-    if parsed_idle is not None:
-        updates[AUTO_UNLOAD_IDLE_SETTING_KEY] = parsed_idle
-    if parsed_media_idle is not None:
-        updates[MEDIA_AUTO_UNLOAD_IDLE_SETTING_KEY] = parsed_media_idle
-    if parsed_keep_kv is not None:
-        updates[AUTO_UNLOAD_KEEP_KV_SETTING_KEY] = parsed_keep_kv
-    if parsed_auto_download is not None:
-        updates[OPENAI_AUTO_DOWNLOAD_SETTING_KEY] = parsed_auto_download
-    if parsed_api_only is not None:
-        updates[AUTO_UNLOAD_API_ONLY_SETTING_KEY] = parsed_api_only
-    if parsed_media_auto_switch is not None:
-        updates[MEDIA_AUTO_SWITCH_SETTING_KEY] = parsed_media_auto_switch
     upsert_app_settings(updates)
-    if parsed_enabled is not None:
-        _invalidate(OPENAI_AUTO_SWITCH_SETTING_KEY)
-    if parsed_idle is not None:
-        _invalidate(AUTO_UNLOAD_IDLE_SETTING_KEY)
-    if parsed_media_idle is not None:
-        _invalidate(MEDIA_AUTO_UNLOAD_IDLE_SETTING_KEY)
-    if parsed_keep_kv is not None:
-        _invalidate(AUTO_UNLOAD_KEEP_KV_SETTING_KEY)
-    if parsed_auto_download is not None:
-        _invalidate(OPENAI_AUTO_DOWNLOAD_SETTING_KEY)
-    if parsed_api_only is not None:
-        _invalidate(AUTO_UNLOAD_API_ONLY_SETTING_KEY)
-    if parsed_media_auto_switch is not None:
-        _invalidate(MEDIA_AUTO_SWITCH_SETTING_KEY)
-    return (
-        parsed_enabled if parsed_enabled is not None else get_openai_auto_switch_enabled(),
-        parsed_idle if parsed_idle is not None else get_stored_auto_unload_idle_seconds(),
-        parsed_keep_kv if parsed_keep_kv is not None else get_auto_unload_keep_kv(),
-        (
-            parsed_auto_download
-            if parsed_auto_download is not None
-            else get_stored_openai_auto_download_enabled()
-        ),
-        parsed_api_only if parsed_api_only is not None else get_auto_unload_api_only(),
-        (
-            parsed_media_idle
-            if parsed_media_idle is not None
-            else get_stored_media_auto_unload_idle_seconds()
-        ),
-        (
-            parsed_media_auto_switch
-            if parsed_media_auto_switch is not None
-            else get_media_auto_switch_enabled()
-        ),
+    for key in updates:
+        _invalidate(key)
+    return tuple(
+        updates[key] if key in updates else read_stored()
+        for key, read_stored in (
+            (OPENAI_AUTO_SWITCH_SETTING_KEY, get_openai_auto_switch_enabled),
+            (AUTO_UNLOAD_IDLE_SETTING_KEY, get_stored_auto_unload_idle_seconds),
+            (AUTO_UNLOAD_KEEP_KV_SETTING_KEY, get_auto_unload_keep_kv),
+            (OPENAI_AUTO_DOWNLOAD_SETTING_KEY, get_stored_openai_auto_download_enabled),
+            (AUTO_UNLOAD_API_ONLY_SETTING_KEY, get_auto_unload_api_only),
+            (MEDIA_AUTO_UNLOAD_IDLE_SETTING_KEY, get_stored_media_auto_unload_idle_seconds),
+            (MEDIA_AUTO_SWITCH_SETTING_KEY, get_media_auto_switch_enabled),
+        )
     )
 
 

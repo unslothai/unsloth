@@ -10625,14 +10625,16 @@ _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PIN
     "mlx-vlm",
 )
 # mflux is --no-deps, so its torch and transformers floors cannot move MLX pins; failures never mark
-# MLX broken. Pillow < 13 (13.0.0 breaks mflux 0.22); 0.24 needs Python 3.11; 3.10 keeps 0.22.
+# MLX broken. 0.24 needs Python 3.11 and Pillow 13; 3.10 keeps 0.22, which Pillow 13 breaks.
 _MFLUX_PIN = "mflux==0.24.0"
 _MFLUX_PY310_PIN = "mflux==0.22.0"
+_MLX_PILLOW_SPEC = "pillow>=13.0.0,<14"
+_MLX_PILLOW_PY310_SPEC = "pillow>=12.3.0,<13"
 _MLX_DIFFUSION_PINS: tuple[str, ...] = (
     _MFLUX_PIN if sys.version_info >= (3, 11) else _MFLUX_PY310_PIN,
 )
 _MLX_DIFFUSION_DEPS: tuple[str, ...] = (
-    "pillow>=12.3.0,<13",
+    _MLX_PILLOW_SPEC if sys.version_info >= (3, 11) else _MLX_PILLOW_PY310_SPEC,
     "piexif>=1.1.3,<2",
     "platformdirs>=4,<5",
     "toml>=0.10.2,<1",

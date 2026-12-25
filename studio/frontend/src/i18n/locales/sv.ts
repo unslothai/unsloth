@@ -8602,8 +8602,6 @@ export const sv = {
     loadingSelectedGguf: "Läser in vald lokal GGUF-modell.",
     loadingDroppedGguf: "Läser in släppt lokal GGUF-modell.",
     replacingWithDroppedGguf: "Ersätter med släppt lokal GGUF-modell.",
-    imageSnippet: "Bild",
-    audioSnippet: "Ljud",
     project: {
       newChatIn: "Ny chatt i {name}",
       chats: "Chattar",

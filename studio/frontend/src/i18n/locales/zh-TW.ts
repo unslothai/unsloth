@@ -8362,8 +8362,6 @@ export const zhTW = {
     loadingSelectedGguf: "正在載入所選的本機 GGUF 模型。",
     loadingDroppedGguf: "正在載入拖入的本機 GGUF 模型。",
     replacingWithDroppedGguf: "正在更換為拖入的本機 GGUF 模型。",
-    imageSnippet: "圖片",
-    audioSnippet: "音訊",
     project: {
       newChatIn: "在 {name} 中新增聊天",
       chats: "聊天",
