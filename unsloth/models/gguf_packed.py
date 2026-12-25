@@ -2997,7 +2997,14 @@ def _install_gguf_metadata_memo():
     except Exception:
         _GGUF_METADATA_HOOKED.append(None)
         return
-    from .gguf_fast_metadata import copy_parsed, fast_load_gguf_checkpoint, fast_read_metadata
+    from .gguf_fast_metadata import (
+        _open_reader,
+        complete_gguf_config,
+        copy_parsed,
+        fast_load_gguf_checkpoint,
+        fast_read_metadata,
+        noting_metadata,
+    )
 
     # Same output, large arrays (the vocabulary) read whole instead of element by element.
     fast = fast_load_gguf_checkpoint(original) or original
@@ -3021,7 +3028,12 @@ def _install_gguf_metadata_memo():
             return fast(gguf_checkpoint_path, return_tensors)
         parsed = memo.get(key)
         if parsed is None:
-            parsed = memo[key] = fast(gguf_checkpoint_path, return_tensors)
+            with noting_metadata() as notes:
+                parsed = fast(gguf_checkpoint_path, return_tensors)
+                if not notes:  # read by the gguf package's own reader
+                    _open_reader(gguf_checkpoint_path)
+            complete_gguf_config(parsed["config"], notes)
+            memo[key] = parsed
         # Callers edit what they get (the config dict): never hand out the kept one.
         return copy_parsed(parsed)
 
