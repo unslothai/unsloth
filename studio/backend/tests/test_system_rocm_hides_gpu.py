@@ -186,18 +186,18 @@ def _hipblaslt(lib_dir, code, *, per_arch_dir):
 @pytest.mark.parametrize(
     "system, bundle, bundled_list, uses_bundle",
     [
-        (_OTHER, _WAIT + _OTHER, _GPU, True),  # ROCm 7.2 to 10.2 in /opt/rocm
-        (_WAIT, _WAIT, _GPU, False),  # the system copy is as new
-        (_OTHER, _OTHER, _GPU, False),  # ours is as old
-        (_OTHER, _WAIT, _NONE, False),  # the bundle cannot reach the card on this driver (#7233)
-        (_OTHER, None, _GPU, False),  # a package for another card
-        (None, _WAIT, _GPU, False),  # the system has no hipBLASLt, so ours loads anyway
+        (_OTHER, _WAIT + _OTHER, _GPU, True),
+        (_WAIT, _WAIT, _GPU, False),
+        (_OTHER, _OTHER, _GPU, False),
+        (_OTHER, _WAIT, _NONE, False),
+        (_OTHER, None, _GPU, False),
+        (None, _WAIT, _GPU, False),
         (
             b"\x00\x88\xbf\x00" * 2,
             _WAIT,
             _GPU,
             True,
-        ),  # the bytes of a wait, but not on an instruction
+        ),  # wait bytes, but not on an instruction
     ],
 )
 def test_older_system_hipblaslt_gives_way_to_the_bundle(

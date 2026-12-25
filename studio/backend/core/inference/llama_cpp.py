@@ -41449,8 +41449,7 @@ class LlamaCppBackend:
         """True when system ROCm hides GPUs the bundle sees; the prepend crash-proofs bundled
         ROCR/amdkfd mismatches (#7208), but HIP init fails silently on a mismatched system copy
         (#14906); with no crash there is no load_model retry, so the binary is probed once per
-        build. Also true when the system hipBLASLt is older than the bundle's on RX 9000 and the
-        bundle lists as many GPUs; else the prepend stays."""
+        build. Also true for an older system hipBLASLt on RX 9000 if the bundle lists as many GPUs."""
         resolved = _resolve_llama_binary(binary)
         key = str(resolved.parent)
         revision = LlamaCppBackend._binary_stamp(resolved)

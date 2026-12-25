@@ -15,14 +15,12 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
     env.pop(HIPBLASLT_LIBPATH_ENV, None)
 
 
-# hipBLASLt from before rocm-libraries#16097 may return wrong 16-bit products on RX 9000 (rocm-libraries#17314).
-# That change added register waits; they date the build (57 in this small file, 0 before) and are not known to be the cure.
+# hipBLASLt before rocm-libraries#16097 may return wrong RX 9000 16-bit products (#17314); #16097's waits only date the build.
 _RX9000_ARCHS = ("gfx1200", "gfx1201")
 _S_WAIT_ALU = b"\x88\xbf"
 
 
 def _hipblaslt_has_waits(lib_dir: str) -> Optional[bool]:
-    """None when the folder has no RX 9000 kernels or cannot be read."""
     library = os.path.join(lib_dir, "hipblaslt", "library")
     seen = None
     for arch in _RX9000_ARCHS:
@@ -42,7 +40,6 @@ def _hipblaslt_has_waits(lib_dir: str) -> Optional[bool]:
 
 
 def system_hipblaslt_is_older(system_dirs: Sequence[str], bundle_dir: str) -> bool:
-    """True when a system hipBLASLt without the RX 9000 waits would load instead of a bundled one that has them."""
     for lib_dir in system_dirs:
         if os.path.exists(os.path.join(lib_dir, "libhipblaslt.so.1")):
             return (
