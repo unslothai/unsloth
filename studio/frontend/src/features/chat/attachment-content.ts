@@ -19,16 +19,9 @@ import {
   isServerReadAttachmentName,
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
-import {
-  DOCX_NOTE_SKIP,
-  OMML_NAMESPACES,
-  childElements,
-  docxMathText,
-  docxNoteText,
-  isDocxPlaceholder,
-} from "../../lib/office-math";
+import { childElements, docxNoteText } from "../../lib/office-math";
 import { pdfDataOptions } from "../../lib/pdf-data";
-import { listNumber, romanNumeral } from "../../lib/list-number";
+import { listNumber } from "../../lib/list-number";
 
 export type AttachmentTextLabel =
   | "PDF"
@@ -490,7 +483,7 @@ export function isTextAttachment(
 // composer clears the message before awaiting send().
 export function getDocumentAttachmentSizeError(
   file: File,
-  label: "PDF" | "DOCX" | "XLSX" | "PPTX",
+  label: "PDF" | "XLSX" | "PPTX",
 ): string | null {
   return file.size > MAX_OPEN_DOCUMENT_ARCHIVE_BYTES
     ? `${label} file is too large: ${file.name}`
@@ -499,7 +492,7 @@ export function getDocumentAttachmentSizeError(
 
 export function assertDocumentAttachmentSize(
   file: File,
-  label: "PDF" | "DOCX" | "XLSX" | "PPTX",
+  label: "PDF" | "XLSX" | "PPTX",
 ): void {
   const error = getDocumentAttachmentSizeError(file, label);
   if (error) {
@@ -627,8 +620,7 @@ function docxPreviewImages(bytes: Uint8Array): { isImage: (name: string) => bool
 function unpackDocxEntries(
   filename: string,
   bytes: Uint8Array,
-  keepLarge = false,
-  skipImages = false,
+  skipImages: boolean,
 ): DocxArchive {
   const names = new Set<string>();
   const oversized = new Set<string>();
@@ -639,14 +631,14 @@ function unpackDocxEntries(
       return false;
     },
   });
-  const images = keepLarge ? docxPreviewImages(bytes) : null;
+  const images = docxPreviewImages(bytes);
   let unpacked = 0;
 
   const entries = unzipSync(bytes, {
     filter: (entry) => {
       names.add(entry.name);
-      const image = images?.isImage(entry.name) ?? false;
-      if (image && (skipImages || !images!.used.has(entry.name))) return false;
+      const image = images.isImage(entry.name);
+      if (image && (skipImages || !images.used.has(entry.name))) return false;
       if (entry.originalSize > MAX_OPEN_DOCUMENT_XML_BYTES) {
         oversized.add(entry.name);
         if (!image) return false;
@@ -706,395 +698,10 @@ function assertDocxPartSizes(filename: string, archive: DocxArchive): string {
   return mainDocument;
 }
 
-/** fflate's own output, so a part lying about its size arrives truncated, not inflated. */
-export function repackDocxAttachmentArchive(
-  filename: string,
-  bytes: Uint8Array,
-): Uint8Array {
-  const archive = unpackDocxEntries(filename, bytes);
-  assertDocxPartSizes(filename, archive);
-  return zipSync(archive.entries, { level: 0 });
-}
-
-type DocxPartSelect = (keep: (name: string, size: number) => boolean) => Record<string, Uint8Array>;
-
-function archiveParts(archive: Uint8Array): DocxPartSelect {
-  return (keep) => unzipSync(archive, { filter: (entry) => keep(entry.name, entry.originalSize) });
-}
-
-function rezipDocx(archive: Uint8Array, rewritten: Record<string, Uint8Array> | null): Uint8Array {
-  return rewritten ? zipSync({ ...unzipSync(archive), ...rewritten }, { level: 0 }) : archive;
-}
-
-// fflate takes the 4 bytes 20 before the end record as a zip64 locator; its own output puts the last offset or name there.
-const ZIP64_LOCATOR = "PK\u0006\u0007";
-const ZIP64_LOCATOR_OFFSET_FLOOR = 0x06000000;
-
-/** The entries when `unzipSync(zipSync(entries))` returns them unchanged, else null. */
-function repackedDocxParts(entries: Unzipped): Record<string, Uint8Array> | null {
-  if (Object.getPrototypeOf(entries) !== Object.prototype) return null;
-  const names = Object.keys(entries);
-  if (names.length >= 65535) return null;
-  let offset = 0;
-  for (const name of names) {
-    const encoded = strToU8(name);
-    offset += 30 + encoded.length + entries[name].length;
-    if (
-      encoded.length > 65535 ||
-      strFromU8(encoded) !== name ||
-      name.includes(ZIP64_LOCATOR) ||
-      offset >= ZIP64_LOCATOR_OFFSET_FLOOR
-    ) {
-      return null;
-    }
-  }
-  return entries;
-}
-
 const WORDPROCESSINGML_NAMESPACES = new Set([
   "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
   "http://purl.oclc.org/ooxml/wordprocessingml/main",
 ]);
-
-/** Each equation becomes a plain run where it sits; extractRawText drops OMML. */
-export function linearizeDocxMath(archive: Uint8Array): Uint8Array {
-  return rezipDocx(archive, linearizeDocxMathParts(archiveParts(archive)));
-}
-
-function linearizeDocxMathParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
-  const rewritten: Record<string, Uint8Array> = {};
-  const parts = select((name) => name.endsWith(".xml"));
-  for (const [name, bytes] of Object.entries(parts)) {
-    const xml = strFromU8(bytes);
-    if (!xml.includes("oMath")) continue;
-    const doc = new DOMParser().parseFromString(xml, "application/xml");
-    const root = doc.documentElement;
-    const w = root?.namespaceURI ?? "";
-    // Chromium keeps the root of malformed XML and drops everything after the error.
-    if (!WORDPROCESSINGML_NAMESPACES.has(w) || doc.getElementsByTagName("parsererror").length) continue;
-    const tag = (local: string) => (root.prefix ? `${root.prefix}:${local}` : local);
-    let found = false;
-    const visit = (node: Node) => {
-      for (const child of Array.from(node.childNodes)) {
-        if (child.nodeType !== 1) continue;
-        const element = child as Element;
-        if (
-          !OMML_NAMESPACES.has(element.namespaceURI ?? "") ||
-          (element.localName !== "oMath" && element.localName !== "oMathPara")
-        ) {
-          visit(element);
-          continue;
-        }
-        const run = doc.createElementNS(w, tag("r"));
-        const text = doc.createElementNS(w, tag("t"));
-        text.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
-        text.appendChild(doc.createTextNode(docxMathText(element, w)));
-        run.appendChild(text);
-        node.replaceChild(run, element);
-        found = true;
-      }
-    };
-    visit(doc);
-    if (found) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
-  }
-  return Object.keys(rewritten).length ? rewritten : null;
-}
-
-const DOCX_RUN_TEXT = new Map([["tab", "\t"], ["br", "\n"], ["cr", "\n"], ["noBreakHyphen", "-"]]);
-const MC_NAMESPACE = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-const pieceText = (piece: Element) =>
-  piece.localName === "t" ? (piece.textContent ?? "") : (DOCX_RUN_TEXT.get(piece.localName) ?? "");
-
-export function writeDocxSuperscripts(archive: Uint8Array): Uint8Array {
-  return rezipDocx(archive, writeDocxSuperscriptParts(archiveParts(archive)));
-}
-
-function writeDocxSuperscriptParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
-  const rewritten: Record<string, Uint8Array> = {};
-  const parts = select((name) => name.endsWith(".xml"));
-  for (const [name, bytes] of Object.entries(parts)) {
-    const xml = strFromU8(bytes);
-    if (!xml.includes("superscript")) continue;
-    const doc = new DOMParser().parseFromString(xml, "application/xml");
-    const root = doc.documentElement;
-    const w = root?.namespaceURI ?? "";
-    if (!WORDPROCESSINGML_NAMESPACES.has(w) || doc.getElementsByTagName("parsererror").length) continue;
-    // runs a reader may drop (tracked deletions and moves, ruby text, placeholders, one of two
-    // compatibility branches: the body reads mc:Fallback, notes mc:Choice) neither raise nor serve as a base
-    const visibleIn = (run: Element, p: Element) => {
-      for (let node = run.parentNode as Element | null; node; node = node.parentNode as Element | null) {
-        if (node.namespaceURI === MC_NAMESPACE) return false;
-        if (node.namespaceURI !== w) continue;
-        if (node.localName === "p") return node === p;
-        if (DOCX_NOTE_SKIP.has(node.localName) || (node.localName === "sdt" && isDocxPlaceholder(node, w))) return false;
-      }
-      return false;
-    };
-    const isSuperscript = (run: Element) =>
-      childElements(run, w, "rPr").some((pr) =>
-        childElements(pr, w, "vertAlign").some((align) => align.getAttributeNS(w, "val") === "superscript"),
-      );
-    let found = false;
-    for (const p of Array.from(doc.getElementsByTagNameNS(w, "p"))) {
-      let before = "";
-      let raised: Element[] = [];
-      const raise = () => {
-        const text = raised.map(pieceText).join("");
-        // Word whitespace is content, not layout: a group opening with a space, tab or break is no exponent
-        const result = /^\s/.test(text) ? text : raiseSuperscript(before, text);
-        if (result !== text) {
-          const first = raised.find((piece) => piece.localName === "t");
-          for (const piece of raised) {
-            if (piece === first) continue;
-            if (piece.localName === "t") while (piece.firstChild) piece.removeChild(piece.firstChild);
-            else piece.parentNode?.removeChild(piece);
-          }
-          if (first) {
-            while (first.firstChild) first.removeChild(first.firstChild);
-            first.appendChild(doc.createTextNode(result));
-          }
-          found = true;
-        }
-        before = (before + result).slice(-SUPERSCRIPT_BASE_CHARS);
-        raised = [];
-      };
-      for (const run of Array.from(p.getElementsByTagNameNS(w, "r"))) {
-        if (!visibleIn(run, p)) continue;
-        const pieces = Array.from(run.childNodes).filter((child): child is Element => child.nodeType === 1 && (child as Element).namespaceURI === w);
-        // a note reference gets its marker later: it ends the exponent and is no base, as in the backend reader
-        if (childElements(run, w, "footnoteReference").length || childElements(run, w, "endnoteReference").length) {
-          if (raised.length) raise();
-          before = "";
-          continue;
-        }
-        const text = pieces.map(pieceText).join("");
-        if (!text) continue;
-        if (isSuperscript(run)) {
-          // breaks and tabs stay in the exponent text, so a value never joins across them
-          raised.push(...pieces.filter((child) => child.localName === "t" || DOCX_RUN_TEXT.has(child.localName)));
-          continue;
-        }
-        if (raised.length) raise();
-        before = (before + text).slice(-SUPERSCRIPT_BASE_CHARS);
-      }
-      if (raised.length) raise();
-    }
-    if (found) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
-  }
-  return Object.keys(rewritten).length ? rewritten : null;
-}
-
-// mammoth drops these wrappers with the runs inside them; a ruby keeps only its base text.
-const DOCX_RUN_WRAPPERS = ["moveTo", "fldSimple", "ruby", "dir", "bdo", "customXml"];
-const DOCX_RUN_WRAPPER_RE = /<(?:[\w.-]+:)?(?:moveTo|fldSimple|ruby|dir|bdo|customXml|vanish)[\s/>]/;
-// Hidden (w:vanish) runs lose their text like the RAG parser's; fldChar stays so mammoth's field state balances.
-const DOCX_HIDDEN_RUN_TEXT = new Set(["t", "tab", "br", "cr", "noBreakHyphen", "ptab", "sym"]);
-
-export function unwrapDocxRuns(archive: Uint8Array): Uint8Array {
-  return rezipDocx(archive, unwrapDocxRunParts(archiveParts(archive)));
-}
-
-function isHiddenDocxRun(run: Element, w: string): boolean {
-  const vanish = childElements(run, w, "rPr").flatMap((pr) => childElements(pr, w, "vanish"))[0];
-  return vanish !== undefined && ["1", "true", "on"].includes(vanish.getAttributeNS(w, "val") || "true");
-}
-
-function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
-  const rewritten: Record<string, Uint8Array> = {};
-  const parts = select((name) => name.endsWith(".xml"));
-  for (const [name, bytes] of Object.entries(parts)) {
-    const xml = strFromU8(bytes);
-    if (!DOCX_RUN_WRAPPER_RE.test(xml)) continue;
-    const doc = new DOMParser().parseFromString(xml, "application/xml");
-    const w = doc.documentElement?.namespaceURI ?? "";
-    if (!WORDPROCESSINGML_NAMESPACES.has(w) || doc.getElementsByTagName("parsererror").length) continue;
-    const wrappers = DOCX_RUN_WRAPPERS.flatMap((local) => Array.from(doc.getElementsByTagNameNS(w, local)));
-    for (const wrapper of wrappers) {
-      const content = wrapper.localName === "ruby" ? childElements(wrapper, w, "rubyBase")[0] : wrapper;
-      for (const child of Array.from(content?.childNodes ?? [])) wrapper.parentNode?.insertBefore(child, wrapper);
-      wrapper.parentNode?.removeChild(wrapper);
-    }
-    let hidden = 0;
-    for (const run of Array.from(doc.getElementsByTagNameNS(w, "r"))) {
-      if (!isHiddenDocxRun(run, w)) continue;
-      for (const child of Array.from(run.childNodes)) {
-        const el = child as Element;
-        if (el.namespaceURI !== w) continue;
-        if (DOCX_HIDDEN_RUN_TEXT.has(el.localName)) {
-          run.removeChild(child);
-          hidden++;
-        } else if (el.localName === "fldChar") {
-          // A checkbox here would get its glyph written later.
-          for (const data of childElements(el, w, "ffData")) el.removeChild(data);
-          hidden++;
-        } else if (el.localName === "footnoteReference" || el.localName === "endnoteReference") {
-          // Inside w:del, mammoth drops the note marker, so the note goes as one cited only from deleted text.
-          const del = doc.createElementNS(w, el.tagName.replace(/[^:]+$/, "del"));
-          const holder = doc.createElementNS(w, run.tagName);
-          holder.appendChild(child);
-          del.appendChild(holder);
-          run.parentNode?.insertBefore(del, run);
-          hidden++;
-        }
-      }
-    }
-    // A content-control checkbox whose glyph runs are all hidden would get a fresh glyph later.
-    for (const box of Array.from(doc.getElementsByTagNameNS(W14_NAMESPACE, "checkbox"))) {
-      const content = childElements(box.parentNode?.parentNode ?? doc, w, "sdtContent")[0];
-      const runs = content ? Array.from(content.getElementsByTagNameNS(w, "r")) : [];
-      if (runs.length && runs.every((run) => isHiddenDocxRun(run, w))) {
-        box.parentNode?.removeChild(box);
-        hidden++;
-      }
-    }
-    if (wrappers.length || hidden) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
-  }
-  return Object.keys(rewritten).length ? rewritten : null;
-}
-
-const W14_NAMESPACE = "http://schemas.microsoft.com/office/word/2010/wordml";
-const DOCX_BREAK_OR_CHECKBOX_RE = /<(?:[\w.-]+:)?(?:br|cr|checkbox|checkBox)[\s/>]/;
-
-export function writeDocxBreaksAndCheckboxes(archive: Uint8Array): Uint8Array {
-  return rezipDocx(archive, writeDocxBreakAndCheckboxParts(archiveParts(archive)));
-}
-
-function writeDocxBreakAndCheckboxParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
-  const rewritten: Record<string, Uint8Array> = {};
-  const parts = select((name) => name.endsWith(".xml"));
-  for (const [name, bytes] of Object.entries(parts)) {
-    const xml = strFromU8(bytes);
-    if (!DOCX_BREAK_OR_CHECKBOX_RE.test(xml)) continue;
-    const doc = new DOMParser().parseFromString(xml, "application/xml");
-    const root = doc.documentElement;
-    const w = root?.namespaceURI ?? "";
-    if (!WORDPROCESSINGML_NAMESPACES.has(w) || doc.getElementsByTagName("parsererror").length) continue;
-    const tag = (local: string) => (root.prefix ? `${root.prefix}:${local}` : local);
-    const text = (value: string) => {
-      const t = doc.createElementNS(w, tag("t"));
-      t.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
-      t.appendChild(doc.createTextNode(value));
-      return t;
-    };
-    const isOn = (flag: Element | undefined, ns: string) =>
-      flag !== undefined && !["0", "false", "off"].includes(flag.getAttributeNS(ns, "val") ?? "");
-    // [anchor, checked, inRun]: a legacy field's glyph goes inside its run, before the fldChar.
-    const boxes: [Element, boolean, boolean][] = [];
-    for (const box of Array.from(doc.getElementsByTagNameNS(W14_NAMESPACE, "checkbox"))) {
-      const sdt = box.parentNode?.parentNode as Element | null;
-      if ((box.parentNode as Element).localName === "sdtPr" && sdt?.localName === "sdt") {
-        boxes.push([sdt, isOn(childElements(box, W14_NAMESPACE, "checked")[0], W14_NAMESPACE), false]);
-      }
-    }
-    for (const box of Array.from(doc.getElementsByTagNameNS(w, "checkBox"))) {
-      const fldChar = box.parentNode?.parentNode as Element | null;
-      if (fldChar?.localName === "fldChar" && fldChar.parentNode) {
-        const flag = childElements(box, w, "checked")[0] ?? childElements(box, w, "default")[0];
-        boxes.push([fldChar, isOn(flag, w), true]);
-      }
-    }
-    for (const [anchor, checked, inRun] of boxes) {
-      const glyph = text(checked ? "☒" : "☐");
-      const node = inRun ? glyph : doc.createElementNS(w, tag("r"));
-      if (!inRun) node.appendChild(glyph);
-      anchor.parentNode?.insertBefore(node, anchor);
-    }
-    // mammoth drops page and column breaks, which would join surrounding words.
-    const breaks = [
-      ...Array.from(doc.getElementsByTagNameNS(w, "br")),
-      ...Array.from(doc.getElementsByTagNameNS(w, "cr")),
-    ];
-    for (const br of breaks) br.parentNode?.replaceChild(text("\n"), br);
-    if (boxes.length || breaks.length) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
-  }
-  return Object.keys(rewritten).length ? rewritten : null;
-}
-
-const DOCX_TABLE_RE = /<(?:[\w.-]+:)?tbl[\s>]/;
-
-export function writeDocxTableRows(archive: Uint8Array): Uint8Array {
-  return rezipDocx(archive, writeDocxTableRowParts(archiveParts(archive)));
-}
-
-function writeDocxTableRowParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
-  const rewritten: Record<string, Uint8Array> = {};
-  const parts = select((name) => name.endsWith(".xml"));
-  for (const [name, bytes] of Object.entries(parts)) {
-    const xml = strFromU8(bytes);
-    if (!DOCX_TABLE_RE.test(xml)) continue;
-    const doc = new DOMParser().parseFromString(xml, "application/xml");
-    const root = doc.documentElement;
-    const w = root?.namespaceURI ?? "";
-    if (!WORDPROCESSINGML_NAMESPACES.has(w) || doc.getElementsByTagName("parsererror").length) continue;
-    const tag = (local: string) => (root.prefix ? `${root.prefix}:${local}` : local);
-    const run = (child: Element) => {
-      const r = doc.createElementNS(w, tag("r"));
-      r.appendChild(child);
-      return r;
-    };
-    const space = () => {
-      const t = doc.createElementNS(w, tag("t"));
-      t.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
-      t.appendChild(doc.createTextNode(" "));
-      return t;
-    };
-    const tab = () => run(doc.createElementNS(w, tag("tab")));
-    const grid = (node: Element, pr: string, name: string) =>
-      Math.min(Number(childElements(node, w, pr).flatMap((e) => childElements(e, w, name))[0]?.getAttributeNS(w, "val")) || 0, 1000);
-    const outermost = (p: Element, cell: Element) => {
-      for (let node = p.parentNode; node && node !== cell; node = node.parentNode) {
-        if ((node as Element).localName === "p") return false;
-      }
-      return true;
-    };
-    // flatten nested tables before joining their paragraphs into the cell.
-    for (const table of Array.from(doc.getElementsByTagNameNS(w, "tbl")).reverse()) {
-      for (const row of Array.from(table.getElementsByTagNameNS(w, "tr"))) {
-        const cells = Array.from(row.getElementsByTagNameNS(w, "tc"));
-        const before = grid(row, "trPr", "gridBefore");
-        const after = grid(row, "trPr", "gridAfter");
-        if (cells.length + before + after < 2) {
-          for (const cell of cells) {
-            for (const child of Array.from(cell.childNodes)) {
-              if ((child as Element).localName !== "tcPr") table.parentNode?.insertBefore(child, table);
-            }
-          }
-          continue;
-        }
-        const line = doc.createElementNS(w, tag("p"));
-        for (let i = 0; i < before; i++) line.appendChild(tab());
-        cells.forEach((cell, index) => {
-          if (index) line.appendChild(tab());
-          // cell tabs and line breaks, including those in nested tables, would look like column or row separators.
-          for (const local of ["tab", "br", "cr"]) {
-            for (const mark of Array.from(cell.getElementsByTagNameNS(w, local))) {
-              if ((mark.parentNode as Element | null)?.localName === "r") mark.parentNode?.replaceChild(space(), mark);
-            }
-          }
-          for (const t of Array.from(cell.getElementsByTagNameNS(w, "t"))) {
-            for (const text of Array.from(t.childNodes)) {
-              if (text.nodeValue?.includes("\n")) t.replaceChild(doc.createTextNode(text.nodeValue.replace(/\n/g, " ")), text);
-            }
-          }
-          Array.from(cell.getElementsByTagNameNS(w, "p"))
-            .filter((p) => outermost(p, cell))
-            .forEach((p, i) => {
-              if (i) line.appendChild(run(space()));
-              for (const child of Array.from(p.childNodes)) {
-                if ((child as Element).localName !== "pPr") line.appendChild(child);
-              }
-            });
-          for (let i = 1; i < (grid(cell, "tcPr", "gridSpan") || 1); i++) line.appendChild(tab());
-        });
-        for (let i = 0; i < after; i++) line.appendChild(tab());
-        table.parentNode?.insertBefore(line, table);
-      }
-      table.parentNode?.removeChild(table);
-    }
-    rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
-  }
-  return Object.keys(rewritten).length ? rewritten : null;
-}
 
 function wordValue(node: Element | undefined, name: string): string | undefined {
   const ns = node?.namespaceURI ?? "";
@@ -1102,24 +709,15 @@ function wordValue(node: Element | undefined, name: string): string | undefined 
 }
 
 // Labels are an extra: a numbering part this cannot read leaves the text as Mammoth reads it.
-export function writeDocxListNumbers(archive: Uint8Array): Uint8Array {
+function writeDocxListNumberParts(parts: Record<string, Uint8Array>): Record<string, Uint8Array> | null {
   try {
-    return rezipDocx(archive, injectDocxListNumbers(archiveParts(archive)));
-  } catch {
-    return archive;
-  }
-}
-
-function writeDocxListNumberParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
-  try {
-    return injectDocxListNumbers(select);
+    return injectDocxListNumbers(parts);
   } catch {
     return null;
   }
 }
 
-function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Array> | null {
-  const parts = select((name) => /\.(?:xml|rels)$/.test(name));
+function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string, Uint8Array> | null {
   const resolve = (targets: string[] | undefined, fallback: string) =>
     targets?.find((path) => Object.hasOwn(parts, path)) ?? fallback;
   const main = resolve(readDocxXmlTargets(parts[DOCX_PACKAGE_RELATIONSHIPS], "").get(DOCX_MAIN_DOCUMENT_TYPE), DOCX_MAIN_DOCUMENT_FALLBACK);
@@ -1318,148 +916,6 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
   return { [main]: strToU8(new XMLSerializer().serializeToString(doc)) };
 }
 
-const DOCX_NOTE_REFERENCE_RE =
-  /<(?:([\w.-]+):)?(footnote|endnote)Reference\b([^>]*?)(\/?)>(\s*<\/(?:[\w.-]+:)?\2Reference\s*>)?/g;
-const DOCX_NOTE_ID_RE = /(?:^|\s)(?:[\w.-]+:)?id\s*=\s*["']([^"']*)["']/;
-
-/** Sentinels after note references; `label` numbers those extractRawText kept (1, 2 / i, ii) and appends the notes. */
-export function markDocxNotes(archive: Uint8Array): {
-  archive: Uint8Array;
-  label: (text: string) => string;
-} {
-  const { rewritten, label } = markDocxNoteParts(archiveParts(archive));
-  if (!rewritten) return { archive, label };
-  const entries: Record<string, Uint8Array> = unzipSync(archive);
-  for (const [name, bytes] of Object.entries(rewritten)) entries[name] = bytes;
-  return { archive: zipSync(entries, { level: 0 }), label };
-}
-
-function markDocxNoteParts(select: DocxPartSelect): {
-  rewritten: Record<string, Uint8Array> | null;
-  label: (text: string) => string;
-} {
-  const names = new Set<string>();
-  const read = (name: string) =>
-    select((entry) => {
-      names.add(entry);
-      return entry === name;
-    })[name];
-  const targetsOf = (path: string) =>
-    readDocxXmlTargets(
-      read(docxRelationshipsPath(path)),
-      path.slice(0, Math.max(0, path.lastIndexOf("/"))),
-    );
-  const resolve = (targets: string[] | undefined, fallback: string) =>
-    targets?.find((path) => names.has(path)) ?? fallback;
-  const main = resolve(
-    targetsOf("").get(DOCX_MAIN_DOCUMENT_TYPE),
-    DOCX_MAIN_DOCUMENT_FALLBACK,
-  );
-  const mainTargets = targetsOf(main);
-  const notesOf = (heading: string, label: (n: number) => string) => ({
-    heading,
-    label,
-    ns: "",
-    bodies: new Map<string, string>(),
-    referenced: new Set<string>(),
-  });
-  const kinds = {
-    footnote: notesOf("Footnotes", String),
-    endnote: notesOf("Endnotes", romanNumeral),
-  };
-  for (const [kind, notes] of Object.entries(kinds)) {
-    const xml = read(
-      resolve(
-        mainTargets.get(`${DOCX_RELATIONSHIP_NAMESPACE}${kind}s`),
-        `word/${kind}s.xml`,
-      ),
-    );
-    if (!xml) continue;
-    const doc = new DOMParser().parseFromString(
-      strFromU8(xml),
-      "application/xml",
-    );
-    const ns = doc.documentElement?.namespaceURI ?? "";
-    if (!WORDPROCESSINGML_NAMESPACES.has(ns)) continue;
-    notes.ns = ns;
-    for (const note of Array.from(doc.getElementsByTagNameNS(ns, kind))) {
-      const type = note.getAttributeNS(ns, "type");
-      if (type && type !== "normal") continue;
-      notes.bodies.set(
-        note.getAttributeNS(ns, "id") ?? "",
-        docxNoteText(note, ns).replace(/\s+/g, " ").trim(),
-      );
-    }
-  }
-  if (!kinds.footnote.bodies.size && !kinds.endnote.bodies.size) {
-    return { rewritten: null, label: (text) => text };
-  }
-
-  const refs: { kind: keyof typeof kinds; id: string }[] = [];
-  // Nonce: document text shaped like a sentinel stays as written.
-  const nonce = Math.random().toString(36).slice(2, 10);
-  const sentinel = new RegExp(`\\uE000${nonce}\\.(\\d+)\\uE001`, "g");
-  const mainXml = read(main);
-  const markedXml = mainXml
-    ? strFromU8(mainXml).replace(
-        DOCX_NOTE_REFERENCE_RE,
-        (
-          reference,
-          _prefix: string | undefined,
-          kind: keyof typeof kinds,
-          attributes: string,
-          selfClosing: string,
-          endTag: string | undefined,
-        ) => {
-          const id = DOCX_NOTE_ID_RE.exec(attributes)?.[1];
-          const notes = kinds[kind];
-          // Never write inside a reference whose end tag is not right after its start.
-          if (!selfClosing && !endTag) return reference;
-          if (id === undefined || !notes.bodies.has(id)) return reference;
-          notes.referenced.add(id);
-          refs.push({ kind, id });
-          const marker = `\uE000${nonce}.${refs.length - 1}\uE001`;
-          // Own xmlns: the reference's prefix may be declared on the reference alone.
-          return `${reference}<t xmlns="${notes.ns}">${marker}</t>`;
-        },
-      )
-    : "";
-  const label = (text: string) => {
-    const numbers = {
-      footnote: new Map<string, number>(),
-      endnote: new Map<string, number>(),
-    };
-    const body = text.replace(sentinel, (match, index: string) => {
-      const ref = refs[Number(index)];
-      if (!ref) return match;
-      const { kind, id } = ref;
-      const seen = numbers[kind];
-      if (!seen.has(id)) seen.set(id, seen.size + 1);
-      return `[${kinds[kind].label(seen.get(id)!)}]`;
-    });
-    const sections: string[] = [];
-    for (const [kind, notes] of Object.entries(kinds)) {
-      const seen = numbers[kind as keyof typeof kinds];
-      // Unreferenced notes stay; ones referenced only from deleted or moved text go.
-      for (const id of notes.bodies.keys()) {
-        if (!notes.referenced.has(id) && !seen.has(id)) {
-          seen.set(id, seen.size + 1);
-        }
-      }
-      const lines = [...seen]
-        .sort((a, b) => a[1] - b[1])
-        .filter(([id]) => notes.bodies.get(id))
-        .map(
-          ([id, number]) => `[${notes.label(number)}] ${notes.bodies.get(id)}`,
-        );
-      if (lines.length) sections.push([notes.heading, ...lines].join("\n"));
-    }
-    return body + sections.join("\n\n");
-  };
-  if (!refs.length) return { rewritten: null, label };
-  return { rewritten: { [main]: strToU8(markedXml) }, label };
-}
-
 const XML_TOKEN_RE =
   /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<[?!][\s\S]*?>|<(\/?)([^\s/>]+)(?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*(\/?)>/g;
 const PARAGRAPH_RE = /<(?:[\w.-]+:)?p[\s/>]/;
@@ -1491,7 +947,7 @@ export function repackDocxPreviewArchive(
   maxParagraphs: number,
   { keptImagesOnly = false } = {},
 ): { archive: Uint8Array; numbered: boolean; truncated: boolean; header: string; footer: string } {
-  const archive = unpackDocxEntries(filename, bytes, true, keptImagesOnly);
+  const archive = unpackDocxEntries(filename, bytes, keptImagesOnly);
   const mainDocument = assertDocxPartSizes(filename, archive);
   const main = archive.entries[mainDocument];
   const cut = main ? cutDocxParagraphs(strFromU8(main), maxParagraphs) : null;
@@ -1499,7 +955,7 @@ export function repackDocxPreviewArchive(
   if (keptImagesOnly && main) {
     addKeptDocxImages(bytes, archive, mainDocument, cut ?? strFromU8(main));
   }
-  const numbers = writeDocxListNumberParts(() => archive.entries);
+  const numbers = writeDocxListNumberParts(archive.entries);
   const margin = (kind: "header" | "footer") => (keptImagesOnly || !main ? "" : docxMarginText(archive, mainDocument, strFromU8(main), kind));
   return {
     archive: zipSync({ ...archive.entries, ...numbers }, { level: 0 }),
@@ -1622,44 +1078,6 @@ function addKeptDocxImages(bytes: Uint8Array, archive: DocxArchive, mainDocument
     },
   });
   Object.assign(archive.entries, images);
-}
-
-/** jszip looks for the end-of-directory at the buffer's tail, so a partial view reads as corrupt. */
-function toArrayBuffer(view: Uint8Array): ArrayBuffer {
-  const spansBuffer =
-    view.byteOffset === 0 && view.byteLength === view.buffer.byteLength;
-  return (
-    spansBuffer
-      ? view.buffer
-      : view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)
-  ) as ArrayBuffer;
-}
-
-function isDocxSizeError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.message.startsWith("DOCX file is too large:") ||
-      error.message.startsWith("DOCX XML file is too large:"))
-  );
-}
-
-/** Before the attachment exists: the composer clears the message before awaiting send(). */
-export async function getDocxAttachmentError(
-  file: File,
-): Promise<string | null> {
-  const sizeError = getDocumentAttachmentSizeError(file, "DOCX");
-  if (sizeError) {
-    return sizeError;
-  }
-  try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    assertDocxPartSizes(file.name, unpackDocxEntries(file.name, bytes));
-  } catch (error) {
-    return isDocxSizeError(error)
-      ? (error as Error).message
-      : `DOCX file could not be read: ${file.name}`;
-  }
-  return null;
 }
 
 export function getPdfAttachmentTextError(
@@ -2409,81 +1827,15 @@ export async function extractOfficeAttachmentText(
   return parts.join("\n\n");
 }
 
-const DOCX_COMMENT_EDGE_RE = /<(?:[\w.-]+:)?commentRange(Start|End)\b[^>]*?\bid\s*=\s*["'](\d+)["'][^>]*>/g;
-const DOCX_TEXT_RE = /<(?:[\w.-]+:)?t(?:\s[^>]*)?>([^<]*)<|<\/(?:[\w.-]+:)?p>/g;
-
-function docxCommentLines(entries: Record<string, Uint8Array>): string[] {
-  const comments = entries["word/comments.xml"];
-  if (!comments) return [];
-  const doc = new DOMParser().parseFromString(strFromU8(comments), "application/xml");
-  const ns = doc.documentElement?.namespaceURI ?? "";
-  if (!WORDPROCESSINGML_NAMESPACES.has(ns)) return [];
-  const main = entries[DOCX_MAIN_DOCUMENT_FALLBACK];
-  const xml = main ? strFromU8(main) : "";
-  const ranges = new Map<string, { from: number; to: number }>();
-  for (const edge of xml.matchAll(DOCX_COMMENT_EDGE_RE)) {
-    const [tag, side, id] = edge as unknown as [string, string, string];
-    if (side === "Start") ranges.set(id, { from: edge.index + tag.length, to: 0 });
-    else if (ranges.has(id)) ranges.get(id)!.to = edge.index;
-  }
-  return Array.from(doc.getElementsByTagNameNS(ns, "comment")).flatMap((comment) => {
-    const text = docxNoteText(comment, ns).replace(/\s+/g, " ").trim();
-    if (!text) return [];
-    const { from, to } = ranges.get(comment.getAttributeNS(ns, "id") ?? "") ?? { from: 0, to: 0 };
-    let on = "";
-    for (const [, words] of xml.slice(from, Math.max(from, to)).matchAll(DOCX_TEXT_RE)) {
-      on += words ?? " ";
-      if (on.length > MAX_COMMENTED_CHARS) break;
-    }
-    const quote = decodeXmlEntities(on).replace(/\s+/g, " ").trim();
-    return [commentLine("Comment", comment.getAttributeNS(ns, "author")?.trim() ?? "", quote, text)];
-  });
-}
-
+// The server reads by extension, and a Word file can arrive with only its type.
 export async function extractDocxAttachmentText(file: File): Promise<string> {
-  assertDocumentAttachmentSize(file, "DOCX");
-  const [{ mammoth, writeDocxSymbolParts, writeDocxSymbols }, buffer] = await Promise.all([
-    import("./docx-reader"),
-    file.arrayBuffer(),
-  ]);
-  const unpacked = unpackDocxEntries(file.name, new Uint8Array(buffer));
-  assertDocxPartSizes(file.name, unpacked);
-  const comments = docxCommentLines(unpacked.entries);
-  const withComments = (text: string) =>
-    comments.length > 0 ? `${text.trimEnd()}\n\nComments\n${comments.join("\n")}` : text;
-  let parts: Record<string, Uint8Array> | null = repackedDocxParts(unpacked.entries);
-  if (!parts) {
-    const repacked = zipSync(unpacked.entries, { level: 0 });
-    const marked = markDocxNotes(writeDocxSuperscripts(linearizeDocxMath(unwrapDocxRuns(writeDocxSymbols(repacked, MAX_OPEN_DOCUMENT_XML_BYTES)))));
-    const { value } = await mammoth.extractRawText({
-      arrayBuffer: toArrayBuffer(writeDocxTableRows(writeDocxBreaksAndCheckboxes(writeDocxListNumbers(marked.archive)))),
-    });
-    return withComments(marked.label(value));
-  }
-  // Each rewrite reads the parts the one before it left, as it would from the rezipped archive.
-  const select: DocxPartSelect = (keep) => {
-    const picked: Record<string, Uint8Array> = {};
-    for (const [name, bytes] of Object.entries(parts!)) {
-      if (keep(name, bytes.length)) picked[name] = bytes;
-    }
-    return picked;
-  };
-  const apply = (rewritten: Record<string, Uint8Array> | null) => {
-    if (rewritten) parts = { ...parts, ...rewritten };
-  };
-  apply(writeDocxSymbolParts(select, MAX_OPEN_DOCUMENT_XML_BYTES));
-  apply(unwrapDocxRunParts(select));
-  apply(linearizeDocxMathParts(select));
-  apply(writeDocxSuperscriptParts(select));
-  const marked = markDocxNoteParts(select);
-  apply(marked.rewritten);
-  apply(writeDocxListNumberParts(select));
-  apply(writeDocxBreakAndCheckboxParts(select));
-  apply(writeDocxTableRowParts(select));
-  const { value } = await mammoth.extractRawText({
-    arrayBuffer: toArrayBuffer(zipSync(parts, { level: 0 })),
+  const { extractServerDocumentText } = await import("./server-document");
+  const named = DOCX_ATTACHMENT_RE.test(file.name) ? file : new File([file], `${file.name}.docx`, { type: file.type });
+  return extractServerDocumentText(file, named).catch((cause: Error) => {
+    // A picture-only file still attaches: the python tool opens the original, which is kept up to this size.
+    if (cause.name === "NoDocumentTextError" && file.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES) return "";
+    throw cause;
   });
-  return withComments(marked.label(value));
 }
 
 const HTML_PRESCAN_BYTES = 1024;

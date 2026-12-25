@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from . import diffusion_int8_lora_columns as _lora_columns
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .rocm_bf16 import is_rocm_torch
 
@@ -256,6 +257,10 @@ def add_adapters(layer: Any, x: Any, result: Any) -> Any:
 
 def _forward(original: Any) -> Any:
     def forward(self: Any, x: Any, *args: Any, **kwargs: Any) -> Any:
+        if not args and not kwargs:
+            y = _lora_columns.forward(self, x)
+            if y is not None:
+                return y
         active = None if args or kwargs else _active(self, x)
         if active is None:
             _count(1)

@@ -28,6 +28,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
 from .._cache_kwarg import output_cache, pop_cache_kwarg
+from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
 from .frozen_experts import frozen_experts
 from .fused_steps import fused, fused_relu2, gated_norm, mix_qkv, read_streams, write_streams
@@ -895,13 +896,15 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         inputs_embeds,
         output_hidden_states = None,
     ):
-        from unsloth.utils.packing import relayout_groups
+        from unsloth.utils.packing import relayout_groups, report_relayout
 
         b, t, d = inputs_embeds.shape
         flat = inputs_embeds.reshape(b * t, d)
         lengths = [length for _, _, length in segments]
         where, parts = [], []
-        for group in relayout_groups(lengths, b * t):
+        groups = relayout_groups(lengths, b * t)
+        report_relayout(self, lengths, groups)
+        for group in groups:
             index = torch.full((len(group), max(lengths[g] for g in group)), -1, dtype = torch.long)
             for j, g in enumerate(group):
                 row, start, length = segments[g]
@@ -1014,6 +1017,9 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         cache = None,  # generate() only passes names found in this signature
         **kwargs,
     ):
+        input_ids, attention_mask, inputs_embeds = _inputs_to_model_card(
+            self, input_ids, attention_mask, inputs_embeds
+        )
         cache = _own_cache(cache if past_key_values is None else past_key_values, kwargs)
         if is_static(cache):
             seen = 0

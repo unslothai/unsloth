@@ -276,6 +276,7 @@ jobs:
             tests/studio/install/test_amd_fastpath_probe.py \
             tests/studio/install/test_desktop_capability_llama_runtime.py \
             tests/studio/install/test_install_metadata_single_read.py \
+            tests/studio/install/test_mcp_without_pywin32.py \
             tests/studio/install/test_rdna1_multiarch_windows_route_11614.py \
             tests/studio/install/test_rocm_arch_table_parity.py \
             tests/studio/install/test_rocm_native_linux_lib_dirs.py \
