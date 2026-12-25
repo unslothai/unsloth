@@ -10,6 +10,7 @@ import sys
 import threading
 from typing import MutableMapping, Optional
 
+from utils.host_memory import cgroup_path_in_mount
 
 _THREAD_POOL_ENV_VARS = (
     "OMP_NUM_THREADS",
@@ -247,7 +248,7 @@ def _cgroup_v2_cpu_quota(
     except (OSError, StopIteration):
         rel = "/"
     limit: Optional[float] = None
-    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+    path = os.path.normpath(os.path.join(root, cgroup_path_in_mount(root, rel).lstrip("/")))
     while True:
         try:
             with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
@@ -280,7 +281,7 @@ def _cgroup_v1_cpu_quota(dirs: tuple = (), proc_cgroup: Optional[str] = None) ->
             continue
         limit: Optional[float] = None
         found = False
-        path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
+        path = os.path.normpath(os.path.join(root, cgroup_path_in_mount(root, rel).lstrip("/")))
         while True:
             try:
                 with open(os.path.join(path, "cpu.cfs_quota_us"), encoding = "utf-8") as f:

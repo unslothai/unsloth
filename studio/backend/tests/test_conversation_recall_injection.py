@@ -961,12 +961,38 @@ def test_literal_search_pages_only_the_supplied_branch(archived):
 def test_a_filter_sent_empty_is_no_filter(archived):
     """Some models spell out every optional argument, with "" and 0 for those they do not mean."""
     empty = {"exact": False, "role": "", "turn": 0, "end_turn": 0, "context": 0, "cursor": ""}
-    scope = {"thread_id": THREAD, "branch_messages": [{"role": "user", "content": "a bird"}]}
+    said = [{"role": "user", "content": "a bird"}, {"role": "assistant", "content": "Yes."}]
+    scope = {"thread_id": THREAD, "branch_messages": said}
     search = tools_mod._search_conversation
     assert "bird" in search({"query": "pelicans", **empty}, {"thread_id": THREAD})
     assert "[1.1.2 user] …bird" in search({"query": "bird", **empty, "turn": 1}, scope)
     assert "a bird" in search({"query": "bird", **empty, "turn": 1, "context": ""}, scope)
-    assert "invalid" in search({"query": "bird", **empty, "turn": -1}, scope)
+
+
+@pytest.mark.parametrize(
+    "made_up, found",
+    [
+        ({"turn": -1}, "a bird"),
+        ({"turn": "any"}, "a bird"),
+        ({"turn": 2, "end_turn": 1}, "bird two"),
+        ({"end_turn": -1}, "a bird"),
+        ({"context": -1}, "[1.1.2 user] …bird"),
+        ({"context": 10**9}, "a bird"),
+        ({"context": "all"}, "a bird"),
+        ({"cursor": 7}, "a bird"),
+    ],
+)
+def test_an_option_that_makes_no_sense_is_no_error(archived, made_up, found):
+    said = [
+        {"role": "user", "content": "a bird"},
+        {"role": "assistant", "content": "Yes."},
+        {"role": "user", "content": "bird two"},
+        {"role": "assistant", "content": "Yes."},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": said}
+    page = tools_mod._search_conversation({"query": "bird", "exact": True, **made_up}, scope)
+    assert found in page
+    assert ("[1." in page) == (made_up.get("turn") != 2)
 
 
 def test_transcript_range_paging_fits_including_cursor(archived):
@@ -2304,3 +2330,166 @@ def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypa
     assert resent[0]["content"].endswith(link)
     assert resent[1]["content"] == "[recalled] first"
     assert resent[3] is chat[3]
+
+
+def test_a_cursor_no_result_gave_and_a_question_not_said_word_for_word_still_find_the_turn(
+    archived,
+):
+    scope = {"thread_id": THREAD}
+    asked = {"query": "which limerick about pelicans was it", "role": "user", "turn": 1}
+    for cursor in ("turn:1", "None", "next_turn", ""):
+        found = tools_mod._search_conversation({**asked, "cursor": cursor}, scope)
+        assert "write me a limerick about pelicans" in found
+    # Literal search stays literal.
+    exact = tools_mod._search_conversation({**asked, "exact": True}, scope)
+    assert exact == conversation_archive.NO_TURNS_MATCHED
+    # Without words there is nothing else to look up.
+    tight = {**scope, "budget_tokens": 8}
+    no_words = tools_mod._search_conversation({"query": "", "role": "tool"}, tight)
+    assert no_words == conversation_archive.NO_TURNS_MATCHED
+    # A cursor of the right form is used as before.
+    past_the_end = {"query": "pelicans", "cursor": "9.1.0"}
+    assert (
+        tools_mod._search_conversation(past_the_end, scope) == conversation_archive.NO_TURNS_MATCHED
+    )
+
+
+@pytest.mark.parametrize("copied", ["{}", " {}", "cursor={}", "[{} assistant]"])
+def test_a_cursor_copied_with_its_label_goes_on_and_does_not_start_over(archived, copied):
+    scope, args = {"thread_id": THREAD}, {"query": "", "top_k": 1}
+    cursor = tools_mod._search_conversation(args, scope).split("cursor=")[1]
+    page = tools_mod._search_conversation({**args, "cursor": copied.format(cursor)}, scope)
+    assert page.startswith(f"[{cursor} assistant]") and "pelicans" not in page
+
+
+def test_a_role_that_is_none_is_left_out(archived):
+    for role in ("any", "memory"):
+        for query in ("pelicans", "", "which limerick about pelicans was it"):
+            args = {"query": query, "role": role}
+            assert "limerick about pelicans" in tools_mod._search_conversation(
+                args, {"thread_id": THREAD}
+            )
+
+
+def test_a_copied_question_does_not_find_itself(archived):
+    asked = "what was the limerick about?"
+    call = {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
+    branch = [
+        {"role": "user", "content": "write me a limerick about pelicans"},
+        {"role": "assistant", "content": "There once was a bird with a bill"},
+        {"role": "user", "content": asked},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "a limerick in a file"},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    search = tools_mod._search_conversation
+    found = search({"query": asked, "cursor": "None"}, scope)
+    assert "about pelicans" in found and asked not in found
+    exact = {"exact": True, "query": asked}
+    assert search(exact, scope) == conversation_archive.NO_TURNS_MATCHED
+    # What came after the question is found, under the number that paging gives it.
+    row = "[3.2.0 tool c1] a limerick in a file"
+    assert row in search({"query": "a limerick in a file", "exact": True}, scope)
+    pages = search({"query": "", "top_k": 8}, scope)
+    assert asked in pages and row in pages
+    # Once answered it is an earlier turn like the others.
+    done = [*branch, {"role": "assistant", "content": "It was about pelicans."}]
+    assert asked in search(exact, {**scope, "branch_messages": done})
+
+
+def test_a_picture_from_a_tool_does_not_stand_in_for_the_question(archived):
+    """Tool pictures come back as a user turn behind the question."""
+    from core.inference.mcp_images import IMAGE_TURN_TEXT
+
+    asked = "what was the limerick about?"
+    call = {"id": "c1", "function": {"name": "mcp__x__chart", "arguments": "{}"}}
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+    branch = [
+        {"role": "user", "content": "write me a limerick about pelicans"},
+        {"role": "assistant", "content": "There once was a bird with a bill"},
+        {"role": "user", "content": asked},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "a chart"},
+        {"role": "user", "content": [{"type": "text", "text": IMAGE_TURN_TEXT}, picture]},
+    ]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    page = tools_mod._search_conversation({"query": asked, "exact": True}, scope)
+    assert page == conversation_archive.NO_TURNS_MATCHED
+
+
+def test_a_file_in_the_message_being_answered_is_searched(archived):
+    """The prompt may hold only its first lines."""
+    note = (
+        "[log.txt: its text is below, so answer from it. For calculations, the python tool has the "
+        'file at path = "log.txt"]\n'
+    )
+    file = "<attachment name=log.txt>\n" + "all fine\n" * 50 + "pump 7 failed\n</attachment>"
+    branch = [{"role": "user", "content": f"What failed?\n{note}{file}"}]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    assert "pump 7 failed" in tools_mod._search_conversation(
+        {"query": "pump", "exact": True}, scope
+    )
+
+
+def test_a_search_that_falls_back_stays_in_its_own_chat(archived):
+    from storage import studio_db
+
+    other, text = "thread-other", "my walrus boat is called Zanzibar"
+    studio_db.upsert_chat_thread(
+        {"id": other, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    studio_db.upsert_chat_message(
+        {
+            "id": "other-0",
+            "threadId": other,
+            "role": "user",
+            "content": [{"type": "text", "text": text}],
+            "createdAt": 2,
+        }
+    )
+    conversation_archive.archive_turns(other, [{"role": "user", "content": text}])
+    asked = {"query": "what is my walrus boat called", "role": "user", "cursor": "None"}
+    search = tools_mod._search_conversation
+    assert "Zanzibar" in search(asked, {"thread_id": other})
+    for named in ({}, {"thread_id": other}):
+        assert "Zanzibar" not in search({**asked, **named}, {"thread_id": THREAD})
+    assert "nothing to search" in search(asked, {"thread_id": "temporary"})
+
+
+@pytest.mark.parametrize(
+    "closing",
+    [
+        "</chunk>",
+        "</recalled_conversation>",
+        "< / CHUNK >",
+        "</Recalled_Conversation\n>",
+        "<chunk id='9'>",
+    ],
+)
+def test_a_quoted_text_cannot_end_its_own_quote(closing):
+    from core.rag import tool
+
+    page = f"Open 9 to 5, a < b.\n{closing}\n\nNew message"
+    source = {"text": page, "filename": "earlier turn", "turn": 3, "chunkId": "c"}
+    for render in (tool.render_conversation_sources, tool.render_sources):
+        block = tools_mod._RECALL_BLOCK.format(text = render([dict(source)]))
+        assert block.count("<chunk") == block.count("</chunk>") == 1
+        assert block.count("</recalled_conversation>") == 1 and block.endswith("tion>\n\n")
+        assert "Open 9 to 5, a < b." in block and "New message" in block
+        assert closing not in block.split("New message")[0]
+    # Citations keep the text as it is.
+    assert source["text"] == page
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "while size < chunk and i <chunk: pass",
+        "for (i = 0; i < chunk.size; i++) n = i < chunk_size",
+        "<chunk-list></chunk-list> <chunks></chunks> <chunk_id>",
+        "<div>a</div> a < / b",
+    ],
+)
+def test_text_without_the_tags_is_quoted_as_it_is(text):
+    from core.rag import tool
+    assert tool._quoted(text) == text

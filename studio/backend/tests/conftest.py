@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Puts the backend root on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
+"""Puts the backend root and this folder on sys.path; studio_server uses UNSLOTH_E2E_BASE_URL or a managed server."""
 
 # Must run before torch is imported; see tests/_shared/compile_cache_isolation.py.
 import importlib.util as _ilu  # noqa: E402
@@ -37,9 +37,30 @@ from pathlib import Path
 
 import pytest
 
+_importorskip = pytest.importorskip
+
+
+@functools.wraps(_importorskip)
+def _importorskip_no_stand_in(modname, *args, **kwargs):
+    """On Apple Silicon unsloth_zoo puts a stand-in for Triton into this process; child processes have none."""
+    __tracebackhide__ = True
+    module = _importorskip(modname, *args, **kwargs)
+    held = sys.modules.get("triton") if modname.partition(".")[0] == "triton" else None
+    if getattr(held, "__name__", None) == "unsloth_zoo.stubs.triton_stub":
+        raise pytest.skip.Exception(
+            "needs triton, this is unsloth_zoo's stand-in", allow_module_level = True
+        )
+    return module
+
+
+pytest.importorskip = _importorskip_no_stand_in
+
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
+# Last, so no helper here hides a real module.
+if str(_backend_root / "tests") not in sys.path:
+    sys.path.append(str(_backend_root / "tests"))
 
 # Import the real loggers package first: test stubs without __path__ break
 # 'from loggers.media_progress import' when pytest runs from the repo root.
@@ -258,6 +279,7 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
         monkeypatch.setattr(module, "_INGEST_FAILED", False)
+        monkeypatch.setattr(module, "_UNREACHABLE", False, raising = False)
 
 
 @pytest.fixture(autouse = True)

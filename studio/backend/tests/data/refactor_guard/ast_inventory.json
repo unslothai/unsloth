@@ -2566,7 +2566,7 @@
       "strip_leading_bare_json_call": {
         "decorators": [],
         "kind": "def",
-        "signature": "text: str, enabled_tool_names: Optional[set]=None"
+        "signature": "text: str, enabled_tool_names: Optional[set]=None, *, blocked_too: bool=False"
       },
       "strip_llama3_leading_sentinels": {
         "decorators": [],
@@ -2597,6 +2597,7 @@
   },
   "core.tool_healing": {
     "compiled": {
+      "_ARRAY_SKIP_RE": "'[^\"\\\\[\\\\]{}]*' flags=32",
       "_BRACE_SKIP_GEMMA_RE": "'[^\"{}<]*(?:<(?!\\\\|\"\\\\|>)[^\"{}<]*)*' flags=32",
       "_BRACE_SKIP_RE": "'[^\"{}]*' flags=32",
       "_CALL_CLOSE_RE": "'</function>|</tool_call>|<\\\\|end_message\\\\|>' flags=32",
@@ -2609,9 +2610,10 @@
       "_LINE_START_PARAM_RE": "'^[ \\\\t]*<parameter=' flags=40",
       "_MISTRAL_ARRAY_RE": "'\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)' flags=32",
       "_MISTRAL_BRACKET_RE": "'\\\\[TOOL_CALLS\\\\]\\\\s*([\\\\w-]+)(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*(?=\\\\{)' flags=32",
-      "_REHEARSAL_CLOSED_STRIP_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
-      "_REHEARSAL_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?=\\\\{)' flags=32",
-      "_REHEARSAL_TAIL_STRIP_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$' flags=48",
+      "_OBJECT_SKIP_RE": "'[^\"{}\\\\\\\\]*' flags=32",
+      "_REHEARSAL_CLOSED_STRIP_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
+      "_REHEARSAL_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*(?=\\\\{)' flags=32",
+      "_REHEARSAL_TAIL_STRIP_RE": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$' flags=48",
       "_SIMPLE_EXAMPLE_RE": "'<function=[\\\\w-]+>[^<]*(?:<parameter=[\\\\w-]+>[^<]*</parameter>[^<]*)*</function>(?:\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>))?' flags=32",
       "_TAG_MENTION_RE": "'(?<!`)(``?)[ \\\\t]*(<(?!/?think(?:ing)?>)[^<>`\\\\n]+>[\\\\w.\\\\-]*|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\][\\\\w.\\\\-]*)[ \\\\t]*\\\\1' flags=32",
       "_TC_END_TAG_RE": "'</tool_call>|<\\\\|end_message\\\\|>' flags=32",
@@ -2629,12 +2631,12 @@
       "_THINK_TAG_RE": "'<think>.*?(?:</think>|$)|\\\\[THINK\\\\].*?(?:\\\\[/THINK\\\\]|$)' flags=48",
       "_TOOL_ALL_PATS[0]": "'<tool_call>.*?</tool_call>' flags=48",
       "_TOOL_ALL_PATS[10]": "'\\\\[TOOL_CALLS\\\\].*$' flags=48",
-      "_TOOL_ALL_PATS[11]": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$' flags=48",
+      "_TOOL_ALL_PATS[11]": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$' flags=48",
       "_TOOL_ALL_PATS[1]": "'<\\\\|tool_call>.*?<tool_call\\\\|>' flags=48",
       "_TOOL_ALL_PATS[2]": "'<tool_call\\\\|>' flags=32",
       "_TOOL_ALL_PATS[3]": "'<function=[\\\\w.-]+>.*?</function>' flags=48",
       "_TOOL_ALL_PATS[4]": "'\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
-      "_TOOL_ALL_PATS[5]": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
+      "_TOOL_ALL_PATS[5]": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
       "_TOOL_ALL_PATS[6]": "'\\\\[/TOOL_CALLS\\\\]' flags=32",
       "_TOOL_ALL_PATS[7]": "'<tool_call>.*$' flags=48",
       "_TOOL_ALL_PATS[8]": "'<\\\\|tool_call>.*$' flags=48",
@@ -2646,7 +2648,7 @@
       "_TOOL_CLOSED_PATS[2]": "'<tool_call\\\\|>' flags=32",
       "_TOOL_CLOSED_PATS[3]": "'<function=[\\\\w.-]+>.*?</function>' flags=48",
       "_TOOL_CLOSED_PATS[4]": "'\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
-      "_TOOL_CLOSED_PATS[5]": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
+      "_TOOL_CLOSED_PATS[5]": "'(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*\\\\{[^{}]*(?:\\\\{[^{}]*\\\\}[^{}]*)*\\\\}' flags=48",
       "_TOOL_CLOSED_PATS[6]": "'\\\\[/TOOL_CALLS\\\\]' flags=32",
       "_TOOL_OPEN_XML_TAIL_PATS[0]": "'<tool_call>.*$' flags=48",
       "_TOOL_OPEN_XML_TAIL_PATS[1]": "'<\\\\|tool_call>.*$' flags=48",
@@ -2658,9 +2660,9 @@
     "regexes": {
       "re.compile('(<parameter=[\\\\w-]+>)|(</parameter>)|(</function>)')": 1,
       "re.compile('(?:<tool_call>|<\\\\|content_invoke_tool_json\\\\|>)\\\\s*\\\\{')": 1,
-      "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
-      "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$', re.DOTALL)": 1,
-      "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?=\\\\{)')": 1,
+      "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
+      "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$', re.DOTALL)": 1,
+      "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]{1,128})\\\\[ARGS\\\\]\\\\s*(?=\\\\{)')": 1,
       "re.compile('(?<!`)(``?)[ \\\\t]*(<(?!/?think(?:ing)?>)[^<>`\\\\n]+>[\\\\w.\\\\-]*|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\][\\\\w.\\\\-]*)[ \\\\t]*\\\\1')": 1,
       "re.compile('</?(?:tool|function|param|arg_|minimax:|seed:)|<[|｜]|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\]')": 1,
       "re.compile('</function>|</tool_call>|<\\\\|end_message\\\\|>')": 1,
@@ -2680,8 +2682,10 @@
       "re.compile('<tool_call>.*?</tool_call>', re.DOTALL)": 1,
       "re.compile('<tool_call>\\\\s*$')": 1,
       "re.compile('<tool_call\\\\|>')": 2,
+      "re.compile('[^\"\\\\[\\\\]{}]*')": 1,
       "re.compile('[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*', re.DOTALL)": 1,
       "re.compile('[^\"{}<]*(?:<(?!\\\\|\"\\\\|>)[^\"{}<]*)*')": 1,
+      "re.compile('[^\"{}\\\\\\\\]*')": 1,
       "re.compile('[^\"{}]*')": 1,
       "re.compile('\\\\[/TOOL_CALLS\\\\]')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\].*$', re.DOTALL)": 1,
@@ -2699,6 +2703,9 @@
     },
     "symbols": {
       "EXECUTION_CLASS_TOOL_NAMES": {
+        "kind": "assign"
+      },
+      "_ARRAY_SKIP_RE": {
         "kind": "assign"
       },
       "_BRACE_SKIP_GEMMA_RE": {
@@ -2795,6 +2802,9 @@
             "signature": "cls, content: str, start: int, end: int"
           }
         }
+      },
+      "_OBJECT_SKIP_RE": {
+        "kind": "assign"
       },
       "_OPEN_PARAMETER_SCAN_LIMIT": {
         "kind": "assign"
@@ -3105,6 +3115,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "fn"
+      },
+      "_span_ends": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "src: str, start: int, skip_re"
       },
       "_split_top_level_commas": {
         "decorators": [],

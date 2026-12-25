@@ -680,7 +680,7 @@ export function sttEjectSucceeded(released: boolean | undefined): boolean {
 type SttEngineResidency = {
   loaded_model?: string | null;
   loading?: boolean;
-  available?: boolean;
+  available?: boolean | null;
 };
 
 type SttResidencyStatus = SttEngineResidency & {

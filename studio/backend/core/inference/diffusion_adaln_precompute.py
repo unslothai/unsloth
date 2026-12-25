@@ -679,20 +679,6 @@ def arm_call(model: Any, args: tuple, kwargs: dict) -> None:
     _torch().compiler.disable(_arm_call)(model, args, kwargs)
 
 
-def offload_reason(model: Any) -> Optional[str]:
-    """Why ``model`` streams (offload machinery holds per-module bookkeeping a restored module would miss), or None."""
-    for name, sub in model.named_modules():
-        if getattr(sub, "_hf_hook", None) is not None:
-            return f"{name or '<root>'} carries an accelerate hook"
-        registry = sub.__dict__.get("_diffusers_hook")
-        hooks = getattr(registry, "hooks", None) or {}
-        if any("offload" in str(k).lower() or "prefetch" in str(k).lower() for k in hooks):
-            return f"{name or '<root>'} is group offloaded"
-        if "_unsloth_group_prefetcher" in sub.__dict__:
-            return f"{name or '<root>'} streams through the group prefetcher"
-    return None
-
-
 def _serve(model: Any, st: "_State", args: tuple, kwargs: dict) -> None:
     with st.lock:
         inputs = st.inputs(model, args, kwargs)

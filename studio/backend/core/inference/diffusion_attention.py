@@ -275,7 +275,9 @@ def _sdpa_child_store() -> Any:
     if not _SDPA_CHILD_STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _SDPA_CHILD_STORE.append(Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES))
+            _SDPA_CHILD_STORE.append(
+                Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES, quant_sources = False)
+            )
         except Exception:  # noqa: BLE001
             _SDPA_CHILD_STORE.append(None)
     return _SDPA_CHILD_STORE[0]
@@ -727,7 +729,11 @@ ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
 # gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
 # 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
-ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {"gfx1201": (136 * 1024**2, 8 * 1024)}
+# gfx1200 (RX 9060 XT), same stride rule: 1.8x at 67.2 MiB, 2.9x at 96, 5.4x at 220; none at 64 MiB and below.
+ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {
+    "gfx1200": (67 * 1024**2, 8 * 1024),
+    "gfx1201": (136 * 1024**2, 8 * 1024),
+}
 _ROCM_CONTIGUOUS_KV_BYTES: dict[
     int, tuple[int, int]
 ] = {}  # device index -> (k + v byte floor, stride floor)
@@ -943,7 +949,7 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1201: large k/v with a power-of-two
+    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1200 / gfx1201: large k/v with a power-of-two
     token stride. False elsewhere: other GPUs untouched."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False
@@ -1820,8 +1826,6 @@ def _sync_rocm_flash_baseline() -> None:
         ROCM_FLASH_ADMISSIONS.clear()
         _ROCM_FLASH_BUCKETS.clear()
         _ROCM_FLASH_STORED_MISSES.clear()
-        _ROCM_FLASH_SEGMENTS_MEMO.clear()
-        _ROCM_FLASH_TRACED_KEYS.clear()
         _ROCM_FLASH_BASELINE[0] = current
 
 
@@ -1939,7 +1943,30 @@ def _rocm_flash_length_reason(query: Any, key: Any) -> Optional[str]:
     )
 
 
-def _rocm_flash_traced_reason(
+def _once_per_trace(fn: Any, *args: Any) -> Any:
+    """``fn(*args)``, answered once per compile. After a graph break Dynamo traces the frame again and every call must
+    answer as before (else SpeculationLogDivergence), though the trace itself, or another thread, has found new
+    verdicts since. The answers live on torch's compile context: one object for all attempts, gone after the last."""
+    try:
+        from torch._guards import CompileContext
+
+        context = CompileContext.try_get()
+        if context is None:
+            return fn(*args)
+        answers = context.__dict__.setdefault("_unsloth_trace_answers", {})
+    except Exception:  # noqa: BLE001 - torch moved it: ask every time
+        return fn(*args)
+    key = (fn, args)
+    if key not in answers:
+        answers[key] = fn(*args)
+    return answers[key]
+
+
+def _rocm_flash_traced_reason(*args: Any) -> Optional[str]:
+    return _once_per_trace(_rocm_flash_traced_reason_now, *args)
+
+
+def _rocm_flash_traced_reason_now(
     raw_device: str,
     dtype_name: str,
     heads: int,
@@ -1962,28 +1989,9 @@ def _rocm_flash_traced_reason(
         dtype = getattr(torch, dtype_name.rpartition(".")[2], None)
         if not isinstance(dtype, torch.dtype):
             return "compiled or captured"
-        before = set(_ROCM_FLASH_BUCKETS)
-        try:
-            return _rocm_flash_bucket_reason(
-                device, dtype, geometries, q_bucket, kv_bucket, b_bucket
-            )
-        finally:
-            _ROCM_FLASH_TRACED_KEYS.update(set(_ROCM_FLASH_BUCKETS) - before)
+        return _rocm_flash_bucket_reason(device, dtype, geometries, q_bucket, kv_bucket, b_bucket)
     except Exception:  # noqa: BLE001
         return "compiled or captured"
-
-
-# Dynamo replays a frame after a graph break, so segments must answer as on the first pass (else
-# SpeculationLogDivergence, Wan2.2 on gfx1151). Key excludes verdicts added by traced calls.
-_ROCM_FLASH_TRACED_KEYS: set = set()
-_ROCM_FLASH_SEGMENTS_MEMO: dict = {}
-
-
-def _rocm_flash_segments_key(args: tuple) -> tuple:
-    known = frozenset(
-        (k, v) for k, v in _ROCM_FLASH_BUCKETS.items() if k not in _ROCM_FLASH_TRACED_KEYS
-    )
-    return (*args, id(_active_rocm_flash_gate()), known)
 
 
 # Traced query lengths are routed by segments up to this many tokens; longer ones guard on their own bucket.
@@ -2022,7 +2030,11 @@ def _rocm_flash_bucket_known(
     return verdict
 
 
-def _rocm_flash_traced_segments(
+def _rocm_flash_traced_segments(*args: Any) -> tuple:
+    return _once_per_trace(_rocm_flash_traced_segments_now, *args)
+
+
+def _rocm_flash_traced_segments_now(
     raw_device: str,
     dtype_name: str,
     heads: int,
@@ -2036,30 +2048,6 @@ def _rocm_flash_traced_segments(
     own (``known`` False). ``kv_bucket`` None means keys are as long as queries. Run in plain Python while Dynamo
     traces (constant-marked like ``_rocm_flash_traced_reason``); ``()`` when anything is odd (the caller falls back
     to the per-bucket route)."""
-    args = (raw_device, dtype_name, heads, head_dim, geometries, kv_bucket, b_bucket)
-    try:
-        key = _rocm_flash_segments_key(args)
-        if key in _ROCM_FLASH_SEGMENTS_MEMO:
-            return _ROCM_FLASH_SEGMENTS_MEMO[key]
-        segments = _rocm_flash_traced_segments_uncached(*args)
-        # Under both keys: reading stored verdicts while building the segments moves the key itself.
-        _ROCM_FLASH_SEGMENTS_MEMO[key] = _ROCM_FLASH_SEGMENTS_MEMO[
-            _rocm_flash_segments_key(args)
-        ] = segments
-        return segments
-    except Exception:  # noqa: BLE001
-        return ()
-
-
-def _rocm_flash_traced_segments_uncached(
-    raw_device: str,
-    dtype_name: str,
-    heads: int,
-    head_dim: int,
-    geometries: tuple,
-    kv_bucket: Optional[int],
-    b_bucket: int,
-) -> tuple:
     try:
         import torch
 

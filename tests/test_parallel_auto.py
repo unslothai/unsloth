@@ -1363,14 +1363,14 @@ def test_streamed_ddp_is_refused_where_fsdp2_is_the_safer_layout(clean, setup, k
     assert why in auto._STATE["reason"], auto._STATE["reason"]
 
 
-def test_explicit_offload_count_takes_ddp_since_fsdp2_refuses_block_swap(clean):
+def test_explicit_offload_count_takes_ddp(clean):
     mp, _, auto = clean
     _offload_env(mp, auto, budget_gib = 4, nvlink = True)
     kwargs = {"load_in_4bit": False, "offload_layers": 6}
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp", auto._STATE[
         "reason"
     ]
-    assert kwargs["offload_layers"] == 6 and "native FSDP2 refuses" in auto._STATE["reason"]
+    assert kwargs["offload_layers"] == 6 and "block swap" in auto._STATE["reason"]
 
 
 def test_offload_plan_arithmetic(clean, monkeypatch):
@@ -1688,10 +1688,68 @@ def test_moe_that_fits_stays_ddp(clean):
 @pytest.mark.parametrize("budget_gib", [15, 24])
 def test_moe_without_an_ep_parity_run_keeps_todays_choice(clean, budget_gib):
     mp, _, auto = clean
-    _ep_env(mp, auto, "mistralai/Mixtral-8x7B-v0.1", budget_gib = budget_gib)
+    _ep_env(mp, auto, "mistralai/Mixtral-8x7B-v0.1", budget_gib = budget_gib, model_type = "jetmoe")
     got, reason = _ep_load(auto, "mistralai/Mixtral-8x7B-v0.1")
     assert got == "fsdp2" and "UNSLOTH_EP_SIZE" not in os.environ, reason
-    assert "no expert parallel parity run covers mixtral" in reason
+    assert "no expert parallel parity run covers jetmoe" in reason
+
+
+def test_every_auto_family_has_a_parity_run():
+    import ast
+
+    from unsloth import parallel_auto, parallel_capabilities
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_ep_moe_families_gloo.py")
+    with open(path, encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    ran = set()
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id == "FAMILIES":
+            ran |= {k.value for k in node.value.keys}
+        elif isinstance(target, ast.Subscript) and target.value.id == "FAMILIES":
+            ran.add(target.slice.value)
+    auto = set(parallel_auto._EP_AUTO_FAMILIES)
+    assert auto <= ran, auto - ran
+    assert not auto & set(parallel_capabilities._EP_BLOCKED_FAMILIES)
+
+
+@pytest.mark.parametrize("model_type", ["gemma4", "qwen4_moe"])
+def test_ep_picked_for_families_whose_parity_run_came_later(clean, model_type):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24, model_type = model_type)
+    got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
+    assert got == "ep" and os.environ["UNSLOTH_EP_SIZE"] == "2", reason
+
+
+def test_ep_estimate_has_no_ddp_bucket_for_the_expert_lora(clean):
+    mp, _, auto = clean
+    header = _moe_header(_MOE_CONFIGS["Qwen/Qwen3-30B-A3B"])
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    sizing = dict(load_in_4bit = True, load_in_8bit = False, full_finetuning = False, dtype_bytes = 2,
+                  skip_modules = [], hidden_size = 2048, fp8 = "kept")  # fmt: skip
+    weights, trainable = auto.checkpoint_estimate(header, **sizing)
+    probe = {}
+    auto._ep_probe(
+        probe,
+        {},
+        "Qwen/Qwen3-30B-A3B",
+        None,
+        header,
+        ["qwen3_moe"],
+        None,
+        sizing,
+        weights,
+        trainable,
+    )
+    _, lora = auto.checkpoint_estimate(
+        [t for t in header if auto._is_routed_expert(t[0])], **sizing
+    )
+    rest, local = trainable - lora, lora // 2
+    moments = auto.optimizer_state_bytes()
+    assert probe["ep"]["state"] == rest * (8 + moments) + local * (4 + moments)
 
 
 def test_dense_model_is_unchanged(clean):

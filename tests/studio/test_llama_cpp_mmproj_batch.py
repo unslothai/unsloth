@@ -246,10 +246,11 @@ def test_the_target_is_the_per_image_ceiling_not_a_round_number():
         ("gemma4v", 2560, 8192, 0),
     ],
 )
+@pytest.mark.parametrize("flag", ["--image-max-tokens", "--image_max_tokens"])
 def test_image_max_tokens_is_honoured_for_every_non_causal_family(
-    projector, family, n_embd, custom, expected
+    projector, flag, family, n_embd, custom, expected
 ):
-    extras = ["--image-max-tokens", str(custom)] if custom else None
+    extras = [flag, str(custom)] if custom else None
     assert _mmproj_required_ubatch(projector(family), n_embd, extras) == expected
 
 

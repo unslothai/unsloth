@@ -16,6 +16,7 @@ from .diffusion_loss import (
 )
 from .diffusion_profiles import (
     DiffusionProfile,
+    noise_generator,
     register_diffusion_profile,
     response_mask,
     unwrap_diffusion_model,
@@ -253,9 +254,12 @@ class MaskedDiffusionProfile(DiffusionProfile):
             forward_mask = None
 
         # Same draw order as the references (t, then the per-token draw) so a seed reproduces their batch.
-        t = torch.rand(batch, device = device)
+        generator = noise_generator(args, device)
+        t = torch.rand(batch, device = device, generator = generator)
         p_mask = ((1 - eps) * t + eps)[:, None].expand(batch, length)
-        masked = (torch.rand((batch, length), device = device) < p_mask) & maskable
+        masked = (
+            torch.rand((batch, length), device = device, generator = generator) < p_mask
+        ) & maskable
         return input_ids, forward_mask, maskable, masked, p_mask
 
     def compute_loss(

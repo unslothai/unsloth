@@ -33,10 +33,17 @@ def pc(device, ring, monkeypatch):  # noqa: F811 - the fixtures above
         monkeypatch.setattr(hw, "IS_ROCM", True)
         monkeypatch.setattr(hw, "_rocm_props_are_positively_unified", lambda _p: True)
         monkeypatch.setattr(hw, "_rocm_windows_hip_adapter_ids", lambda *_a: [(7, 0)])
-        record = {7: {"dedicated_memory_bytes": int(set_aside_gib * GIB)}}
+        record = {
+            7: {
+                "dedicated_memory_bytes": int(set_aside_gib * GIB),
+                "shared_memory_bytes": int(15.9 * GIB),  # half of the RAM that Windows shows
+            }
+        }
         monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda **_k: record)
         used = int(used_gib * GIB) if readable else None
         monkeypatch.setattr("utils.host_memory.system_total_mib", lambda: int(31.8 * 1024))
+        monkeypatch.setattr("utils.host_memory.system_available_mib", lambda: 19 * 1024)
+        monkeypatch.setattr("utils.host_memory.windows_commit_mib", lambda: (32 * 1024, 34 * 1024))
         monkeypatch.setattr(hw, "_rocm_windows_adapter_memory_bytes", lambda _luid: used)
         monkeypatch.setattr(
             "core.inference.safetensors_pread.host_memory",
@@ -109,12 +116,15 @@ def _renders(monkeypatch, policy):
     [
         (96, "none", 95.8),  # more than the RAM: a picture stays inside the GPU's own memory
         (96, "group", 95.8),
-        (16, "group", 30.8),  # less than the RAM: 19 GB of it less 4 for the system, plus its own
+        (16, "group", 26.0),  # less than the RAM: its own and 0.64 of the 15.9 that Windows shares
+        (0.5, "group", 10.5),
         (16, "none", None),
     ],
 )
 def test_a_picture_stays_inside_the_gpus_own_memory(pc, monkeypatch, set_aside, policy, limit_gib):
     pc(set_aside)
+    hip = (int(107.7 * GIB), int(107.9 * GIB))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_a: hip)
     assert _renders(monkeypatch, policy) == (limit_gib and pytest.approx(limit_gib, abs = 0.05))
 
 
