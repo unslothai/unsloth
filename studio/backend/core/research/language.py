@@ -122,7 +122,9 @@ def _is_english(message: str, question: str) -> bool:
             return True
     words = _words(message)
     other_script = _OTHER_SCRIPT.findall(" ".join(set(words) - known))
-    lower_latin = sum(word[0].islower() for word in _LATIN_WORD.findall(message))
+    latin = _LATIN_WORD.findall(message)
+    opens_in_latin = bool(latin) and message.lstrip().startswith(latin[0])
+    lower_latin = sum(word[0].islower() for word in latin[opens_in_latin:]) + opens_in_latin
     # "Investigate 東京 office rents" is English, "Сравни iPhone и Samsung Galaxy" is not.
     if len(other_script) >= max(1, lower_latin):
         return False
