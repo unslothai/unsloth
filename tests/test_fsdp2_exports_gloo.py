@@ -301,6 +301,21 @@ def _run_cases(rank, world_size, base, out):
         result["gguf_wrote"] = os.path.isdir(mine("gguf"))
         result["all_dtensor_after_gguf"] = _all_dtensor(model) if sharded else None
 
+    def g_broken():
+        # A converter that reads a base weight after all: the export runs again with everything gathered.
+        model, tokenizer = load()
+        stub, tries = _StubGGUF(rank), []
+        weight = "model.layers.0.mlp.down_proj.base_layer.weight"
+
+        def convert(**kwargs):
+            tries.append(dict(model.get_base_model().named_parameters())[weight].device.type)
+            model.get_base_model().get_parameter(weight).detach().cpu()
+            return stub(**kwargs)
+
+        save.save_to_gguf = convert
+        model.save_pretrained_gguf(mine("g_broken"), tokenizer, quantization_method = "q8_0")
+        result["g_broken_tries"], result["g_broken_calls"] = tries, stub.calls
+
     def lora_gguf():
         class _Converter(Exception):
             pass
@@ -481,7 +496,7 @@ def _run_cases(rank, world_size, base, out):
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
     cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
-    cases += [m_plain, m_4bit, m_vocab, m_tokens, m_head, m_second, m_broken]
+    cases += [g_broken, m_plain, m_4bit, m_vocab, m_tokens, m_head, m_second, m_broken]
     if sharded:
         cases += [fail, ram, estimate, cgroup]
     if HAS_TORCHAO:
@@ -655,6 +670,13 @@ def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):
     ]
     # The 16-bit checkpoint the converter was handed equals the one-process one.
     _assert_same_files(runs["single_dir"] / "gguf", runs["sharded_dir"] / "gguf")
+
+
+def test_an_export_that_reads_the_base_after_all_runs_again(runs):
+    _no_raise(runs, "g_broken")
+    assert runs["ranks"][0]["g_broken_tries"] == ["meta", "cpu"]
+    assert runs["ranks"][0]["g_broken_calls"] == runs["single"]["g_broken_calls"] != []
+    assert runs["ranks"][1]["g_broken_tries"] == []
 
 
 def test_lora_gguf_saves_the_adapter_on_rank0_and_equals_one_process(runs):
