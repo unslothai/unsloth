@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useT } from "@/i18n";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, memo, useEffect, useRef, useState } from "react";
 
 import {
   Tooltip,
@@ -40,7 +40,7 @@ function useNearFocus(hint: RefObject<HTMLElement | null>): void {
 }
 
 /** Small "i" tooltip trigger on hover or focus; the standard inline help control in settings. */
-export function InfoHint({
+export const InfoHint = memo(function InfoHint({
   children,
   side = "top",
   hoverOnly = false,
@@ -86,4 +86,4 @@ export function InfoHint({
       </TooltipContent>
     </Tooltip>
   );
-}
+});
