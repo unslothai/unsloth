@@ -600,8 +600,10 @@ def raise_if_bnb_cpu_spill(
     # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
     if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
         return
+    from .bnb_auto_offload import BnbDoesNotFit
+
     free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
-    raise ValueError(
+    raise BnbDoesNotFit(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
@@ -639,6 +641,10 @@ def note_all_cpu_bnb_load(
         or not _is_on_cpu(model)
     ):
         return
+    from .bnb_auto_offload import BnbDoesNotFit, will_retry_with_offload
+
+    if will_retry_with_offload():
+        raise BnbDoesNotFit(f"Unsloth: {model_name} does not fit in GPU memory.", all_cpu = True)
     free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
     model._unsloth_all_cpu_load = (
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so all of it is on the CPU. "
