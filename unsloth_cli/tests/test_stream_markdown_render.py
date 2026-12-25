@@ -195,6 +195,7 @@ _CODE = "```python\n" + "".join(f"value_{i} = {i}\n\n" for i in range(40)) + "``
         "Before.\n\n" + _CODE + "\nAfter.\n",
         _CODE.rstrip("`\n"),
         "".join(f"{i}. item **{i}**\n\n   more\n\n" for i in range(1, 30)) + "End\n",
+        "".join(f"{i if i < 12 else 1}. item {i}\n" for i in range(1, 40)) + "\nEnd\n",
         "".join(f"- item {i}\n  - nested {i}\n" for i in range(30)) + "\nEnd\n",
         "See [the docs][1] and [notes].\n\n"
         + PARA * 10
@@ -205,7 +206,7 @@ _CODE = "```python\n" + "".join(f"value_{i} = {i}\n\n" for i in range(40)) + "``
         PARA.replace("\n", "\r\n") * 10,
         "<think>" + PARA * 10 + "</think>" + PARA * 10,
     ],
-    ids = "blocks code open-code numbers bullets late-links links table quote crlf thinking".split(),
+    ids = "blocks code open-code numbers repeated-numbers bullets late-links links table quote crlf thinking".split(),
 )
 def test_a_reply_taller_than_the_window_is_on_the_screen_once(monkeypatch, text):
     # One character per frame for the numbers, so that a frame ends in a bare "2".

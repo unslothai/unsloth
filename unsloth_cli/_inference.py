@@ -563,14 +563,16 @@ class _LatestMarkdown:
             line_in_code = last.map[1] - height // 2
             if line_in_code > last.map[0] + 1:
                 start, line, in_fence = last.map[0], line_in_code, True
-        # Numbers only from ten on: the tenth item widens the number column of the ones above it.
-        elif too_tall and (
-            last.type == "bullet_list_open"
-            or last.type == "ordered_list_open"
-            and int(last.attrs.get("start", 1)) + len(items) >= 10
-        ):
-            if len(items) > 1:
+        elif too_tall and len(items) > 1:
+            number = int(last.attrs.get("start", 1)) + len(items) - 2
+            if last.type == "bullet_list_open":
                 start, line = items[-2:]
+            # The tenth item widens the number column of the ones above it.
+            elif number >= 8:
+                # Rich counts up from the first number, whatever the items say ("1." for each).
+                item = tail[ends[items[-2]] :].lstrip(" ")
+                same = item.startswith((f"{number}.", f"{number})"))
+                start, line = items[-2] if same else last.map[0], items[-1]
         mark = self._start + ends[line]
         if mark <= self._mark:
             return None
