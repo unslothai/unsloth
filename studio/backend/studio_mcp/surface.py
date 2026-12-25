@@ -101,6 +101,8 @@ def _drop_nulls(value: Any) -> Any:
 
 
 def text_without_nulls(result: Any) -> Any:
+    if getattr(result, "is_error", False):  # an app's own words
+        return result
     content = []
     for block in getattr(result, "content", None) or []:
         text = getattr(block, "text", None) if getattr(block, "type", None) == "text" else None

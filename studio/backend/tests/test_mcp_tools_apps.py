@@ -394,6 +394,15 @@ def test_a_call_still_connecting_stops_when_the_owner_takes_access_back(
     assert chat_app[1] == []
 
 
+def test_nulls_in_an_apps_error_reach_the_agent():
+    from fastmcp.tools import ToolResult
+    from studio_mcp.surface import text_without_nulls
+
+    words = '{"actual": null, "expected": {"const": null}}'
+    failed = ToolResult(content = [TextContent(type = "text", text = words)], is_error = True)
+    assert text_without_nulls(failed).content[0].text == words
+
+
 def test_an_address_with_a_bad_port_is_refused_not_a_crash(studio):
     app = studio.add("Broken", "https://app.example:not-a-port/mcp")
     assert studio.edit(app, shared_with_agents = True).status_code == 400
