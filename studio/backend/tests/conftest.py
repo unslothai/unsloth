@@ -277,6 +277,14 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_real_windows_pci_listing(monkeypatch):
+    """A Windows runner has no NVIDIA card; its real PCI list would skip every faked nvidia-smi."""
+    module = sys.modules.get("utils.hardware.nvidia")
+    if module is not None and hasattr(module, "_windows_present_pci_ids"):
+        monkeypatch.setattr(module, "_windows_present_pci_ids", lambda: None)
+
+
+@pytest.fixture(autouse = True)
 def _no_leaked_archive_ingest_failure(monkeypatch):
     """Reset the ingest-failure flag so one test's failure can't shift a later test's fit cut."""
     module = sys.modules.get("core.rag.conversation_archive")
