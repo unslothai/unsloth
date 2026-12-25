@@ -223,6 +223,9 @@ def test_trl_sft_trainer_module_internals(tag: str):
         f"`import trl.trainer.sft_trainer` in unsloth/models/rl.py fails"
     )
     assert has_def(src, "SFTTrainer", "class"), f"{tag}: class SFTTrainer missing in sft_trainer.py"
+    assert (
+        "SFTConfig" in src
+    ), f"{tag}: unsloth/tokenizer_utils.py imports SFTConfig from sft_trainer.py"
 
 
 def test_trl_dpo_trainer_module_exists(tag: str):

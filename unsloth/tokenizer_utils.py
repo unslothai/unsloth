@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import weakref
 from transformers.trainer import logger
+from trl.trainer.sft_trainer import SFTConfig, SFTTrainer  # noqa: F401 (public notebooks import these from here)
 from peft import PeftModelForCausalLM
 import torch
 import collections
