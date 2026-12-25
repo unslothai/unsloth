@@ -80,15 +80,14 @@ def base_without_weights():
             model = cls._from_config(copy.deepcopy(config), dtype = dtype, **attention)
         if quantization_config is not None:
             model.config.quantization_config = quantization_config
-        zeros = {}  # by identity, so tied weights stay tied
         for module in model.modules():
             for name, param in module._parameters.items():
-                if param is None:
-                    continue
-                if param not in zeros:
+                if param is not None:
                     zero = torch.zeros((), dtype = param.dtype).expand(param.shape)
-                    zeros[param] = torch.nn.Parameter(zero, requires_grad = param.requires_grad)
-                module._parameters[name] = zeros[param]
+                    module._parameters[name] = torch.nn.Parameter(
+                        zero, requires_grad = param.requires_grad
+                    )
+        model.tie_weights()
         return model.eval()
 
     PreTrainedModel.from_pretrained = classmethod(build)

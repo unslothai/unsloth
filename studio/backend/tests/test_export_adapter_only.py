@@ -250,7 +250,11 @@ def test_only_a_missing_or_gated_base_ends_the_export():
     assert not base_is_out_of_reach(OSError("incomplete snapshot"))
 
 
-def _backend(monkeypatch, loader):
+def _backend(
+    monkeypatch,
+    loader,
+    base = "org/base",
+):
     _install_export_backend_stubs(monkeypatch)
     mod = _load_module(
         "test_core_export_backend_adapter_only", "core/export/export.py", monkeypatch
@@ -259,7 +263,7 @@ def _backend(monkeypatch, loader):
     monkeypatch.setattr(mod, "FastLanguageModel", loader)
     monkeypatch.setattr(mod, "PeftModel", types.SimpleNamespace, raising = False)
     monkeypatch.setattr(mod, "PeftModelForCausalLM", types.SimpleNamespace, raising = False)
-    monkeypatch.setattr(mod, "get_base_model_from_lora", lambda *a, **k: "org/base")
+    monkeypatch.setattr(mod, "get_base_model_from_lora", lambda *a, **k: base)
     monkeypatch.setattr(mod, "detect_audio_type", lambda *a, **k: None)
     monkeypatch.setattr(mod, "is_vision_model", lambda *a, **k: False)
     monkeypatch.setattr(mod, "_hf_offline", lambda *a, **k: False)
@@ -319,3 +323,33 @@ def test_the_full_load_stays_for_every_other_case(
         assert backend.adapter_only is without_base
     else:
         assert "org/base is gated" in message
+
+
+def test_a_base_that_cannot_be_built_without_weights_is_loaded_in_full(
+    hf_stack, tmp_path, monkeypatch
+):
+    """The real context, and a loader that insists on the weights as Unsloth's download check does."""
+    import huggingface_hub.errors  # noqa: F401 - before the stubs below replace the package
+    from core.export import adapter_only
+    from transformers import PreTrainedModel
+
+    base, adapter = _tiny_adapter(tmp_path)
+    load = PreTrainedModel.__dict__["from_pretrained"]
+    replaced = []
+
+    class Loader:
+        @staticmethod
+        def from_pretrained(**kwargs):
+            replaced.append(PreTrainedModel.__dict__["from_pretrained"] is not load)
+            if replaced[-1]:
+                raise RuntimeError("Download for 'org/base' returned an incomplete snapshot")
+            return types.SimpleNamespace(), types.SimpleNamespace()
+
+    backend = _backend(monkeypatch, Loader, str(base))
+    _stub_downloads(monkeypatch)
+    monkeypatch.setitem(sys.modules, "core.export.adapter_only", adapter_only)
+    ok, message = backend.load_checkpoint(str(adapter), adapter_only = True)
+    assert ok, message
+    assert replaced == [True, False]
+    # The base is there now, so nothing about this load is limited to the LoRA.
+    assert backend.adapter_only is False
