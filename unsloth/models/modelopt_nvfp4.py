@@ -83,13 +83,25 @@ def _mixed_layers(quant) -> Optional[dict]:
 
 def is_modelopt_nvfp4_config(quant) -> bool:
     quant = _as_dict(quant)
-    if quant is None or str(quant.get("quant_method", "")).lower() != "modelopt":
+    # "modelopt_mixed" is how some MIXED_PRECISION exports spell it (Nemotron-3.5-Super-VL).
+    if quant is None or str(quant.get("quant_method", "")).lower() not in (
+        "modelopt",
+        "modelopt_mixed",
+    ):
         return False
     algo = str(quant.get("quant_algo") or _quant_block(quant).get("quant_algo")).upper()
     if algo == "MIXED_PRECISION":
         # Experts-only NVFP4 recipes (Qwen4-35B-A3B-NVFP4): NVFP4 Linears / expert stacks plus FP8 embedding tables.
         return _mixed_layers(quant) is not None
     return algo == "NVFP4"
+
+
+def use_one_modelopt_name(config) -> str:
+    """Write "modelopt_mixed" as "modelopt", the name every check for these checkpoints looks for."""
+    quant = dict(_as_dict(config.quantization_config))
+    quant["quant_method"] = "modelopt"
+    config.quantization_config = quant
+    return "modelopt"
 
 
 def _group_ok(group, mixed: bool = False) -> bool:
@@ -138,9 +150,7 @@ def _name_hit(mod_name, wanted):
 
 
 def _ct_ignore(names, config) -> list:
-    from .modelopt_fp8 import _checkpoint_renames
-
-    renames = _checkpoint_renames(config)
+    renames = _rename_sets(config)
     out = []
     for name in names:
         for v in _variants(name, renames):
@@ -150,10 +160,16 @@ def _ct_ignore(names, config) -> list:
     return list(dict.fromkeys(out))
 
 
-def _variants(name, renames) -> list:
+def _rename_sets(config) -> list:
+    """The model's own renames, and those with the renames of the models inside it."""
+    from .modelopt_fp8 import _checkpoint_renames
+    return [_checkpoint_renames(config), _checkpoint_renames(config, parts = True)]
+
+
+def _variants(name, rename_sets) -> list:
     from .modelopt_fp8 import _renamed
 
-    out = [str(name), _renamed(str(name), renames)]
+    out = [str(name)] + [_renamed(str(name), renames) for renames in rename_sets]
     out += ["model." + v for v in out if not v.startswith(("*", "model."))]
     out += [
         tgt + v[len(src) :] for v in out for src, tgt in _TEXT_ONLY_PREFIXES if v.startswith(src)
@@ -191,9 +207,7 @@ def _few_names_for_all_experts(names) -> list:
 
 def _only_these_linears(names, config) -> str:
     """compressed-tensors `re:` ignore entry matching every module outside ``names`` (and their children)."""
-    from .modelopt_fp8 import _checkpoint_renames
-
-    renames = _checkpoint_renames(config)
+    renames = _rename_sets(config)
     keep = []
     for name in _few_names_for_all_experts(names):
         for v in _variants(name, renames):
@@ -377,9 +391,7 @@ def _swap_in_fp8_tables(model, names) -> int:
     A plain Embedding would take the e4m3 codes without their scale; dequantizing a 20 GB n-gram table would
     double it. Linears load their e4m3 values into the 16-bit weight and are scaled after the load
     (`_scale_fp8_linears`). Anything else marked FP8 has no decode here, so it is refused instead of loading unscaled."""
-    from .modelopt_fp8 import _checkpoint_renames
-
-    renames = _checkpoint_renames(model.config)
+    renames = _rename_sets(model.config)
     wanted = {}
     for name in names:
         for v in _variants(name, renames):
@@ -511,9 +523,7 @@ def _scale_fp8_linears(model) -> int:
 
 def _refuse_nvfp4_tables(model, names) -> None:
     """NVFP4 is decoded for Linears and expert stacks only: an NVFP4 embedding table would fail deep in the load."""
-    from .modelopt_fp8 import _checkpoint_renames
-
-    renames = _checkpoint_renames(model.config)
+    renames = _rename_sets(model.config)
     wanted = {v: name for name in names for v in _variants(name, renames)}
     for mod_name, module in model.named_modules():
         if not (
