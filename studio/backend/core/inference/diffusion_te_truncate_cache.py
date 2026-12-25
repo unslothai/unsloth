@@ -270,13 +270,14 @@ def fingerprint(
             encoder = getattr(pipe, attr, None)
             if not isinstance(encoder, torch.nn.Module):
                 continue
-            classes = sorted(
-                {type(m) for m in encoder.modules()},
-                key = lambda c: f"{c.__module__}.{c.__qualname__}",
-            )
-            code_h = hashlib.sha256()
-            for klass in classes:
-                _class_digest(klass, code_h, stop = (torch.nn.Module,))
+            # Ordered by their own digests, not by name: the stand-in of a cut layer carries the layer's name, and two
+            # equal names came out of the set in either order, a coin toss per process that moved the key.
+            digests = []
+            for klass in {type(m) for m in encoder.modules()}:
+                klass_h = hashlib.sha256()
+                _class_digest(klass, klass_h, stop = (torch.nn.Module,))
+                digests.append(klass_h.hexdigest())
+            code_h = hashlib.sha256("".join(sorted(digests)).encode())
             inst_h = hashlib.sha256()
             for name, module in encoder.named_modules():
                 inst_h.update(name.encode())

@@ -310,3 +310,19 @@ def test_an_encoder_with_a_partial_activation_is_stored_too(probes):
     assert len(probes) == 2, "another bound argument reused a stale verdict"
     odd = cache.fingerprint(pipe(approximate = object()), encoder_attrs = ("text_encoder",))
     assert odd is None
+
+
+def test_the_stand_in_of_a_cut_layer_does_not_move_the_key():
+    """It carries the layer's own name, so the two classes came out of a set in either order: a coin toss per process."""
+    encoder = _qwen3()
+    layers = encoder.model.layers
+    real = layers[LAYERS - 1]
+    keys, held = set(), []
+    for _ in range(24):  # each time a new class at another address, as in another process
+        tt._passthrough_class.cache_clear()
+        layers[LAYERS - 1] = tt._make_passthrough(real, {})
+        held.append(type(layers[LAYERS - 1]))
+        keys.add(cache._key(cache.fingerprint(_Pipe(encoder), encoder_attrs = ("text_encoder",))))
+    tt._passthrough_class.cache_clear()
+    assert len(set(held)) == 24 and held[0].__qualname__ == type(real).__qualname__
+    assert len(keys) == 1
