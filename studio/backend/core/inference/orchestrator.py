@@ -795,12 +795,7 @@ class InferenceOrchestrator:
                 daemon = True,
             )
             self._proc = _spawned_proc
-            pc_restart_guard.note_load(
-                self,
-                config.get("model_name") or "",
-                config.get("gguf_variant"),
-                config.get("max_seq_length") or 0,
-            )
+            self._note_restart_guard(config)
             _spawned_proc.start()
         from utils.process_lifetime import adopt_pid
 
@@ -2771,6 +2766,14 @@ class InferenceOrchestrator:
         finally:
             self._release_load_downloads()
 
+    def _note_restart_guard(self, config: dict) -> None:
+        pc_restart_guard.note_load(
+            self,
+            config.get("model_name") or "",
+            config.get("gguf_variant"),
+            config.get("max_seq_length") or 0,
+        )
+
     def _retune_in_place(
         self,
         sub_config: dict,
@@ -2840,6 +2843,7 @@ class InferenceOrchestrator:
                     return False
                 entry.update(fields)
                 self._worker_load_settings = (proc, wanted)
+                self._note_restart_guard(sub_config)
                 self.load_generation += 1
                 self._loaded_by_user_action = False
             logger.info("Model '%s' took %s in place", model_name, sorted(fields))

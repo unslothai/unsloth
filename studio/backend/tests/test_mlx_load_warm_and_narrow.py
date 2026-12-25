@@ -209,9 +209,12 @@ def _held(fields = {"context_length": 4096}, **settings):
     return backend, config, sent
 
 
-def test_the_held_worker_takes_a_smaller_context_and_the_parent_mirrors_it():
-    backend, config, sent = _held()
+def test_the_held_worker_takes_a_smaller_context_and_the_parent_mirrors_it(monkeypatch):
+    backend, config, sent = _held(model_name = "org/m")
+    noted = []
+    monkeypatch.setattr(orchestrator.pc_restart_guard, "note_load", lambda *a: noted.append(a[1:]))
     assert backend._retune_in_place(config, "org/m", 1) is True
+    assert noted == [("org/m", None, 4096)], "a PC crash must be blamed on the context in use"
     retunable = dict.fromkeys(orchestrator._RETUNABLE.values())
     assert sent == ["idle", {"type": "retune", "max_seq_length": 4096, **retunable}]
     assert backend.models["org/m"]["context_length"] == 4096 and backend.load_generation == 1

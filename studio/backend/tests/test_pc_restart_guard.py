@@ -367,7 +367,7 @@ def test_every_engine_start_is_noted_first():
     # The diffusion runner, llama-server, and its text-only retry.
     assert source.count("self._note_restart_guard()\n") == source.count("_spawned = ") == 3
     worker = inspect.getsource(orchestrator.InferenceOrchestrator._spawn_subprocess)
-    assert worker.index("pc_restart_guard.note_load(") < worker.index("_spawned_proc.start()")
+    assert worker.index("self._note_restart_guard(config)") < worker.index("_spawned_proc.start()")
 
 
 def test_the_notice_reaches_the_load_answer_and_the_status(pc, monkeypatch):
