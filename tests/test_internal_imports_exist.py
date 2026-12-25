@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Every name one unsloth module imports from another, or from the installed unsloth_zoo, exists there, and the other way
-round. Many of these imports run inside functions that only a GPU load or a multi-GPU launch reaches, so a function that
-moved or was removed shows nowhere else before a user does."""
+"""Names unsloth and the installed unsloth_zoo import from each other or from themselves exist, except try-guarded ones; many sit in GPU or multi-GPU-only code."""
 
 import ast
 import importlib.util
@@ -17,12 +15,15 @@ _CAUGHT = ("ImportError", "ModuleNotFoundError", "Exception", "BaseException")
 
 def _targets(node):
     return {
-        n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        n.id
+        for child in ast.iter_child_nodes(node)
+        if not isinstance(child, (ast.stmt, ast.excepthandler))
+        for n in ast.walk(child)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
     }
 
 
 def _defined(tree):
-    """(names a module binds at its top level, its star imports)."""
     names, stars, todo = set(), [], list(tree.body)
     while todo:
         node = todo.pop()
@@ -63,7 +64,6 @@ class _Package:
         return self.roots[parts[0]].joinpath(*parts)
 
     def module(self, name):
-        """(tree, names, star imports, is a package), or None."""
         if name not in self.modules:
             path = self.path(name)
             is_package = path.is_dir()
@@ -78,7 +78,6 @@ class _Package:
         return self.modules[name]
 
     def source(self, name, is_package, node):
-        """The absolute module `node` imports from, in module `name`."""
         if not node.level:
             return node.module
         parts = name.split(".")
@@ -149,7 +148,7 @@ class _Package:
                         continue
                     if strings is None:
                         strings = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)}
-                    if source not in strings:  # a module this file registers in sys.modules itself
+                    if source not in strings:  # else this file registers it in sys.modules
                         out.append(
                             f"{path.relative_to(root)}:{node.lineno}: {alias.name} is not in {source}"
                         )
@@ -183,7 +182,7 @@ def test_a_removed_function_is_reported(tmp_path):
     (package / "sub").mkdir(parents = True)
     (package / "__init__.py").write_text("from .a import *\n")
     (package / "a.py").write_text(
-        "try:\n    kept = 1\nexcept Exception:\n    pass\nif kept:\n    def also(): pass\n"
+        "try:\n    kept = 1\nexcept Exception:\n    pass\nif kept:\n    def also():\n        local = 1\n"
     )
     (package / "sub" / "__init__.py").write_text("")
     (tmp_path / "other").mkdir()
@@ -191,7 +190,7 @@ def test_a_removed_function_is_reported(tmp_path):
     (tmp_path / "other" / "filled.py").write_text("globals().update(vars(object))\n")
     (package / "sub" / "b.py").write_text(
         "def load():\n"
-        "    from ..a import also, gone, kept\n"
+        "    from ..a import also, gone, kept, local\n"
         "    from .. import kept, sub\n"
         "    from . import b, absent\n"
         "    from other import here, removed\n"
@@ -202,6 +201,7 @@ def test_a_removed_function_is_reported(tmp_path):
     missing, checked = _Package("pkg", pkg = tmp_path, other = tmp_path).missing()
     assert missing == [
         f"{Path('pkg/sub/b.py')}:2: gone is not in pkg.a",
+        f"{Path('pkg/sub/b.py')}:2: local is not in pkg.a",
         f"{Path('pkg/sub/b.py')}:4: absent is not in pkg.sub",
         f"{Path('pkg/sub/b.py')}:5: removed is not in other",
         f"{Path('pkg/sub/b.py')}:7: there is no other.moved",

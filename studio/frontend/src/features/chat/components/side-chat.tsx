@@ -528,10 +528,14 @@ function SideChatInstance({ tabId, chat, projectId, active }: { tabId: string; c
         : [],
     [],
   );
+  const readMessages = useCallback(
+    () => (useBrowserStore.getState().chat === chatRef.current ? mainThreadMessages() : []),
+    [],
+  );
   const origin = useCallback(() => chatRef.current, []);
   const side = useMemo(
-    () => ({ context: readContext, chat: origin }),
-    [readContext, origin],
+    () => ({ context: readContext, messages: readMessages, chat: origin }),
+    [readContext, readMessages, origin],
   );
   return (
     <ChatRuntimeProvider
