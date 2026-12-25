@@ -596,6 +596,23 @@ def _lock_marker(path: str) -> Optional[int]:
         return None
 
 
+def _deletes_open_files(path: str) -> bool:
+    """NFS and some FUSE drives keep a deleted file while it is open: a held lock would then make the
+    folder's own cleanup fail, and the export or training run with it."""
+    import shutil
+
+    probe = os.path.join(path, _OWNER_FILE + ".probe")
+    try:
+        os.mkdir(probe)
+        with open(os.path.join(probe, "file"), "wb") as handle:
+            os.unlink(handle.name)
+            os.rmdir(probe)
+        return True
+    except OSError:
+        shutil.rmtree(probe, ignore_errors = True)
+        return False
+
+
 def _hold_marker(path: str) -> None:
     for removed in [p for p in _MARKER_LOCKS if not os.path.exists(p)]:
         os.close(_MARKER_LOCKS.pop(removed))
@@ -603,8 +620,12 @@ def _hold_marker(path: str) -> None:
         fd = _lock_marker(path)
     except BlockingIOError:
         return
-    if fd is not None:
+    if fd is None:
+        return
+    if _deletes_open_files(path):
         _MARKER_LOCKS[path] = fd
+    else:
+        os.close(fd)
 
 
 def _held_elsewhere(path: str) -> bool:

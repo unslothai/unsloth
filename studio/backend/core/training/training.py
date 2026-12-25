@@ -148,6 +148,8 @@ def _sweep_worker_folders(proc) -> None:
     from core.export.orchestrator import _sweep_reap_staging_of
 
     _sweep_reap_staging_of(proc.pid)
+    # The other ranks of a multi-GPU run own folders under their own pids.
+    _sweep_reap_staging_of(None)
 
 
 @dataclass(frozen = True)

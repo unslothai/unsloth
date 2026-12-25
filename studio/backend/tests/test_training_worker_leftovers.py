@@ -142,6 +142,17 @@ def test_a_crashed_run_is_cleaned_when_its_exit_is_seen(running, monkeypatch):
     assert other.is_alive() and list(live.rglob("*.jsonl")), "a second Studio's run lost its files"
 
 
+def test_a_force_stop_removes_the_folders_of_the_other_ranks(running):
+    proc, folder = running("s3")
+    rank, rank_folder = running("s3")
+    rank.kill()
+    rank.join()
+    backend = training.TrainingBackend()
+    backend._proc = proc
+    backend.force_terminate()
+    assert not folder.exists() and not rank_folder.exists()
+
+
 def test_the_next_run_removes_what_a_power_loss_left(running):
     proc, folder = running("s3")
     proc.kill()
@@ -172,6 +183,29 @@ def test_a_long_run_does_not_collect_open_markers(tmp_path, monkeypatch):
         with tempfile.TemporaryDirectory(dir = tmp_path) as folder:
             reap._register_staging(folder)
     assert len(reap._MARKER_LOCKS) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "no marker locks on Windows")
+def test_a_drive_that_keeps_open_files_does_not_fail_the_cleanup(tmp_path, monkeypatch):
+    """NFS renames a deleted file that is still open to .nfs*, so its folder is never empty."""
+    import fcntl
+
+    monkeypatch.setattr(reap, "_registry", lambda: tmp_path / "reap_staging.json")
+    monkeypatch.setattr(reap, "_MARKER_LOCKS", {})
+    rmdir = os.rmdir
+
+    def nfs_rmdir(path, *args, **kwargs):
+        if str(path).endswith(".probe"):
+            raise OSError(39, "Directory not empty")
+        return rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", nfs_rmdir)
+    folder = tmp_path / "audio-rows-new"
+    folder.mkdir()
+    reap._register_staging(str(folder))
+    assert not reap._MARKER_LOCKS
+    with open(folder / reap._OWNER_FILE, "rb+") as marker:
+        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)  # nothing still holds it open
 
 
 def test_a_damaged_list_does_not_stop_a_run(tmp_path, monkeypatch):
