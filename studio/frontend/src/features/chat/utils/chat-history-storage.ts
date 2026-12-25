@@ -646,6 +646,8 @@ async function importLegacyChatsIfNeeded(): Promise<void> {
 export type StoredChatThreadReadResult = {
   thread: ThreadRecord | undefined;
   cacheable: boolean;
+  /** The backend was not reached, so what it holds may be newer. */
+  unread?: boolean;
 };
 
 export async function getStoredChatThreadReadResult(
@@ -676,7 +678,7 @@ export async function getStoredChatThreadReadResult(
     });
   } catch (error) {
     if (legacyThread && !isChatThreadDeleted(legacyThread.id)) {
-      return { thread: legacyThread, cacheable: false };
+      return { thread: legacyThread, cacheable: false, unread: true };
     }
     throw error;
   }

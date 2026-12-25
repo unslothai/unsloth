@@ -395,6 +395,33 @@ test("a preset picked in a Compare is that Compare's, by name and by value, also
   assert.equal(later.panel().customPresets[0].params.temperature, 1.3, "only Save changes a preset");
 });
 
+test("a preset's Max Tokens is each model's in a Compare, whichever model it was picked or inherited on", async () => {
+  for (const [maxTokens, onB] of [[4096, 4096], [8192, 8192]]) {
+    const inherited = await start(`compare-preset-limit-${maxTokens}`);
+    const add = (page: Page) =>
+      page.panel().setCustomPresets([{ name: "Limit", params: toPresetParams({ ...page.panel().params, maxTokens }) }]);
+    add(inherited);
+    inherited.pick("Limit");
+    inherited.openCompare("pair");
+    inherited.type(FRENCH);
+    const limits = (page: Page) =>
+      [A, B].map((model) => {
+        page.load(model);
+        return page.runs("pair").maxTokens;
+      });
+    assert.deepEqual(limits(inherited), [4096, onB], "inherited");
+
+    const picked = await start(`compare-preset-picked-${maxTokens}`);
+    add(picked);
+    picked.openCompare("pair");
+    // A connected model's own limit is applied by the panel.
+    picked.panel().setParams({ ...picked.panel().params, maxTokens: 2048 }, { fromPreset: true, pinsSampling: true });
+    picked.panel().setActivePreset("Limit");
+    assert.deepEqual(limits(picked), [4096, onB], "picked");
+    assert.deepEqual(picked.preset(), ["Limit", "custom"]);
+  }
+});
+
 test("Default picked in a Compare gives each model its own there and leaves New chat on its preset", async () => {
   const page = await start("compare-default");
   makeCreative(page);

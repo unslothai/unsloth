@@ -391,6 +391,7 @@ import {
 import { isChatThreadDeleted } from "./utils/chat-thread-tombstones";
 import {
   getStoredChatThread,
+  getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   listStoredChatMessages,
   listStoredChatThreads,
@@ -1285,10 +1286,11 @@ function useCompareVariant(pairId: string): {
     listStoredChatThreads({ pairId })
       .then(async (threads) => {
         // The listing leaves the settings out.
-        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThread(id)));
+        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id)));
+        if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
         adoptCompareSettings(
           pairId,
-          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.settings })),
+          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
         );
         settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
       })

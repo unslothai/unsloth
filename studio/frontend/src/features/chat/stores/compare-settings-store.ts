@@ -126,9 +126,12 @@ function newChatParams(state: ChatRuntime): InferenceParams {
 function newChatNow(state: ChatRuntime): NewChat {
   const held =
     getPresetSource(state.activePreset) === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys;
+  const params = newChatParams(state);
+  const preset = state.customPresets.find(({ name }) => name === state.activePreset);
+  const isPresetLimit = preset && capParamsToLoadedContext(state, preset.params).maxTokens === params.maxTokens;
   return {
     preset: state.activePreset,
-    values: ownedParams(state, newChatParams(state)),
+    values: { ...ownedParams(state, params), ...(isPresetLimit && { maxTokens: preset.params.maxTokens }) },
     recommended: RECOMMENDED_SAMPLING_KEYS.filter((key) => !held.includes(key)),
     byModel: state.rememberParamsPerModel
       ? Object.fromEntries(
@@ -552,7 +555,12 @@ const setParams: ChatRuntime["setParams"] = (params, options) => {
   if (moved.size > 0) change({ set: pick(next, [...moved]) });
 };
 
-const setActivePreset: ChatRuntime["setActivePreset"] = (preset) => change({ preset });
+const setActivePreset: ChatRuntime["setActivePreset"] = (name) => {
+  const { customPresets } = useChatRuntimeStore.getState();
+  const preset = [...BUILTIN_PRESETS, ...customPresets].find((entry) => entry.name === name);
+  // The panel lowers a pick to the shown model's limit; the other side can have a higher one.
+  change({ preset: name, ...(preset && { set: { maxTokens: preset.params.maxTokens } }) });
+};
 
 const setActivePresetSource: ChatRuntime["setActivePresetSource"] = (source) => {
   const { openId, byPair, waiting } = useCompareSettingsStore.getState();
