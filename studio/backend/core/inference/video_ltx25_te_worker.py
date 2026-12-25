@@ -799,6 +799,13 @@ def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
     config["_embed_host_bytes"] = held
 
 
+def _shares_ram(device: Any) -> bool:
+    if str(device).split(":", 1)[0] != "cuda":
+        return False
+    from core.inference.host_pinning import rocm_is_integrated
+    return bool(rocm_is_integrated(device))
+
+
 def _staged_on_apple(config: dict) -> bool:
     """Only ``video_ltx25.stage_encoder_on_apple`` loads a non-resident encoder on MPS."""
     return not config.get("resident") and str(config.get("device")).split(":", 1)[0] == "mps"
@@ -2177,8 +2184,8 @@ def _run_encode_on(
         from core.inference.diffusion_te_embed_host import set_device
         set_device(model, device)
     # Onload copies host tensors up and restores by repointing: no 23 GB device-to-host copy per prompt.
-    # Apple too: Module.to("cpu") would replace the file view with a private copy.
-    repoints = _discrete_card(device) or _staged_on_apple(config)
+    # Apple and Ryzen AI too: Module.to("cpu") would replace the file view with a private copy.
+    repoints = _discrete_card(device) or _staged_on_apple(config) or _shares_ram(device)
     whole = _Onload(device) if onloaded and repoints and _onloads_whole(model) else None
     try:
         if whole is None and onloaded:

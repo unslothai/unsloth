@@ -3743,7 +3743,8 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
 
     The GPU may use half of the RAM by default (ttm.pages_limit). Ordinary memory does not count against that pool,
     so weights kept there free room for the GPU, as on a discrete card."""
-    if _env_off(APU_POOL_OFFLOAD_ENV):
+    # MiniMax-H3 has its own offload and RAM checks.
+    if _env_off(APU_POOL_OFFLOAD_ENV) or family == "minimax-h3":
         return False
     try:
         memory = plan.device_memory
@@ -3771,6 +3772,15 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
+
+
+def apu_pool_replans(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether a refusal of ``plan`` in the first run would start the second one."""
+    return (
+        _APU_POOL_CARD.get() is False
+        and not _unified_oversize_override()
+        and apu_pool_offload_fits(plan, family)
+    )
 
 
 def apu_pool_takes(

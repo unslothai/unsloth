@@ -112,6 +112,7 @@ def applies(
     memory_mode: Optional[str] = None,
 ) -> bool:
     from .diffusion_memory import keeps_denoiser_streamed
+    from .host_pinning import rocm_is_integrated
     return (
         residency_enabled()
         and not keeps_denoiser_streamed(memory_mode)
@@ -123,6 +124,8 @@ def applies(
         )
         and offload_policy in RESIDENT_POLICIES
         and str(device or "").startswith("cuda")
+        # its GPU copy and the one kept in RAM would be the same memory twice
+        and not rocm_is_integrated(device)
     )
 
 
