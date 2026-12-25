@@ -20,7 +20,23 @@ __all__ = [
     "lost_weights",
 ]
 
+# Per thread: the checks that were started, oldest first.
 _active = threading.local()
+
+
+def _running():
+    """The checks whose starting call is still running. One that was never stopped (its load failed on the way) is
+    dropped here, so that it cannot reach a later load of plain transformers."""
+    checks = getattr(_active, "checks", None)
+    if not checks:
+        return []
+    calls, frame = set(), sys._getframe(1)
+    while frame is not None:
+        calls.add((id(frame), frame.f_code))
+        frame = frame.f_back
+    _active.checks = [check for check in checks if check.call in calls]
+    return _active.checks
+
 
 # New weights are normal here: a task head (as in the transformers 4 check), a pooler, a position table, ESM's contact map.
 _NEW_HEADS = re.compile(
@@ -138,7 +154,7 @@ def _repo_is_quantized(name, load_config):
     return bool(config.get("quantization_config"))
 
 
-def _report(model, load_config, lost):
+def _report(check, model, load_config, lost):
     """Stop for a quantized repo, or when a kind of tensor is missing in every decoder layer; else warn after the load."""
     name = getattr(load_config, "pretrained_model_name_or_path", None)
     name = name or getattr(model.config, "_name_or_path", "")
@@ -147,7 +163,7 @@ def _report(model, load_config, lost):
     if quantized or everywhere:
         first = everywhere + [n for n in lost if n not in set(everywhere)]
         raise RuntimeError(_message(model, name, first, quantized, stop = True))
-    _active.warning = _message(model, name, lost, quantized, stop = False)
+    check.warning = _message(model, name, lost, quantized, stop = False)
 
 
 def install_missing_weight_check():
@@ -163,14 +179,11 @@ def install_missing_weight_check():
     def _finalize_model_loading(model, load_config, loading_info, *args, **kwargs):
         loading_info = original(model, load_config, loading_info, *args, **kwargs)
         missing = getattr(loading_info, "missing_keys", None)
-        if (
-            missing
-            and getattr(_active, "depth", 0)
-            and os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1") == "1"
-        ):
+        checks = _running() if missing else []
+        if checks and os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1") == "1":
             lost = lost_weights(model, missing)
             if lost:
-                _report(model, load_config, lost)
+                _report(checks[-1], model, load_config, lost)
         return loading_info
 
     _finalize_model_loading._unsloth_missing_weights = True
@@ -180,24 +193,27 @@ def install_missing_weight_check():
 @contextlib.contextmanager
 def no_missing_weight_check():
     """For a load that fills some weights itself afterwards."""
-    depth, _active.depth = getattr(_active, "depth", 0), 0
+    checks, _active.checks = getattr(_active, "checks", None), []
     try:
         yield
     finally:
-        _active.depth = depth
+        _active.checks = checks
 
 
 class missing_weight_check:
-    """The check is on, in this thread, from start() to stop()."""
+    """The check is on, in this thread, from start() to stop(), and at most while `frame`'s call runs."""
 
-    def start(self):
+    warning = None
+
+    def start(self, frame):
         install_missing_weight_check()
-        _active.warning = None
-        _active.depth = getattr(_active, "depth", 0) + 1
+        # The id and the code, not the frame: holding a frame would keep the model in its locals alive.
+        self.call = (id(frame), frame.f_code)
+        _active.checks = [*_running(), self]
         return self
 
     def stop(self):
-        _active.depth = max(0, getattr(_active, "depth", 0) - 1)
-        warning, _active.warning = getattr(_active, "warning", None), None
+        _active.checks = [c for c in getattr(_active, "checks", None) or [] if c is not self]
+        warning, self.warning = self.warning, None
         if warning and sys.exc_info()[0] is None:  # not when the load failed for another reason
             print(warning)

@@ -17,13 +17,6 @@ from unsloth.models._utils import RaiseUninitialized
 FIVE = int(transformers.__version__.split(".")[0]) >= 5
 
 
-@pytest.fixture
-def guard():
-    check = RaiseUninitialized()
-    yield
-    check.remove()
-
-
 def _moe(layers = 2):
     config = transformers.Qwen3MoeConfig(
         vocab_size = 64,
@@ -55,10 +48,14 @@ def _save(
     return str(path)
 
 
-def _load(path):
+def _load(
+    path,
+    model_class = transformers.Qwen3MoeForCausalLM,
+    **kwargs,
+):
     guard = RaiseUninitialized()
     try:
-        return transformers.Qwen3MoeForCausalLM.from_pretrained(path)
+        return model_class.from_pretrained(path, **kwargs)
     finally:
         guard.remove()
 
@@ -143,8 +140,8 @@ def test_only_loads_by_unsloth_are_checked(tmp_path):
     transformers.Qwen3MoeForCausalLM.from_pretrained(path)
 
 
-def test_complete_and_tied_models_load(tmp_path, guard):
-    transformers.Qwen3MoeForCausalLM.from_pretrained(_save(_moe(), tmp_path / "moe"))
+def test_complete_and_tied_models_load(tmp_path, capsys):
+    _load(_save(_moe(), tmp_path / "moe"))
     config = transformers.LlamaConfig(
         vocab_size = 64,
         hidden_size = 32,
@@ -155,22 +152,54 @@ def test_complete_and_tied_models_load(tmp_path, guard):
     )
     path = _save(transformers.LlamaForCausalLM(config), tmp_path / "tied")
     assert "lm_head.weight" not in load_file(os.path.join(path, "model.safetensors"))
-    transformers.LlamaForCausalLM.from_pretrained(path)
+    _load(path, transformers.LlamaForCausalLM)
+    assert "Unsloth: Warning:" not in capsys.readouterr().out
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_check_that_was_never_stopped_ends_with_the_load_that_started_it(tmp_path, capsys):
+    path = _save(_moe(), tmp_path, "experts")
+
+    def load_that_fails():
+        checks = [RaiseUninitialized()]
+        raise OSError(f"the download broke after {len(checks)} check started")
+
+    with pytest.raises(OSError) as error:
+        load_that_fails()
+    # The traceback, which a notebook keeps, still holds the check: a later load of plain transformers is not its business.
+    assert error.value.__traceback__ is not None
+    transformers.Qwen3MoeForCausalLM.from_pretrained(path)
+    assert "Unsloth:" not in capsys.readouterr().out
+    # The next load through Unsloth is checked as usual, and leaves nothing behind.
+    with pytest.raises(RuntimeError, match = "experts"):
+        _load(path)
+    transformers.Qwen3MoeForCausalLM.from_pretrained(path)
+    assert not mw._active.checks
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_load_inside_a_load_keeps_the_outer_check(tmp_path):
+    whole, part = _save(_moe(), tmp_path / "whole"), _save(_moe(), tmp_path / "part", "experts")
+
+    def outer():
+        guard = RaiseUninitialized()
+        try:
+            _load(whole)
+            transformers.Qwen3MoeForCausalLM.from_pretrained(part)
+        finally:
+            guard.remove()
+
+    with pytest.raises(RuntimeError, match = "experts"):
+        outer()
 
 
 def test_a_new_task_head_neither_stops_nor_warns(tmp_path, capsys):
-    guard = RaiseUninitialized()
-    try:
-        transformers.Qwen3MoeForSequenceClassification.from_pretrained(
-            _save(_moe(), tmp_path), num_labels = 3
-        )
-    finally:
-        guard.remove()
+    _load(_save(_moe(), tmp_path), transformers.Qwen3MoeForSequenceClassification, num_labels = 3)
     assert "Unsloth: Warning:" not in capsys.readouterr().out
 
 
 @pytest.mark.skipif(not FIVE, reason = "the transformers 4 check reads its own message")
-def test_a_vision_part_left_out_as_a_whole_loads(tmp_path, guard):
+def test_a_vision_part_left_out_as_a_whole_loads(tmp_path, capsys):
     vision = dict(hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2)
     text = dict(
         vocab_size = 64,
@@ -189,7 +218,8 @@ def test_a_vision_part_left_out_as_a_whole_loads(tmp_path, guard):
     state = load_file(os.path.join(path, "model.safetensors"))
     state = {k: v for k, v in state.items() if "multi_modal" not in k}
     save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
-    transformers.Gemma3ForConditionalGeneration.from_pretrained(path)
+    _load(path, transformers.Gemma3ForConditionalGeneration)
+    assert "Unsloth: Warning:" not in capsys.readouterr().out
 
 
 def test_the_message_names_a_repo_that_works(monkeypatch):
