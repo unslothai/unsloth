@@ -45,6 +45,7 @@ def _clean(monkeypatch):
     monkeypatch.delenv(tv.ENV, raising = False)
     monkeypatch.delenv(_FOLD_ENV, raising = False)
     monkeypatch.setattr(tv.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(tv.platform, "system", lambda: "Linux")
     tv._CACHE.clear()
     getattr(tv, "_FAILED", set()).clear()
     tv.STATS.update(decoded = 0, fallback = 0)
@@ -248,6 +249,31 @@ def test_other_cpu_architectures_need_the_switch(tmp_path, monkeypatch):
     assert not tv.applies(_state(tmp_path))
     monkeypatch.setenv(tv.ENV, "1")
     assert tv.applies(_state(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "system, machine, native, on",
+    [
+        ("Linux", "x86_64", None, True),
+        ("Windows", "AMD64", "x86_64", True),
+        ("Windows", "AMD64", "arm64", False),
+        ("Windows", "ARM64", "arm64", False),
+        ("Linux", "aarch64", None, False),
+        ("Darwin", "x86_64", None, False),
+        ("Darwin", "arm64", None, False),
+    ],
+)
+def test_the_default_is_x86_64_linux_and_windows(monkeypatch, system, machine, native, on):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(tv.platform, "system", lambda: system)
+    monkeypatch.setattr(tv.platform, "machine", lambda: machine)
+    monkeypatch.setattr(wsl_host, "native_machine", lambda: native)
+    assert tv.enabled() is on
+    monkeypatch.setenv(tv.ENV, "1")
+    assert tv.enabled()
+    monkeypatch.setenv(tv.ENV, "0")
+    assert not tv.enabled()
 
 
 def test_server_client_parses_and_checks_latents():

@@ -55,7 +55,19 @@ def enabled() -> bool:
     value = (os.environ.get(ENV) or "").strip().lower()
     if value in _DISABLE_TOKENS:
         return False
-    return value in _FORCE_TOKENS or platform.machine().lower() in _DEFAULT_MACHINES
+    return value in _FORCE_TOKENS or _measured_host()
+
+
+def _measured_host() -> bool:
+    """x86-64 Linux and Windows. Not an Intel Mac (its last PyTorch is 2.2), and not an x64 Python that Windows
+    emulates on ARM: PyTorch would run emulated there while sd-server is a native build."""
+    if platform.system() == "Darwin" or platform.machine().lower() not in _DEFAULT_MACHINES:
+        return False
+    if platform.system() != "Windows":
+        return True
+    from core.inference.wsl_host import native_machine
+
+    return native_machine() == "x86_64"
 
 
 def applies(state: Any, *, layers: Optional[int] = None) -> bool:
