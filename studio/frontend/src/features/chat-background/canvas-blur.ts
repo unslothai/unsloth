@@ -1,81 +1,53 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Odd widths of three box blurs that together read as a Gaussian of `sigma`. */
-export function boxWidths(sigma: number): [number, number, number] {
-	const ideal = Math.sqrt(4 * sigma * sigma + 1);
-	const low = Math.floor((ideal - 1) / 2) * 2 + 1;
-	const smaller = Math.round((12 * sigma * sigma - 3 * low * low - 12 * low - 9) / (-4 * low - 4));
-	return [0, 1, 2].map((i) => (i < smaller ? low : low + 2)) as [number, number, number];
-}
-
-/** One box blur along each line of premultiplied RGBA; what lies outside the picture is transparent. */
-function boxPass(
-	from: Float32Array,
-	to: Float32Array,
-	lines: number,
-	length: number,
-	lineStep: number,
-	step: number,
-	width: number,
-): void {
-	const r = (width - 1) / 2;
-	for (let line = 0; line < lines; line++) {
-		for (let c = 0; c < 4; c++) {
-			const at = line * lineStep + c;
-			let sum = 0;
-			for (let i = 0; i < Math.min(r, length); i++) sum += from[at + i * step];
-			for (let i = 0; i < length; i++) {
-				if (i + r < length) sum += from[at + (i + r) * step];
-				if (i - r - 1 >= 0) sum -= from[at + (i - r - 1) * step];
-				to[at + i * step] = sum / width;
-			}
-		}
-	}
-}
-
 /**
- * `filter: blur(sigma px)` for canvas pixels, for engines whose canvas has no `filter` (WebKit).
- * `rest` runs between the passes, so a large picture does not hold the page.
+ * `filter: blur(sigma px)` on canvas pixels, in place, for engines whose canvas has no `filter` (WebKit).
+ * Three box blurs with fractional ends, so their spread is exactly `sigma`; outside the picture is transparent.
  */
-export async function blurPixels(
+export function blurPixels(
 	pixels: Uint8ClampedArray,
 	width: number,
 	height: number,
 	sigma: number,
-	rest: () => Promise<void>,
-): Promise<void> {
-	const widths = boxWidths(sigma);
-	// What a pass spreads over the border counts in the next one, so the work has a margin.
-	const margin = widths.reduce((sum, w) => sum + (w - 1) / 2, 0);
-	const w = width + 2 * margin;
-	const h = height + 2 * margin;
-	const a = new Float32Array(w * h * 4);
-	const b = new Float32Array(w * h * 4);
-	const start = (y: number) => ((y + margin) * w + margin) * 4;
-	for (let y = 0, i = 0; y < height; y++) {
-		for (let at = start(y), end = at + width * 4; at < end; at += 4, i += 4) {
-			const alpha = pixels[i + 3] / 255;
-			a[at] = pixels[i] * alpha;
-			a[at + 1] = pixels[i + 1] * alpha;
-			a[at + 2] = pixels[i + 2] * alpha;
-			a[at + 3] = pixels[i + 3];
+): void {
+	const spread = (sigma * sigma) / 3;
+	const r = Math.floor((Math.sqrt(1 + 12 * spread) - 1) / 2);
+	const reach = r + 1;
+	const end = ((2 * r + 1) * (spread - (r * reach) / 3)) / (2 * (reach * reach - spread));
+	const scale = 1 / (2 * r + 1 + 2 * end);
+	const pad = 3 * reach;
+	let from = new Float64Array(Math.max(width, height) + 2 * pad);
+	let to = new Float64Array(from.length);
+
+	const blurLine = (start: number, step: number, length: number) => {
+		from.fill(0);
+		for (let i = 0, at = start; i < length; i++, at += step) from[pad + i] = pixels[at];
+		for (let box = 1; box <= 3; box++) {
+			const first = box * reach;
+			const last = length + 2 * pad - first;
+			let sum = 0;
+			for (let i = first - r; i < first + r; i++) sum += from[i];
+			for (let i = first; i < last; i++) {
+				sum += from[i + r];
+				to[i] = (sum + end * (from[i - reach] + from[i + reach])) * scale;
+				sum -= from[i - r];
+			}
+			[from, to] = [to, from];
 		}
+		for (let i = 0, at = start; i < length; i++, at += step) pixels[at] = from[pad + i];
+	};
+
+	for (let i = 0; i < pixels.length; i += 4) {
+		const alpha = pixels[i + 3] / 255;
+		if (alpha < 1) for (let c = i; c < i + 3; c++) pixels[c] *= alpha;
 	}
-	for (const box of widths) {
-		if (box < 2) continue;
-		boxPass(a, b, h, w, w * 4, 4, box);
-		await rest();
-		boxPass(b, a, w, h, 4, w * 4, box);
-		await rest();
-	}
-	for (let y = 0, i = 0; y < height; y++) {
-		for (let at = start(y), end = at + width * 4; at < end; at += 4, i += 4) {
-			const alpha = a[at + 3] / 255;
-			pixels[i] = alpha > 0 ? a[at] / alpha : 0;
-			pixels[i + 1] = alpha > 0 ? a[at + 1] / alpha : 0;
-			pixels[i + 2] = alpha > 0 ? a[at + 2] / alpha : 0;
-			pixels[i + 3] = a[at + 3];
-		}
+	for (let y = 0; y < height; y++)
+		for (let c = 0; c < 4; c++) blurLine(y * width * 4 + c, 4, width);
+	for (let x = 0; x < width; x++)
+		for (let c = 0; c < 4; c++) blurLine(x * 4 + c, width * 4, height);
+	for (let i = 0; i < pixels.length; i += 4) {
+		const alpha = pixels[i + 3] / 255;
+		if (alpha > 0 && alpha < 1) for (let c = i; c < i + 3; c++) pixels[c] /= alpha;
 	}
 }
