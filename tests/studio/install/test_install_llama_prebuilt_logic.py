@@ -8233,4 +8233,5 @@ def test_a_bundle_rejected_for_libgomp_names_the_package(monkeypatch, tmp_path, 
         INSTALL_LLAMA_PREBUILT.preflight_linux_installed_binaries(
             [tmp_path / "llama-server", tmp_path / "llama-quantize"], tmp_path, linux_host()
         )
-    assert str(err.value).count("apt-get install -y libgomp1") == named
+    command = "sudo apt-get update && sudo apt-get install -y libgomp1"
+    assert str(err.value).count(command) == named
