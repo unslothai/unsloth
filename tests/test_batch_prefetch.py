@@ -370,7 +370,8 @@ def test_auto_starts_only_when_steps_wait(make, monkeypatch):
         ([0.0625] * 20, 1, 0.297, True),
         ([0.134] * 20, 4, 1.122, True),
         ([0.285] * 20, 4, 6.311, True),
-        # Less than 1% of the step, and single slow reads.
+        # Less than 1% of the step, a tiny step, and single slow reads.
+        ([0.002] * 20, 1, 0.01, False),
         ([0.13] * 20, 4, 14.4, False),
         ([0.002, 0.2, 0.2, 0.002, 0.2] * 4, 1, 0.3, False),
     ],
