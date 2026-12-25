@@ -7,6 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
+pytest.importorskip("unsloth_zoo")
 
 import unsloth  # noqa: F401, E402
 from datasets import Dataset  # noqa: E402
