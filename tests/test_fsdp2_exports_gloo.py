@@ -92,6 +92,9 @@ def _load(
     base,
     lora = True,
     qat = None,
+    grow = 0,
+    second_adapter = False,
+    **lora_options,
 ):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from unsloth.save import patch_saving_functions
@@ -101,18 +104,24 @@ def _load(
     if qat is not None:
         from unsloth.models._utils import _prepare_model_for_qat
         _prepare_model_for_qat(model, qat)
+    if grow:
+        torch.manual_seed(2)
+        model.resize_token_embeddings(model.config.vocab_size + grow)
     if lora:
         from peft import LoraConfig, get_peft_model
+
         torch.manual_seed(1)
-        model = get_peft_model(
-            model,
-            LoraConfig(
-                r = 4,
-                lora_alpha = 8,
-                target_modules = ["q_proj", "v_proj", "down_proj"],
-                init_lora_weights = False,  # random B: the merge changes the weights
-            ),
+        options = dict(
+            r = 4,
+            lora_alpha = 8,
+            target_modules = ["q_proj", "v_proj", "down_proj"],
+            init_lora_weights = False,  # random B: the merge changes the weights
         )
+        model = get_peft_model(model, LoraConfig(**{**options, **lora_options}))
+        if second_adapter:
+            # Switched off, on a layer the active one leaves alone.
+            options.update(target_modules = ["o_proj"])
+            model.add_adapter("second", LoraConfig(**options))
     return patch_saving_functions(model), patch_saving_functions(tokenizer)
 
 
@@ -195,6 +204,57 @@ def _run_cases(rank, world_size, base, out):
             mine("merged"), tokenizer, save_method = "merged_16bit"
         )
         result["merged_wrote"] = os.path.isdir(mine("merged"))
+
+    def counted(
+        name,
+        broken = False,
+        **kwargs,
+    ):
+        """A merged save that notes which weights travelled to rank 0; `broken`: it reads a base weight after all."""
+        from peft.tuners.lora import LoraLayer
+
+        model, tokenizer = load(**kwargs)
+        names = {id(p): n for n, p in model.named_parameters()}
+        gathered, tries = [], []
+        real, real_merge = fsdp2_save._gather_full, save.unsloth_generic_save
+
+        def gather(param, *args):
+            gathered.append(names.get(id(param), "?"))
+            return real(param, *args)
+
+        def merge(*args, **options):
+            tries.append(1)
+            if broken:
+                layer = next(m for m in model.modules() if isinstance(m, LoraLayer))
+                layer.base_layer.weight.detach().cpu().clone().float().numpy()
+            return real_merge(*args, **options)
+
+        fsdp2_save._gather_full, save.unsloth_generic_save = gather, merge
+        try:
+            model.save_pretrained_merged(mine(name), tokenizer, save_method = "merged_16bit")
+        finally:
+            fsdp2_save._gather_full, save.unsloth_generic_save = real, real_merge
+        result[f"{name}_gathered"], result[f"{name}_tries"] = gathered, len(tries)
+        result[f"{name}_restored"] = _all_dtensor(model) if sharded else None
+
+    def m_plain():
+        counted("m_plain")
+
+    def m_vocab():
+        # A larger vocabulary, trained embedding and head, and every bias of the merge read from the live model.
+        counted("m_vocab", grow = 8, modules_to_save = ["embed_tokens", "lm_head"], bias = "all")
+
+    def m_tokens():
+        counted("m_tokens", grow = 8, trainable_token_indices = [1, 5])
+
+    def m_head():
+        counted("m_head", target_modules = ["q_proj", "lm_head", "embed_tokens"])
+
+    def m_second():
+        counted("m_second", second_adapter = True)
+
+    def m_broken():
+        counted("m_broken", broken = True)
 
     def gguf():
         model, tokenizer = load()
@@ -387,6 +447,7 @@ def _run_cases(rank, world_size, base, out):
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
     cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
+    cases += [m_plain, m_vocab, m_tokens, m_head, m_second, m_broken]
     if sharded:
         cases += [fail, ram, estimate, cgroup]
     if HAS_TORCHAO:
@@ -524,6 +585,25 @@ def test_merged_16bit_equals_one_process(runs):
         assert runs["ranks"][rank]["merged_return"] is None
     assert not runs["ranks"][1]["merged_wrote"]
     _assert_same_files(runs["single_dir"] / "merged", runs["sharded_dir"] / "merged")
+
+
+@pytest.mark.parametrize(
+    "case", ["m_plain", "m_vocab", "m_tokens", "m_head", "m_second", "m_broken"]
+)
+def test_a_merged_save_leaves_the_base_it_reads_from_the_checkpoint_on_the_cards(runs, case):
+    _no_raise(runs, case)
+    _assert_same_files(str(runs["single_dir"] / case), str(runs["sharded_dir"] / case))
+    writer, other = runs["ranks"][0], runs["ranks"][1]
+    # The gather is collective: the same weights on both ranks.
+    assert writer[f"{case}_gathered"] == other[f"{case}_gathered"] and writer[f"{case}_restored"]
+    base = [n for n in writer[f"{case}_gathered"] if n.endswith("base_layer.weight")]
+    layers = 3
+    if case == "m_broken":
+        # A read nobody knew of: everything is gathered and the save runs again.
+        assert writer["m_broken_tries"] == 2 and len(base) == 3 * layers
+        return
+    assert writer[f"{case}_tries"] == 1 and any("lora_A" in n for n in writer[f"{case}_gathered"])
+    assert len(base) == {"m_head": 2, "m_second": layers, "m_tokens": 1}.get(case, 0), base
 
 
 def test_gguf_runs_on_rank0_only_from_the_same_merge(runs):

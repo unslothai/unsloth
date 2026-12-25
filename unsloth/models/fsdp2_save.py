@@ -21,6 +21,7 @@ import datetime
 import functools
 import logging
 import os
+import re
 import threading
 import time
 
@@ -657,6 +658,7 @@ def fsdp2_gathered(
     offload_to_cpu = True,
     include = None,
     offload_4bit = False,
+    skip = None,
 ):
     """Yields None for a model FSDP2 does not shard (nothing happens). Otherwise every rank must
     enter; rank 0 sees whole parameters (and yields True), the other ranks yield False and should
@@ -666,7 +668,9 @@ def fsdp2_gathered(
     Packed 4-bit weights stay on their device (a merge dequantizes them there) unless `offload_4bit`:
     they then go, with a CPU copy of their QuantState, to the CPU right after each one is gathered, so
     rank 0 never holds the whole quantized base on its accelerator. A merge brings them back one layer
-    at a time (`merge_4bit_lora_layer_by_layer`)."""
+    at a time (`merge_4bit_lora_layer_by_layer`).
+    `skip`: names of parameters that are not gathered (`weights_read_from_the_checkpoint`); rank 0 sees
+    them without data, on the meta device."""
     _install_table_provenance()  # adapter saves write frozen_tables.json when the model has frozen tables
     if _ACTIVE:
         yield _ACTIVE[-1]
@@ -725,6 +729,12 @@ def fsdp2_gathered(
                 and not param.requires_grad
                 and not (include and include(name, param))
             ):
+                continue
+            if skip and name in skip:
+                if writer:
+                    empty = torch.empty(tuple(param.shape), dtype = param.dtype, device = "meta")
+                    module = owners[id(param)][0][0]
+                    replaced[id(param)] = (param, _rebuild(param, empty, module))
                 continue
             full = _gather_full(param, DTensor)
             if not writer:
@@ -831,6 +841,54 @@ def _merges_onto_dequantized_4bit(model):
     except Exception:
         pass
     return bool(_model_type_needs_dequant_merge_base(model))
+
+
+def weights_read_from_the_checkpoint(model):
+    """Names of the frozen weights under a LoRA that a merged_16bit save reads from the 16-bit checkpoint, so they need
+    not travel to rank 0: most of the model. Empty for the models whose merge reads the live base."""
+    try:
+        from peft.tuners.lora import LoraLayer
+
+        from .gguf_packed import is_gguf_dense_load, is_gguf_packed_model
+        from .inkling2 import is_inkling2_config
+        from ._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
+    except Exception:
+        return frozenset()
+    if (
+        not isinstance(model, torch.nn.Module)
+        or _merges_onto_dequantized_4bit(model)
+        or is_gguf_packed_model(model)
+        or is_gguf_dense_load(model)
+        or is_inkling2_config(getattr(model, "config", None))
+        or getattr(model, "_unsloth_reap_report", None)
+        or any(MERGED_WEIGHT_HOOK in vars(module) for module in model.modules())
+    ):
+        return frozenset()
+    names = set()
+    for name, module in model.named_modules():
+        if not isinstance(module, LoraLayer) or getattr(module, "merged_adapters", None):
+            continue
+        adapters = set(getattr(module, "active_adapters", None) or ())
+        if not adapters & set(module.lora_A):  # an embedding, or an adapter that is switched off
+            continue
+        base = getattr(module, "base_layer", None)
+        weight = getattr(base, "_parameters", {}).get("weight", None)
+        if isinstance(base, torch.nn.Linear) and weight is not None and not weight.requires_grad:
+            names.add(f"{name}.base_layer.weight" if name else "base_layer.weight")
+    # A tied weight is also the embedding, which the merge does read.
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        try:
+            table = getattr(model, getter)()
+            names -= {f"{n}.base_layer.weight" for n, m in model.named_modules() if m is table}
+        except Exception:
+            pass
+    return frozenset(names)
+
+
+def needs_the_whole_base(error):
+    """Whether a save failed on a weight `fsdp2_gathered(skip = ...)` left without data. The other ranks see the
+    writer's message in their WriterFailed, so all of them come to the same answer."""
+    return re.search(r"\bmeta\b", str(error)) is not None
 
 
 def merged_save_gather_options(model, save_method):
