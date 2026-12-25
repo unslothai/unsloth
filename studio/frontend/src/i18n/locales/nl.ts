@@ -6456,6 +6456,7 @@ export const nl = {
     dropFile: "Sleep een bestand hierheen om de tekst te vertalen",
     fileNotText: "Dit bestand bevat geen tekst om te vertalen.",
     truncated: "Alleen de eerste {max} tekens zijn behouden.",
+    textReplaced: "Je tekst is vervangen.",
     copy: "Vertaling kopiëren",
     copied: "Gekopieerd",
     useAsSource: "Deze tekst vertalen",
@@ -8688,6 +8689,7 @@ export const nl = {
       clear: "Wissen",
       changed: "De chat of de prompt is gewijzigd. Open de editor opnieuw voordat je opslaat.",
       characterChat: "Antwoorden van personages gebruiken deze prompt niet; “Prompt bekijken” toont wat ze gebruiken. Diepgaand onderzoek leest hem nog wel.",
+      assistantChat: "Antwoorden en diepgaand onderzoek volgen hier de assistent, niet deze prompt; “Prompt bekijken” toont wat ze gebruiken.",
     },
     sampling: {
       temperature: "Temperatuur",
@@ -9923,6 +9925,7 @@ export const nl = {
         branchName: "Git staat die branchnaam niet toe",
         tooLarge: "Deze bestanden zijn te groot om dit later ongedaan te maken. Verwerp er minder tegelijk.",
         worktreeDirty: "Deze worktree heeft niet-gecommitte bestanden. Commit of verwerp ze eerst.",
+        edits: "Een hier bewerkte bijlage kon niet ergens anders worden opgeslagen, dus de worktree is behouden",
       },
     },
     projectFiles: {
@@ -10010,6 +10013,7 @@ export const nl = {
         group: "{count} keer achtergrondtaken gecontroleerd",
       },
       tool: { done: "{subject} gebruikt", running: "{subject} gebruiken…", group: "{subject} {count} keer gebruikt" },
+      denied: "Niet toegestaan: {subject}",
       stopped: "gestopt",
       side: "Antwoorden in de zijchat…",
       failed: {

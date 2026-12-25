@@ -1470,6 +1470,21 @@ def test_research_budget_defaults_support_long_runs():
     )
 
 
+def test_a_run_takes_an_assistants_whole_prompt():
+    from core.characters.cards import MAX_FIELD_CHARS
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    prompt = "x" * (MAX_FIELD_CHARS + 1_000)
+    payload = CreateResearchRun(
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        inferenceRequest = {"model": "local-model"},
+        instructions = prompt,
+    )
+
+    assert _sanitize_config(payload, {"modelId": "local-model"})["instructions"] == prompt
+
+
 def test_research_budget_limits_allow_unlimited_model_requests():
     from fastapi import HTTPException
     from routes.research_runs import CreateResearchRun, _sanitize_config

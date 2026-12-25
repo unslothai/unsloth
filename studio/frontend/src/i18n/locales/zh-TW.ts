@@ -6111,6 +6111,7 @@ export const zhTW = {
     dropFile: "拖入檔案以翻譯其中的文字",
     fileNotText: "此檔案中沒有可翻譯的文字。",
     truncated: "僅保留前 {max} 個字元。",
+    textReplaced: "您的文字已被取代。",
     copy: "複製譯文",
     copied: "已複製",
     useAsSource: "翻譯這段文字",
@@ -8236,6 +8237,7 @@ export const zhTW = {
       clear: "清除",
       changed: "聊天或提示詞已變更。請重新開啟編輯器後再儲存。",
       characterChat: "角色回覆不會使用這個提示詞；「檢視提示詞」會顯示它們實際使用的內容。深度研究仍會讀取它。",
+      assistantChat: "這裡的回覆與深度研究會依照助理的指示，而不是這個提示詞；「檢視提示詞」會顯示它們實際使用的內容。",
     },
     sampling: {
       temperature: "溫度",
@@ -9451,6 +9453,7 @@ export const zhTW = {
         branchName: "Git 不允許使用該分支名稱",
         tooLarge: "這些檔案太大，捨棄後無法復原。請減少每次捨棄的檔案數量。",
         worktreeDirty: "此工作樹中有未提交的檔案。請先提交或捨棄。",
+        edits: "此處有一個已編輯的附件無法儲存到其他位置，因此保留了該工作樹",
       },
     },
     projectFiles: {
@@ -9538,6 +9541,7 @@ export const zhTW = {
         group: "已檢查背景工作 {count} 次",
       },
       tool: { done: "已使用 {subject}", running: "正在使用 {subject}…", group: "已使用 {subject} {count} 次" },
+      denied: "未獲允許：{subject}",
       stopped: "已停止",
       side: "正在側邊對話中回答…",
       failed: {

@@ -5364,6 +5364,39 @@ def _uninstall_distribution(name: str) -> bool:
     return removed.returncode == 0
 
 
+def _last_pass_end_ms() -> "float | None":
+    if os.environ.get(_INSTALLER_RERUN_ENV) == "1":
+        # The parent installer already dropped the manifest; an older one never passes the time on.
+        try:
+            return float(os.environ[_LAST_PASS_ENV])
+        except (KeyError, ValueError):
+            return None
+    manifest = install_manifest.read_manifest() or install_manifest.read_previous_manifest() or {}
+    ended = manifest.get("completed_at_ms")
+    return ended if isinstance(ended, (int, float)) else None
+
+
+def _remove_dropped_packages(last_pass_ms: "float | None") -> None:
+    """Leftovers do no harm, so a failure is only logged when verbose."""
+    if not _PASS_UNCONTENDED:
+        return
+    try:
+        importlib.invalidate_caches()
+        names, settled = install_manifest.dropped_packages(last_pass_ms, REQ_ROOT)
+        removed = []
+        for name in names:
+            if not _uninstall_distribution(name):
+                break  # it stays, so what it requires (later in the list) stays too
+            removed.append(name)
+        install_manifest.settle_dropped_packages([*settled, *removed])
+    except Exception as exc:  # noqa: BLE001
+        if VERBOSE:
+            _note(f"kept the packages of older versions: {exc!r}")
+        return
+    if removed:
+        _note(f"removed packages Studio no longer uses: {', '.join(removed)}")
+
+
 def _resident_xformers_build_torch() -> "str | None":
     """The torch build the installed xFormers extension was compiled against.
 
@@ -6806,6 +6839,12 @@ if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file(
     os.environ["UV_OVERRIDE"] = " ".join(
         filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(_NO_MLX_OVERRIDES)))
     )
+_WINDOWS_OVERRIDES = SINGLE_ENV / "overrides-win32.txt"
+if IS_WINDOWS and _WINDOWS_OVERRIDES.is_file():
+    _path = _uv_safe_path(_WINDOWS_OVERRIDES)
+    # uv would read a path with a space as two files; pywin32 is then installed as before.
+    if not re.search(r"\s", _path):
+        os.environ["UV_OVERRIDE"] = " ".join(filter(None, (os.environ.get("UV_OVERRIDE"), _path)))
 
 # -- Unicode-safe printing ---------------------------------------------
 # Legacy code-page consoles (CP1252): _safe_print() degrades glyphs to ASCII.
@@ -11008,8 +11047,18 @@ def _foreign_resolver_inputs() -> list:
 
 
 def _foreign_uv_override_in_effect() -> bool:
-    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 overrides."""
-    value = (os.environ.get("UV_OVERRIDE") or "").strip()
+    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 and Windows overrides."""
+
+    def is_ours(path: str) -> bool:
+        # By content: a path with a space reaches uv as a temporary copy, another one in every call and process.
+        try:
+            return Path(path).read_bytes() == _WINDOWS_OVERRIDES.read_bytes()
+        except OSError:
+            return False
+
+    value = " ".join(
+        path for path in (os.environ.get("UV_OVERRIDE") or "").split(" ") if not is_ours(path)
+    ).strip()
     if not value:
         return False
 
@@ -11296,12 +11345,14 @@ def _requirements_satisfied(
         return _refuse_step(str(req), "not under the requirements root")
     if (_PASS_EVIDENCE.get("step_results") or {}).get(key) not in ("ran", "skipped"):
         return _refuse_step(key, "last run did not record this step")
-    # (b) the inputs are byte-identical, constraints and macOS arm64 overrides included.
+    # (b) the inputs are byte-identical, constraints and the system's overrides included.
     keys = [key]
     if constrain:
         keys.append("single-env/constraints.txt")
     if IS_MAC_ARM:
         keys.append("single-env/overrides-darwin-arm64.txt")
+    if IS_WINDOWS:
+        keys.append("single-env/overrides-win32.txt")
     if not _inputs_unchanged(keys):
         return _refuse_step(key, "an input file changed")
     # (c) the output is still on disk.
@@ -12303,6 +12354,8 @@ def _read_own_source() -> "bytes | None":
 _INSTALLER_SOURCE_AT_START = _read_own_source()
 # Set on the rerun, so a second replacement cannot loop.
 _INSTALLER_RERUN_ENV = "UNSLOTH_INSTALLER_RERUN"
+_LAST_PASS_ENV = "UNSLOTH_INSTALLER_LAST_PASS_MS"
+_LAST_PASS_MS: "float | None" = None
 
 
 class _InstallerReplaced(Exception):
@@ -12328,6 +12381,7 @@ def _rerun_replaced_installer() -> int:
         pass
     env = dict(os.environ)
     env[_INSTALLER_RERUN_ENV] = "1"
+    env[_LAST_PASS_ENV] = str(_LAST_PASS_MS)
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
         env = env,
@@ -12351,7 +12405,7 @@ def _under_pass_lock(func):
 def install_python_stack() -> int:
     global USE_UV, _STEP, _TOTAL, _PROGRESS_LINE_ACTIVE
     global _INSTALL_ACTIONS, _PASS_EVIDENCE, _CONSTRAINTS_CACHE, _CLOSURE_INDEX_CACHE
-    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET
+    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET, _LAST_PASS_MS
     _STEP = 0
     # Module state reset, so a second call in one process (the tests) starts fresh.
     _INSTALL_ACTIONS = 0
@@ -12400,6 +12454,7 @@ def install_python_stack() -> int:
     _TOTAL = base_total - int(skip_base and base_requirements is None)
 
     # Before the manifest goes: it is the only record of the last run.
+    _LAST_PASS_MS = _last_pass_end_ms()
     _PASS_EVIDENCE = _plan_pass(package_name, local_repo, ci_source_overlay)
 
     # Drop the manifest up front: its absence tells the CLI, setup.sh and preflight a run was interrupted.
@@ -13066,8 +13121,8 @@ def install_python_stack() -> int:
                     "import on a host without the CUDA toolkit, leaving audio disabled"
                 )
 
-    # 14. Final check (silent; third-party conflicts are expected). Only when this pass installed
-    # something or the last run had no clean answer.
+    # 14. Packages of older versions go; the final pip check is silent (third-party conflicts are expected).
+    _remove_dropped_packages(_LAST_PASS_MS)
     _pip_check_ok = (_PASS_EVIDENCE or {}).get("pip_check_ok")
     if _INSTALL_ACTIONS > 0 or _pip_check_ok is not True:
         _pip_check_ok = (
