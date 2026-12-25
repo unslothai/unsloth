@@ -248,10 +248,13 @@ def test_expert_lora_cost_line_counts_the_lora_really_created(any_peft, capsys, 
     assert int(line[1].replace(",", "")) == len(layers) * model.config.n_routed_experts
 
 
-def test_cost_line_follows_lora_dtype(cpu_peft, capsys):
+@pytest.mark.parametrize(
+    "base, lora", [(torch.float32, torch.bfloat16), (torch.float16, torch.float32)]
+)
+def test_cost_line_follows_the_adapter_dtype(cpu_peft, capsys, base, lora):
     from unsloth import FastModel
 
-    model = _tiny_model()
+    model = _tiny_model().to(base)
     model.max_seq_length = 64
     out = FastModel.get_peft_model(
         model,
@@ -261,8 +264,8 @@ def test_cost_line_follows_lora_dtype(cpu_peft, capsys):
         lora_dtype = torch.bfloat16,
     )
     dtypes = {p.dtype for n, p in out.named_parameters() if ".mlp.experts." in n and "lora_" in n}
-    assert dtypes == {torch.bfloat16}
-    assert "(bfloat16 LoRA)" in capsys.readouterr().out
+    assert dtypes == {lora}
+    assert f"({str(lora).removeprefix('torch.')} LoRA)" in capsys.readouterr().out
 
 
 def test_no_cost_line_when_the_routed_experts_stay_frozen(cpu_peft, capsys):

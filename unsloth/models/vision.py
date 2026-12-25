@@ -7864,7 +7864,10 @@ class FastBaseModel:
         # Before the adapters exist, so it is readable above an out-of-memory error.
         _expert_lora_cost_note = getattr(model, "unsloth_expert_lora_cost_note", None)
         if callable(_expert_lora_cost_note):
-            _bf16 = resolve_lora_dtype((LORA_CALL.get() or {}).get("dtype")) is not None
+            # cast_lora_adapters_ leaves the adapters of a float16 model in float32.
+            _bf16 = resolve_lora_dtype((LORA_CALL.get() or {}).get("dtype")) is not None and all(
+                p.dtype != torch.float16 for p in model.parameters()
+            )
             if _note := _expert_lora_cost_note(lora_config, bf16 = _bf16):
                 print(_note)
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
