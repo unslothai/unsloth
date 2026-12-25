@@ -208,12 +208,14 @@ def test_the_early_warm_up_sets_db_and_immediate_mode_before_its_conv(ahead):
     assert ahead.order == ["db", "immediate", "conv cuda:0"]
 
 
-@pytest.mark.parametrize("case", ["linux", "late", "off", "no_db", "find_mode"])
+@pytest.mark.parametrize("case", ["linux", "late", "off", "auto_eager_off", "no_db", "find_mode"])
 def test_no_early_warm_up(ahead, monkeypatch, case):
     if case == "linux":
         monkeypatch.setattr(sys, "platform", "linux")
     elif case in ("late", "off"):
         monkeypatch.setenv(miodb.WARM_ENV, case)
+    elif case == "auto_eager_off":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER", "0")
     elif case == "no_db":
         ahead.state["db"] = False
     else:
@@ -221,6 +223,8 @@ def test_no_early_warm_up(ahead, monkeypatch, case):
     assert miodb.warm_ahead("cuda:0") is False
     _join_warm()
     assert not [step for step in ahead.order if step.startswith("conv")]
+    if case == "auto_eager_off":
+        assert not ahead.order  # the tables stay closed
     if case == "late":  # only the early place is off
         ahead.order.append("db")
         assert miodb.start_conv_warmup("cuda:0") is True

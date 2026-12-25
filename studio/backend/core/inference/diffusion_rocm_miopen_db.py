@@ -353,11 +353,19 @@ def warm_ahead(device: Any = None, logger: Any = None) -> bool:
             or (os.environ.get(WARM_ENV) or "").strip().lower() == "late"
         ):
             return False
+        from .diffusion_speed import ROCM_AUTO_EAGER_ENV, _enable_miopen_immediate
+
+        # Off, an Auto load may drop the tables before its first conv.
+        if (os.environ.get(ROCM_AUTO_EAGER_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        ):
+            return False
         if not seed_process(device, logger):
             return False
         # Without it the conv takes MIOpen's Find path, which leaves the library to the first image.
-        from .diffusion_speed import _enable_miopen_immediate
-
         if not _enable_miopen_immediate(logger):
             return False
         return start_conv_warmup(device, logger)
