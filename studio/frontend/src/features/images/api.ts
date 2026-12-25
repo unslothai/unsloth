@@ -160,6 +160,8 @@ export interface DiffusionConditioning {
   dimension_multiple: number;
   max_output_side: number;
   max_output_pixels: number;
+  // A connected provider's minimum; no local model has one.
+  min_output_pixels?: number;
   reference_resolutions: number[];
   // null = the build's tier
   edit_output_resolution?: number | null;

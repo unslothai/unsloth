@@ -49,6 +49,7 @@ class HostedImageModel:
                 "multiple": _GPT_MULTIPLE,
                 "max_side": _GPT_MAX_SIDE,
                 "max_pixels": _GPT_MAX_PIXELS,
+                "min_pixels": _GPT_MIN_PIXELS,
             }
         )
         return out
@@ -245,6 +246,18 @@ def gpt_size(width: int, height: int) -> str:
             break
         w, h = sides(pixels)
     return f"{w}x{h}"
+
+
+def edit_size(spec: HostedImageModel, images: list[bytes]) -> Optional[tuple[int, int]]:
+    """The first picture's size. OpenAI picks a shape of its own when none is sent; Gemini keeps the picture's."""
+    if spec.api != "openai" or not images:
+        return None
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(images[0])) as image:
+        return image.size
 
 
 def nearest_ratio(width: int, height: int, ratios: tuple[str, ...]) -> str:

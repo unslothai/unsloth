@@ -87,6 +87,19 @@ export const WORKFLOW_TABS: Array<{
 /** Create and Edit only: the others need a strength or mask, which servers' /images/edits do not take uniformly. */
 export const CONNECTION_WORKFLOWS: readonly WorkflowId[] = ["create", "edit"];
 
+export function workflowTabsFor(workflows: readonly string[]): WorkflowId[] {
+  return WORKFLOW_TABS.filter((tab) => workflows.includes(tab.requires ?? "txt2img")).map((tab) => tab.id);
+}
+
+/** The tabs the run target can do; null offers all, since nothing is loaded yet. A provider names no workflows. */
+export function offeredWorkflows(
+  connection: { workflows: readonly string[] | null } | null,
+  loaded: readonly string[] | null,
+): WorkflowId[] | null {
+  if (connection) return connection.workflows ? workflowTabsFor(connection.workflows) : [...CONNECTION_WORKFLOWS];
+  return loaded && workflowTabsFor(loaded);
+}
+
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   txt2img: "Create",
   img2img: "Transform",

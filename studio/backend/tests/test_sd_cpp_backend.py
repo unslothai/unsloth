@@ -2698,6 +2698,20 @@ def test_native_inpaint_restores_everything_outside_the_mask():
     assert picture.getpixel((200, 100)) == (255, 0, 0)
 
 
+def test_native_extend_fades_into_the_kept_picture():
+    mask = Image.new("L", (512, 384), 255)
+    mask.paste(0, (128, 0, 384, 384))
+    b, _server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
+    out = b.generate(**job, extending = True)
+    reds = [out["images"][0].getpixel((x, 192))[0] for x in range(80, 170)]
+    assert reds == sorted(reds) and len(set(reds)) > 20
+    assert (reds[0], out["images"][0].getpixel((256, 192))) == (0, (255, 0, 0))
+    assert "mask_blur" not in out
+    hard = b.generate(**job)["images"][0]
+    assert (hard.getpixel((127, 192))[0], hard.getpixel((128, 192))[0]) == (0, 255)
+
+
 def test_native_live_preview_reaches_progress_and_can_be_turned_off():
     b, server = _redraw_backend()
     size = dict(width = 256, height = 256)

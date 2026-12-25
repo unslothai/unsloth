@@ -22,7 +22,7 @@ export interface ConnectedImageModel {
   max_images: number;
   max_inputs: number;
   choices: ConnectedImageChoice[];
-  size_limits?: { multiple: number; max_side: number; max_pixels: number } | null;
+  size_limits?: { multiple: number; max_side: number; max_pixels: number; min_pixels?: number } | null;
 }
 
 export function connectedModelId(model: Pick<ConnectedImageModel, "provider_id" | "id">): string {
@@ -60,6 +60,7 @@ export function connectedConditioning(model: ConnectedImageModel | null): Diffus
     dimension_multiple: model.size_limits?.multiple ?? 0,
     max_output_side: model.size_limits?.max_side ?? 0,
     max_output_pixels: model.size_limits?.max_pixels ?? 0,
+    min_output_pixels: model.size_limits?.min_pixels ?? 0,
     alpha: false,
     reference_resolutions: [],
     unified_edit: false,

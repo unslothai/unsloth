@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import io
+import sys
 
 import pytest
 from PIL import Image, ImageDraw
@@ -100,8 +101,26 @@ def test_versions_keep_both_branches_of_an_image_edited_twice(gallery):
     assert [r["id"] for r in image_gallery.versions(c)] == [a, c]
 
 
-def test_snapback_restores_only_what_barely_changed():
-    pytest.importorskip("cv2")
+def test_an_upload_stays_while_a_picture_that_may_use_it_cannot_be_read(gallery, monkeypatch):
+    first = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    second = _save(2.0, image_sources.record(gallery, init_image = _url("red")))
+    listed = image_gallery._listed_meta
+
+    def unreadable(path, info):
+        if path.stem == second:
+            raise PermissionError("locked")
+        return listed(path, info)
+
+    monkeypatch.setattr(image_gallery, "_listed_meta", unreadable)
+    image_gallery.delete(first)
+    monkeypatch.undo()
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: gallery)
+    assert image_gallery.source_image(second, "init").is_file()
+
+
+def test_snapback_restores_only_what_barely_changed(monkeypatch):
+    # No Studio requirement brings OpenCV in.
+    monkeypatch.setitem(sys.modules, "cv2", None)
     source = Image.new("RGB", (512, 512), (90, 140, 200))
     ImageDraw.Draw(source).rectangle((300, 300, 420, 420), fill = (40, 90, 40))
     edited = Image.eval(source, lambda v: min(255, v + 6))
@@ -114,3 +133,11 @@ def test_snapback_restores_only_what_barely_changed():
     everything = Image.new("RGB", (512, 512), (250, 240, 10))
     for untouched in (everything, Image.new("RGB", (512, 256)), source.convert("RGBA")):
         assert image_snapback.apply(untouched, source) is untouched
+
+
+def test_an_edit_too_faint_to_tell_from_drift_is_kept():
+    source = Image.new("RGB", (512, 512), (120, 120, 120))
+    dotted = source.copy()
+    ImageDraw.Draw(dotted).line((100, 100, 300, 100), fill = (90, 90, 90), width = 2)
+    for edited in (dotted, Image.eval(source, lambda v: v + 10)):
+        assert image_snapback.apply(edited, source) is edited

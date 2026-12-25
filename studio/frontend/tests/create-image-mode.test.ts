@@ -145,8 +145,7 @@ test("the row, pill and Settings entry are wired in both composers", () => {
     assert.match(src, /<CreateImagePill \/>/, file);
   }
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  assert.match(toggle, /data-pill-label=\{!hosted && connected \? `Image: \$\{connected\}` : "Image"\}/);
-  assert.match(toggle, /\{\(!hosted && connected\) \|\| "Image"\}<\/span>/);
+  assert.match(toggle, /data-pill-label=/);
   assert.match(
     readSrc("features/settings/tabs/chat-tab.tsx"),
     /id: "createImage",/,

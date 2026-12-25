@@ -158,13 +158,13 @@ test("the overlay tint keeps black transparent and colours white", () => {
   assert.deepEqual([...tintMaskPixels(layer, MASK_OVERLAY_RGBA.paint).slice(4, 8)], [255, 255, 255, 255]);
 });
 
-test("the page renders the panel for inpaint and for mask or paint edits, and the painter takes its result once", () => {
-  const page = readSrc("features/images/images-page.tsx");
-  const stage = readSrc("features/images/paint-stage.tsx");
-  assert.match(page, /<\/Field>\s*<MaskFromTextPanel image=\{initImage\} onMask=\{onTextMask\} \/>/);
-  assert.match(page, /\{localizedMode !== "annotate" && \(\s*<MaskFromTextPanel/);
-  assert.match(page, /applyMask=\{pendingMask\}\s*onMaskApplied=\{onMaskApplied\}/);
-  assert.match(stage, /if \(annotate !== \(applyMask\.marks === true\) \|\| applyMask\.image !== image\) \{\s*onMaskApplied\(\);/);
+test("a mask reaches only the picture and the kind of painter it was made for", async () => {
+  const { maskBelongs } = await import("../src/features/images/lib/mask-from-text.ts");
+  const mask = { image: "a", dataUrl: "m", additive: false };
+  assert.equal(maskBelongs(mask, "a", false), true);
+  assert.equal(maskBelongs(mask, "b", false), false);
+  assert.equal(maskBelongs(mask, "a", true), false);
+  assert.equal(maskBelongs({ ...mask, marks: true }, "a", true), true);
 });
 
 test("the panel releases the segmenter on unmount and uses the shared download idioms", () => {
