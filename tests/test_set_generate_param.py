@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""_set_generate_param: GenerationConfig fields go on a copy of the caller's generation_config, never beside it."""
+"""_set_generate_param: GenerationConfig fields go on the per-call copy of the caller's generation_config, never beside it."""
 
 import ast
 import copy
@@ -22,31 +22,35 @@ def _load_function(name, namespace):
     return namespace[name]
 
 
-set_generate_param = _load_function("_set_generate_param", {"copy": copy})
+set_generate_param = _load_function("_set_generate_param", {})
+copy_generation_config = _load_function("_copy_generation_config", {"copy": copy})
 
 
 def test_no_generation_config_sets_a_plain_kwarg():
     kwargs = {"pad_token_id": 7}
-    set_generate_param(kwargs, "pad_token_id", 99, overwrite = False)
+    set_generate_param(kwargs, "pad_token_id", 99, keep_config_value = True)
     assert kwargs == {"pad_token_id": 99}
 
 
 def test_config_unset_field_gets_filled_in_and_set_one_kept():
     for current, expected in ((None, 99), (7, 7)):
         kwargs = {"generation_config": SimpleNamespace(pad_token_id = current)}
-        set_generate_param(kwargs, "pad_token_id", 99, overwrite = False)
+        set_generate_param(kwargs, "pad_token_id", 99, keep_config_value = True)
         assert list(kwargs) == ["generation_config"]
         assert kwargs["generation_config"].pad_token_id == expected
 
 
-def test_config_field_overwritten_on_a_copy():
+def test_config_fields_go_on_one_per_call_copy():
     caller = SimpleNamespace(cache_implementation = "static")
     kwargs = {"generation_config": caller}
+    copy_generation_config(kwargs)
+    copied = kwargs["generation_config"]
     set_generate_param(kwargs, "cache_implementation", "dynamic")
     set_generate_param(kwargs, "compile_config", "computed")
     assert list(kwargs) == ["generation_config"]
     assert kwargs["generation_config"].cache_implementation == "dynamic"
     assert kwargs["generation_config"].compile_config == "computed"
+    assert kwargs["generation_config"] is copied
     assert caller.cache_implementation == "static" and not hasattr(caller, "compile_config")
 
 
@@ -62,10 +66,11 @@ def test_a_callers_kwarg_next_to_a_config_is_left_alone():
         assert kwargs == {"generation_config": caller, name: caller_value}
 
 
-def test_a_forced_value_beats_a_callers_kwarg():
+def test_override_caller_beats_a_callers_kwarg():
     caller = SimpleNamespace(cache_implementation = "static")
     kwargs = {"generation_config": caller, "cache_implementation": "static"}
-    set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+    copy_generation_config(kwargs)
+    set_generate_param(kwargs, "cache_implementation", "dynamic", override_caller = True)
     assert list(kwargs) == ["generation_config"]
     assert kwargs["generation_config"].cache_implementation == "dynamic"
     assert caller.cache_implementation == "static"
@@ -97,9 +102,16 @@ def test_real_generation_config_merge_keeps_caller_and_unsloth_values():
 
     caller = transformers.GenerationConfig(pad_token_id = 7)
     kwargs = {"generation_config": caller}
-    set_generate_param(kwargs, "pad_token_id", 2, overwrite = False)
-    set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+    copy_generation_config(kwargs)
+    set_generate_param(kwargs, "pad_token_id", 2, keep_config_value = True)
+    set_generate_param(kwargs, "cache_implementation", "dynamic", override_caller = True)
     assert list(kwargs) == ["generation_config"]
     merged_config = merged(kwargs)
     assert (merged_config.pad_token_id, merged_config.cache_implementation) == (7, "dynamic")
     assert caller.cache_implementation is None
+
+
+def test_no_generation_config_is_left_alone_by_the_copy():
+    kwargs = {"pad_token_id": 7}
+    copy_generation_config(kwargs)
+    assert kwargs == {"pad_token_id": 7}
