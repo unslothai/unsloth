@@ -6,11 +6,14 @@
 import contextvars
 import functools
 import os
+import re
+import sys
 from itertools import islice, repeat
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
+from .vision_rows import PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
     fetch_opted_in_image_bytes,
     fetch_untrusted_image_bytes,
@@ -362,7 +365,8 @@ def name_vision_turns(rows, system_column = None):
         return {column: _with_system_column(turns, row.get(system_column))}
 
     if isinstance(rows, list):
-        return [{**row, **_named(row)} for row in rows]
+        stored = rows.as_stored() if isinstance(rows, VisionRows) else rows
+        return type(rows)([{**row, **_named(row)} for row in stored])
     if is_streaming_dataset(rows):
         return rows.map(_named, features = getattr(rows, "features", None))
     # Renamed as rows are read: a list would hold every image, and map would encode them again.
@@ -746,7 +750,8 @@ def convert_to_vlm_format(
     seed = 3407,
     system_column = None,
 ):
-    """Returns a list, not a Dataset, so PIL Images are preserved; URL datasets are probed first."""
+    """Returns a list, not a Dataset, so PIL Images are preserved; URL datasets are probed first.
+    Embedded and local pictures stay decoded up to a share of the free RAM (vision_rows.py)."""
     from PIL import Image
     from utils.account_context import current_account
     from .format_detection import first_cell
@@ -781,7 +786,11 @@ def convert_to_vlm_format(
         instruction_column = None
         uses_dynamic = False
 
+    _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
+
     def _fetch_repo_image(name):
+        if name in _repo_files:
+            return Image.open(_repo_files[name]).convert("RGB")
         from huggingface_hub import hf_hub_download
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -792,6 +801,7 @@ def convert_to_vlm_format(
             revision = dataset_revision,
             cache_dir = active_hf_hub_cache(),
         )
+        _repo_files[name] = local_path
         return Image.open(local_path).convert("RGB")
 
     def _load_image(image_data, fetched = None):
@@ -821,6 +831,9 @@ def convert_to_vlm_format(
                 raise ValueError("Row has no image")
         else:
             images = [_load_image(image_data, fetched)]
+        if not has_urls:
+            for k, image in enumerate(images):
+                _reader.mark(image, index, k, image_data)
 
         text_data = sample[text_column]
         if isinstance(text_data, list) and len(text_data) > 0:
@@ -980,7 +993,8 @@ def convert_to_vlm_format(
     from tqdm import tqdm
 
     logger.info(f"🔄 Converting {total} samples to VLM format...")
-    converted_list = []
+    converted_list = [] if has_urls else PictureKeeper()
+    _reader = None if has_urls else cell_reader(dataset, image_column, _load_image)
     failed_count = 0
     first_failure = ""
 
@@ -1044,7 +1058,7 @@ def convert_to_vlm_format(
             index, sample = row
             try:
                 fetched = future.result() if future is not None else None
-                converted_list.append(_convert_single_sample(sample, index, fetched))
+                converted_list.add(_convert_single_sample(sample, index, fetched))
             except Exception as e:
                 failed_count += 1
                 if failed_count == 1:
@@ -1130,7 +1144,7 @@ def convert_to_vlm_format(
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} images successfully")
 
-    return converted_list
+    return converted_list if has_urls else converted_list.finish()
 
 
 # A real video container never starts like this. A playlist / manifest saved as clip.mp4 would make
@@ -1145,7 +1159,7 @@ def _refuse_hub_playlist(local_path, name):
     except OSError:
         return local_path  # unreadable: the decoder reports it
     if head.startswith(_PLAYLIST_HEADS):
-        raise ValueError(f"Video '{name}' is a playlist or text document, not a video file.")
+        raise ValueError(f"'{name}' is a playlist or text document, not a media file.")
     return local_path
 
 
@@ -1269,7 +1283,10 @@ def _own_video_part(
     resolved = hub.resolve(video) if hub is not None else None
     if resolved is not None:
         return resolved
-    return _own_image_path(video, account)
+    opened = [] if account.is_owner else list(_opened_paths(video))
+    for path in opened or [video]:
+        _own_image_path(path, account)
+    return video
 
 
 def own_message_videos(
@@ -1301,49 +1318,137 @@ def own_message_videos(
     return rows
 
 
-def _message_image_path(value):
-    """The local file a messages-row image value names, else None (decoded images, bytes, URLs)."""
+_AUDIO_KEYS = ("audio", "audio_url")
+_VIDEO_KEYS = ("video", "video_url", "input_video")
+_PART_MEDIA_KEYS = ("image", "image_url", *_VIDEO_KEYS, *_AUDIO_KEYS)
+# Only the MLX collator opens clips from a column beside the messages.
+_READS_VIDEO_COLUMNS = sys.platform == "darwin"
+_PROTOCOL = re.compile(r"[A-Za-z0-9+.-]{2,}:|subfile,")
+
+
+def _refuse_media(path):
+    from utils.security.dataset_media import MediaPathRefused
+    raise MediaPathRefused(f"Dataset media path is not readable by this account: {path}")
+
+
+def _file_uri_path(uri):
+    """The file a ``file://`` URI names; must stay equal to unsloth_zoo's resolve_file_uri_to_path."""
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
+
+    parsed = urlparse(uri)
+    host, path = parsed.netloc, parsed.path
+    if len(host) == 2 and host[0].isalpha() and host[1] in ":|":
+        host, path = "", f"/{host}{path}"
+    if host not in ("", "localhost"):
+        return uri
+    return url2pathname(path) or uri
+
+
+def _opened_paths(text, audio = False):
+    """Exact text only: the collator does not trim or lowercase, so any other spelling of a URL is a file name."""
+    if text.startswith(("http://", "https://")):
+        return
+    # Windows folds `..` even after a missing folder.
+    if text.startswith("data:") and ".." not in text:
+        if audio:
+            _refuse_inline_playlist(text)
+        return
+    path = _file_uri_path(text) if text.startswith("file://") else text
+    if _PROTOCOL.match(path):
+        _refuse_media(text)
+    yield path
+    # ffmpeg opens the rest of the URI undecoded.
+    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
+        yield text[7:]
+
+
+def _refuse_inline_playlist(uri):
+    import base64
+    payload = re.match(r"data:[^,]*;base64,((?:[A-Za-z0-9+/]{4}){1,16})", uri)
+    if payload is None or base64.b64decode(payload.group(1)).startswith(_PLAYLIST_HEADS):
+        _refuse_media(uri[:64])
+
+
+def _local_media_paths(value, audio = False):
+    if isinstance(value, (list, tuple)):
+        if audio and value and isinstance(value[0], (int, float)):
+            return
+        for item in value:
+            yield from _local_media_paths(item, audio)
+        return
     if isinstance(value, dict):
-        if value.get("bytes"):
-            return None
-        value = value.get("url") or value.get("path")
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    lowered = text.lower()
-    if lowered.startswith(("http://", "https://", "data:")):
-        return None
-    if lowered.startswith("file://"):
-        from urllib.parse import unquote, urlparse
-        return unquote(urlparse(text).path)
-    return text
+        yield from _local_media_paths(value.get("url"), audio)
+        yield from _local_media_paths(value.get("video"), audio)
+        if not audio and isinstance(value.get("bytes"), str):
+            yield from _local_media_paths(value["bytes"])
+        # `path` is opened unless embedded `array` (audio) or `bytes` (image) is what the collator reads.
+        array = value.get("array")
+        if audio and isinstance(array, str):
+            yield from _local_media_paths(array, audio)
+        elif not (array is not None if audio else value.get("bytes")):
+            path = value.get("path")
+            if isinstance(path, bytes):
+                path = os.fsdecode(path)
+                if _PROTOCOL.match(path):
+                    _refuse_media(path)
+            yield from _local_media_paths(path, audio)
+        return
+    if isinstance(value, str) and value.strip():
+        yield from _opened_paths(value, audio)
 
 
-def require_own_message_images(rows) -> None:
-    """Managed accounts: every local image a messages row names must be one the account may read.
-    The vision collator opens these strings itself, outside the typed media and flat-column checks."""
+def require_own_message_images(rows, videos_checked = False) -> None:
+    """Managed accounts: the vision collator opens messages-row files itself, outside the typed media checks."""
     from utils.account_context import current_account
 
     account = current_account()
     if account.is_owner or is_streaming_dataset(rows):
         return
-    for row in rows:
+    for row in rows.as_stored() if isinstance(rows, VisionRows) else rows:
         if not isinstance(row, dict):
             continue
-        values = []
-        for key in ("images", "image"):
-            cell = row.get(key)
-            values.extend(cell if isinstance(cell, list) else [cell])
-        messages = row.get("messages")
-        for message in messages if isinstance(messages, list) else []:
-            content = message.get("content") if isinstance(message, dict) else None
-            for part in content if isinstance(content, list) else []:
-                if isinstance(part, dict):
-                    values.extend(part.get(key) for key in ("image", "image_url"))
-        for value in values:
-            path = _message_image_path(value)
-            if path is not None:
+        values = [(key, row.get(key)) for key in ("images", "image", "audio")]
+        if isinstance(row.get("images"), dict):
+            values.append(("images", list(row["images"])))
+        bare_video = False
+        for column in ("messages", "conversations", "prompt", "completion"):
+            messages = row.get(column)
+            bare_video = bare_video or (
+                column in ("prompt", "completion") and isinstance(messages, str)
+            )
+            for message in messages if isinstance(messages, list) else []:
+                content = message.get("content") if isinstance(message, dict) else None
+                for part in content if isinstance(content, list) else []:
+                    if not isinstance(part, dict):
+                        continue
+                    checked = (
+                        videos_checked and column == "messages" and part.get("type") == "video"
+                    )
+                    bare_video = bare_video or (
+                        part.get("type") in _VIDEO_KEYS
+                        and all(part.get(key) is None for key in _VIDEO_KEYS)
+                    )
+                    values.extend(
+                        (key, part.get(key))
+                        for key in _PART_MEDIA_KEYS
+                        if not (checked and key == "video")
+                    )
+                    clip = part.get("audio")
+                    if part.get("type") == "audio" and (
+                        clip is None or (isinstance(clip, str) and not clip)
+                    ):
+                        values.extend(("audio", part.get(key)) for key in ("path", "url"))
+        if _READS_VIDEO_COLUMNS:
+            values.append(("videos", row.get("videos")))
+            if bare_video:
+                values.append(("video", row.get("video")))
+        for key, value in values:
+            audio = key in _AUDIO_KEYS
+            for path in _local_media_paths(value, audio):
                 _own_image_path(path, account)
+                if audio:
+                    _refuse_hub_playlist(path, path)
 
 
 def convert_video_to_vlm_format(
@@ -1518,6 +1623,8 @@ def convert_sharegpt_with_images_to_vlm_format(
         dataset, image_column, first_image, dataset_name, dataset_revision, _notify
     )
 
+    _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
+
     def _resolve_image(image_data):
         """Resolve image data to a PIL Image."""
         if hasattr(image_data, "size") and hasattr(image_data, "mode"):
@@ -1531,13 +1638,14 @@ def convert_sharegpt_with_images_to_vlm_format(
                 from huggingface_hub import hf_hub_download
                 from utils.hf_cache_settings import active_hf_hub_cache
 
-                local_path = hf_hub_download(
+                local_path = _repo_files.get(image_data) or hf_hub_download(
                     dataset_name,
                     _image_lookup[image_data],
                     repo_type = "dataset",
                     revision = dataset_revision,
                     cache_dir = active_hf_hub_cache(),
                 )
+                _repo_files[image_data] = local_path
                 return Image.open(local_path).convert("RGB")
             else:
                 return Image.open(_own_image_path(image_data, account)).convert("RGB")
@@ -1549,7 +1657,9 @@ def convert_sharegpt_with_images_to_vlm_format(
                 return Image.open(_own_image_path(image_data["path"], account)).convert("RGB")
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
-    def _convert_single_sample(sample):
+    _reader = cell_reader(dataset, image_column, _resolve_image)
+
+    def _convert_single_sample(index, sample):
         """Convert one ShareGPT+image sample to standard VLM format."""
         image_data = [] if first_image is None else sample[image_column]
         conversation = _chat_turns(sample[messages_column])
@@ -1565,6 +1675,8 @@ def convert_sharegpt_with_images_to_vlm_format(
             pil_images = [_resolve_image(image) for image in image_data]
         else:
             pil_images = [_resolve_image(image_data)]
+        for k, image in enumerate(pil_images):
+            _reader.mark(image, index, k, image_data)
 
         new_messages = []
         next_images = iter(pil_images) if is_image_list else repeat(pil_images[0])
@@ -1615,15 +1727,15 @@ def convert_sharegpt_with_images_to_vlm_format(
         }
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
-    converted_list = []
+    converted_list = PictureKeeper()
     failed_count = 0
     first_failure = ""
 
-    def _record(sample, future):
+    def _record(row, future):
         nonlocal failed_count, first_failure
         try:
-            converted_list.append(
-                future.result() if future is not None else _convert_single_sample(sample)
+            converted_list.add(
+                future.result() if future is not None else _convert_single_sample(*row)
             )
         except Exception as e:
             failed_count += 1
@@ -1648,8 +1760,8 @@ def convert_sharegpt_with_images_to_vlm_format(
     )
     try:
         _settle_in_order(
-            pbar,
-            lambda sample: functools.partial(_convert_single_sample, sample),
+            enumerate(pbar),
+            lambda row: functools.partial(_convert_single_sample, *row),
             _record,
             num_workers,
         )
@@ -1667,7 +1779,7 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} samples successfully")
-    return converted_list
+    return converted_list.finish()
 
 
 def convert_llava_to_vlm_format(dataset, system_column = None):
@@ -1685,7 +1797,12 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
             f"🔄 Converting {len(dataset)} samples from Llava format to standard VLM format..."
         )
 
-    def _convert_single_sample(sample):
+    def _own_picture(image):
+        if isinstance(image, str):
+            return Image.open(_own_image_path(image, account)).convert("RGB")
+        return image
+
+    def _convert_single_sample(sample, index = None):
         """Convert one llava sample to standard VLM format."""
         messages = sample["messages"]
         images = sample.get("images", [])
@@ -1732,15 +1849,15 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
                             f"{len(images)} images"
                         )
 
-                    pil_image = images[img_idx]
-                    if isinstance(pil_image, str):
-                        pil_image = Image.open(_own_image_path(pil_image, account)).convert("RGB")
-                    elif not isinstance(pil_image, Image.Image):
+                    pil_image = _own_picture(images[img_idx])
+                    if not isinstance(pil_image, Image.Image):
                         raise ValueError(
                             f"Unsupported Llava image value at index {img_idx}: "
                             f"{type(pil_image).__name__}"
                         )
 
+                    if index is not None:
+                        reader.mark(pil_image, index, img_idx, images)
                     new_content.append({"type": "image", "image": pil_image})
 
                 elif item["type"] == "text":
@@ -1763,6 +1880,9 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
         logger.info("✅ Configured streaming Llava conversion")
         return converted_dataset
 
-    converted_list = [_convert_single_sample(sample) for sample in dataset]
-    logger.info(f"✅ Converted {len(converted_list)} samples")
-    return converted_list
+    keeper = PictureKeeper()
+    reader = cell_reader(dataset, "images", _own_picture)
+    for index, sample in enumerate(dataset):
+        keeper.add(_convert_single_sample(sample, index))
+    logger.info(f"✅ Converted {len(keeper)} samples")
+    return keeper.finish()

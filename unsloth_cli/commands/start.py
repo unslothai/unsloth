@@ -768,6 +768,31 @@ _OPENCODE_READ_ONLY_AGENTS = {
 }
 
 
+_probed_versions: dict = {}
+
+
+def _remember_version(probe):
+    @functools.wraps(probe)
+    def version(executable: str):
+        try:
+            resolved = os.path.realpath(executable)
+            stat = os.stat(resolved)
+        except (OSError, TypeError, ValueError):
+            return probe(executable)
+        # The unresolved path too: version managers link every tool to one shim.
+        key = (probe.__name__, executable, resolved, stat.st_mtime_ns, stat.st_size)
+        if key in _probed_versions:
+            return _probed_versions[key]
+        found = probe(executable)
+        # A failed probe (None, or Claude's "too old" (0,)) may work next time.
+        if found and len(found) == 3:
+            _probed_versions[key] = found
+        return found
+
+    return version
+
+
+@_remember_version
 def _opencode_version(executable: str) -> Optional[tuple[int, int, int]]:
     try:
         output = subprocess.check_output(
@@ -1380,6 +1405,8 @@ def _http_json(
 _auto_served_server: Optional[subprocess.Popen] = None
 # Caps time since the download last advanced, not total elapsed.
 _SERVER_START_TIMEOUT_S = 900
+_SERVER_POLL_INTERVAL_S = 2.0
+_SERVER_LOG_CHECK_INTERVAL_S = 0.1
 _DOWNLOAD_POLL_INTERVAL_S = 1.0
 # Ceiling on the doubling back-off the progress reader uses after a polling error.
 _DOWNLOAD_POLL_MAX_BACKOFF_S = 60.0
@@ -1764,6 +1791,35 @@ def _log_tail(path: Path, lines: int = 20) -> str:
     return "\n".join(_read_log(path).splitlines()[-lines:])
 
 
+class _StartLogWatch:
+    _MARKERS = (b"sk-unsloth-", b"Model loaded:")
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._offset = 0
+        self._partial = b""
+
+    def _marker_arrived(self) -> bool:
+        try:
+            with open(self._path, "rb") as log:
+                log.seek(self._offset)
+                new = log.read()
+        except OSError:
+            return False
+        self._offset += len(new)
+        # Whole lines only (a key can be half written); a progress bar is one endless line, so keep its end.
+        lines, _, partial = (self._partial + new).rpartition(b"\n")
+        self._partial = partial[-4096:]
+        return any(marker in lines for marker in self._MARKERS)
+
+    def wait(self, server) -> None:
+        until = time.monotonic() + _SERVER_POLL_INTERVAL_S
+        while time.monotonic() < until:
+            time.sleep(_SERVER_LOG_CHECK_INTERVAL_S)
+            if server.poll() is not None or self._marker_arrived():
+                return
+
+
 def _redacted_log_tail(path: Path, lines: int = 20) -> str:
     """Tail with minted keys removed; only for tails shown on the terminal."""
     return re.sub(r"sk-unsloth-\S+", "sk-unsloth-[redacted]", _log_tail(path, lines))
@@ -1914,6 +1970,7 @@ def _start_studio_server(
     downloaded_bytes = 0
     early_key_seen = False
     port_followed = False
+    log_watch = _StartLogWatch(log_path)
     try:
         while time.monotonic() < deadline:
             if server.poll() is not None:
@@ -1949,7 +2006,7 @@ def _start_studio_server(
                     )
             if progress is not None:
                 progress.poll()
-            # The cap measures time since bytes last arrived; log growth does not count (health polls and
+            # The cap measures time since bytes last arrived; log growth does not count (progress polls and
             # heartbeats keep it growing while nothing loads).
             bytes_now = progress.downloaded_bytes if progress is not None else 0
             if bytes_now > downloaded_bytes:
@@ -1957,13 +2014,13 @@ def _start_studio_server(
             downloaded_bytes = bytes_now
             # New children emit an early key marker, so wait for the Model loaded banner; older ones print the key only after load.
             ready_signal = "Model loaded:" in tail if early_key_seen else "sk-unsloth-" in tail
-            if _studio_healthy(base) and ready_signal:
+            if ready_signal and _studio_healthy(base):
                 if progress is not None:
                     progress.complete()
                     progress.close()
                     progress = None
                 return base, server
-            time.sleep(2.0)
+            log_watch.wait(server)
     finally:
         if progress is not None:
             progress.close()
@@ -3969,8 +4026,11 @@ def _write_claude_settings(
 def _claude_version() -> Optional[tuple]:
     # None means no local `claude` (a --no-launch printout for another machine; assume a current build). An unparseable version is treated as too old for the new flags.
     executable = _which_with_install_dirs("claude")
-    if executable is None:
-        return None
+    return None if executable is None else _claude_executable_version(executable)
+
+
+@_remember_version
+def _claude_executable_version(executable: str) -> tuple:
     try:
         result = subprocess.run(
             [executable, "--version"],
@@ -4129,6 +4189,7 @@ _CODEX_REASONING_REQUEST_MIN_VERSION = (0, 145, 0)
 _PI_SAMPLING_PARAMS_MIN_VERSION = (0, 84, 0)
 
 
+@_remember_version
 def _codex_executable_version(executable: str) -> Optional[tuple[int, int, int]]:
     try:
         output = subprocess.check_output(
@@ -5785,6 +5846,8 @@ def _install_agent(
     install_command, install_env = _install_command(install_hint)
     try:
         result = subprocess.run(install_command, env = install_env)
+        # An updated npm shim can keep its size and time.
+        _probed_versions.clear()
     except OSError as exc:
         _fail(
             f"Could not run the install command: {exc}. "

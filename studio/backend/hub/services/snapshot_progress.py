@@ -22,6 +22,7 @@ from hub.utils.state_dir import RepoType
 from hub.utils.hf_cache_state import (
     blob_bytes_present,
     incomplete_blob_hash,
+    is_leftover_ref_temp,
     preferred_repo_cache_dirs,
     snapshot_selection_key,
 )
@@ -296,7 +297,7 @@ def _referenced_commits(entry: Path) -> "frozenset[str]":
         return frozenset()
     for ref in refs:
         try:
-            if not ref.is_file():
+            if not ref.is_file() or is_leftover_ref_temp(ref.name):
                 continue
             commit = download_manifest.normalized_commit_hash(
                 ref.read_text(encoding = "utf-8").strip()

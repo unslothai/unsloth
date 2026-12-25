@@ -166,6 +166,17 @@ def _does_not_work():
     return True
 
 
+def _tell_gptqmodel():
+    """gptqmodel imported before unsloth has already noted that Triton works, and would crash at the first forward."""
+    for name, module in list(sys.modules.items()):
+        if module is not None and name.startswith("gptqmodel."):
+            for flag, value in list(vars(module).items()):
+                if value is True and flag.lower().endswith(
+                    ("triton_available", "triton_dequant_available")
+                ):
+                    setattr(module, flag, False)
+
+
 def switch_off():
     """Call before unsloth_zoo is imported. True when Triton is off."""
     global IS_OFF
@@ -188,6 +199,7 @@ def switch_off():
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     # Makes `import triton` raise ModuleNotFoundError; a refused Triton left only submodules behind.
     sys.modules.update(dict.fromkeys(saved), triton = None)
+    _tell_gptqmodel()
     if "torch.utils._triton" in sys.modules:  # its answers from before are cached
         for asked in vars(torch.utils._triton).values():
             getattr(asked, "cache_clear", int)()

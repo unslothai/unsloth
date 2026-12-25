@@ -1950,10 +1950,19 @@ def fix_transformers_chat_template_path_traversal():
 _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG = "_unsloth_patched_gemma4_tool_arguments"
 
 
-def _object_arguments(conversations):
-    """JSON-object string arguments -> dicts; returns the input itself when nothing parses."""
-    import json
+def _object_arguments(function):
+    arguments = function.get("arguments")
+    if not isinstance(arguments, str):
+        return arguments
+    try:
+        parsed = json.loads(arguments)
+    # RecursionError: deeply nested input.
+    except (ValueError, RecursionError):
+        return arguments
+    return parsed if isinstance(parsed, dict) else arguments
 
+
+def _with_arguments(conversations, convert):
     changed = False
     result = []
     for conversation in conversations:
@@ -1971,19 +1980,12 @@ def _object_arguments(conversations):
                 nested = isinstance(function, dict)
                 if not nested:
                     function = call if isinstance(call, dict) else {}
-                arguments = function.get("arguments")
-                if not isinstance(arguments, str):
-                    continue
-                try:
-                    parsed = json.loads(arguments)
-                # RecursionError: deeply nested input; keep the string as before.
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(parsed, dict):
+                arguments = convert(function)
+                if arguments is function.get("arguments"):
                     continue
                 if new_calls is None:
                     new_calls = list(calls)
-                function = {**function, "arguments": parsed}
+                function = {**function, "arguments": arguments}
                 new_calls[j] = {**call, "function": function} if nested else function
             if new_calls is not None:
                 if new_conversation is conversation:
@@ -2041,6 +2043,100 @@ def _template_misreads_string_arguments(chat_template, render):
     return rendered(json.dumps(arguments)) != from_object
 
 
+def _without_null_keys(schema, names = False):
+    """Keeps literal values, whose nulls the author may have written. names: keys are parameter names."""
+    if isinstance(schema, dict):
+        cleaned = {}
+        for key, value in schema.items():
+            if not names and key in ("default", "const", "enum", "examples"):
+                if value is not None or key in ("default", "const"):
+                    cleaned[key] = value
+            elif value is not None:
+                cleaned[key] = _without_null_keys(value, not names and key == "properties")
+        return cleaned
+    return [_without_null_keys(item) for item in schema] if isinstance(schema, list) else schema
+
+
+def _with_clean_parameters(tool):
+    if not isinstance(tool, dict):
+        return tool
+    if isinstance(tool.get("function"), dict):
+        return {**tool, "function": _with_clean_parameters(tool["function"])}
+    if "parameters" not in tool:
+        return tool
+    return {**tool, "parameters": _without_null_keys(tool["parameters"])}
+
+
+def _without_left_out(value, schema):
+    schema = schema if isinstance(schema, dict) else {}
+    if any(schema.get(key) for key in ("$ref", "anyOf", "oneOf", "allOf")):
+        return value  # what it requires is written elsewhere
+
+    def part(name, kind):
+        found = schema.get(name)
+        return found if isinstance(found, kind) else kind()
+
+    if isinstance(value, dict):
+        return {
+            key: _without_left_out(item, part("properties", dict).get(key))
+            for key, item in value.items()
+            if item is not None or key in part("required", list)
+        }
+    if isinstance(value, list):
+        return [_without_left_out(item, part("items", dict)) for item in value]
+    return value
+
+
+def _function_and_properties(tool):
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    function = function if isinstance(function, dict) else {}
+    schema = function.get("parameters")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    return function, properties if isinstance(properties, dict) else None
+
+
+def _without_dataset_nulls(conversations, tools):
+    """Drops the Nones datasets add to tools and calls; other Nones stay, as the author may mean them."""
+    schemas, declared = {}, {}
+
+    def convert(function):
+        name, arguments = function.get("name"), function.get("arguments")
+        if not isinstance(arguments, dict) or all(
+            value is not None for value in arguments.values()
+        ):
+            return arguments
+        if not schemas:
+            for tool in tools:
+                definition, properties = _function_and_properties(tool)
+                if not definition:
+                    continue
+                schemas[definition.get("name")] = definition.get("parameters")
+                if properties is not None:
+                    declared[definition.get("name")] = {
+                        key for key, value in properties.items() if value is not None
+                    }
+        if name not in schemas:
+            return arguments
+        schema = schemas[name]
+        if isinstance(schema, dict) and schema.get("additionalProperties") not in (None, False):
+            return arguments
+        nulls = {key for key, value in arguments.items() if value is None}
+        if not schema:
+            foreign = nulls
+        elif name not in declared:
+            foreign = nulls & set().union(*declared.values())
+        else:
+            foreign = nulls - declared[name]
+        return _without_left_out(arguments, schema) if foreign else arguments
+
+    conversations = _with_arguments(conversations, convert)
+    for tool in tools:
+        properties = _function_and_properties(tool)[1]
+        if properties and None in properties.values():
+            return conversations, [_with_clean_parameters(tool) for tool in tools]
+    return conversations, tools
+
+
 # Reasoning field names datasets use, in the order transformers >= 5.22 prefers them.
 _REASONING_FIELDS = ("reasoning_content", "thinking", "reasoning")
 
@@ -2091,10 +2187,40 @@ def _reasoning_under_template_names(conversations, fields):
     return result if changed else conversations
 
 
+def _wrapped_tool(tool):
+    """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
+    chat templates read. None when it is no function definition."""
+    if not isinstance(tool, dict) or tool.get("type", "function") != "function":
+        return None
+    if "function" not in tool:
+        tool = {"function": {key: value for key, value in tool.items() if key != "type"}}
+    function = tool["function"]
+    if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+        return None
+    return {"type": "function", **tool}
+
+
+def _decode_tool_schemas(tools):
+    """Decodes a dataset's tools that are each their own JSON string. A list with
+    anything unreadable is returned as is, for the error transformers raises."""
+    if not isinstance(tools, (list, tuple)) or not any(isinstance(tool, str) for tool in tools):
+        return tools
+    decoded = []
+    for tool in tools:
+        if isinstance(tool, str):
+            try:
+                tool = _wrapped_tool(json.loads(tool))
+            except (ValueError, RecursionError):
+                return tools
+            if tool is None:
+                return tools
+        decoded.append(tool)
+    return decoded
+
+
 def fix_gemma4_string_tool_arguments():
-    # Before any chat template renders: decode JSON-string tool arguments for templates that need
-    # a mapping, and copy reasoning to the field names the template reads.
     try:
+        from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
     except Exception as e:
         logger.info(f"Unsloth: Skipping the Gemma 4 tool argument fix ({e})")
@@ -2105,10 +2231,28 @@ def fix_gemma4_string_tool_arguments():
 
     @functools.wraps(original)
     def render_jinja_template(*args, **kwargs):
+        tools = _decode_tool_schemas(args[1] if len(args) > 1 else kwargs.get("tools"))
+        if len(args) > 1:
+            args = (args[0], tools, *args[2:])
+        elif tools is not None:
+            kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         conversations = args[0] if args else kwargs.get("conversations")
+        if isinstance(tools, list) and conversations is not None:
+            tools = [
+                chat_template_utils.get_json_schema(tool)
+                if not isinstance(tool, dict)
+                and (inspect.isfunction(tool) or inspect.ismethod(tool))
+                else tool
+                for tool in tools
+            ]
+            conversations, tools = _without_dataset_nulls(conversations, tools)
+            args = (conversations, tools)[: len(args)] + args[2:]
+            for name, value in (("conversations", conversations), ("tools", tools)):
+                if name in kwargs:
+                    kwargs[name] = value
         if isinstance(chat_template, str) and conversations is not None:
-            decoded = _object_arguments(conversations)
+            decoded = _with_arguments(conversations, _object_arguments)
             if decoded is not conversations and _template_misreads_string_arguments(
                 chat_template, original
             ):
@@ -2124,6 +2268,19 @@ def fix_gemma4_string_tool_arguments():
                 kwargs["conversations"] = _reasoning_under_template_names(
                     kwargs["conversations"], fields
                 )
+        try:
+            return original(*args, **kwargs)
+        except UndefinedError:
+            # Mistral, Gemma and gpt-oss templates read tool.function, which a flat definition lacks.
+            if not isinstance(tools, (list, tuple)):
+                raise
+            wrapped = [_wrapped_tool(tool) or tool for tool in tools]
+            if wrapped == list(tools):
+                raise
+        if len(args) > 1:
+            args = (args[0], wrapped, *args[2:])
+        else:
+            kwargs["tools"] = wrapped
         return original(*args, **kwargs)
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)
@@ -10307,6 +10464,25 @@ def _torch_is_rocm():
     return _is_rocm_torch(torch)
 
 
+def raise_open_file_limit(want = 65536):
+    """ROCm torch keeps every compiled kernel's file open, so long runs pass the usual soft limit of 1024."""
+    if (
+        sys.platform != "linux"
+        or os.environ.get("UNSLOTH_RAISE_FILE_LIMIT", "1") == "0"
+        or not _torch_is_rocm()
+    ):
+        return
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = want if hard == resource.RLIM_INFINITY else min(want, hard)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
 def _sdpa_has_flag(fn, flag):
     """``flag`` on ``fn`` or anything it wraps (later SDPA wrappers keep ``__wrapped__``)."""
     for _ in range(32):
@@ -10598,12 +10774,18 @@ def _shell_env_ref(name: str) -> str:
     return f'"${name}"'
 
 
-# PyTorch publishes no torchcodec for cu135; the cu134 build has the same CUDA major.
-_TORCHCODEC_INDEX_TAGS = {"cu135": "cu134"}
+# The cpu build works beside any torch and needs no NVIDIA library; Studio installs it too.
+_TORCHCODEC_INDEX_TAGS = {f"cu{n}": "cpu" for n in range(110, 200)}
 
 
-def _torch_index_url_for_remedy(local_tag: str) -> str:
-    """The index a torchcodec remedy should name for a `+local_tag` torch.
+def _is_linux_arm64() -> bool:
+    return sys.platform.startswith("linux") and platform.machine().lower() in ("aarch64", "arm64")
+
+
+def _torch_index_url_for_remedy(
+    local_tag: str, codec: "tuple[int, ...]" = _TORCHCODEC_ABI_STABLE_CODEC
+) -> str:
+    """
 
     An explicitly configured index wins, exactly as it does in
     install_python_stack._torchcodec_index_url: on an authenticated, corporate or
@@ -10615,7 +10797,9 @@ def _torch_index_url_for_remedy(local_tag: str) -> str:
         # The variable, not its value: mirror URLs may carry credentials and this lands in logs.
         return _shell_env_ref("UNSLOTH_TORCH_INDEX_URL")
     leaf = os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY", "").strip().strip("/") or local_tag
-    leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
+    # The cpu index has Linux ARM64 builds from 0.13 only; older lines exist on the CUDA indexes.
+    if codec >= _TORCHCODEC_ABI_STABLE_CODEC or not _is_linux_arm64():
+        leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
     if os.environ.get("UNSLOTH_PYTORCH_MIRROR", "").strip():
         # UNSLOTH_PYTORCH_MIRROR replaces the base of every install_python_stack index, so naming the public site fails on an air-gapped host.
         return f"{_shell_env_ref('UNSLOTH_PYTORCH_MIRROR')}/{leaf}"
@@ -10655,21 +10839,17 @@ def _torchcodec_version_mismatch_hint() -> str | None:
     codec_minor = ".".join(str(p) for p in codec_release)
 
     def _index_flag(recommended: "tuple[int, ...]") -> str:
-        """`--index-url ...` when torch carries an accelerator tag, else "".
-
-        torchcodec ships one wheel per accelerator, so a remedy that installs the right
-        version from the default index still lands a codec that cannot dlopen on a cu126 or
-        cu128 venv. Mirrors install_python_stack._torchcodec_index_url, including the lines
-        it will not pin: torchcodec 0.1 and 0.2 exist on PyPI only.
-        """
+        """`--index-url ...` when torch carries an accelerator tag, else ""."""
         if recommended < (0, 3):
             return ""
         local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
         if local == "cpu" or re.fullmatch(r"cu\d+", local or ""):
-            return f"--index-url {_torch_index_url_for_remedy(local)} "
+            return f"--index-url {_torch_index_url_for_remedy(local, recommended)} "
         return ""
 
     allowed = _TORCH_TORCHCODEC_MINORS.get(torch_minor)
+    if torch_at_abi and _is_linux_arm64() and codec_minor not in (allowed or ()):
+        allowed = None
     if allowed is None:
         # No lockstep row for this torch: silent below the ABI floor, and at or above it the codec must be pre-0.12.
         if not torch_at_abi:
@@ -10737,9 +10917,12 @@ def _torchcodec_provenance_hint() -> "str | None":
     codec_local = codec_version.partition("+")[2].strip().lower()
     if codec_local in (torch_local, _TORCHCODEC_INDEX_TAGS.get(torch_local, torch_local)):
         return None  # same provenance, so the failure is something this cannot name
+    if not codec_local and re.fullmatch(r"0\.(\d|10)(\..*)?", codec_version):
+        return (
+            None  # a cpu build: they carry a tag from 0.11 on, and no older untagged build has CUDA
+        )
     if not (torch_local == "cpu" or re.fullmatch(r"cu\d+", torch_local or "")):
         return None  # rocm and xpu publish no torchcodec under this name
-    index = _torch_index_url_for_remedy(torch_local)
     codec_from = codec_local or "the default index"
     # Pin the version window: a bare torchcodec on an accelerator index gets a wrong-version build
     try:
@@ -10749,14 +10932,17 @@ def _torchcodec_provenance_hint() -> "str | None":
     except Exception:
         torch_release = ()
     allowed = _TORCH_TORCHCODEC_MINORS.get(".".join(str(p) for p in torch_release))
-    if allowed:
+    line = _TORCHCODEC_ABI_STABLE_CODEC
+    if allowed and not (torch_release >= _TORCHCODEC_ABI_STABLE_TORCH and _is_linux_arm64()):
         pin = sorted(allowed)[-1]
+        line = tuple(int(x) for x in pin.split("."))
         want = f"'torchcodec>={pin},{_torchcodec_exclusive_upper(pin)}'"
     elif torch_release and torch_release >= _TORCHCODEC_ABI_STABLE_TORCH:
         abi = ".".join(str(p) for p in _TORCHCODEC_ABI_STABLE_CODEC)
         want = f"'torchcodec>={abi}.0'"
     else:
         want = "torchcodec"
+    index = _torch_index_url_for_remedy(torch_local, line)
     # Different indexes only make a mismatch possible; a missing libavutil is equally likely.
     return (
         f"torchcodec {codec_version or '?'} came from {codec_from} while "
@@ -16364,6 +16550,23 @@ def _ct_prepare_packed_embeddings(model, buffers):
     return packed
 
 
+@contextlib.contextmanager
+def _ct_compress_on_every_rank():
+    """With a process group open, compressed-tensors >= 0.17 compresses each layer on one rank and broadcasts it. Before the
+    weights are read the model is on the meta device and has nothing to send, so every rank prepares all layers itself."""
+    try:
+        from compressed_tensors.compressors.model_compressors import model_compressor
+        shared = model_compressor.is_distributed
+    except (ImportError, AttributeError):
+        yield
+        return
+    model_compressor.is_distributed = lambda: False
+    try:
+        yield
+    finally:
+        model_compressor.is_distributed = shared
+
+
 def fix_compressed_tensors_model_setup():
     """Load the compressed-tensors checkpoints (FP8, NVFP4) that _ct_config_for_unsloth describes."""
     if importlib.util.find_spec("compressed_tensors") is None:
@@ -16397,7 +16600,8 @@ def fix_compressed_tensors_model_setup():
         # Transformers imports the function inside this method, so it is replaced only for this load.
         ct_quantization.apply_quantization_config = apply_quantization_config
         try:
-            result = method(self, model, *args, **kwargs)
+            with _ct_compress_on_every_rank():
+                result = method(self, model, *args, **kwargs)
         finally:
             ct_quantization.apply_quantization_config = apply
         self._unsloth_packed_embeddings = _ct_prepare_packed_embeddings(model, buffers)
@@ -16580,6 +16784,97 @@ def fix_transformers_nemochonk_native():
         return tokenizer_original(cls, path, *args, **kwargs)
 
     AutoTokenizer.from_pretrained = classmethod(tokenizer_from_pretrained)
+
+
+# Tekken tokenizer.json conversions such as Devstral and Magistral shipped Llama 3's split, not tekken.json's.
+_TEKKEN_WRONG_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+_TEKKEN_SPLIT = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def _use_tekken_split(tokenizer):
+    state = json.loads(tokenizer.pre_tokenizer.__getstate__())
+    first = (state.get("pretokenizers") or [{}])[0]
+    if (first.get("pattern") or {}).get("Regex") == _TEKKEN_WRONG_SPLIT:
+        from tokenizers import Regex, pre_tokenizers
+        tokenizer.pre_tokenizer[0] = pre_tokenizers.Split(Regex(_TEKKEN_SPLIT), "isolated")
+    return tokenizer
+
+
+def fix_transformers_mistral_tokenizer_choice():
+    """Prefer tokenizer.json when present: MistralCommonBackend has no Jinja chat template and rejects chats ending in
+    a reply. Its token ids are kept, also where tokenizer.json has the wrong split."""
+    try:
+        from transformers.models.auto import tokenization_auto
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+        from transformers.utils import cached_file
+    except Exception:
+        return
+    original = getattr(tokenization_auto, "_use_mistral_format", None)
+    if original is None or getattr(original, "_unsloth_prefers_tokenizer_json", False):
+        return
+    chosen = threading.local()
+
+    @functools.wraps(original)
+    def _use_mistral_format(
+        pretrained_model_name_or_path,
+        mistral_format = None,
+        **kwargs,
+    ):
+        chosen.repo = None
+        use = original(pretrained_model_name_or_path, mistral_format = mistral_format, **kwargs)
+        if not use or mistral_format is not None:
+            return use
+        hub_names = ("subfolder", "revision", "token", "cache_dir", "local_files_only")
+        hub_kwargs = {name: kwargs[name] for name in hub_names if kwargs.get(name) is not None}
+
+        def find(filename):
+            return cached_file(
+                pretrained_model_name_or_path,
+                filename,
+                _raise_exceptions_for_gated_repo = False,
+                _raise_exceptions_for_missing_entries = False,
+                _raise_exceptions_for_connection_errors = False,
+                **hub_kwargs,
+            )
+
+        if find("tokenizer.json") is None:
+            return True
+        config = find("config.json")
+        if config is not None:
+            model_type = json.loads(Path(config).read_text(encoding = "utf-8")).get("model_type")
+            # VoxtralProcessor calls mistral-common's own audio encoder.
+            if str(model_type).startswith("voxtral"):
+                return True
+        chosen.repo = str(pretrained_model_name_or_path)
+        return False
+
+    _use_mistral_format._unsloth_prefers_tokenizer_json = True
+    tokenization_auto._use_mistral_format = _use_mistral_format
+
+    regex_patch = TokenizersBackend.__dict__.get("_patch_mistral_regex")
+    if not isinstance(regex_patch, classmethod):
+        return
+    regex_patch = regex_patch.__func__
+
+    @functools.wraps(regex_patch)
+    def _patch_mistral_regex(cls, tokenizer, pretrained_model_name_or_path, *args, **kwargs):
+        repo, chosen.repo = getattr(chosen, "repo", None), None
+        if (
+            repo is not None
+            and repo == str(pretrained_model_name_or_path)
+            and kwargs.get("fix_mistral_regex") is None
+        ):
+            return _use_tekken_split(tokenizer)
+        return regex_patch(cls, tokenizer, pretrained_model_name_or_path, *args, **kwargs)
+
+    TokenizersBackend._patch_mistral_regex = classmethod(_patch_mistral_regex)
 
 
 class _BailingHybridLowRankQuery:

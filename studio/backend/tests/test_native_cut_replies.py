@@ -753,6 +753,15 @@ def test_an_answer_cut_on_the_last_pass_goes_on(monkeypatch):
     assert len(ran) == 1 and shown[-1] == _story(700)
 
 
+def test_a_last_answer_that_is_only_a_cut_bare_call_goes_on_and_is_then_explained(monkeypatch):
+    final = _call("llama", _story(400), "python")
+    writer = _Writer([_call("xml", "a"), final], 2048)
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _tool("python")], max_tool_iterations = 1)
+    assert writer.prompts[-1][-1]["role"] == "assistant" and not writer.replies
+    assert len(ran) == 1 and not any("{" in text for text in shown), shown
+    assert "".join(shown).count("its tools ran out") == 1, shown
+
+
 def test_the_history_holds_a_shortened_call_once_and_whole(monkeypatch):
     writer = _Writer([_call("xml", _PAGE), _call("xml", "a"), "Finished."], 4096)
     writer.run(monkeypatch)

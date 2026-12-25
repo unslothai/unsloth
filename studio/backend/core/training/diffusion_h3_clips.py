@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 from typing import Any, Callable, Optional
+from core.inference.video_frames import decoded_frames, frame_threads_first
 from core.training.diffusion_caption_files import (
     caption_sidecar_index,
     find_caption_sidecar,
@@ -204,6 +205,7 @@ def open_clip(av: Any, path: str | os.PathLike[str]) -> Any:
     return av.open(str(path), container_options = {"protocol_whitelist": "file"})
 
 
+@frame_threads_first
 def decode_clip(
     path: str | os.PathLike[str],
     *,
@@ -243,7 +245,7 @@ def decode_clip(
 
         frames: list[Any] = []
         next_target = 0
-        for source_index, frame in enumerate(container.decode(video = 0)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             if len(frames) >= num_frames:
                 break
             if int(next_target * source_fps / H3_FPS) > source_index:
