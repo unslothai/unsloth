@@ -7,7 +7,8 @@ Base and LoRA one by one are three launches and more per layer, and at a few row
 arithmetic. One pass over K multiplies the packed weight and sums X @ A; the LoRA part joins the fp32 sum before the one
 rounding. The 16-bit NF4 levels enter the products without the block's scale, which multiplies the fp32 sum. They are
 stored times LEVEL, the factor in 1 to 2 for which the 16-bit levels are closest to the exact ones: 0.4 of the error of
-the plain ones in fp16, 0.6 in bf16. UNSLOTH_NF4_LORA_ROWS_CUDA=0 turns it off."""
+the plain ones in fp16, 0.6 in bf16. UNSLOTH_NF4_LORA_ROWS_CUDA=0 turns it off, 2 to 32 takes it up to that
+many rows on any card."""
 
 import ctypes
 import os
@@ -431,7 +432,12 @@ def most_rows(index):
     if rows is None:
         rows = 0
         if _ENV != "0" and torch.version.cuda is not None and not is_rocm_torch(torch):
-            rows = MAX_ROWS if _ENV == "all" else _ROWS.get(C.arch(index), 0)
+            if _ENV == "all":
+                rows = MAX_ROWS
+            elif _ENV.isdigit() and int(_ENV) > 1:
+                rows = min(int(_ENV), MAX_ROWS)
+            else:
+                rows = _ROWS.get(C.arch(index), 0)
         _TAKES[index] = rows
     return 0 if _FAILED else rows
 

@@ -160,6 +160,9 @@ def test_other_cards_and_the_switch_leave_it_off(monkeypatch):
     monkeypatch.setattr(L, "_TAKES", {})
     monkeypatch.setattr(L, "_ENV", "0")
     assert L.most_rows(0) == 0
+    monkeypatch.setattr(L, "_TAKES", {})
+    monkeypatch.setattr(L, "_ENV", "16")
+    assert (L.most_rows(0), L.most_rows(1)) == (16, 16)
 
 
 def test_an_x_on_the_cpu_is_left_alone():
