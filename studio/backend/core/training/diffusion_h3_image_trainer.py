@@ -469,17 +469,17 @@ def run_h3_image_lora_training(
     rng = random.Random(cfg.seed)
     torch.manual_seed(cfg.seed)
     save_on_stop = True
+    stop_seen = False
 
     def _check_stop() -> bool:
-        nonlocal save_on_stop
-        if should_stop is None:
-            return False
-        sig = should_stop()
-        if not sig:
-            return False
-        if isinstance(sig, dict) and sig.get("save") is False:
-            save_on_stop = False
-        return True
+        # Latched: polling drains the request, and a preview's poll may be the one that reads it.
+        nonlocal save_on_stop, stop_seen
+        sig = should_stop() if should_stop is not None else None
+        if sig:
+            stop_seen = True
+            if isinstance(sig, dict) and sig.get("save") is False:
+                save_on_stop = False
+        return stop_seen
 
     device = resolve_train_device()
     if device == "cuda" and not flow_bf16_trainable():
@@ -925,6 +925,8 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
 
     _target_error("before")
     _sample_round(0)
+    if _check_stop():
+        return _stopped_early()
     index_sampler = PermutationBatchSampler(len(paths), rng)
     transformer.train()
     stopped = False

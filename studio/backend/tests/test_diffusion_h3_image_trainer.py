@@ -64,6 +64,7 @@ def _train(
     out,
     monkeypatch,
     steps = 24,
+    should_stop = None,
     **extra,
 ):
     from core.training import diffusion_h3_image_trainer as trainer
@@ -95,7 +96,7 @@ def _train(
         **extra,
     )
     assert get_trainer("minimax-h3-image") is trainer.run_h3_image_lora_training
-    trainer.run_h3_image_lora_training(cfg, on_event = events.append)
+    trainer.run_h3_image_lora_training(cfg, on_event = events.append, should_stop = should_stop)
     return events
 
 
@@ -151,6 +152,49 @@ def test_trainer_end_to_end_loss_falls_and_saves_trunk_keys(
     }
     adapter = json.loads(meta["lora_adapter_metadata"])
     assert adapter["transformer.r"] == 4
+
+
+@pytest.mark.parametrize("save", [True, False])
+@pytest.mark.parametrize("at_step", [0, 2])
+def test_a_stop_during_the_preview_ends_the_run(
+    release, dataset, tmp_path, monkeypatch, at_step, save
+):
+    _stack()
+    import queue
+
+    from core.training import diffusion_samples
+    from core.training.diffusion_lora_trainer import _drain_stop_queue
+
+    monkeypatch.setattr("core.inference.diffusion_lora.loras_dir", lambda: tmp_path)
+    stop_queue = queue.Queue()
+    real_round = diffusion_samples.run_sample_round
+
+    def round_with_stop(plan, step, render, *args, **kwargs):
+        def render_then_stop(index, prompt):
+            image = render(index, prompt)
+            if step == at_step and index == 0:
+                # What the service sends, once, while the first of two previews is drawn.
+                stop_queue.put(True if save else {"save": False})
+            return image
+
+        return real_round(plan, step, render_then_stop, *args, **kwargs)
+
+    monkeypatch.setattr(diffusion_samples, "run_sample_round", round_with_stop)
+    events = _train(
+        release,
+        dataset,
+        tmp_path / "out",
+        monkeypatch,
+        steps = 3,
+        should_stop = lambda: _drain_stop_queue(stop_queue, None),
+        sample_every = 2,
+        sample_prompts = ("a cat", "a dog"),
+    )
+    assert not [e for e in events if e["type"] == "warning" and "Sample" in e["message"]]
+    done = [e for e in events if e["type"] == "complete"][-1]
+    assert (done["stopped"], done["steps_run"]) == (True, at_step)
+    # Nothing was trained at step 0, so there is no adapter to keep there.
+    assert bool(done["lora_path"]) is (save and at_step > 0)
 
 
 def test_trained_adapter_merges_into_the_inference_load_and_changes_the_output(
