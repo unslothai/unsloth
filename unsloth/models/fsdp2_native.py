@@ -1584,7 +1584,7 @@ def _unify_dtypes(
         else set()
     )
     n = 0
-    seen = set()
+    seen = {id(p) for p in _expert_parallel_params(model)}  # not FSDP2's: they keep their dtype
     for params in groups:
         params = [p for p in params if id(p) not in seen and not seen.add(id(p))]
         trainable = [p for p in params if _floating(p) and p.requires_grad]
@@ -2899,7 +2899,10 @@ def _sync_trainable_from_first_rank(
     params = [
         p
         for p in model.parameters()
-        if p.requires_grad and p.device.type != "meta" and _floating(p)
+        if p.requires_grad
+        and p.device.type != "meta"
+        and _floating(p)
+        and getattr(p, "_unsloth_ep", None) is None
     ]
     if not params or dist.get_world_size() == 1:
         return 0
@@ -3089,6 +3092,29 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 f"(fully_shard(ignored_params), torch 2.7+); this is torch {torch.__version__}."
             )
         config = dataclasses.replace(config, shard_frozen = False)
+    if _is_unsloth_expert_parallel(model):  # also a rank that holds none of the experts
+        if not _supports_ignored_params(fully_shard):
+            raise RuntimeError(
+                "Unsloth: expert parallel x native FSDP2 keeps every rank's own experts out of FSDP2 "
+                f"(fully_shard(ignored_params), torch 2.7+); this is torch {torch.__version__}."
+            )
+        if config.mesh is not None:
+            raise RuntimeError(
+                "Unsloth: expert parallel x native FSDP2 shards the rest of the model over every rank; a mesh of "
+                "your own is not supported there."
+            )
+        from .layout_offload import asked
+
+        if config.cpu_offload or asked(model) is not None:
+            raise RuntimeError(
+                "Unsloth: native FSDP2 cpu_offload and offload_layers are not supported under expert parallel with "
+                "FSDP2 yet: the experts stay on the GPU. Unset UNSLOTH_FSDP2_CPU_OFFLOAD, load with "
+                "offload_layers = 0, or drop ep."
+            )
+        config = dataclasses.replace(
+            config,
+            ignored_params = set(config.ignored_params or ()) | _expert_parallel_params(model),
+        )
     if (
         config.shard_frozen is None
         and _supports_ignored_params(fully_shard)
@@ -3833,6 +3859,12 @@ def native_full_state_dict(
     {} on the others."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_model_state_dict
 
+    if _is_unsloth_expert_parallel(model):
+        raise NotImplementedError(
+            "Unsloth: native_full_state_dict / accelerator.get_state_dict under expert parallel would hold only one "
+            "rank's experts. Call model.save_pretrained(directory) or trainer.save_model(directory) on every rank, "
+            "which gather them."
+        )
     from .fsdp2_save import mesh_writer_rank
 
     writer_rank = mesh_writer_rank(model) if cpu_offload else 0
@@ -5626,7 +5658,8 @@ def _embedding_load_state(root, optimizer, state):
     live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
     # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains.
     same_split = any(g.get("optim_bits") == 32 for g in saved) == live_split
-    if same_split and len(saved) == len(optimizer.param_groups):
+    dropped = _dropped_empty_group(saved, optimizer.param_groups)
+    if same_split and len(saved) == len(optimizer.param_groups) and not dropped:
         return state
     from .portable_resume import _check_merged_groups
 
@@ -5680,8 +5713,13 @@ def _marks_32(groups):
 
 
 def _dropped_empty_group(saved, live):
-    # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA).
-    return len(saved) < len(live) and any(not g["params"] for g in live)
+    if all(g["params"] for g in live):
+        return False
+    # Sharded checkpoint metadata has no parameter names, so named is False there.
+    named = all(isinstance(g.get("params"), (list, tuple)) for g in saved)
+    return len(saved) < len(live) or (
+        named and (len(saved) > len(live) or all(g["params"] for g in saved))
+    )
 
 
 def _regroup_positional_embeddings(trainer, inner, state, numels):
@@ -6611,7 +6649,7 @@ def _dcp_embedding_group_targets(optimizer, state, directory):
         return
     if unsplit and not (
         any("optim_bits" in g for g in saved.values())
-        or _dropped_empty_group(saved, optimizer.param_groups)
+        or _dropped_empty_group(list(saved.values()), optimizer.param_groups)
     ):
         return
     live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
@@ -8624,6 +8662,12 @@ def _expert_parallel_requested(model):
     return False
 
 
+def _expert_parallel_params(model):
+    if not _is_unsloth_expert_parallel(model):
+        return set()
+    return {p for p in model.parameters() if getattr(p, "_unsloth_ep", None) is not None}
+
+
 def _is_unsloth_expert_parallel(model):
     """apply_expert_parallel keeps its ep mesh under `_unsloth_ep` on every wrapper level. The same walk as
     _utils._is_unsloth_expert_parallel, kept here because this module also runs without `unsloth` imported
@@ -8653,12 +8697,7 @@ def _refuse_tensor_parallel_model(
     if not isinstance(model, nn.Module) or getattr(model, _NATIVE_FLAG, False):
         return False
     if _is_unsloth_expert_parallel(model):
-        # Each rank holds its own expert slices: FSDP2 would sync rank 0's values into them before sharding.
-        raise RuntimeError(
-            "Unsloth: native FSDP2 does not compose with Unsloth expert parallelism (apply_expert_parallel / "
-            'UNSLOTH_PARALLEL="ep=N"): every rank holds different expert slices. Unset UNSLOTH_FSDP2 for '
-            "expert parallel, or drop ep for FSDP2."
-        )
+        return False  # shard_model leaves this rank's experts out and shards the rest
     tp_size = getattr(model, "tp_size", None)
     try:
         tp_size = int(tp_size) if tp_size is not None else None
