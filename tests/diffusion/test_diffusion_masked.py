@@ -820,22 +820,39 @@ def test_every_evaluation_scores_the_same_noise(tmp_path):
     )
     row = list(range(10, 26))
     rows = datasets.Dataset.from_list([{"input_ids": row, "labels": row}] * 4)
-    trainer = DiffusionTrainer(
-        model = Qwen3ForCausalLM(config),
-        processing_class = tokenizer,
-        train_dataset = rows,
-        eval_dataset = rows,
-        args = DiffusionConfig(
-            output_dir = str(tmp_path),
-            use_cpu = True,
-            bf16 = False,
-            fp16 = False,
-            report_to = "none",
-            remove_unused_columns = False,
-            dataset_kwargs = {"skip_prepare_dataset": True},
-        ),
-    )
+
+    def make_trainer(**evaluation):
+        torch.manual_seed(0)
+        return DiffusionTrainer(
+            model = Qwen3ForCausalLM(config),
+            processing_class = tokenizer,
+            train_dataset = rows,
+            eval_dataset = rows,
+            args = DiffusionConfig(
+                output_dir = str(tmp_path),
+                max_steps = 3,
+                learning_rate = 1e-2,
+                save_strategy = "no",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+                report_to = "none",
+                remove_unused_columns = False,
+                dataset_kwargs = {"skip_prepare_dataset": True},
+                **evaluation,
+            ),
+        )
+
+    trainer = make_trainer()
     training_noise = torch.get_rng_state()
     losses = {trainer.evaluate()["eval_loss"] for _ in range(3)}
     assert len(losses) == 1  # nothing was trained in between
+    trainer.predict(rows)
     assert torch.equal(torch.get_rng_state(), training_noise)
+
+    trained = []
+    for evaluation in ({}, dict(eval_strategy = "steps", eval_steps = 1, eval_on_start = True)):
+        trainer = make_trainer(**evaluation)
+        trainer.train()
+        trained.append(torch.cat([p.detach().flatten() for p in trainer.model.parameters()]))
+    assert torch.equal(*trained)  # evaluating does not change the training
