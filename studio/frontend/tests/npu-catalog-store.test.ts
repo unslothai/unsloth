@@ -32,6 +32,7 @@ function harness() {
   const running: { model: string; percent: number | null }[] = [];
   const backend = { reachable: true };
   const cancelled: string[] = [];
+  const panel: Record<string, { rows: number; percents: (number | null)[]; ended: unknown[]; shown: number; cancel: () => Promise<void> }> = {};
   const pull = (follow: boolean) => (id: string, onProgress: Progress) =>
     new Promise<void>((resolve, reject) => {
       pulls.push({
@@ -54,10 +55,24 @@ function harness() {
           if (source === "npu") activity.push(active);
         },
       },
+      "./npu-download-mirror": {
+        mirrorNpuDownload: (id: string, _model: unknown, cancel: () => Promise<void>) => {
+          const row = { rows: (panel[id]?.rows ?? 0) + 1, percents: [], ended: [], shown: 0, cancel } as (typeof panel)[string];
+          panel[id] = row;
+          return {
+            sized: () => {},
+            progress: (percent: number | null) => row.percents.push(percent),
+            show: () => { row.shown += 1; },
+            cancel: () => cancel().catch(() => undefined),
+            finish: (outcome: string, error?: string) => row.ended.push(error ? [outcome, error] : outcome),
+          };
+        },
+      },
       "./api": {
         NpuDownloadError,
         NpuDownloadCancelled,
         cancelNpuModelDownload: async (id: string) => {
+          if (!backend.reachable) throw new Error("Failed to fetch");
           cancelled.push(id);
         },
         listNpuDownloads: async () => {
@@ -86,6 +101,7 @@ function harness() {
     running,
     backend,
     cancelled,
+    panel,
   };
 }
 
@@ -457,4 +473,93 @@ test("a running pull counts as a download for the desktop quit warning", async (
   listings[0].resolve([]);
   await job;
   assert.equal(activity.at(-1), false);
+});
+
+test("the downloads panel gets one row per pull, its progress, and how it ended", async () => {
+  const { store, pulls, listings, panel } = harness();
+  const id = "gemma3-4b-FLM";
+  const end = async (event: { event: string } | null, error?: Error) => {
+    const job = store.followNpuDownload(id, { percent: 20 });
+    void store.followNpuDownload(id);
+    assert.equal(panel[id].rows, pulls.length);
+    const pull = pulls.at(-1)!;
+    pull.onProgress({ event: "progress", percent: 45 });
+    if (event) pull.onProgress(event);
+    const listed = listings.length;
+    pull.finish(error);
+    await until(() => listings.length === listed + 1);
+    listings[listed].resolve([]);
+    await job;
+    return panel[id].ended;
+  };
+  assert.deepEqual(await end({ event: "complete" }), ["complete"]);
+  assert.deepEqual(panel[id].percents, [20, 45]);
+  assert.deepEqual(await end(null, new NpuDownloadCancelled("stopped")), ["cancelled"]);
+  assert.deepEqual(await end(null, new NpuDownloadError("disk full")), [["error", "disk full"]]);
+});
+
+test("the panel's cancel stops the pull, and hears about it when that fails", async () => {
+  const { store, panel, cancelled, backend, toasts } = harness();
+  void store.followNpuDownload("gemma3-4b-FLM");
+  await panel["gemma3-4b-FLM"].cancel();
+  assert.deepEqual(cancelled, ["gemma3-4b-FLM"]);
+  backend.reachable = false;
+  await assert.rejects(panel["gemma3-4b-FLM"].cancel());
+  assert.deepEqual(toasts, ["Could not cancel gemma3-4b-FLM"]);
+  await store.cancelNpuDownload("gemma3-4b-FLM");
+});
+
+test("pulls the backend still runs are followed after a reload, and none is started", async () => {
+  const { store, pulls, running, panel, backend } = harness();
+  running.push({ model: "gemma3-4b-FLM", percent: 61 });
+  await store.followRunningNpuDownloads();
+  assert.deepEqual(pulls.map((pull) => [pull.id, pull.follow]), [["gemma3-4b-FLM", true]]);
+  assert.deepEqual(panel["gemma3-4b-FLM"].percents, [61]);
+  backend.reachable = false;
+  await store.followRunningNpuDownloads();
+  assert.equal(pulls.length, 1);
+});
+
+test("a cancel sent before the backend knew the pull is sent again once it runs", async () => {
+  const { store, pulls, listings, cancelled, toasts, panel } = harness();
+  const id = "gemma3-4b-FLM";
+  const job = store.followNpuDownload(id);
+  await panel[id].cancel();
+  pulls[0].onProgress({ event: "progress", percent: 1 });
+  pulls[0].onProgress({ event: "progress", percent: 2 });
+  assert.deepEqual(cancelled, [id, id]);
+  pulls[0].finish(new NpuDownloadCancelled("stopped"));
+  await until(() => listings.length === 1);
+  listings[0].resolve([]);
+  assert.equal(await job, false);
+  const next = store.followNpuDownload(id);
+  pulls[1].onProgress({ event: "progress", percent: 3 });
+  assert.equal(cancelled.length, 2, "the next download must not be cancelled");
+  pulls[1].onProgress({ event: "complete" });
+  pulls[1].finish();
+  await until(() => listings.length === 2);
+  listings[1].resolve([]);
+  assert.equal(await next, true);
+  assert.deepEqual(toasts, []);
+});
+
+test("a cancelled pull whose start never got through is not reported failed", async () => {
+  const { store, pulls, listings, toasts, panel } = harness();
+  const id = "gemma3-4b-FLM";
+  const job = store.followNpuDownload(id);
+  await panel[id].cancel();
+  pulls[0].finish(new TypeError("Failed to fetch"));
+  await until(() => listings.length === 1);
+  listings[0].resolve([]);
+  assert.equal(await job, false);
+  assert.deepEqual([toasts, panel[id].ended], [[], ["cancelled"]]);
+});
+
+test("rejoining a followed pull puts its panel row back", async () => {
+  const { store, running, pulls, panel } = harness();
+  const id = "gemma3-4b-FLM";
+  void store.followNpuDownload(id);
+  running.push({ model: id, percent: 5 });
+  await store.followRunningNpuDownloads();
+  assert.deepEqual([pulls.length, panel[id].rows, panel[id].shown], [1, 1, 1]);
 });

@@ -10,12 +10,12 @@ import {
   deleteNpuModel,
   enableNpu,
   getNpuStatus,
-  listNpuDownloads,
   npuMemoryWarning,
 } from "./api";
 import {
   cancelNpuDownload,
   followNpuDownload,
+  followRunningNpuDownloads,
   refreshNpuModels,
   useNpuCatalogStore,
 } from "./npu-catalog-store";
@@ -69,14 +69,7 @@ export function useNpuCatalog(
         () => undefined,
       ),
     );
-    listNpuDownloads().then(
-      (running) => {
-        for (const { model, percent } of running) {
-          void followNpuDownload(model, { follow: true, percent });
-        }
-      },
-      () => undefined,
-    );
+    void followRunningNpuDownloads();
   }, [ready]);
 
   const enable = useCallback(async () => {
