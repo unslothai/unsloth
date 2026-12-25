@@ -160,6 +160,26 @@ test("another token or endpoint never sees the kept pages", async () => {
   }
 });
 
+test("another size filter asks the Hub", async () => {
+  const { hub, browse } = setup();
+  await browse(60, "", { filters: { maxParams: 3e9 } } as Options);
+  hub.requests.length = 0;
+  await browse(60, "", { filters: { minParams: 3e9 } } as Options);
+  assert.equal(hub.requests.filter((url) => !url.searchParams.has("cursor")).length, 2);
+  assert.ok(hub.requests.every((url) => url.searchParams.get("num_parameters") === "min:3000000000"));
+});
+
+test("later pages keep their size after a reuse", async () => {
+  const fresh = setup();
+  await fresh.browse(1000);
+  const asked = fresh.hub.requests
+    .filter((url) => url.searchParams.has("cursor"))
+    .map((url) => url.searchParams.get("limit"));
+  fresh.hub.requests.length = 0;
+  await fresh.browse(1000);
+  assert.deepEqual(fresh.hub.requests.map((url) => url.searchParams.get("limit")), asked);
+});
+
 test("a refused or interrupted answer is not kept", async () => {
   const { hub, browse } = setup();
   for (const broken of ["fail", "truncate"] as const) {

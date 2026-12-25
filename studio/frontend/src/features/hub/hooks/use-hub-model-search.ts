@@ -173,6 +173,7 @@ export function makeSortFetch(
   signal?: AbortSignal,
   parameterFilter = "",
   firstPageLimit = MAX_RAW_ITEMS_PER_BATCH + 1, // mergeTaskIterators reads one row ahead
+  send = fetchWithTimeout,
 ): typeof fetch {
   let pageLimit: string | null = null;
   return (input, init) => {
@@ -205,7 +206,7 @@ export function makeSortFetch(
       effectiveSort && DESC_ONLY_SORTS.has(effectiveSort) ? "desc" : direction;
     url.searchParams.set("direction", effectiveDir === "asc" ? "1" : "-1");
 
-    return fetchWithTimeout(
+    return send(
       url,
       signal ? { ...init, signal } : init,
       HF_SEARCH_TIMEOUT_MS,
@@ -804,16 +805,16 @@ async function* providerUnslothFirstIterator(
 const RECENT_PAGE_TTL_MS = 5 * 60 * 1000;
 const recentPages = new LruMap<string, { at: number; body: string; link: string | null }>(4);
 
-/** Answers a listing's first page from the same request of the last minutes: same URL, so same endpoint,
- * sort and filters, and same token. Only a page that arrived whole is kept. */
-function reuseRecentPage(fetchPage: typeof fetch, accessToken?: string): typeof fetch {
-  return async (input, init) => {
+/** Sends a listing's first page only when the same request was not answered in the last minutes: same URL, so
+ * same endpoint, sort and filters, and same token. Only a page that arrived whole is kept. */
+function reuseRecentPage(accessToken?: string): typeof fetchWithTimeout {
+  return async (input, init, timeoutMs) => {
     const url = String(input instanceof Request ? input.url : input);
-    if (new URL(url).searchParams.has("cursor")) return fetchPage(input, init);
+    if (new URL(url).searchParams.has("cursor")) return fetchWithTimeout(input, init, timeoutMs);
     const key = `${fingerprintToken(accessToken)} ${url}`;
     let page = recentPages.get(key);
     if (!page || Date.now() - page.at >= RECENT_PAGE_TTL_MS) {
-      const response = await fetchPage(input, init);
+      const response = await fetchWithTimeout(input, init, timeoutMs);
       if (!response.ok) return response;
       page = { at: Date.now(), body: await response.text(), link: response.headers.get("Link") };
       recentPages.set(key, page);
@@ -900,12 +901,6 @@ function createChannelIterator(
   const channelTags =
     channel.tags && channel.tags.length ? [...channel.tags] : undefined;
   const queryString = opts.query || channel.query || undefined;
-  const fetchPage = makeSortFetch(
-    opts.sortBy,
-    opts.sortDirection,
-    opts.signal,
-    opts.parameterFilter,
-  );
   return listModels({
     hubUrl: getHfEndpoint(),
     search: {
@@ -915,9 +910,14 @@ function createChannelIterator(
       ...(opts.task ? { task: opts.task } : {}),
     },
     additionalFields: ALL_FIELDS,
-    fetch: opts.reuseRecent
-      ? reuseRecentPage(fetchPage, opts.accessToken)
-      : fetchPage,
+    fetch: makeSortFetch(
+      opts.sortBy,
+      opts.sortDirection,
+      opts.signal,
+      opts.parameterFilter,
+      undefined,
+      opts.reuseRecent ? reuseRecentPage(opts.accessToken) : undefined,
+    ),
     sort: hubListingSort(opts.sortBy),
     ...(opts.limit ? { limit: opts.limit } : {}),
     ...(opts.accessToken
