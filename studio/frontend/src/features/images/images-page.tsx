@@ -130,7 +130,7 @@ import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
   type RestoredRecipe,
-  pickRunsRecipe,
+  pickKeepsRestored,
   recipeModelReloadNote,
   recipeModelToReload,
   restoredModelLanded,
@@ -2509,6 +2509,7 @@ export function ImagesPage({
     ) => {
       if (modelSelectionAction === "download" && !forceLoad) return;
       const revert = quantRevert.current;
+      const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimImageRecipe();
         revert.commitRecipeClaim = claim.commit;
@@ -2519,10 +2520,9 @@ export function ImagesPage({
       const recipeKey = defaultsKeyFor(repoId, effectiveFamilyOverride, ggufFilename);
       const recommended = defaultsFor(recipeKey);
       setPendingModelDefaults(recommended);
-      const restored = restoredRecipe.current;
-      const kept = restored?.step === "waiting" && pickRunsRecipe(restored.recipe, repoId, ggufFilename);
-      if (restored) restored.step = kept ? "loading" : "passed";
-      if (kept) {
+      if (pickKeepsRestored(restoredRecipe.current, repick, repoId, ggufFilename)) {
+        // Nor may an earlier pick's rollback land on it.
+        pickRecipeSuperseded.current = () => true;
         pickDefaults.current = null;
         heldLoraRecipe.current = null;
         return;

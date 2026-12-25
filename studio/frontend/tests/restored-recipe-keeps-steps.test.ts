@@ -249,6 +249,25 @@ test("Images: a load that failed or was cancelled can be picked again with the r
   assert.deepEqual(pick(SDXL), RESTORED);
 });
 
+test("Images: choosing the restored picture's model again while it downloads keeps the recipe", async () => {
+  const { restore, pick, loaded } = images();
+  restore(image);
+  pick(SDXL);
+  assert.deepEqual(pick(SDXL), RESTORED);
+  await loaded({ repo_id: SDXL });
+  assert.deepEqual(pick(SDXL), defaultsFor(SDXL));
+});
+
+test("Images: the rollback of an earlier pick never lands on the restored recipe", () => {
+  const { restore, pick, failed, values } = images();
+  pick(FLUX);
+  const mine = { ...image, ...defaultsFor(FLUX) };
+  restore(mine);
+  pick(SDXL);
+  failed();
+  assert.deepEqual(values(), { steps: mine.steps, guidance: mine.guidance });
+});
+
 const WAN = {
   steps: 50,
   guidance: 5,
@@ -376,6 +395,15 @@ test("Video: a clip restored while its model is loading keeps its recipe too", (
   assert.equal(form.flowShift, WAN.flow_shift);
   pick("Wan-AI/wan", clip.model);
   assert.deepEqual([form.steps, form.guidance], [50, 5], "a pick after the load is a new one");
+});
+
+test("Video: choosing the restored clip's model again while it downloads keeps the recipe", () => {
+  const { land, restore, pick, values } = video();
+  restore(clip);
+  pick("Wan-AI/wan", clip.model);
+  pick("Wan-AI/wan", clip.model);
+  land(clip.model, WAN);
+  assert.deepEqual(values(), CLIP);
 });
 
 test("Video: any other model, and a second pick, still get their own defaults", () => {

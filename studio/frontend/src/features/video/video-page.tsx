@@ -203,7 +203,7 @@ import {
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
   type RestoredRecipe,
-  pickRunsRecipe,
+  pickKeepsRestored,
   recipeModelReloadNote,
   recipeModelToReload,
   restoredModelLanded,
@@ -2037,6 +2037,7 @@ function VideoGenerator({
   const applyVideoModelDefaults = useCallback(
     (repoId: string, effectiveFamilyOverride = familyOverride, loadId?: string) => {
       const revert = quantRevert.current;
+      const repick = revert?.releaseRecipeClaim !== undefined;
       if (revert && !revert.releaseRecipeClaim) {
         const claim = claimVideoRecipe();
         revert.commitRecipeClaim = claim.commit;
@@ -2057,10 +2058,7 @@ function VideoGenerator({
       // revertPick restores both markers so a saved recipe can still outrank a discovered resident.
       modelSeeded.current = true;
       familySeeded.current = true;
-      const restored = restoredClip.current;
-      const kept = restored?.step === "waiting" && pickRunsRecipe(restored.recipe, repoId, null, loadId);
-      if (restored) restored.step = kept ? "loading" : "passed";
-      if (kept) {
+      if (pickKeepsRestored(restoredClip.current, repick, repoId, null, loadId)) {
         // Nor may the load's own defaults land on it.
         pickRecipeSuperseded.current = () => true;
         return;

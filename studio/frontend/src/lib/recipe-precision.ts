@@ -81,6 +81,22 @@ export function pickRunsRecipe(
   return !recipe.model_kind || (norm(recipe.model_kind) === "gguf") === picked.endsWith(".gguf");
 }
 
+/** Moves the restored recipe on for this pick; true when the pick keeps its values. `repick`: the last pick has not
+ *  landed yet, so choosing the same model again while it downloads keeps them too. */
+export function pickKeepsRestored(
+  restored: RestoredRecipe<RecipeBuild> | null,
+  repick: boolean,
+  id: string,
+  filename?: string | null,
+  loadId?: string | null,
+): boolean {
+  if (!restored) return false;
+  const open = restored.step === "waiting" || (repick && restored.step === "loading");
+  const kept = open && pickRunsRecipe(restored.recipe, id, filename, loadId);
+  restored.step = kept ? "loading" : "passed";
+  return kept;
+}
+
 export function restoredModelLanded(
   restored: RestoredRecipe<RecipeBuild>,
   status: ResidentBuild | null,
