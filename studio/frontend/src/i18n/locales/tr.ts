@@ -9673,6 +9673,7 @@ export const tr = {
       },
       setup: {
         ready: "Bu modeller GPU'da değil, AMD NPU'da çalışır.",
+        gpuFaster: "Bu bilgisayarda GPU genellikle NPU'dan çok daha hızlıdır. NPU kullanılabilir durumda kalır.",
         driverSetup: "NPU sürücüsü kurulumu",
         startRuntime: "NPU çalışma zamanını başlat",
         enable: "NPU'yu etkinleştir",

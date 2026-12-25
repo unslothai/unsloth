@@ -9524,6 +9524,7 @@ export const sv = {
       },
       setup: {
         ready: "De här modellerna körs på AMD-NPU:n, inte på GPU:n.",
+        gpuFaster: "På den här datorn är GPU:n oftast mycket snabbare än NPU:n. NPU:n är fortfarande tillgänglig.",
         driverSetup: "Konfigurera NPU-drivrutin",
         startRuntime: "Starta NPU-körmiljö",
         enable: "Aktivera NPU",

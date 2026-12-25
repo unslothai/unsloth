@@ -1316,6 +1316,37 @@ def _rocm_supported_gfx_from_gpu_name(name: str) -> Optional[str]:
     return None
 
 
+def strix_halo_gpu_present() -> Optional[bool]:
+    """Whether an AMD GPU on this host is Strix Halo (gfx1151), or None when the AMD probes could not say or have not run yet. Never waits on a probe: it runs on a request path."""
+    inventory = get_physical_gpu_inventory(block = False)
+    amd_devices = [d for d in inventory.get("devices") or [] if d.get("vendor") == "amd"]
+    if platform.system() == "Linux":
+        # Not gfx_candidates: rocminfo's host-wide list, which HSA_OVERRIDE_GFX_VERSION rewrites.
+        from . import amd
+        archs = [arch or None for arch in amd.amd_kfd_gpu_gfx_targets() or []]
+        archs += [None] * (len(amd_devices) - len(archs))
+    else:
+        archs = [
+            device.get("gfx")
+            or next(
+                (
+                    arch
+                    for pattern, arch in _GPU_NAME_GFX_TABLE
+                    if re.search(pattern, device.get("name") or "", re.IGNORECASE)
+                ),
+                None,
+            )
+            for device in amd_devices
+        ]
+    if "gfx1151" in archs:
+        return True
+    unanswered = inventory.get("unanswered") or []
+    # Unknown with no vendor named is the cold cache.
+    if None in archs or "amd" in unanswered or (inventory.get("unknown") and not unanswered):
+        return None
+    return False
+
+
 def _amd_device_can_establish_a_mismatch(device: Dict[str, Any]) -> bool:
     """Whether this AMD adapter is one the installers would have given a ROCm wheel: a stack that deliberately declines a card cannot then call the CPU wheel beside it a fault. The arch is consulted only when something can name it, so a host with no ROCm userspace reports no candidates and stays counted, which is the conservative direction."""
     candidates = [

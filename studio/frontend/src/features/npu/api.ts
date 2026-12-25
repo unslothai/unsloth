@@ -49,6 +49,8 @@ export interface NpuStatus {
   loading_model: string | null;
   /** Installed runtime versions; absent from servers that predate them. */
   versions?: { lemonade: string | null; fastflowlm: string | null };
+  /** Strix Halo; null until the GPU scan answers, absent from servers that predate it. */
+  gpu_recommended?: boolean | null;
   /** About how much memory this PC can give the NPU, in GB; null when unknown. */
   memory_window_gb?: number | null;
 }
@@ -160,6 +162,29 @@ export function npuContextLabel(tokens: number | null): string | null {
   return tokens >= 1024 && tokens % 1024 === 0
     ? `${tokens / 1024}K context`
     : `${tokens.toLocaleString("en-US")} context`;
+}
+
+export function npuGpuFaster(status: NpuStatus | null): boolean {
+  return status?.gpu_recommended === true;
+}
+
+/** The backend's GPU scan had not finished, so the status is worth reading again. */
+export function npuStatusIsProvisional(status: NpuStatus | null): boolean {
+  return status?.gpu_recommended === null;
+}
+
+// Outlasts one inventory pass: nvidia-smi's 10 s timeout, then a 10 s AMD probe.
+const NPU_PROVISIONAL_RETRY_MS = 2000;
+const NPU_PROVISIONAL_RETRIES = 20;
+
+/** Null stops the re-reads: settled, or out of tries. */
+export function npuProvisionalRetryMs(
+  status: NpuStatus | null,
+  attempt: number,
+): number | null {
+  return npuStatusIsProvisional(status) && attempt < NPU_PROVISIONAL_RETRIES
+    ? NPU_PROVISIONAL_RETRY_MS
+    : null;
 }
 
 export function npuSizeLabel(sizeGb: number | null): string | null {

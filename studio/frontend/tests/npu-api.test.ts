@@ -194,6 +194,49 @@ test("an interrupted NPU download says how much it kept", () => {
   assert.equal(api.npuResumeLabel(model(null)), null);
 });
 
+test("only a status that recommends the GPU shows the GPU note", () => {
+  const { api } = client(() => new Response(null));
+  const status = (gpu_recommended?: boolean | null) =>
+    ({ gpu_recommended }) as Parameters<typeof api.npuGpuFaster>[0];
+  assert.equal(api.npuGpuFaster(status(true)), true);
+  assert.equal(api.npuGpuFaster(status(false)), false);
+  assert.equal(api.npuGpuFaster(status(null)), false);
+  // An older server sends no flag.
+  assert.equal(api.npuGpuFaster(status()), false);
+  assert.equal(api.npuGpuFaster(null), false);
+});
+
+test("a status read before the GPU scan answered is provisional, an answer is not", () => {
+  const { api } = client(() => new Response(null));
+  const status = (gpu_recommended?: boolean | null) =>
+    ({ gpu_recommended }) as Parameters<typeof api.npuStatusIsProvisional>[0];
+  assert.equal(api.npuStatusIsProvisional(status(null)), true);
+  assert.equal(api.npuStatusIsProvisional(status(true)), false);
+  assert.equal(api.npuStatusIsProvisional(status(false)), false);
+  assert.equal(api.npuStatusIsProvisional(status()), false);
+  assert.equal(api.npuStatusIsProvisional(null), false);
+});
+
+test("a pending status is re-read for longer than the slowest GPU scan, then left alone", () => {
+  const { api } = client(() => new Response(null));
+  const status = (gpu_recommended?: boolean | null) =>
+    ({ gpu_recommended }) as Parameters<typeof api.npuProvisionalRetryMs>[0];
+  let waited = 0;
+  let attempt = 0;
+  for (;;) {
+    const wait = api.npuProvisionalRetryMs(status(null), attempt);
+    if (wait == null) break;
+    waited += wait;
+    attempt += 1;
+    assert.ok(attempt < 1000, "the re-read never stops");
+  }
+  assert.ok(waited >= 30_000, `only ${waited} ms of re-reads`);
+  assert.equal(api.npuProvisionalRetryMs(status(true), 0), null);
+  assert.equal(api.npuProvisionalRetryMs(status(false), 0), null);
+  assert.equal(api.npuProvisionalRetryMs(status(), 0), null);
+  assert.equal(api.npuProvisionalRetryMs(null, 0), null);
+});
+
 test("a download waiting for the backend says it is reconnecting", () => {
   const { api } = client(() => new Response(null));
   assert.equal(api.npuDownloadLabel(40), "Downloading 40%");

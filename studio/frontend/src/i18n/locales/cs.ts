@@ -9698,6 +9698,7 @@ export const cs = {
       },
       setup: {
         ready: "Tyto modely běží na AMD NPU, ne na GPU.",
+        gpuFaster: "V tomto počítači je GPU obvykle mnohem rychlejší než NPU. NPU je stále k dispozici.",
         driverSetup: "Nastavení ovladače NPU",
         startRuntime: "Spustit běhové prostředí NPU",
         enable: "Zapnout NPU",

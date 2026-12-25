@@ -9311,6 +9311,7 @@ export const ru = {
       },
       setup: {
         ready: "Эти модели работают на AMD NPU, а не на GPU.",
+        gpuFaster: "На этом ПК GPU обычно намного быстрее, чем NPU. NPU по-прежнему доступен.",
         driverSetup: "Настройка драйвера NPU",
         startRuntime: "Запустить среду NPU",
         enable: "Включить NPU",

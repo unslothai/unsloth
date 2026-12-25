@@ -9684,6 +9684,7 @@ export const id = {
       },
       setup: {
         ready: "Model ini berjalan di NPU AMD, bukan di GPU.",
+        gpuFaster: "Di PC ini, GPU biasanya jauh lebih cepat daripada NPU. NPU tetap tersedia.",
         driverSetup: "Penyiapan driver NPU",
         startRuntime: "Mulai runtime NPU",
         enable: "Aktifkan NPU",
