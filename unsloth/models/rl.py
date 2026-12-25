@@ -3953,7 +3953,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             if trainer_file == "dpo_trainer":
                 extra_args += (
                     "if getattr(args, 'padding_free', False) is True:\n"
-                    "    from unsloth.trainer import _dpo_padding_free_allowed\n"
+                    "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
                     "    args.padding_free = _dpo_padding_free_allowed(model)\n"
                 )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.

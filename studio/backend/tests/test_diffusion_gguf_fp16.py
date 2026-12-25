@@ -377,7 +377,7 @@ def _live_at_feed_forward(pipe):
         found = {
             t.untyped_storage().data_ptr()
             for t in gc.get_objects()
-            if isinstance(t, torch.Tensor)
+            if issubclass(type(t), torch.Tensor)  # isinstance() raises on a dead weakref.proxy
             and t.dtype == torch.float32
             and tuple(t.shape) == (1, tokens, width)
         }
