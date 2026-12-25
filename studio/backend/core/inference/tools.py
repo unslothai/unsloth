@@ -18622,7 +18622,7 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
-# Keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file they could not fetch.
+# PDF and Office texts by a hash of the downloaded bytes: a hit is only ever a file this caller just fetched.
 _WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
 _WEB_PDF_TEXTS_LOCK = threading.Lock()
 _WEB_PDF_TEXTS_MAX = 8
@@ -19920,12 +19920,16 @@ def _fetch_url_raw(
             budget_error = _fetch_budget_exceeded(deadline, cancel_event)
             if budget_error is not None:
                 return budget_error, "", content_type
+            text_key = (hashlib.sha256(raw_bytes).digest(), _MAX_FETCH_BYTES, "document")
             try:
-                document = document_text(
-                    raw_bytes,
-                    _MAX_FETCH_BYTES,
-                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
-                )
+                document = _kept_web_pdf_text(text_key)
+                if document is None:
+                    document = document_text(
+                        raw_bytes,
+                        _MAX_FETCH_BYTES,
+                        lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                    )
+                    _kept_web_pdf_text(text_key, document)
             except Exception as exc:
                 logger.debug("web document text extraction failed (%s)", type(exc).__name__)
                 unreadable = "(document could not be read; not readable as text)"
