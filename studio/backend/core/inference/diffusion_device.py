@@ -461,6 +461,44 @@ _AMPERE = (8, 0)
 # Memory speed alone misleads: a 3090 has 1.4x an RTX 5070's and is no faster on FLUX.3 klein.
 _OLDER_CARD_COMPUTE = 1.25
 _NEWER_CORES = ("fp8", "nvfp4", "mxfp8")
+# MiniMax-H3-Image and the MiniMax-H3 GGUF run every block on the first card, whatever the second one has free.
+_NEVER_CUT_MIB = 1 << 40
+
+
+def _gguf_mib(request: Any, fam: Any, bf16_gb: float) -> tuple[int, int]:
+    """(least, most) MiB of a GGUF denoiser, which stays packed on the card: its file, or before the download a guess
+    from its name."""
+    from .diffusion_auto_policy import _MIB_PER_GB, _QUANT_STEADY_FACTOR
+    from .diffusion_gguf_route import _GGUF_BITS_RE, gguf_quant_token
+    from .diffusion_memory import estimate_gguf_resident_mib, file_size_mib
+    from .gpu_residency import _cached_pick
+
+    repo = str(getattr(request, "model_path", None) or "")
+    name = getattr(request, "gguf_filename", None)
+    path = _cached_pick(repo, name)
+    size = file_size_mib(path) if path else None
+    if size is not None:
+        size *= 2 if getattr(fam, "is_moe", False) else 1
+        return size, estimate_gguf_resident_mib(size)
+    token = (gguf_quant_token(name or os.path.basename(repo)) or "").removeprefix("UD-")
+    bits = _GGUF_BITS_RE.match(token)
+    if "F16" in token or "F32" in token:
+        factors = (1.0, 1.0)
+    elif bits:  # most of our 4-bit files store 4.6 to 5.7 bits per weight
+        factors = ((int(bits.group(1)) + 0.5) / 16, (int(bits.group(1)) + 1.4) / 16)
+    else:
+        factors = (0.0, _QUANT_STEADY_FACTOR["int8"])
+    return tuple(int(bf16_gb * factor * _MIB_PER_GB) for factor in factors)
+
+
+def _h3_encoder_fits_ram(request: Any, small: bool) -> bool:
+    """RAM can hold MiniMax-H3's text encoder beside the streamed denoiser, so no second card has to."""
+    from .diffusion_memory import _available_system_memory_mib
+    from .diffusion_minimax_h3_image import dit_gb_for, h3_image_te_scheme, te_gb_for
+
+    encoder = h3_image_te_scheme(getattr(request, "text_encoder_quant", None))
+    need_gb = dit_gb_for("int8" if small else None) + te_gb_for(encoder) + 4.0  # as plan_placement
+    return (_available_system_memory_mib() or 0) * 2**20 >= need_gb * 1e9
 
 
 def card_rule(request: Any, fam: Any) -> dict[str, Any]:
@@ -486,18 +524,23 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
             _QUANT_STEADY_FACTOR,
             base_repo_bf16_components_gb,
             family_bf16_components_gb,
+            policy_steady_factor,
         )
-        from .diffusion_memory import estimate_image_runtime_mib, estimate_video_runtime_mib
+        from .diffusion_memory import (
+            DISCRETE_RESERVE_FLOOR_MIB,
+            calibrated_image_activation,
+            estimate_image_runtime_mib,
+            estimate_video_runtime_mib,
+        )
+        from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
 
         # A Hub id and its snapshot folder must size the same variant (klein 9B).
         display = getattr(request, "display_repo_id", None)
+        base = getattr(request, "base_repo", None) or named_variant_base(fam, display, repo, name)
         sizes = (
             getattr(fam, "bf16_components_gb", None)
             or base_repo_bf16_components_gb(hf_cache_repo_id(repo) or repo)
-            or family_bf16_components_gb(
-                fam,
-                getattr(request, "base_repo", None) or named_variant_base(fam, display, repo, name),
-            )
+            or family_bf16_components_gb(fam, base)
         )
         if not sizes:
             return rule
@@ -520,7 +563,22 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
         else:
             work = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
         factor = _QUANT_STEADY_FACTOR["int8"] if small else 1.0
+        if "nvfp4" in f"{quant}/{repo}/{name}".lower() and nvfp4_diffusion_enabled():
+            factor = policy_steady_factor(fam, base) or _QUANT_STEADY_FACTOR["nvfp4"]
         rule["need_mib"] = int(sizes[0] * factor * _MIB_PER_GB) + work
+        gguf = name.endswith(".gguf")
+        if gguf:
+            # What the planner asks of a card on top: decoder, working memory and its two reserves.
+            measured = calibrated_image_activation(fam.name)
+            extra = (measured.headroom(tiled = True) if measured else work) + int(
+                sizes[2] * _MIB_PER_GB + 2 * DISCRETE_RESERVE_FLOOR_MIB
+            )
+            least, most = _gguf_mib(request, fam, sizes[0])
+            rule["need_mib"] = min(rule["need_mib"], most + extra)
+            rule["split_mib"] = least + extra
+        if fam.name == ("minimax-h3" if gguf else "minimax-h3-image"):
+            rule["split_mib"] = _NEVER_CUT_MIB
+            rule["needs_helper"] = not _h3_encoder_fits_ram(request, small)
     except Exception:  # noqa: BLE001
         pass
     return rule
@@ -535,11 +593,30 @@ def _faster_card(
     *,
     keep_generation: bool = False,
     need_mib: Optional[int] = None,
+    split_mib: Optional[int] = None,
+    needs_helper: bool = False,
+    links: Optional[dict[int, int]] = None,
 ) -> int:
     """``chosen`` (an nvidia-smi index), or a faster rival (chat's rule, #25189) with 0.9x its room, and either twice
-    the room or room for the denoiser (``need_mib``): a cut across two cards leaves the first card fewer blocks."""
+    the room or room for the denoiser (``need_mib``): a cut across two cards leaves the first card fewer blocks.
+    A denoiser too large for all cards together (``split_mib``) streams on the first one alone, so the rival also takes
+    that, unless its PCIe link is slower. ``needs_helper``: a second card has to hold the text encoder, which a loader
+    refuses to a card older than the first."""
     if (os.environ.get(RANK_FASTER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return chosen
+
+    def takes(i: int) -> bool:
+        if room[i] >= 2 * room[chosen]:
+            return True
+        if need_mib is None or (needs_helper and caps[i] > caps[chosen]):
+            return False
+        if room[i] >= need_mib * 1024**2:
+            return True
+        if split_mib is None or sum(room.values()) >= split_mib * 1024**2:
+            return False
+        link, today = ((links or {}).get(card, 0) for card in (i, chosen))
+        return room[chosen] < need_mib * 1024**2 and link >= today > 0
+
     try:
         floor = caps[chosen] if keep_generation else min(caps[chosen], _AMPERE)
         rivals = [
@@ -548,10 +625,7 @@ def _faster_card(
             if i != chosen
             and caps.get(i, (0, 0)) >= floor
             and room[i] >= _FASTER_CARD_ROOM * room[chosen]
-            and (
-                room[i] >= 2 * room[chosen]
-                or (need_mib is not None and room[i] >= need_mib * 1024**2)
-            )
+            and takes(i)
         ]
         if not rivals:
             return chosen
@@ -572,7 +646,7 @@ def _faster_card(
         if card != chosen:
             from loggers import get_logger
             get_logger(__name__).info(
-                "diffusion.device: GPU %d is faster than GPU %d and holds the model, so it goes there (%s=0: most free memory)",
+                "diffusion.device: GPU %d is faster than GPU %d for this model, so it goes there (%s=0: most free memory)",
                 card,
                 chosen,
                 RANK_FASTER_ENV,
@@ -712,7 +786,7 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
         budgeted = False
     outgoing = _outgoing_vram_bytes()
     free_by_ordinal: dict[int, float] = {}
-    free, totals_by_index, room = {}, {}, {}
+    free, totals_by_index, room, links = {}, {}, {}, {}
     for device in devices:
         index, total, used = (
             device.get("index"),
@@ -732,13 +806,16 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
             except Exception:  # noqa: BLE001 -- never raises: keep the raw reading
                 pass
         room[index] = free_bytes
+        links[index] = (device.get("pcie_link_width") or 0) << (device.get("pcie_link_gen") or 0)
         if caps.get(index, (0, 0)) >= floor:
             free_by_ordinal[visible.index(index)] = free_bytes
     if not free_by_ordinal:
         return None
     best = max(free_by_ordinal.values())
     winner = min(o for o, left in free_by_ordinal.items() if best - left <= _AUTO_FREE_TIE_BYTES)
-    winner = visible.index(_faster_card(visible[winner], free, totals_by_index, room, caps, **rule))
+    winner = visible.index(
+        _faster_card(visible[winner], free, totals_by_index, room, caps, links = links, **rule)
+    )
     if winner:
         # Physical rows hide MIG slices (CUDA ordinals are slices or absent before R570), so a
         # row-ranked winner is not a CUDA card; unknown MIG status or MIG in the set keeps card 0.
