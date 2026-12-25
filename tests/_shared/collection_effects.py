@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""Test files that switch PyTorch's compiler off and pretend a GPU while they are loaded (tests/version_compat,
+tests/vllm_compat): what they changed is put back after loading and applied again only while their own tests run, so
+files of other folders in the same pytest run are not affected. The conftest.py of such a folder imports the hook and
+the fixture."""
+
+import os
+import sys
+
+import pytest
+
+_GONE = object()
+_CHANGES = {}  # path of a test file: [(put, name, value outside, value inside)]
+
+
+def _places():
+    """(name, dict to read, function(key, value or _GONE)) of everything _zoo_aggressive_cuda_spoof.apply() and the
+    files themselves touch."""
+
+    def attributes(owner):
+        def put(key, value):
+            if value is _GONE:
+                if key in vars(owner):
+                    delattr(owner, key)
+            else:
+                setattr(owner, key, value)
+
+        return put
+
+    def item(module, name):
+        def put(key, value):
+            mapping = getattr(
+                module, name
+            )  # looked up again: importing unsloth replaces os.environ
+            if value is _GONE:
+                mapping.pop(key, None)
+            else:
+                mapping[key] = value
+
+        return put
+
+    yield dict(os.environ), item(os, "environ")
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+    yield {k: v for k, v in vars(torch).items() if callable(v)}, attributes(torch)
+    for owner in (torch.cuda, sys.modules.get("torch.cuda.memory"), torch.Tensor):
+        if owner is not None:
+            yield dict(vars(owner)), attributes(owner)
+    yield (
+        {k: v for k, v in vars(torch._C).items() if k == "_cuda_getCurrentRawStream"},
+        attributes(torch._C),
+    )
+    yield (
+        {k: v for k, v in sys.modules.items() if k in ("torch.cuda.nvtx", "torch.cuda.amp")},
+        item(sys, "modules"),
+    )
+
+
+def _compiler_as_outside(known):
+    """torch._dynamo.config reads TORCH_COMPILE_DISABLE when it is first imported: imported by one of these files, it would
+    stay off for the rest of the run."""
+    config = sys.modules.get("torch._dynamo.config")
+    if config is not None and not known:
+        config.disable = os.environ.get("TORCH_COMPILE_DISABLE", "0") == "1"
+
+
+def _difference(before, after):
+    changes = []
+    for (old, _), (new, put) in zip(before, after):
+        for key in old.keys() | new.keys():
+            was, now = old.get(key, _GONE), new.get(key, _GONE)
+            if was is not now and (not isinstance(now, str) or was != now):
+                changes.append((put, key, was, now))
+    return changes
+
+
+@pytest.hookimpl(hookwrapper = True)
+def pytest_make_collect_report(collector):
+    if not isinstance(collector, pytest.Module):
+        yield
+        return
+    try:
+        import torch  # noqa: F401  (loaded by the file itself, there would be nothing to compare with)
+    except Exception:
+        pass
+    before, known = list(_places()), "torch._dynamo.config" in sys.modules
+    yield
+    changes = _CHANGES[str(collector.path)] = _difference(before, list(_places()))
+    for put, key, outside, _ in changes:
+        put(key, outside)
+    _compiler_as_outside(known)
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _what_the_file_changed_while_loading(request):
+    changes = _CHANGES.get(str(request.path), ())
+    known = "torch._dynamo.config" in sys.modules
+    for put, key, _, inside in changes:
+        put(key, inside)
+    yield
+    for put, key, outside, _ in changes:
+        put(key, outside)
+    _compiler_as_outside(known)
