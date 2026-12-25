@@ -4977,10 +4977,18 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
             folder = _offloaded_hub_snapshot(model, name_or_path)
         if folder is None or _vocab_resized_since_load(model, folder):
             return None
+        from unsloth.models.loader_utils import checkpoint_folder_quant_method
         from unsloth.models.quantized_base_export import quantized_base_format
 
-        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4 weights: those are written as 16-bit first.
-        if quantized_base_format(model) in ("nvfp4-pack-quantized", "mixed-precision"):
+        # llama.cpp's converter reads FP8 but not compressed-tensors NVFP4 or bitsandbytes files: those are written as 16-bit first.
+        if (
+            quantized_base_format(model)
+            in (
+                "nvfp4-pack-quantized",
+                "mixed-precision",
+            )
+            or checkpoint_folder_quant_method(folder) == "bitsandbytes"
+        ):
             return None
         return folder
     except Exception:
@@ -6056,12 +6064,14 @@ def unsloth_save_pretrained_gguf(
             from unsloth.models.gguf_packed import is_gguf_packed_model, write_gguf_dense_base
             from unsloth.models.quantized_base_export import (
                 dense_state_dict,
+                has_bnb_weights,
                 quantized_base_format,
                 saved_as_dense,
                 write_base_checkpoint_16bit,
             )
 
             quantized_format = quantized_base_format(self)
+            bnb_weights = state_dict is None and has_bnb_weights(self)
             if is_gguf_packed_model(self):
                 # Packed GGUF linears are uint8 blocks to save_pretrained: the converter reads the dequantized
                 # (and any merged) weights instead.
@@ -6111,11 +6121,11 @@ def unsloth_save_pretrained_gguf(
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    if quantized_format is not None:
+                    if quantized_format is not None or bnb_weights:
                         state_dict = dense_state_dict(self, state_dict)
                     _dense = (
                         saved_as_dense(self, state_dict, save_directory)
-                        if quantized_format is not None
+                        if quantized_format is not None or bnb_weights
                         else nullcontext()
                     )
                     with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
@@ -9257,14 +9267,16 @@ def unsloth_generic_save(
 
         from unsloth.models.quantized_base_export import (
             dense_state_dict,
+            has_bnb_weights,
             quantized_base_format,
             saved_as_dense,
             write_base_checkpoint_16bit,
         )
 
         _dense_base = "16bit" in save_method and quantized_base_format(model) is not None
+        _bnb_weights = "16bit" in save_method and state_dict is None and has_bnb_weights(model)
         if (
-            _dense_base
+            (_dense_base or _bnb_weights)
             and state_dict is None
             and variant is None
             and safe_serialization is not False
@@ -9294,7 +9306,7 @@ def unsloth_generic_save(
                 "`safe_serialization = False` was not applied and the export is not a pickle."
             )
         is_qwen3_5_vlm = _is_qwen3_5_vlm(model)
-        if _dense_base:
+        if _dense_base or _bnb_weights:
             state_dict = dense_state_dict(
                 model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
             )
