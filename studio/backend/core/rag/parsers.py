@@ -1241,7 +1241,7 @@ def parse_pdf_bytes(
     return pages, total_pages
 
 
-@mupdf_serialized
+@mupdf_isolated()
 def mupdf_document_text(path: str) -> str:
     """Paragraph text of a reflowable e-book only MuPDF reads (.mobi, .fb2)."""
     import pymupdf

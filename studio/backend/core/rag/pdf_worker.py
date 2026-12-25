@@ -45,7 +45,7 @@ class PdfStopped(ValueError):
 
     def __init__(self, page: int | None):
         self.page = page
-        where = f"page {page} of this PDF" if page else "this PDF"
+        where = f"page {page} of this file" if page else "this file"
         super().__init__(f"{where} takes too much time or memory to read")
 
     def __reduce__(self):  # data recipes read PDFs in a process of their own

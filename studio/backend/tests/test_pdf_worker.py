@@ -67,6 +67,11 @@ def test_results_are_those_of_this_process(tmp_path, monkeypatch):
         b"72 %d m 400 %d l S %d 100 m %d 400 l S" % (y, y, y, y) for y in (100, 200, 300, 400)
     )
     path = _pdf(tmp_path / "a.pdf", grid, b"100 100 300 300 re f", b"")
+    book = tmp_path / "a.fb2"
+    book.write_text(
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><section>'
+        "<p>First words.</p><p>Last words.</p></section></body></FictionBook>"
+    )
 
     def everything():
         pages, images = parsers.parse(path, want_images = True)
@@ -81,6 +86,7 @@ def test_results_are_those_of_this_process(tmp_path, monkeypatch):
             parsers.render_pdf_pages(path, [1, 3], dpi = 40),
             parsers.render_pdf_figure_tiles(path, [2], dpi = 40),
             locators.pdf_regions_for_chunks(path, pages, [chunk]),
+            parsers.mupdf_document_text(str(book)),
         )
 
     apart = everything()
@@ -88,6 +94,7 @@ def test_results_are_those_of_this_process(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PDF_WORKER", "0")
     assert apart == everything()
     assert len(apart[0]) == 3 and apart[2][1] == 3
+    assert apart[-1] == "First words.\n\nLast words."
 
 
 def test_a_page_past_the_time_limit_ends_with_a_clear_error(tmp_path):
@@ -104,7 +111,7 @@ def test_a_page_past_the_time_limit_ends_with_a_clear_error(tmp_path):
     watcher.start()
     started = time.perf_counter()
     try:
-        with pytest.raises(ValueError, match = "page 2 of this PDF takes too much time or memory"):
+        with pytest.raises(ValueError, match = "page 2 of this file takes too much time or memory"):
             pdf_worker.call(eval, (_busy_on_page_two(path),), {}, 3)
     finally:
         done.set()
@@ -120,7 +127,7 @@ def test_a_document_past_its_time_limit_names_no_page(tmp_path):
         "(lambda time, doc: (doc[0], setattr(time, 'monotonic', lambda: float('inf')), doc[1]))"
         f"(__import__('time'), __import__('pymupdf').open({path!r}))"
     )
-    with pytest.raises(pdf_worker.PdfStopped, match = "^this PDF takes too much") as stopped:
+    with pytest.raises(pdf_worker.PdfStopped, match = "^this file takes too much") as stopped:
         pdf_worker.call(eval, (slow,), {}, 60)
     assert stopped.value.page is None
 
@@ -190,7 +197,7 @@ def test_a_page_with_slow_tables_is_read_as_plain_text(monkeypatch, heavy, reads
     if ends == "read":
         assert parsers._pdf("a.pdf", False) == ["read"]
     else:
-        with pytest.raises(ValueError, match = "page 3 of this PDF"):
+        with pytest.raises(ValueError, match = "page 3 of this file"):
             parsers._pdf("a.pdf", False)
     assert len(seen) == reads
     assert reads < 5 or seen[-1] is None
