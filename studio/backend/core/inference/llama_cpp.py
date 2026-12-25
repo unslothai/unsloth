@@ -74799,10 +74799,8 @@ class LlamaCppBackend:
                 def _tokenize(text: str) -> int:
                     try:
                         count = _count_by_parts(self, text, _tokens)
-                    except (
-                        RuntimeError
-                    ):  # one failed request: nothing is kept, parts are tried again
-                        count = None
+                    except RuntimeError:
+                        count = None  # nothing is kept, so parts are tried again next time
                     try:
                         return len(_tokens(text)) if count is None else count
                     except RuntimeError:
