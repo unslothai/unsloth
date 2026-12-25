@@ -2762,6 +2762,8 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(_adapter_state):
                     try:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
                         # Started inside the lock so a queued request's wait is not billed as prefill.
                         timer.start()
                         # Only the returned sequences carry an exact generated-token count; see generate_stream.
@@ -2971,6 +2973,8 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(use_adapter):
                     try:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
                         # Started after the adapter swap so only model.generate() is timed.
                         timer.start()
                         # Only the returned sequences carry an exact generated-token count; see generate_stream.
@@ -3524,6 +3528,8 @@ class InferenceBackend:
             def generate_fn():
                 with self._generation_lock, self._adapter_scope(_adapter_state):
                     try:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
                         # Started after the adapter swap so only model.generate() is timed.
                         timer.start()
                         # Only the returned sequences carry an exact token count.
@@ -3594,7 +3600,7 @@ class InferenceBackend:
                         )
                         yield cleaned
             finally:
-                # Set only on early exit: it is a shared mp.Event and would cancel the next serialized request.
+                # Set only on early exit: the other replies of the same command share it.
                 if cancel_event is not None and not generation_complete:
                     cancel_event.set()
                 join_timeout = 10
