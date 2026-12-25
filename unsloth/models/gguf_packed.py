@@ -5329,11 +5329,11 @@ def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
 
 def _pinned_hub_kwargs(model_name, hub_kwargs):
     """hub_kwargs without the unset ones, at the commit this load already looked up: a cached GGUF needs no request."""
-    from .loader_utils import _resolved_revision
+    from .loader_utils import _confirmed_revision
 
     options = {k: v for k, v in hub_kwargs.items() if v is not None}
     where = [options.get(k) for k in ("revision", "token", "local_files_only", "cache_dir")]
-    revision = _resolved_revision(model_name, *where)
+    revision = _confirmed_revision(model_name, *where)
     return options if revision is None else {**options, "revision": revision}
 
 

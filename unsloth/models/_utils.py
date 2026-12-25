@@ -4772,10 +4772,10 @@ def maybe_prefetch_hf_snapshot(
     if fast_inference and not return_path:  # vLLM has its own download path
         return False
     # Every file of a load comes from the commit its config was read at. The ref is recorded in this cache too.
-    from unsloth.models.loader_utils import _pinned_commit, _resolved_revision
+    from unsloth.models.loader_utils import _pinned_commit, _confirmed_revision
 
     revision = (
-        _pinned_commit(_resolved_revision(model_name, revision, token, cache_dir = cache_dir))
+        _pinned_commit(_confirmed_revision(model_name, revision, token, cache_dir = cache_dir))
         or revision
     )
 

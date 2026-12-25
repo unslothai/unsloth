@@ -274,9 +274,9 @@ def _adapter_config(
     try:
         if not local:
             from huggingface_hub import hf_hub_download
-            from unsloth.models.loader_utils import _cached_as_missing, _resolved_revision
+            from unsloth.models.loader_utils import _cached_as_missing, _confirmed_revision
 
-            revision = _resolved_revision(model_name, revision, token, local_files_only, cache_dir)
+            revision = _confirmed_revision(model_name, revision, token, local_files_only, cache_dir)
             if _cached_as_missing(model_name, filename, revision, cache_dir):
                 return None, local
             path = hf_hub_download(

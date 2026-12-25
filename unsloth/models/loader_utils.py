@@ -2446,16 +2446,32 @@ def _prefer_legacy_lowercase_cache(
 _LOAD_PROBE_MEMO = contextvars.ContextVar("_unsloth_load_probe_memo", default = None)
 
 
+class _LoadMemo(dict):
+    owner = None
+
+
+def _load_memo():
+    """The running load's memo. A task or thread that copied the load's context gets None: it can outlive the load."""
+    memo = _LOAD_PROBE_MEMO.get()
+    if isinstance(memo, _LoadMemo) and memo.owner != _threading.get_ident():
+        return None
+    return memo
+
+
 def _load_probe_memo_scope(fn):
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
-        if _LOAD_PROBE_MEMO.get() is not None:
+        if _load_memo() is not None:
             return fn(*args, **kwargs)
-        scope = _LOAD_PROBE_MEMO.set({})
+        memo = _LoadMemo()
+        memo.owner = _threading.get_ident()
+        scope = _LOAD_PROBE_MEMO.set(memo)
         try:
             return fn(*args, **kwargs)
         finally:
             _LOAD_PROBE_MEMO.reset(scope)
+            memo.owner = None
+            memo.clear()
 
     return _wrapper
 
@@ -2521,7 +2537,7 @@ def _resolved_revision(
     cache_dir = None,
 ):
     """Resolve once per load, only for transformers `revision =` args: a ResolvedRevision equals "main", not None."""
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     if (
         memo is None
         or _hub_resolve_revision is None
@@ -2557,6 +2573,27 @@ def _resolved_revision(
             resolved = revision
         memo[key] = resolved if isinstance(resolved, _ResolvedRevision) else revision
     return memo[key]
+
+
+def _confirmed_revision(
+    model_name,
+    revision,
+    token = None,
+    local_files_only = False,
+    cache_dir = None,
+):
+    """_resolved_revision, but `revision` itself if the Hub did not answer and the commit is the disk cache's: a newer
+    commit may hold a file that one lacks."""
+    resolved = _resolved_revision(model_name, revision, token, local_files_only, cache_dir)
+    commit = _pinned_commit(resolved)
+    if commit is None or commit == revision or local_files_only or _env_says_offline():
+        return resolved
+    try:
+        from huggingface_hub import HfApi
+        info = _load_memo().get(_model_info_key(HfApi(), model_name, revision, token))
+    except Exception:
+        return revision
+    return resolved if getattr(info, "sha", None) == commit else revision
 
 
 _COMMIT_HASH_RE = re.compile(r"[0-9a-f]{40}")
@@ -2620,16 +2657,18 @@ def _probed_adapter_commit(
     if _hub_resolve_revision is not None:
         # Also records the ref in the caller's cache_dir, which a later offline load follows.
         return (
-            _pinned_commit(_resolved_revision(adapter_name, revision, token, cache_dir = cache_dir))
+            _pinned_commit(_confirmed_revision(adapter_name, revision, token, cache_dir = cache_dir))
             or revision
         )
     if cache_dir is not None:
         return revision
     try:
-        # transformers < 5.18: the PeftConfig probe has just recorded what the ref points to.
+        # transformers < 5.18: the PeftConfig probe has just recorded what the ref points to, if the Hub answered it.
         from huggingface_hub import try_to_load_from_cache
+
         path = try_to_load_from_cache(adapter_name, "adapter_config.json", revision = revision)
-        return _pinned_commit(os.path.basename(os.path.dirname(path))) or revision
+        commit = _pinned_commit(os.path.basename(os.path.dirname(path)))
+        return commit if commit == _load_model_info(adapter_name, revision, token).sha else revision
     except Exception:
         return revision
 
@@ -2652,7 +2691,7 @@ def _cached_as_missing(
     return found is _CACHED_NO_EXIST
 
 
-# huggingface_hub's LARGE_REPO_THRESHOLD: model_info may cut a longer file list.
+# model_info may cut a longer file list.
 _LISTING_TRUST_LIMIT = 1000
 
 
@@ -2683,15 +2722,20 @@ def _load_model_info(
         from huggingface_hub import HfApi
         api = HfApi()
     ask = ask or api.model_info
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     if memo is None or _env_says_offline():
         return ask(repo_id, revision = revision, token = token)
     key = _model_info_key(api, repo_id, revision, token)
-    if key not in memo:
-        info = memo[key] = ask(repo_id, revision = revision, token = token)
-        if isinstance(getattr(info, "sha", None), str):
-            memo.setdefault((*key[:-1], info.sha), info)
-    return memo[key]
+    if key in memo:
+        return memo[key]
+    info = ask(repo_id, revision = revision, token = token)
+    sha, commit = getattr(info, "sha", None), _pinned_commit(revision)
+    # huggingface_hub asks for a ResolvedRevision by its branch, which may have moved on.
+    if commit is None or commit == sha:
+        memo[key] = info
+    if isinstance(sha, str):
+        memo.setdefault((*key[:-1], sha), info)
+    return info
 
 
 def _load_repo_files(
@@ -2701,7 +2745,7 @@ def _load_repo_files(
     api = None,
 ):
     """Every file name of the repo if this load has already seen them all, else None."""
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     if memo is None or _env_says_offline():
         return None
     if api is None:
@@ -2709,14 +2753,15 @@ def _load_repo_files(
         api = HfApi()
     info = memo.get(_model_info_key(api, repo_id, revision, token))
     siblings = getattr(info, "siblings", None)
-    if not siblings or len(siblings) > _LISTING_TRUST_LIMIT:
+    if not siblings or len(siblings) >= _LISTING_TRUST_LIMIT:
         return None
     return [sibling.rfilename for sibling in siblings]
 
 
 def _share_transformers_model_info():
     """transformers asks the Hub for the commit, the file list, the chat template folder and the tags in separate
-    requests, for every tokenizer it loads: inside a load its HfApi answers them from one model_info."""
+    requests, for every tokenizer it loads: inside a load its HfApi answers them from one model_info. Outside one, and
+    for any other argument, each call goes to the original method as it came."""
     try:
         from transformers.utils import hub
         api = hub.hf_api()
@@ -2726,55 +2771,58 @@ def _share_transformers_model_info():
     if getattr(stock, "_unsloth_one_listing", False):
         return
 
+    def shareable(options, *known):
+        return _load_memo() is not None and not any(
+            value not in (None, False) for name, value in options.items() if name not in known
+        )
+
     class LoadHfApi(stock):
         _unsloth_one_listing = True
 
-        def model_info(
-            self,
-            repo_id,
-            *,
-            revision = None,
-            token = None,
-            **options,
-        ):
+        def model_info(self, repo_id, *args, **options):
             ask = super().model_info
-            if any(value not in (None, False) for value in options.values()):
-                return ask(repo_id, revision = revision, token = token, **options)
-            return _load_model_info(repo_id, revision, token, api = self, ask = ask)
+            if args or not shareable(options, "revision", "token"):
+                return ask(repo_id, *args, **options)
+            where = options.get("revision"), options.get("token")
+            return _load_model_info(repo_id, *where, api = self, ask = ask)
 
-        def list_repo_files(
-            self,
-            repo_id,
-            *,
-            revision = None,
-            repo_type = None,
-            token = None,
-        ):
-            files = None
-            if repo_type in (None, "model"):
-                files = _load_repo_files(repo_id, revision, token, api = self)
-            if files is not None:
-                return files
-            return super().list_repo_files(
-                repo_id, revision = revision, repo_type = repo_type, token = token
-            )
+        def list_repo_files(self, repo_id, *args, **options):
+            if not args and shareable(options, "revision", "token", "repo_type"):
+                if options.get("repo_type") in (None, "model"):
+                    where = options.get("revision"), options.get("token")
+                    files = _load_repo_files(repo_id, *where, api = self)
+                    if files is not None:
+                        return files
+            return super().list_repo_files(repo_id, *args, **options)
 
         def list_repo_tree(
             self,
             repo_id,
             path_in_repo = None,
+            *args,
             **options,
         ):
-            if path_in_repo and options.get("repo_type") in (None, "model"):
-                files = _load_repo_files(
-                    repo_id, options.get("revision"), options.get("token"), api = self
-                )
-                if files is not None and not any(f.startswith(f"{path_in_repo}/") for f in files):
-                    return iter(())
-            return super().list_repo_tree(repo_id, path_in_repo, **options)
+            # Only the chat template folder: any other missing path stays the Hub's own error.
+            if path_in_repo == "additional_chat_templates" and not args:
+                if options.get("repo_type") in (None, "model"):
+                    where = options.get("revision"), options.get("token")
+                    files = _load_repo_files(repo_id, *where, api = self)
+                    if files is not None and not any(f.startswith(path_in_repo) for f in files):
+                        return iter(())
+            return super().list_repo_tree(repo_id, path_in_repo, *args, **options)
 
-    LoadHfApi.__name__, LoadHfApi.__qualname__ = stock.__name__, stock.__qualname__
-    api.__class__ = LoadHfApi
+        def __reduce_ex__(self, protocol):
+            # A pickle or a copy is a plain one. Protocol 1: from 2 on pickle checks that the class is this one.
+            plain = object.__new__(stock)
+            plain.__dict__.update(self.__dict__)
+            return plain.__reduce_ex__(1)
+
+    for name in ("__module__", "__name__", "__qualname__"):
+        setattr(LoadHfApi, name, getattr(stock, name))
+    try:
+        api.__class__ = LoadHfApi
+    except TypeError:
+        pass  # a caller's own object that cannot take it
 
 
 _share_transformers_model_info()
@@ -2787,9 +2835,10 @@ def _kwargs_with_resolved_revision(
     model_name,
     kwargs,
     token = _TOKEN_FROM_KWARGS,
+    resolve = _resolved_revision,
 ):
     revision = kwargs.get("revision")
-    resolved = _resolved_revision(
+    resolved = resolve(
         model_name,
         revision,
         token = kwargs.get("token") if token is _TOKEN_FROM_KWARGS else token,
@@ -2802,13 +2851,21 @@ def _kwargs_with_resolved_revision(
 
 
 def _memo_config_probe(loader, model_name, **kwargs):
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     # Keyed on the owning class: import_fixes wraps AutoConfig.from_pretrained.
     owner = getattr(loader, "__self__", loader)
-    pin = (getattr(owner, "__module__", None) or "").startswith(("transformers.", "peft."))
+    module = getattr(owner, "__module__", None) or ""
+    pin = module.startswith(("transformers.", "peft."))
+    # transformers falls back to the disk cache by itself; PEFT would only say that the file is missing.
+    resolve = _confirmed_revision if module.startswith("peft.") else _resolved_revision
     if memo is None or kwargs.get("trust_remote_code") or not isinstance(model_name, str):
         return loader(
-            model_name, **(_kwargs_with_resolved_revision(model_name, kwargs) if pin else kwargs)
+            model_name,
+            **(
+                _kwargs_with_resolved_revision(model_name, kwargs, resolve = resolve)
+                if pin
+                else kwargs
+            ),
         )
     if kwargs.get("cache_dir", 0) is None:
         kwargs.pop("cache_dir")
@@ -2825,7 +2882,12 @@ def _memo_config_probe(loader, model_name, **kwargs):
         return copy.deepcopy(result)
     try:
         result = loader(
-            model_name, **(_kwargs_with_resolved_revision(model_name, kwargs) if pin else kwargs)
+            model_name,
+            **(
+                _kwargs_with_resolved_revision(model_name, kwargs, resolve = resolve)
+                if pin
+                else kwargs
+            ),
         )
     except ImportError:
         raise
@@ -3795,7 +3857,7 @@ def _fp8_checkpoint_is_prequantized(
 
 def _first_fp8_notice_of_this_load(model_name):
     """FastLanguageModel can hand a load to FastModel, which runs the same gate again: one notice per load."""
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     if memo is None:
         return True
     key = ("fp8_not_applied_notice", str(model_name))
@@ -6510,7 +6572,7 @@ def _load_commit(
     token = None,
     cache_dir = None,
 ):
-    memo = _LOAD_PROBE_MEMO.get()
+    memo = _load_memo()
     if memo is None or _env_says_offline():
         return None
     resolved = _resolved_revision(model_name, revision, token, cache_dir = cache_dir)
@@ -6677,7 +6739,7 @@ def _checkpoint_tensor_dtypes(
             and st_single
             and explicit is None
         ):
-            memo = _LOAD_PROBE_MEMO.get()
+            memo = _load_memo()
             memo_key = ("checkpoint_tensor_dtypes", model_name, commit)
             out = None
             if commit is not None:
