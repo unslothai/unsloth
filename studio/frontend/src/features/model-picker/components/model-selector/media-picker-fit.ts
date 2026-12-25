@@ -7,6 +7,7 @@ import {
   artifactForRepoId,
   curatedArtifactFit,
   metOffloadTierRamGb,
+  metSharedMemoryTier,
   type CatalogGroup,
   type DeviceBudget,
 } from "./model-catalog.ts";
@@ -17,7 +18,7 @@ export type PickerFitStatus = GgufFitClass | VramFitStatus | "offload";
 export function curatedPickerFit(
   repoId: string,
   catalog: CatalogGroup[],
-  budget: DeviceBudget & { hostPooledMemory?: boolean },
+  budget: DeviceBudget,
 ) {
   const fit = curatedArtifactFit(repoId, catalog, budget);
   if (!fit) return undefined;
@@ -37,7 +38,8 @@ export function curatedPickerFit(
   const withinPool = fit.sizeGb <= allowanceGb;
   const measuredRamGb = hit ? metOffloadTierRamGb(hit.artifact, budget) : undefined;
   const fits = tiered
-    ? fit.fits && (!budget.hostPooledMemory || withinPool)
+    ? fit.fits &&
+      (!budget.hostPooledMemory || withinPool || (hit != null && metSharedMemoryTier(hit.artifact, budget)))
     : (!budget.hostPooledMemory && (fit.fits || measuredRamGb != null)) || withinPool;
   const offloads = fits && ramGb > 0 && fit.sizeGb > budget.gpuGb * 0.7;
   const status = !fits ? ("exceeds" as const) : offloads ? ("offload" as const) : null;
