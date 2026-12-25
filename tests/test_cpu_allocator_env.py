@@ -72,6 +72,7 @@ def test_runs_before_anything_imports_torch():
     early = {
         "_import_gc",
         "_import_metadata_cache",
+        "_import_transformers_index",
         "_windows_refused_libraries",
         "_windows_without_scipy",
         "_cpu_allocator_env",

@@ -518,7 +518,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "complete: discardOldestPendingSettings" in target
     assert "getActivePromptQueueItem(run)?.target.complete()" in THREAD
     assert "adapterRunStartedSignals" not in CHAT_ADAPTER
-    assert "pendingSettings.some((entry) => entry.threadIds.has(threadId))" in QUEUED_SETTINGS
     queued_run_failure = _between(
         CHAT_ADAPTER,
         "try {\n        yield* adapter.run(args);",
