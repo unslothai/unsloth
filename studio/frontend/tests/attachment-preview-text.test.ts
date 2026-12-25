@@ -2012,7 +2012,7 @@ test("Word list counters follow Word's sharing, restart and bullet rules", async
         "word/document.xml": strToU8(
           `<w:document ${w}><w:body>${item("a")}` +
             `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr><w:del w:id="1" w:author="x"/></w:rPr></w:pPr><w:del w:id="2" w:author="x"><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>` +
-            `${item("b")}</w:body></w:document>`,
+            `${item("b")}${item("kept, ", '<w:rPr><w:del w:id="3" w:author="x"/></w:rPr>')}${item("joined")}${item("c")}</w:body></w:document>`,
         ),
         "word/numbering.xml": strToU8(
           `<w:numbering ${w}><w:abstractNum w:abstractNumId="1">${levels}</w:abstractNum>` +
@@ -2026,7 +2026,7 @@ test("Word list counters follow Word's sharing, restart and bullet rules", async
       Object.assign(globals, original);
     }
   })();
-  assert.equal(redline, "1. a | 2. b");
+  assert.equal(redline, "1. a | 2. b | 3. kept, joined | 4. c");
   // A fractional override level is ignored rather than aborting the extraction.
   assert.equal(
     await docxListText(levels, '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0.5"><w:startOverride w:val="1"/></w:lvlOverride></w:num>', [["a", 1, 0], ["b", 2, 0]]),
