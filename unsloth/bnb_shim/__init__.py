@@ -518,8 +518,12 @@ def _register(
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
             "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). The 8-bit optimizers keep "
-            "blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 "
-            + ("multiplies in 16-bit." if int8_layers_enabled() else "is unsupported.")
+            "blockwise 8-bit state on Unsloth's Triton kernels. load_in_8bit=True "
+            + (
+                "uses Unsloth's own LLM.int8 layers."
+                if int8_layers_enabled()
+                else "loads an fp8 or int8 base where the GPU can (UNSLOTH_BNB_SHIM_INT8=1 for LLM.int8 layers)."
+            )
         )
     return True
 
