@@ -74,8 +74,9 @@ def make_tokenizer():
     tokenizer = Tokenizer(models.WordLevel(words, unk_token = "<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     tokenizer = transformers.PreTrainedTokenizerFast(
-        tokenizer_object = tokenizer, unk_token = "<unk>", eos_token = "<eos>", pad_token = "<eos>"
-    )
+        tokenizer_object = tokenizer, unk_token = "<unk>", eos_token = "<eos>", pad_token = "<eos>",
+        model_input_names = ["input_ids", "attention_mask"],
+    )  # fmt: skip
     tokenizer.chat_template = "{% for m in messages %}{{ m['content'] }} {% endfor %}"
     return tokenizer
 
