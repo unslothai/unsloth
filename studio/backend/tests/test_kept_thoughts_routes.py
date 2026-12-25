@@ -398,3 +398,48 @@ def test_numbers_are_counted_not_guessed(monkeypatch):
 
     fit = inf._anthropic_messages_that_fit(backend, payload, None, messages, [], None, without)
     assert asyncio.run(fit) == "without"
+
+
+@pytest.mark.parametrize("asked", [None, True])
+@pytest.mark.parametrize("added", [True, False])
+@pytest.mark.parametrize("over", [0, 1])
+def test_a_request_without_a_fit_keeps_them_up_to_half_of_the_window(
+    monkeypatch, over, added, asked
+):
+    window = 4096
+
+    def size(
+        rows,
+        tools = None,
+        kwargs = None,
+        *_,
+    ):
+        keep = (kwargs or {}).get("preserve_thinking")
+        return sum(
+            len(m.get("content") or "") + len(m.get("reasoning_content") or "") * bool(keep)
+            for m in rows
+        )
+
+    backend = _mock_backend(monkeypatch, context_length = window)
+    backend.preserve_thinking_default = True
+    backend._adds_earlier_thoughts = added
+    backend._count_prompt = size
+    backend._request_reasoning_kwargs = lambda enable, effort, preserve: {
+        "enable_thinking": enable,
+        **({} if preserve is None else {"preserve_thinking": preserve}),
+    }
+    request = inf.ChatCompletionRequest(
+        model = "m",
+        messages = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a" * 1000, "reasoning_content": "t" * 1000},
+            {"role": "user", "content": "q" * (window // 2 - 2001 + over)},
+        ],
+        tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}],
+        enable_thinking = True,
+        preserve_thinking = asked,
+    )
+    body = inf._build_openai_passthrough_body(request, backend_ctx = window, llama_backend = backend)
+    dropped = bool(over and added and asked is None)
+    assert body["chat_template_kwargs"].get("preserve_thinking") is (False if dropped else asked)
+    assert len(body["messages"]) == 3

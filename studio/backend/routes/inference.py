@@ -52925,6 +52925,10 @@ async def chat_count_tokens(
     # Omitted keys fall back to load-time --chat-template-kwargs, so omitting prices the LOADED mode.
     _normalize_chat_reasoning_controls(payload)
     # After normalising, so a nested preserve_thinking decides as it does for generation.
+    if _takes_passthrough and not await asyncio.to_thread(
+        _thoughts_leave_room, llama_backend, payload, openai_messages
+    ):
+        payload = payload.model_copy(update = {"preserve_thinking": False})
     openai_messages = await asyncio.to_thread(
         _without_promoted_thought_echo, llama_backend, payload, openai_messages
     )
@@ -57458,6 +57462,33 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _thoughts_leave_room(llama_backend, payload, messages) -> bool:
+    """False where a request that goes out without a fit is too long for the thoughts Studio keeps by
+    default. Its line is that of _anthropic_messages_that_fit."""
+    window = getattr(llama_backend, "context_length", None)
+    if not (
+        window
+        and payload.preserve_thinking is None
+        and getattr(llama_backend, "_adds_earlier_thoughts", False)
+        and any(message.get("reasoning_content") for message in messages)
+    ):
+        return True
+    tools = _passthrough_client_tools(payload)
+    room = window - min(_effective_openai_max_tokens(payload) or window, window // 2)
+    # No token is shorter than a character of this, so a short request is not counted.
+    if len(json.dumps([messages, tools])) <= room:
+        return True
+    try:
+        kwargs = llama_backend._request_reasoning_kwargs(
+            payload.enable_thinking, payload.reasoning_effort, True
+        )
+        kwargs = _with_extra_chat_template_kwargs(payload, kwargs)
+        return llama_backend._count_prompt(messages, tools, kwargs) <= room
+    except Exception:
+        logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
+        return False
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -57476,6 +57507,8 @@ def _build_openai_passthrough_body(
         system_prompt = _resident_ollama_system_prompt(llama_backend)
     messages = _place_system_prompt(messages, system_prompt, keep_late)
     if llama_backend is not None:
+        if not _thoughts_leave_room(llama_backend, payload, messages):
+            payload = payload.model_copy(update = {"preserve_thinking": False})
         messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Markup is broken in _build_passthrough_payload, shared with both /v1/messages (#7066).
     tool_choice = payload.tool_choice if payload.tool_choice is not None else "auto"
@@ -57624,6 +57657,7 @@ async def _build_openai_passthrough_body_async(
     if (
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
+        or getattr(llama_backend, "_adds_earlier_thoughts", False)
         or _has_late_system_turn(payload.messages)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")
     ):

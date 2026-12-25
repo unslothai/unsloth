@@ -548,9 +548,9 @@ class TestThePreserveThinkingLaunchDefault:
             )
 
     @pytest.mark.parametrize("name", ["gemma-4.jinja", "gemma-4-edge.jinja"])
-    def test_studios_own_gemma_template_is_not_a_users_choice(self, tmp_path, monkeypatch, name):
+    def test_one_that_keeps_only_the_thoughts_of_calls_stays_off(self, tmp_path, monkeypatch, name):
         from core.inference.chat_templates import load_bundled_chat_template
-        assert self._preserve(
+        assert not self._preserve(
             tmp_path,
             monkeypatch,
             template = load_bundled_chat_template(name),
@@ -625,6 +625,29 @@ class TestThePreserveThinkingLaunchDefault:
             gguf_template = KEEPS_TEMPLATE,
             extra_args = [flag],
         )
+
+    @pytest.mark.parametrize(
+        "template, extra_args, added",
+        [
+            (DROPS_TEMPLATE, [], True),
+            (KEEPS_TEMPLATE, [], False),
+            (DROPS_TEMPLATE, ["--reasoning-preserve"], False),
+            ("<think></think>" + DROPS_TEMPLATE.replace("enable_thinking", "false"), [], False),
+        ],
+    )
+    def test_whose_default_it_is_is_known(self, tmp_path, monkeypatch, template, extra_args, added):
+        backend, _ = _launched(
+            tmp_path,
+            monkeypatch,
+            os_label = "linux",
+            vendor = "nvidia",
+            modern = True,
+            template = None,
+            gguf_template = template,
+            extra_args = extra_args,
+        )
+        assert backend.preserve_thinking_default
+        assert backend._adds_earlier_thoughts is added
 
     def test_reasoning_preserve_turns_it_on_for_an_override(self, tmp_path, monkeypatch):
         assert self._preserve(

@@ -291,7 +291,7 @@ def test_nested_template_aliases_do_not_change_request_reasoning():
         ChatCompletionRequest(**body, reasoning_effort = "off")
 
 
-def test_preserve_thinking_counts_when_only_tool_turns_keep_their_thought():
+def test_a_template_that_keeps_only_the_thoughts_of_tool_turns_takes_its_own_default():
     from core.inference.chat_templates import load_bundled_chat_template
     from core.inference.llama_cpp import _template_replays_past_thought, detect_reasoning_flags
 
@@ -299,4 +299,6 @@ def test_preserve_thinking_counts_when_only_tool_turns_keep_their_thought():
     assert not _template_replays_past_thought(template, True)
     assert _template_replays_past_thought(template, True, tool_turn = True)
     flags = detect_reasoning_flags(template, "unsloth/gemma-4-31B-it-GGUF")
-    assert flags["preserve_thinking_default"] is True
+    assert flags["supports_preserve_thinking"] and not flags["preserve_thinking_default"]
+    keeps = "{% for m in messages %}{% if m.tool_calls and (preserve_thinking is undefined or preserve_thinking) %}{{ m.reasoning_content }}{% endif %}{{ m.content }}{% endfor %}"
+    assert detect_reasoning_flags(keeps, "m")["preserve_thinking_default"] is True

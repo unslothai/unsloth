@@ -3699,13 +3699,17 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
 
 
 def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
-    """Whether preserve_thinking brings back earlier thoughts that ``template`` else drops; with
-    ``own``, whether it does so without being asked."""
-    return any(
-        _template_replays_past_thought(template, None if own else True, tool_turn)
-        and not _template_replays_past_thought(template, False, tool_turn)
-        for tool_turn in (False, True)
-    )
+    """Whether ``template`` keeps earlier thoughts unless preserve_thinking is off or, without ``own``,
+    keeps those of every turn once it is on. Where only the thoughts of tool calls come back that has
+    not proven better, so such a template stays as it is."""
+
+    def keeps(asked: Optional[bool], tool_turn: bool) -> bool:
+        return bool(
+            _template_replays_past_thought(template, asked, tool_turn)
+            and not _template_replays_past_thought(template, False, tool_turn)
+        )
+
+    return keeps(None, False) or keeps(None, True) or (not own and keeps(True, False))
 
 
 # Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
@@ -20364,6 +20368,8 @@ class LlamaCppBackend:
         self._reasoning_effort_levels: list = []
         self._supports_preserve_thinking: bool = False
         self._preserve_thinking_default: bool = False
+        # On by Studio alone: neither the user, the template nor llama.cpp would keep them.
+        self._adds_earlier_thoughts: bool = False
         self._reasoning_effort_default: Optional[str] = None
         self._supports_tools: bool = False
         self._cache_type_kv: Optional[str] = None
@@ -57501,19 +57507,16 @@ class LlamaCppBackend:
                         "enable_thinking",
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
+                self._adds_earlier_thoughts = False
                 # A user's own template takes the default its text renders, and an explicit
                 # --[no-]reasoning-preserve beats both: llama.cpp applies this kwarg
                 # after that flag, so it would otherwise undo it (#15115).
                 if self._supports_preserve_thinking:
-                    from core.inference.chat_templates import is_bundled_chat_template
-
                     # Studio's own --chat-template-file beats the env, the extras beat both.
                     _user_template = _user_chat_template(
                         extra_args, {} if _effective_template else env
                     )
-                    if _user_template is None and not is_bundled_chat_template(
-                        chat_template_override
-                    ):
+                    if _user_template is None:
                         _user_template = chat_template_override
                     if _user_template is not None:
                         self._preserve_thinking_default = _template_preserve_thinking_default(
@@ -57522,6 +57525,15 @@ class LlamaCppBackend:
                     _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
                     if _preserve is not None:
                         self._preserve_thinking_default = _preserve
+                    self._adds_earlier_thoughts = (
+                        self._preserve_thinking_default
+                        and reasoning_kw is not None
+                        and _user_template is None
+                        and _preserve is None
+                        and not _template_preserve_thinking_default(
+                            _rendered_chat_template(self) or "", own = True
+                        )
+                    )
                     # An always-on model is told "off" only by the user: left alone, llama.cpp keeps its thoughts.
                     if (
                         reasoning_kw is not None
