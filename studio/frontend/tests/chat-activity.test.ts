@@ -41,7 +41,7 @@ test("each call reads as a verb and an object, and a failure in plain words; boo
 test("a call that was not allowed says so, and is not grouped with the calls that ran", () => {
   const refused = (name: string, args: unknown, outcome: string) => ({ ...tool(name, args, "The user declined to run this tool call."), provenance: { approval_outcome: outcome } });
   const create = { path: "lease.md", edits: [{ old_string: "", new_string: "a" }] };
-  for (const outcome of ["denied", "expired", "cancelled", "unattended"]) {
+  for (const outcome of ["denied", "expired", "cancelled", "unattended", "connection_changed"]) {
     const calls = turn("m", refused("edit_file", create, outcome), refused("terminal", { command: "rm a.txt" }, outcome), refused("python", {}, outcome), refused("browser_click", {}, outcome));
     assert.deepEqual(say([calls]), ["Not allowed: lease.md", "Not allowed: rm a.txt", "Not allowed: Python", "Not allowed: browser click"]);
   }
