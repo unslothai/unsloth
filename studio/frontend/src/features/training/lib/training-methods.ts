@@ -128,6 +128,13 @@ export function isPreferenceMethod(value: unknown): value is PreferenceMethod {
   return value === "dpo" || value === "orpo" || value === "kto";
 }
 
+/** Methods that are a training objective of their own, so the Objective selector does not apply. */
+export function methodSetsObjective(
+  method: TrainingMethod | undefined,
+): boolean {
+  return method === "cpt" || method === "grpo" || method === "preference";
+}
+
 export function isRawTextDatasetFormat(datasetFormat: DatasetFormat): boolean {
   return datasetFormat === "raw";
 }

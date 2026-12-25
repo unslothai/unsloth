@@ -175,6 +175,11 @@ export function isTextDiffusionLm(modelId: string, tags?: readonly string[] | nu
   );
 }
 
+/** A text-diffusion LM by its repo id; such models train only with their own denoising objective. */
+export function isTextDiffusionModelId(modelId: string | null | undefined): boolean {
+  return !!modelId && isTextDiffusionLm(modelId);
+}
+
 const CODE_TAGS = new Set([
   "code",
   "code-generation",

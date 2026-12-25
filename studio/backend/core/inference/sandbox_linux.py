@@ -1148,9 +1148,10 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         if model_cache:
             inner_cache = os.path.join(inner, _MODEL_CACHE_RELPATH)
             _make_cache_mountpoints(inner, tuple(model_cache))
+            cache_bind = "--ro-bind-try" if plan.model_cache_read_only else "--bind-try"
             for name, host_path in model_cache.items():
-                # --bind-try: a failed bind lands after Popen, where auto has no fallback.
-                argv += ["--bind-try", host_path, os.path.join(inner_cache, name)]
+                # -try: a failed bind lands after Popen, where auto has no fallback.
+                argv += [cache_bind, host_path, os.path.join(inner_cache, name)]
             argv += ["--setenv", "HF_HOME", inner_cache]
         packages = os.path.join(inner, SESSION_PACKAGES_RELPATH)
         temp_dir = _tmpdir(plan, workdir)

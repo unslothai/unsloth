@@ -6,13 +6,12 @@ import type {
   RlMetricPoint,
   RlMetrics,
   TrainingProgressPayload,
+  TrlMetricPoint,
+  TrlMetrics,
 } from "../types/runtime";
 
 export type TrainingProgressEventName =
-  | "progress"
-  | "heartbeat"
-  | "complete"
-  | "error";
+  "progress" | "heartbeat" | "complete" | "error";
 
 export interface ParsedTrainingProgressEvent {
   event: TrainingProgressEventName;
@@ -57,6 +56,29 @@ function normalizeNullableFiniteNumber(value: unknown): number | null {
   return isFiniteNumber(value) ? value : null;
 }
 
+/** Whether a metrics record holds TRL's own log keys (an `objective` run), which always include some
+ * "group/name" ones; `rl_method` runs send renamed keys and nest their per-reward means. */
+export function isTrlRecord(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).some((key) => key.includes("/"))
+  );
+}
+
+function parseTrlMetrics(value: Record<string, unknown>): TrlMetrics | null {
+  const out: TrlMetrics = {};
+  for (const [key, metric] of Object.entries(value)) {
+    if (isFiniteNumber(metric)) {
+      out[key] = metric;
+    } else if (metric === null && /^rewards\/.+\/mean$/.test(key)) {
+      // A reward that scored nothing this step.
+      out[key] = null;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function parseTrainingProgressPayload(
   value: unknown,
 ): TrainingProgressPayload | null {
@@ -99,7 +121,9 @@ function parseTrainingProgressPayload(
     grad_norm: normalizeNullableFiniteNumber(payload.grad_norm),
     num_tokens: normalizeNullableFiniteNumber(payload.num_tokens),
     eval_loss: normalizeNullableFiniteNumber(payload.eval_loss),
-    rl_metrics: parseRlMetrics(payload.rl_metrics),
+    rl_metrics: isTrlRecord(payload.rl_metrics)
+      ? parseTrlMetrics(payload.rl_metrics)
+      : parseRlMetrics(payload.rl_metrics),
   };
 }
 
@@ -154,6 +178,25 @@ function finiteRewardMeans(group: unknown): Record<string, number> | null {
   return Object.keys(rewards).length > 0 ? rewards : null;
 }
 
+/** The `objective` run points of an RL history (`metric_history.rl` or `metrics.rl_history`), by step. */
+export function parseTrlHistory(value: unknown): TrlMetricPoint[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const points: TrlMetricPoint[] = [];
+  for (const item of value) {
+    if (!isTrlRecord(item)) {
+      continue;
+    }
+    const { step, ...rest } = item;
+    const values = parseTrlMetrics(rest);
+    if (values && isFiniteNumber(step) && step > 0) {
+      points.push({ step, values });
+    }
+  }
+  return points.sort((a, b) => a.step - b.step);
+}
+
 /** A finished run's persisted GRPO history (`metrics.rl_history`): points with a positive step and metrics, by step. */
 export function parseRlHistory(value: unknown): RlMetricPoint[] {
   if (!Array.isArray(value)) {
@@ -161,6 +204,9 @@ export function parseRlHistory(value: unknown): RlMetricPoint[] {
   }
   const byStep = new Map<number, RlMetricPoint>();
   for (const item of value) {
+    if (isTrlRecord(item)) {
+      continue;
+    }
     const step =
       typeof item === "object" && item !== null
         ? (item as { step?: unknown }).step

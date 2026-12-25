@@ -183,6 +183,11 @@ def _refusal(request):
     return str(info.value.detail)
 
 
+def test_pissa_on_a_dpo_objective_is_a_clear_400():
+    detail = _refusal(_request(objective = "dpo", load_in_4bit = False, use_pissa = True))
+    assert "DPO" in detail and "PiSSA" in detail
+
+
 def test_pissa_on_a_4bit_load_is_a_clear_400():
     detail = _refusal(_request(training_type = "LoRA/QLoRA", load_in_4bit = True, use_pissa = True))
     assert "PiSSA" in detail and "16-bit" in detail
@@ -239,7 +244,7 @@ def test_trainer_puts_loraplus_on_the_trl_config():
         for n in ast.walk(source)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_route_loraplus"
     ]
-    assert len(routed) == 4
+    assert len(routed) == 5
 
 
 def test_peft_kwargs_for_each_init():

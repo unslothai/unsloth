@@ -214,6 +214,8 @@ class ToolLaunchPlan:
     approved_write_paths: tuple[str, ...] = ()
     # Scratch outside a chosen project folder, owned by tools.py: a backend never deletes it.
     private_temp_dir: str | None = None
+    # Linux shares the host model cache writable, so tool calls can download; reward workers only read it.
+    model_cache_read_only: bool = False
 
 
 @dataclass

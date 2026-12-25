@@ -280,6 +280,11 @@ def test_route_refuses_regularizers_on_rl_runs():
     assert "DPO" in exc.value.detail
 
 
+def test_route_refuses_regularizers_on_objective_runs():
+    detail = _route_refusal(objective = "dpo", **REGULARIZERS)
+    assert detail and "DPO training" in detail
+
+
 def test_route_runs_the_regularizer_check():
     text = (_BACKEND / "routes/training.py").read_text(encoding = "utf-8")
     assert "    _validate_regularizers(request)\n" in text
