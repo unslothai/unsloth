@@ -283,16 +283,22 @@ test("a rate-limited request waits until one at a time would have sent it", asyn
   assert.ok(sent[7] > refusedAt);
 });
 
-test("a request turned away waits for the Retry-After the provider asked for", async () => {
-  const sent: number[] = [];
-  const { run } = setup((call) => {
-    sent.push(Date.now());
-    return call.index === 1 ? refusal(503, "0.3") : translated(call.source);
+for (const [form, retryAfter, least] of [
+  ["seconds", () => "0.3", 290],
+  // Whole seconds only, so up to one less.
+  ["a date", () => new Date(Date.now() + 1500).toUTCString(), 450],
+] as const) {
+  test(`a request turned away waits for a Retry-After given as ${form}`, async () => {
+    const sent: number[] = [];
+    const { run } = setup((call) => {
+      sent.push(Date.now());
+      return call.index === 1 ? refusal(503, retryAfter()) : translated(call.source);
+    });
+    const { output } = await run(longText(2)).done;
+    assert.equal(output, translated(longText(2)));
+    assert.ok(sent[2] - sent[1] >= least, `${sent[2] - sent[1]} ms`);
   });
-  const { output } = await run(longText(2)).done;
-  assert.equal(output, translated(longText(2)));
-  assert.ok(sent[2] - sent[1] >= 290, `${sent[2] - sent[1]} ms`);
-});
+}
 
 test("a refused first request ends the run at once, as before", async () => {
   const { run, calls } = setup(() => refusal(429));

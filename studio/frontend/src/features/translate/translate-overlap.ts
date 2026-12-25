@@ -53,11 +53,14 @@ function turnedAway(
     retryAfter?: unknown;
   };
   if (status !== 429 && status !== 503 && status !== 529) return null;
+  // Seconds, or a date as some CDNs send it.
   const seconds = Number(retryAfter);
+  const ms = Number.isNaN(seconds)
+    ? Date.parse(String(retryAfter)) - Date.now()
+    : seconds * 1000;
   return {
     rateLimited: status === 429,
-    retryAfterMs:
-      seconds > 0 && seconds * 1000 <= PACE_CAP_MS ? seconds * 1000 : 0,
+    retryAfterMs: ms > 0 && ms <= PACE_CAP_MS ? ms : 0,
   };
 }
 
