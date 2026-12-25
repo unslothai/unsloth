@@ -2688,7 +2688,9 @@ export function ImagesPage({
   const guidanceFixed = !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = !external && status?.loaded === true ? maxStepsFor(status.family) : null;
   useEffect(() => {
-    if (maxSteps !== null && steps > maxSteps) setSteps(maxSteps);
+    if (maxSteps === null || steps <= maxSteps) return;
+    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
+    setSteps(maxSteps);
   }, [maxSteps, steps]);
   const effectiveGuidance = guidanceFixed
     ? (status?.generation_defaults?.guidance ?? DEFAULT_GEN.guidance)
@@ -3860,6 +3862,7 @@ export function ImagesPage({
         const restored = restoredRecipe.current;
         if (restored && restoredModelLanded(restored, loaded, ggufQuantLabel)) {
           restoredRecipe.current = null;
+          setSteps((cur) => (cur === restored.cutTo ? restored.recipe.steps : cur));
           // Its LoRAs are this family's, so the family change must not drop them.
           prevLoraFamilyRef.current = loaded.family ?? null;
         } else if (restored?.step === "passed") restoredRecipe.current = null;

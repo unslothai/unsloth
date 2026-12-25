@@ -129,7 +129,7 @@ function images() {
   const page = openPage(
     "features/images/images-page.tsx",
     /^(restoredRecipe|pickDefaults|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef)$/,
-    { familyLanded: "prevLoraFamilyRef.current = fam" },
+    { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)" },
     form,
   );
   const values = () => ({ steps: form.steps, guidance: form.guidance });
@@ -154,6 +154,10 @@ function images() {
       page.revertPick(form.quantRevert.current);
       form.quantRevert.current = null;
     },
+    show(maxSteps: number | null) {
+      form.maxSteps = maxSteps;
+      page.cutSteps();
+    },
   };
 }
 
@@ -173,6 +177,20 @@ test("Images: loading the restored picture's model keeps its steps and guidance"
   unknown.pick("/models/mine");
   await unknown.loaded({ repo_id: "/models/mine", base_repo: SDXL });
   assert.deepEqual(unknown.values(), { steps: DEFAULT_GEN.steps, guidance: 5 });
+});
+
+test("Images: a loaded model that runs fewer steps does not shorten the restored picture", async () => {
+  for (const [typed, steps] of [[null, 12], [4, 4]]) {
+    const page = images();
+    page.restore(image);
+    page.show(6);
+    if (typed !== null) page.form.steps = typed;
+    page.pick(SDXL);
+    page.show(6);
+    await page.loaded({ repo_id: SDXL });
+    page.show(null);
+    assert.equal(page.form.steps, steps);
+  }
 });
 
 test("Images: any other model, and a second pick, still get their own defaults", async () => {

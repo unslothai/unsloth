@@ -59,6 +59,8 @@ export function recipeModelToReload(
 export interface RestoredRecipe<Recipe> {
   recipe: Recipe;
   step: "waiting" | "loading" | "passed";
+  /** What the model still loaded cut its steps to. */
+  cutTo?: number;
 }
 
 /** Whether the picked `id` is the build the recipe names. A local file is picked by its full path but recorded as
