@@ -268,6 +268,24 @@ def test_a_cut_thought_of_an_earlier_turn_never_costs_a_message(window, cut, can
     assert len(_render_switch(with_them)) <= window
 
 
+@pytest.mark.parametrize("can_reset", [True, False])
+def test_empty_tags_do_not_pass_the_window_when_the_reply_needs_little(can_reset):
+    chat = _chat(60, thought = 5, answer = 1)
+    for window in range(1000, 5000, 250):
+        fitted, truncation = llama_cpp._fit_context(
+            chat,
+            thoughts_first = True,
+            can_reset = can_reset,
+            archive_health = {"degraded": False},
+            context_length = window,
+            max_tokens = 1,
+            headroom_ratio = 0.0,
+            count_tokens = lambda rows: len(_render_switch(rows)),
+        )
+        size = len(_render_switch(fitted))
+        assert truncation["fits"] and size == truncation["prompt_tokens_after"] < window
+
+
 def test_the_saved_cut_is_read_back(monkeypatch):
     from storage import studio_db
 

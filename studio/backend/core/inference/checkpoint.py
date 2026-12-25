@@ -980,16 +980,17 @@ def fit_old_thoughts_first(
                     else:
                         low = middle + 1
     if best is None:
-        # A thought that has to stay is not in the count above.
+        # A thought that has to stay is not in the count above, nor are empty tags, which can fill a
+        # small reply room.
         held = any(
             message.get("reasoning_content") and not isinstance(bare[index], WithoutThought)
             for index, message in enumerate(messages[:asked])
         )
-        if truncation and not held:
+        if truncation and not held and window - target >= window // 4:
             return fitted, truncation
         best = fitted, count_tokens(fitted)
         if best[1] > target + (window - target) // 4:
-            if not cut_ones_too:
+            if held and not cut_ones_too:
                 return fit_old_thoughts_first(
                     fit, messages, sticky_thoughts = sticky_thoughts, cut_ones_too = True, **kwargs
                 )
