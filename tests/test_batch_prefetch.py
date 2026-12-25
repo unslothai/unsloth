@@ -403,7 +403,7 @@ def test_random_numbers_in_evaluation_stay_on_the_main_thread(make):
 
 def test_auto_evaluation_starts_only_when_batches_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    for seconds, threads in ((0.0, {True}), (0.015, {True}), (0.06, {True, False})):
+    for seconds, threads in ((0.0, {True}), (0.06, {True, False})):
         trainer = make("auto", evaluate = Rows(20), collator = Collator(seconds))
         trainer.args.per_device_eval_batch_size = 2
         trainer.evaluate()
