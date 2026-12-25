@@ -6753,7 +6753,8 @@ def _mark_unsloth_model(model):
 def _mark_trainer_models(trainer):
     seen = set()
     for value in list(vars(trainer).values()):
-        for item in value if isinstance(value, (list, tuple)) else (value,):
+        # Plain lists only: a list-like dataset decodes its pictures when it is walked.
+        for item in value if type(value) in (list, tuple) else (value,):
             if isinstance(item, torch.nn.Module) and id(item) not in seen:
                 seen.add(id(item))
                 _mark_unsloth_model(item)
