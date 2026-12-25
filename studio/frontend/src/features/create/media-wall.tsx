@@ -62,7 +62,7 @@ import {
 } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
-import { useCreateView, wallScroll } from "./create-store";
+import { useCreateView } from "./create-store";
 import { useWallStacks } from "./use-wall-stacks";
 import {
   archiveFromWall,
@@ -71,8 +71,14 @@ import {
   moveOnWall,
   pinOnWall,
 } from "./wall-actions";
-import { tileMembers, wallMedia, wallPrompt, wallRatio } from "./wall-items";
-import { justifiedRows, visibleRows } from "./wall-layout";
+import {
+  type WallMedia,
+  tileMembers,
+  wallMedia,
+  wallPrompt,
+  wallRatio,
+} from "./wall-items";
+import { gridRows, justifiedRows, visibleRows } from "./wall-layout";
 import { WallTileMenu } from "./wall-tile-menu";
 
 /** A result still being made: it takes its place on the wall at once. */
@@ -220,15 +226,15 @@ function AudioFace({ item }: { item: LibraryItem }) {
               "min-w-px flex-1 rounded-full",
               playing ? "bg-primary" : "bg-muted-foreground/45",
             )}
-            style={{ height: `${height * 100}%` }}
+            style={{ height: `min(${height * 100}%, 4.5rem)` }}
           />
         ))}
+        {seconds ? (
+          <span className="pl-2.5 text-ui-12 tabular-nums text-muted-foreground">
+            {formatClock(seconds)}
+          </span>
+        ) : null}
       </div>
-      {seconds ? (
-        <span className="self-end text-ui-12 tabular-nums text-muted-foreground">
-          {formatClock(seconds)}
-        </span>
-      ) : null}
     </div>
   );
 }
@@ -429,16 +435,18 @@ const WallTile = memo(function WallTile({
   );
 });
 
-/** Every generated picture, clip and sound, newest first. All three Create pages show the same one. */
+/** Generated media, newest first: the page's own kind, or all of it. */
 export function MediaWall({
   active,
-  pending,
+  kind,
+  pending: running,
   onUsePrompt,
   onEnhance,
   menuItems,
   empty,
 }: {
   active: boolean;
+  kind: WallMedia;
   pending: readonly WallPending[];
   onUsePrompt?: (item: LibraryItem) => void;
   onEnhance?: (item: LibraryItem) => void;
@@ -450,9 +458,10 @@ export function MediaWall({
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
-  const filter = useCreateView((s) => s.filter);
   const query = useCreateView((s) => s.query);
   const origin = useCreateView((s) => s.origin);
+  const starred = useCreateView((s) => s.starred);
+  const showNew = useCreateView((s) => s.showNew);
   const tileHeight = useCreateView((s) => s.tileHeight);
   const picked = useCreateView((s) => s.picked);
   const setPicked = useCreateView((s) => s.setPicked);
@@ -475,19 +484,31 @@ export function MediaWall({
     };
   }, [active, refresh]);
 
-  const running = pending.length;
-  const wasRunning = useRef(0);
-  useEffect(() => {
-    if (running < wasRunning.current && active) void refresh();
-    if (running > wasRunning.current)
+  // A finished tile keeps its place until the result it stands for has loaded.
+  const [settling, setSettling] = useState<readonly WallPending[]>([]);
+  const lastRunning = useRef(running);
+  useLayoutEffect(() => {
+    const before = lastRunning.current;
+    lastRunning.current = running;
+    if (running.length > before.length) {
+      setSettling([]);
+      if (active) showNew();
       scroller.current?.scrollTo({ top: 0, behavior: "smooth" });
-    wasRunning.current = running;
-  }, [running, active, refresh]);
+    } else if (running.length < before.length && active) {
+      setSettling(before.slice(running.length));
+      void refresh().finally(() => setSettling([]));
+    }
+  }, [running, active, refresh, showNew]);
+  const pending = useMemo(
+    () => (settling.length > 0 ? [...running, ...settling] : running),
+    [running, settling],
+  );
 
+  const scrollTop = useRef(0);
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element || !active) return;
-    element.scrollTop = wallScroll.top;
+    element.scrollTop = scrollTop.current;
     const measure = () => {
       const style = getComputedStyle(element);
       const width =
@@ -502,7 +523,7 @@ export function MediaWall({
     return () => observer.disconnect();
   }, [active]);
 
-  const stacks = useWallStacks(active);
+  const stacks = useWallStacks(active, kind);
   const items = useMemo(() => stacks.map((stack) => stack.item), [stacks]);
   const order = useMemo(() => items.map(({ id }) => id), [items]);
   useEffect(() => {
@@ -622,28 +643,30 @@ export function MediaWall({
     },
   });
 
-  const shown =
-    query.trim() === "" && filter !== "favorites" && origin !== "edits"
-      ? pending
-      : [];
+  const narrowed = starred || origin !== "all" || query.trim() !== "";
+  const shown = narrowed ? [] : pending;
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
-  const rows = useMemo(
-    () =>
-      justifiedRows(
-        [
-          ...pendingRatios.split(",").filter(Boolean).map(Number),
-          ...items.map(wallRatio),
-        ],
+  const rows = useMemo(() => {
+    const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
+    // Sounds alone need no more room than their name and wave.
+    if (kind === "audio" && items.every(({ id }) => wallMedia(id) === kind))
+      return gridRows(
+        ratios.length + items.length,
         view.width,
-        tileHeight,
+        tileHeight * 1.3,
+        tileHeight * 0.58,
         GAP,
-      ),
-    [pendingRatios, items, view.width, tileHeight],
-  );
+      );
+    return justifiedRows(
+      [...ratios, ...items.map(wallRatio)],
+      view.width,
+      tileHeight,
+      GAP,
+    );
+  }, [pendingRatios, items, kind, view.width, tileHeight]);
   const last = rows[rows.length - 1];
   const nothing = items.length === 0 && shown.length === 0;
-  const narrowed = filter !== "all" || origin !== "all" || query.trim() !== "";
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
@@ -651,22 +674,20 @@ export function MediaWall({
         ref={scroller}
         data-testid="media-wall"
         onScroll={(event) => {
-          const { scrollTop } = event.currentTarget;
-          wallScroll.top = scrollTop;
+          const top = event.currentTarget.scrollTop;
+          scrollTop.current = top;
           setView((prev) =>
-            Math.abs(prev.top - scrollTop) < 40
-              ? prev
-              : { ...prev, top: scrollTop },
+            Math.abs(prev.top - top) < 40 ? prev : { ...prev, top },
           );
         }}
-        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
+        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden pl-[calc(var(--tool-rail,0px)+1.5rem)] pr-6 pt-2 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
       >
         {nothing ? (
           status === "loading" ? null : narrowed && all.length > 0 ? (
             <p className="pt-[18vh] text-center text-sm text-muted-foreground">
               {query.trim()
                 ? "Nothing matches your search."
-                : filter === "favorites"
+                : starred
                   ? "Star anything you like and it shows up here."
                   : "Nothing here yet."}
             </p>

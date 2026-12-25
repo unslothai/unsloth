@@ -45,7 +45,7 @@ test("the canvas, viewer and downloads read only the original", () => {
 });
 
 test("the thumbnail placeholder offers no action that needs the original", () => {
-  const placeholder = between(page, ") : selected ? (", ') : busy === "generating" ? null : (');
+  const placeholder = between(page, ") : selected ? (", ') : busy === "generating" || workflow');
   assert.ok(placeholder.includes("src={selectedThumb}"));
   for (const action of ["downloadImage", "setViewing"]) {
     assert.ok(!placeholder.includes(action), action);
@@ -76,7 +76,7 @@ test("an image picked during a run takes the stage from the live preview until t
     page,
     /pickedDuringRun &&\s*pickReleased\(\{\s*statusKnown: generateProbed && imageQueue\.polled,\s*generating: busy === "generating",\s*queueBusy: queueBusy\(imageQueue\.jobs\),/,
   );
-  assert.ok(page.includes("if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);"));
+  assert.match(page, /if \(visibleImages\[0\] && !pickedDuringRunRef\.current\) \{\s*setSelectedId\(visibleImages\[0\]\.id\);/);
   assert.ok(page.includes('if (finished.some((job) => job.status === "done")) showFinished();'));
   assert.match(page, /setGenStep\(null\);\s*refreshLoadedGallery\(\);\s*void refreshStatus\(\);/);
   const refresh = between(page, "const refreshLoadedGallery = useCallback((select?: string) => {", "}, [loadGallery, resyncWindow]);");
@@ -85,5 +85,5 @@ test("an image picked during a run takes the stage from the live preview until t
     /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(attempt > 0\) await serializeById\("image-pin", async \(\) => \{\}\);[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,
   );
   // An image the running batch just finished takes the stage unless the user picked another one.
-  assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
+  assert.match(refresh, /if \(select && loaded && !pickedDuringRunRef\.current\) \{\s*setSelectedId\(select\);/);
 });

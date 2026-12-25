@@ -30,7 +30,7 @@ export function LibraryItemViewer({
   onClose,
   onOpenItem,
   onDelete,
-  extra,
+  ...slots
 }: {
   item: LibraryItem | null;
   pictures: readonly LibraryItem[];
@@ -38,7 +38,11 @@ export function LibraryItemViewer({
   /** Swaps the item shown, for the arrows, the thumbnails and a finished edit. */
   onOpenItem: (id: string) => void;
   onDelete: (item: LibraryItem) => void;
+  tools?: ReactNode;
   extra?: ReactNode;
+  moreItems?: ReactNode;
+  /** Already on the page that made it, so there is nowhere to go back to. */
+  atHome?: boolean;
 }) {
   const navigate = useNavigate();
   const items = useLibraryStore((s) => s.items);
@@ -94,7 +98,7 @@ export function LibraryItemViewer({
       pictures={pictures}
       onOpenItem={onOpenItem}
       onDownloadRun={(clips) => void downloadLibraryItems(clips)}
-      extra={extra}
+      {...slots}
     />
   );
 }

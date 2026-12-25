@@ -3,16 +3,24 @@
 
 import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useRef } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import type { LibraryItem } from "@/features/library";
 import { blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
+
+import { PictureGrid } from "./picture-thumbs";
 
 export async function readPicture(
   file: File,
@@ -32,7 +40,8 @@ export function ComposerPictures({
   pictures,
   onRemove,
 }: {
-  pictures: readonly { src: string; label: string }[];
+  /** `badge` names a picture's part; without one, several are numbered. */
+  pictures: readonly { src: string; label: string; badge?: string }[];
   onRemove: (index: number) => void;
 }) {
   return (
@@ -40,7 +49,7 @@ export function ComposerPictures({
       aria-label="Pictures to work from"
       className="flex flex-wrap gap-2 px-1 pb-1"
     >
-      {pictures.map(({ src, label }, index) => (
+      {pictures.map(({ src, label, badge }, index) => (
         <li key={label} className="group/source relative">
           <img
             src={src}
@@ -48,12 +57,12 @@ export function ComposerPictures({
             title={label}
             className="size-14 rounded-xl object-cover ring-1 ring-border/60"
           />
-          {pictures.length > 1 && (
+          {(badge || pictures.length > 1) && (
             <span
               aria-hidden="true"
               className="absolute bottom-1 left-1 rounded-md bg-black/60 px-1 text-ui-10 font-medium text-white"
             >
-              {index + 1}
+              {badge ?? index + 1}
             </span>
           )}
           <button
@@ -75,49 +84,86 @@ export function ComposerPictures({
 }
 
 export function AddPictureButton({
+  active,
   label = "Add a picture",
-  disabled,
+  title = label,
+  kind = "image",
+  open,
+  onOpenChange: setOpen,
   onFile,
+  onItem,
+  children,
 }: {
+  active: boolean;
   label?: string;
-  disabled?: boolean;
-  onFile: (file: File) => void;
+  title?: string;
+  kind?: "image" | "video";
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onFile?: (file: File) => void;
+  onItem: (item: LibraryItem) => void;
+  /** More to do with a picture, below the grid; call it to close first. */
+  children?: (close: () => void) => ReactNode;
 }) {
-  const input = useRef<HTMLInputElement>(null);
+  const close = () => setOpen(false);
+  const button = useRef<HTMLButtonElement>(null);
   return (
-    <>
-      <input
-        ref={input}
-        type="file"
-        accept="image/*"
-        aria-label={label}
-        className="hidden"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file) onFile(file);
-        }}
-      />
+    <Popover open={active && open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger asChild={true}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={label}
-            disabled={disabled}
-            onClick={() => input.current?.click()}
-            className="shrink-0 rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <HugeiconsIcon
-              icon={Add01Icon}
-              strokeWidth={1.75}
-              className="size-icon"
-            />
-          </Button>
+          <PopoverTrigger asChild={true}>
+            <Button
+              ref={button}
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={label}
+              className="shrink-0 rounded-full text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent"
+            >
+              <HugeiconsIcon
+                icon={Add01Icon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
+            </Button>
+          </PopoverTrigger>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
-    </>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={10}
+        // Focus on the first tile would open its hint over the title.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (event.currentTarget as HTMLElement | null)?.focus();
+        }}
+        // Words come next, and focus back on the button would open its hint over them.
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          button.current?.closest("form")?.querySelector("textarea")?.focus();
+        }}
+        className="flex w-80 flex-col gap-3 rounded-3xl p-3 outline-none"
+      >
+        <p className="px-1 text-ui-13 font-medium">{title}</p>
+        <PictureGrid
+          active={active && open}
+          kind={kind}
+          onFile={
+            onFile &&
+            ((file) => {
+              close();
+              onFile(file);
+            })
+          }
+          onPick={(item) => {
+            close();
+            onItem(item);
+          }}
+        />
+        {children?.(close)}
+      </PopoverContent>
+    </Popover>
   );
 }

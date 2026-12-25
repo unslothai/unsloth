@@ -11,7 +11,6 @@ import {
   HEADER_MODEL,
   CreatePanel,
   HeaderButton,
-  MediaSwitch,
   MediaWall,
   WallViewer,
   SettingsToggle,
@@ -19,10 +18,14 @@ import {
   ToolBar,
   ToolRail,
   type WallPending,
+  fileIdOf,
   useCreateView,
   wallPrompt,
   CREATE_PANEL_BODY,
 } from "@/features/create";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { RailAdvancedSlot } from "./components/rail-advanced";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { LibraryPageLink } from "@/components/media-page-link";
@@ -98,7 +101,7 @@ import type { ClipSendHandlers } from "./components/clip-card";
 import { sendClipToMusic } from "./components/music-send-to";
 import { SaveVoiceDialog } from "./components/save-voice-dialog";
 import { UseViaApiButton } from "./components/use-via-api-button";
-import { WorkflowTitleMenu } from "./components/workflow-title-menu";
+import { WithClip } from "./components/with-clip";
 import { galleryCache, useAudioGallery, useWorkflowHistory } from "./hooks/use-audio-gallery";
 import { RecommendedModelPicks } from "./components/recommended-model-picks";
 import { useAudioHandoff } from "./hooks/use-audio-handoff";
@@ -120,7 +123,7 @@ import {
 import { ConvertFooter, ConvertOutput, ConvertRail } from "./pages/convert-page";
 import { EditFooter, EditOutput, EditRail } from "./pages/edit-page";
 import { useMusicGeneration } from "./hooks/use-music-generation";
-import { MusicOutput, MusicRail } from "./pages/music-page";
+import { MusicRail } from "./pages/music-page";
 import {
   SeparateFooter,
   SeparateOutput,
@@ -128,10 +131,9 @@ import {
 } from "./pages/separate-page";
 import {
   SpeakConnectionRail,
-  SpeakOutput,
   SpeakRail,
 } from "./pages/speak-page";
-import { type GenerateBlocker, TtsFooter } from "./pages/tts-workspace";
+import { ClipMenuItems, type GenerateBlocker, TtsFooter } from "./pages/tts-workspace";
 import { TranscribeFooter, TranscribeOutput, TranscribeRail } from "./pages/transcribe-page";
 import type { SendTarget } from "./components/stem-mixer-types";
 import { AUDIO_CPP_REPO, audioCppModelFor } from "./audio-cpp-catalog";
@@ -336,9 +338,8 @@ export function AudioPage({
 
   // A refused run that needs a model option opens the panel that has it.
   const setAdvancedOpen = useCreateView((s) => s.setPanelOpen);
+  const setViewing = useCreateView((s) => s.setViewing);
   const [advancedSlot, setAdvancedSlot] = useState<HTMLElement | null>(null);
-  // One clip open over the wall. Speech and Music start on the wall; the other tools show their own output.
-  const [stageOpen, setStageOpen] = useState(false);
   // Read at load time; the handler below ejects so a change takes effect.
   const [audioDevice, setAudioDeviceState] = usePersistedChoice(
     AUDIO_DEVICE_KEY,
@@ -800,7 +801,14 @@ export function AudioPage({
     loadMore,
     loadingMoreRef,
     selectClip,
-    onItemOpened: useCallback(() => setStageOpen(true), []),
+    // Speech and songs open in the viewer; the other tools show their own output.
+    onItemOpened: useCallback(
+      (clip: AudioGalleryClip) => {
+        const made = clipWorkflow(clip);
+        if (made === "speak" || made === "music") setViewing(`audio:${clip.id}`);
+      },
+      [setViewing],
+    ),
   });
 
   const requestedWorkflow = useAudioWorkspaceStore(
@@ -1860,11 +1868,8 @@ export function AudioPage({
     );
     void navigateSelf({ to: "/studio" });
   };
-  const stageShown = stageOpen || (pageWorkflow !== "speak" && pageWorkflow !== "music");
-  const showWall = () => {
-    setStageOpen(false);
-    if (pageWorkflow !== "speak" && pageWorkflow !== "music") transitionWorkflow("speak");
-  };
+  const stageShown = pageWorkflow !== "speak" && pageWorkflow !== "music";
+  const showWall = () => void transitionWorkflow("speak");
   const { isMobile } = useSidebar();
   const modelPicker = (
     <ModelSelector
@@ -1985,7 +1990,7 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      <CreateHeader shelf="audio" model={modelPicker} back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
+      <CreateHeader kind="audio" model={modelPicker} onHome={stageShown ? showWall : undefined}>
         {connection || (mode === "transcribe" && transcribeConnection) ? null : (
           <UseViaApiButton
             workflow={pageWorkflow}
@@ -2002,11 +2007,47 @@ export function AudioPage({
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
         <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
-          <ToolRail {...tools} />
-          <WallViewer active={active} kind="audio" />
+          <ToolRail {...tools} dataTour="audio-mode" />
+          <WallViewer
+            active={active}
+            kind="audio"
+            tools={(item) => (
+              <WithClip id={fileIdOf(item.id)} clips={clips}>
+                {(clip) => (
+                  // Each of these goes on elsewhere on the page; the one that opens a submenu does not yet.
+                  <div
+                    className="contents"
+                    onClick={(event) =>
+                      !(event.target as Element).closest("[aria-haspopup]") && setViewing(null)
+                    }
+                  >
+                    <ClipMenuItems
+                      clip={clip}
+                      handlers={sendHandlersFor(clip)}
+                      onSaveVoice={handleSaveVoice}
+                      onUseTextAgain={handleUseTextAgain}
+                      onReuseSeed={handleReuseSeed}
+                    />
+                  </div>
+                )}
+              </WithClip>
+            )}
+            more={(item) => (
+              <DropdownMenuItem onClick={() => void handleCopyPrompt(wallPrompt(item))}>
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-icon" />
+                Copy text
+              </DropdownMenuItem>
+            )}
+          />
+          {!stageShown && (
+            <output aria-live="polite" aria-atomic="true" className="sr-only">
+              {announcement}
+            </output>
+          )}
           <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
             <MediaWall
               active={active && !stageShown}
+              kind="audio"
               pending={wallPending}
               onUsePrompt={(item) => setPrompt(wallPrompt(item))}
               empty={
@@ -2021,7 +2062,7 @@ export function AudioPage({
           </div>
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
+              "flex min-h-0 flex-1 flex-col overflow-y-auto pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
               !stageShown && "hidden",
             )}
           >
@@ -2112,16 +2153,7 @@ export function AudioPage({
                     onFreshClipFocused: clearFreshClip,
                     announcement,
                   };
-                  return ttsWorkflow === "music" ? (
-                    <MusicOutput
-                      {...outputProps}
-                      modelReady={pageModelLoaded}
-                      loading={busy === "loading"}
-                      onChooseModel={openSelector}
-                      recommendedModels={emptyStatePicks}
-                      onPickModel={pickRecommendedModel}
-                    />
-                  ) : ttsWorkflow === "edit" ? (
+                  return ttsWorkflow === "edit" ? (
                     <EditOutput
                       {...outputProps}
                       modelReady={pageModelLoaded}
@@ -2153,20 +2185,13 @@ export function AudioPage({
                       recommendedModels={emptyStatePicks}
                       onPickModel={pickRecommendedModel}
                     />
-                  ) : (
-                    <SpeakOutput
-                      {...outputProps}
-                      modelReady={pageModelLoaded || Boolean(connection)}
-                      recommendedModels={emptyStatePicks}
-                      onPickModel={pickRecommendedModel}
-                    />
-                  );
+                  ) : null;
                 })()}
               </div>
             )}
           </div>
           <CreateDock>
-            {!isMobile && <ToolBar {...tools} />}
+            <ToolBar {...tools} dataTour="audio-mode" />
             <div data-tour="audio-settings" data-testid="audio-composer" className={COMPOSER_CARD}>
               <div className="hover-scrollbar max-h-[min(48dvh,32rem)] overflow-y-auto px-2 pt-1 [&_#audio-prompt]:min-h-12 [&_#audio-prompt]:!border-0 [&_#audio-prompt]:!bg-transparent [&_#audio-prompt]:!px-0 [&_#audio-prompt]:!shadow-none [&_#audio-prompt]:text-ui-15 [&_label[for=audio-prompt]]:sr-only">
                 <div
@@ -2304,8 +2329,6 @@ export function AudioPage({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1 pt-1 [&>div>button]:shrink-0">
-                {!stageShown && <MediaSwitch kind="audio" />}
-                {isMobile && <WorkflowTitleMenu workflow={pageWorkflow} onSelect={transitionWorkflow} />}
                 {isMobile && modelPicker}
                 <span className="flex-1" />
                 <SettingsToggle />

@@ -5,7 +5,6 @@ import { editStacks } from "@/features/images/lib/edit-stacks";
 import type { LibraryItem } from "@/features/library";
 
 export type WallMedia = "image" | "video" | "audio";
-export type WallFilter = "all" | WallMedia | "favorites";
 /** Pictures made from a prompt, or from another picture. */
 export type WallOrigin = "all" | "created" | "edits";
 
@@ -14,7 +13,7 @@ export const wallMedia = (id: string): WallMedia | null => {
   return kind === "image" || kind === "video" || kind === "audio" ? kind : null;
 };
 
-const AUDIO_RATIO = 2.3;
+const AUDIO_RATIO = 1.7;
 
 export function wallRatio(item: LibraryItem): number {
   const kind = wallMedia(item.id);
@@ -33,10 +32,17 @@ const placeOf = (item: LibraryItem) =>
 /** Generated media: pins first, then newest, or wherever it was dragged. A split song is one tile, not one per stem. */
 export function wallItems(
   items: readonly LibraryItem[],
-  filter: WallFilter,
-  query: string,
-  favorites: ReadonlySet<string>,
-  origin: WallOrigin = "all",
+  {
+    kind = null,
+    query = "",
+    starred = null,
+    origin = "all",
+  }: {
+    kind?: WallMedia | null;
+    query?: string;
+    starred?: ReadonlySet<string> | null;
+    origin?: WallOrigin;
+  } = {},
 ): LibraryItem[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const groups = new Set<string>();
@@ -44,12 +50,8 @@ export function wallItems(
     .filter((item) => {
       const media = wallMedia(item.id);
       if (!media || item.source !== "generated" || item.archived) return false;
-      if (
-        filter === "favorites"
-          ? !favorites.has(item.id)
-          : filter !== "all" && filter !== media
-      )
-        return false;
+      if (kind && media !== kind) return false;
+      if (starred && !starred.has(item.id)) return false;
       if (
         origin !== "all" &&
         (media !== "image" ||

@@ -6,10 +6,12 @@ export {
   COMPOSER_CARD,
   COMPOSER_CHIP,
   COMPOSER_CHIPS,
+  COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
   COMPOSER_ROW,
   CREATE_PANEL_BODY,
+  ComposerModelNote,
   ComposerPrompt,
   ComposerChip,
   CreateDock,
@@ -18,11 +20,11 @@ export {
   type CreateTool,
   HEADER_MODEL,
   HeaderButton,
-  MediaSwitch,
   RatioGlyph,
   RatioTiles,
   SettingsToggle,
   TOOL_RAIL_PANE,
+  TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
 } from "./create-layout";
@@ -32,6 +34,7 @@ export {
   readPicture,
 } from "./composer-pictures";
 export { useCreateView } from "./create-store";
+export { PictureStrip } from "./picture-thumbs";
 export {
   type FormSettings,
   ModelSettingsBar,
@@ -44,5 +47,6 @@ export {
   useModelSettings,
 } from "./model-settings";
 export { MediaWall, type WallPending } from "./media-wall";
+export { fileIdOf } from "./wall-actions";
 export { type WallMedia, wallMedia, wallPrompt } from "./wall-items";
 export { WallViewer } from "./wall-viewer";

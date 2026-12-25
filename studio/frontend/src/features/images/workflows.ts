@@ -128,6 +128,16 @@ export function recipeWorkflowTab(workflow: string | null | undefined): Workflow
   return WORKFLOW_TABS.find((t) => t.requires === workflow)?.id ?? "create";
 }
 
+export const WORKFLOW_PLACEHOLDERS: Record<WorkflowId, string> = {
+  create: "Describe the picture you want",
+  edit: "Say what to change",
+  transform: "Describe how the picture should look",
+  inpaint: "Describe what goes in the painted area",
+  extend: "Describe what fills the new space",
+  upscale: "Describe the picture, to guide the new detail",
+  reference: "Describe the new picture",
+};
+
 export const WORKFLOW_EXAMPLE_PROMPTS: Record<WorkflowId, string> = {
   create:
     "A cozy wooden cabin on a snowy mountain at dusk, warm light glowing from the windows, pine trees and gently falling snow. Cinematic photo, soft golden light.",

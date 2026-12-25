@@ -547,6 +547,55 @@ function HistoryRowMeta({
   );
 }
 
+export function ClipMenuItems({
+  clip,
+  handlers,
+  onSaveVoice,
+  onUseTextAgain,
+  useAgainLabel = "Use text again",
+  onReuseSeed,
+  onCopyText,
+}: {
+  clip: AudioGalleryClip;
+  handlers: ClipSendHandlers;
+  onSaveVoice: (clip: AudioGalleryClip) => void;
+  onUseTextAgain: (clip: AudioGalleryClip) => void;
+  useAgainLabel?: string;
+  onReuseSeed?: (seed: number) => void;
+  onCopyText?: (text: string) => void;
+}) {
+  const seed = clip.settings?.seed;
+  return (
+    <>
+      <ClipSendToMenu handlers={handlers} />
+      {/* A song is not a voice to speak in. */}
+      {clipWorkflow(clip) === "music" ? null : (
+        <DropdownMenuItem onClick={() => onSaveVoice(clip)}>
+          <HugeiconsIcon icon={FloppyDiskIcon} strokeWidth={1.75} className="size-icon" />
+          Save as voice…
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem onClick={() => onUseTextAgain(clip)}>
+        <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-icon" />
+        {useAgainLabel}
+      </DropdownMenuItem>
+      {onReuseSeed && typeof seed === "number" ? (
+        <DropdownMenuItem onClick={() => onReuseSeed(seed)}>
+          <HugeiconsIcon icon={DiceFaces03Icon} strokeWidth={1.75} className="size-icon" />
+          Reuse seed
+        </DropdownMenuItem>
+      ) : null}
+      {onCopyText ? (
+        <DropdownMenuItem onClick={() => onCopyText(clip.prompt)}>
+          <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-icon" />
+          Copy text
+        </DropdownMenuItem>
+      ) : null}
+      <MusicSendToMenuItems clip={clip} />
+    </>
+  );
+}
+
 export function TtsOutput({
   clips,
   selectedClip,
@@ -693,51 +742,15 @@ export function TtsOutput({
       onDownload={() => void handleDownloadClipById(clip)}
       onAddToProject={(projectId) => addAudioClipToProject(clip.id, projectId)}
       leadingItems={
-        <>
-          <ClipSendToMenu handlers={sendHandlersFor(clip)} />
-          {/* A song is not a voice to speak in. */}
-          {clipWorkflow(clip) === "music" ? null : (
-            <DropdownMenuItem onClick={() => onSaveVoice(clip)}>
-              <HugeiconsIcon
-                icon={FloppyDiskIcon}
-                strokeWidth={1.75}
-                className="size-icon"
-              />
-              Save as voice…
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem onClick={() => onUseTextAgain(clip)}>
-            <HugeiconsIcon
-              icon={SparklesIcon}
-              strokeWidth={1.75}
-              className="size-icon"
-            />
-            {useAgainLabel}
-          </DropdownMenuItem>
-          {onReuseSeed && typeof clip.settings?.seed === "number" ? (
-            <DropdownMenuItem
-              onClick={() => onReuseSeed(Number(clip.settings?.seed))}
-            >
-              <HugeiconsIcon
-                icon={DiceFaces03Icon}
-                strokeWidth={1.75}
-                className="size-icon"
-              />
-              Reuse seed
-            </DropdownMenuItem>
-          ) : null}
-          {showCopyText ? (
-            <DropdownMenuItem onClick={() => void handleCopyPrompt(clip.prompt)}>
-              <HugeiconsIcon
-                icon={Copy01Icon}
-                strokeWidth={1.75}
-                className="size-icon"
-              />
-              Copy text
-            </DropdownMenuItem>
-          ) : null}
-          <MusicSendToMenuItems clip={clip} />
-        </>
+        <ClipMenuItems
+          clip={clip}
+          handlers={sendHandlersFor(clip)}
+          onSaveVoice={onSaveVoice}
+          onUseTextAgain={onUseTextAgain}
+          useAgainLabel={useAgainLabel}
+          onReuseSeed={onReuseSeed}
+          onCopyText={showCopyText ? (text) => void handleCopyPrompt(text) : undefined}
+        />
       }
     />
   );

@@ -45,6 +45,30 @@ export function justifiedRows(
   return rows;
 }
 
+/** Even cells, for tiles with no shape of their own. */
+export function gridRows(
+  count: number,
+  width: number,
+  cellWidth: number,
+  height: number,
+  gap: number,
+): WallRow[] {
+  if (width <= 0) return [];
+  const columns = Math.max(1, Math.floor((width + gap) / (cellWidth + gap)));
+  const cell = (width - gap * (columns - 1)) / columns;
+  return Array.from({ length: Math.ceil(count / columns) }, (_, row) => {
+    const from = row * columns;
+    const to = Math.min(count, from + columns);
+    return {
+      from,
+      to,
+      top: row * (height + gap),
+      height,
+      widths: Array.from({ length: to - from }, () => cell),
+    };
+  });
+}
+
 /** The rows a viewport shows, with one screen of slack either side. */
 export function visibleRows(
   rows: readonly WallRow[],

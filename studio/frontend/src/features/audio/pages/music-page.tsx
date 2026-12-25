@@ -27,8 +27,7 @@ import {
 import type { MusicMode, MusicModeRule } from "../music/music-types";
 import { useAudioMusicStore } from "../stores/audio-music-store";
 import { PromptExamples } from "../components/prompt-examples";
-import { RecommendedModelPicks } from "../components/recommended-model-picks";
-import { TtsOutput, TtsRailFields } from "./tts-workspace";
+import { TtsRailFields } from "./tts-workspace";
 
 export const MUSIC_DESCRIPTION_FIELD_ID = "music-description";
 export const MUSIC_LYRICS_FIELD_ID = "music-lyrics";
@@ -405,46 +404,6 @@ export function MusicRail({
           historyClips={historyClips ?? []}
           disabled={props.busy === "generating"}
         />
-      }
-    />
-  );
-}
-
-export function MusicOutput({
-  modelReady,
-  loading,
-  onChooseModel,
-  recommendedModels = [],
-  onPickModel,
-  ...props
-}: Omit<ComponentProps<typeof TtsOutput>, "emptyTitle" | "emptyText" | "emptyActions"> & {
-  modelReady: boolean;
-  loading: boolean;
-  onChooseModel: () => void;
-  recommendedModels?: readonly { id: string; name: string }[];
-  onPickModel?: (id: string) => void;
-}) {
-  return (
-    <TtsOutput
-      {...props}
-      emptyTitle={
-        loading && !modelReady ? undefined : "Generated music will appear here"
-      }
-      emptyText={
-        modelReady
-          ? "Add a description or lyrics on the left, then select Generate."
-          : loading
-            ? "Loading your music model…"
-            : "Choose a music model, then describe a sound or add lyrics."
-      }
-      emptyActions={
-        modelReady || loading ? undefined : onPickModel && recommendedModels.length > 0 ? (
-          <RecommendedModelPicks models={recommendedModels} onPick={onPickModel} />
-        ) : (
-          <Button type="button" variant="outline" size="sm" onClick={onChooseModel}>
-            Choose music model
-          </Button>
-        )
       }
     />
   );

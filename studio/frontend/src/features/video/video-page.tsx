@@ -28,6 +28,7 @@ import {
   Cancel01Icon,
   FlimSlateIcon,
   HistoryIcon,
+  Image02Icon,
   ImageCropIcon,
   InformationCircleIcon,
   PaintBrush02Icon,
@@ -46,13 +47,13 @@ import {
   COMPOSER_MODEL,
   COMPOSER_ROW,
   ComposerChip,
+  ComposerModelNote,
   ComposerPictures,
   CreateDock,
   CreateHeader,
   CreatePanel,
   HEADER_MODEL,
   HeaderButton,
-  MediaSwitch,
   MediaWall,
   WallViewer,
   RatioGlyph,
@@ -77,6 +78,7 @@ import {
   ComposerPrompt,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
+import { openLibraryImage } from "@/features/library/actions";
 import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
 import {
@@ -165,8 +167,6 @@ import {
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
 import {
-  dismissExample,
-  isExampleDismissed,
   readLastPrompt,
   saveLastPrompt,
 } from "@/lib/last-prompt";
@@ -185,7 +185,6 @@ import {
 } from "@/components/ui/dialog";
 import {
   DropdownMenuItem,
-  DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
@@ -1324,7 +1323,6 @@ function VideoGenerator({
   const videoCatalog = useVideoCatalog();
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const [prompt, setPrompt] = useState(() => readLastPrompt("video"));
-  const [exampleDismissed, setExampleDismissed] = useState(() => isExampleDismissed("video"));
   const [negativePrompt, setNegativePrompt] = useState("");
   const [negativeOpen, setNegativeOpen] = useState(false);
   const [steps, setSteps] = useState(VIDEO_DEFAULT_GEN.steps);
@@ -1689,8 +1687,12 @@ function VideoGenerator({
 
   const [heldStart, setHeldStart] = useState<VideoStart | null>(null);
   const offeredStart = useVideoStartHandoffStore((s) => s.pending);
-  const holdStart = useCallback((start: VideoStart) => {
+  // What the start picture is for: a still to animate, or a clip's last frame to go on from.
+  const [startFrom, setStartFrom] = useState<"animate" | "continue">("animate");
+  const [picking, setPicking] = useState<"animate" | "continue" | null>(null);
+  const holdStart = useCallback((start: VideoStart, from: "animate" | "continue" = "animate") => {
     setPageMode("create");
+    setStartFrom(from);
     setHeldStart(start);
     if (start.prompt) setPrompt((current) => (current.trim() ? current : (start.prompt ?? "")));
   }, []);
@@ -1713,7 +1715,7 @@ function VideoGenerator({
       try {
         const dataUrl = await galleryVideoFrame(video.id, "last");
         if (claimed !== continueRequest.current || !isMounted.current) return;
-        holdStart({ dataUrl, prompt: video.prompt });
+        holdStart({ dataUrl, prompt: video.prompt }, "continue");
         toast.success("The clip's last frame is the start of the next one", {
           description: "Describe what happens next, then generate.",
         });
@@ -4456,12 +4458,25 @@ function VideoGenerator({
       )}
     </>
   );
+  const hasStart = Boolean(heldStart || (supportsFirstFrame && firstFrame) || (supportsLastFrame && lastFrame));
   const tools = {
     label: "Tools",
-    value: "create",
-    onPick: (id: string) => id === "restyle" && setPageMode("restyle"),
+    value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
+    onPick: (id: string) => {
+      if (id === "restyle") setPageMode("restyle");
+      else if (id === "animate" || id === "continue") setPicking(id);
+      else {
+        setPicking(null);
+        setHeldStart(null);
+        setFirstFrame(null);
+        setLastFrame(null);
+        setContinuationClip(null);
+      }
+    },
     tools: [
       { id: "create", label: "Create", icon: FlimSlateIcon },
+      { id: "animate", label: "Animate", icon: Image02Icon },
+      { id: "continue", label: "Continue", icon: ArrowRight02Icon },
       {
         id: "restyle",
         label: "Restyle",
@@ -4474,6 +4489,7 @@ function VideoGenerator({
       },
     ],
   };
+  const [addingPicture, setAddingPicture] = useState(false);
   const withVideo = (item: LibraryItem, use: (video: GalleryVideo) => unknown) =>
     void videoRecord(item.id.slice("video:".length))
       .then(use)
@@ -4498,29 +4514,49 @@ function VideoGenerator({
     : [];
   const addPicture = async (file: File) => {
     const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
-    if (!dataUrl) return;
-    if (supportsReferences) setReferenceImages((prev) => (prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev));
-    else if (supportsLastFrame && firstFrame && !lastFrame) {
+    if (dataUrl) addStart(dataUrl);
+  };
+  const addStart = (dataUrl: string) => {
+    if (picking !== "animate" && supportsReferences) setReferenceImages((prev) => (prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev));
+    else if (picking !== "animate" && wantsEnd) {
       setLastFrame(dataUrl);
       dropContinuationClip("an end frame replaces it");
     } else if (supportsFirstFrame) {
+      setStartFrom("animate");
       setFirstFrame(dataUrl);
       dropContinuationClip("a start frame replaces it");
-    } else useVideoStartHandoffStore.getState().offer({ dataUrl });
+    } else holdStart({ dataUrl });
   };
+  const wantsEnd = supportsLastFrame && Boolean(firstFrame) && !lastFrame;
+  const addLabel = supportsReferences
+    ? "Add a picture"
+    : wantsEnd
+      ? "Add an end picture"
+      : hasStart
+        ? "Replace the start picture"
+        : "Add a start picture";
   const frames = [
-    { src: supportsFirstFrame ? firstFrame : null, label: "Start frame", clear: () => setFirstFrame(null) },
-    { src: supportsLastFrame ? lastFrame : null, label: "End frame", clear: () => setLastFrame(null) },
+    {
+      src: supportsFirstFrame ? firstFrame : (heldStart?.dataUrl ?? null),
+      label: "Start frame",
+      badge: "Start",
+      clear: () => {
+        setHeldStart(null);
+        setFirstFrame(null);
+      },
+    },
+    { src: supportsLastFrame ? lastFrame : null, label: "End frame", badge: "End", clear: () => setLastFrame(null) },
     ...(supportsReferences
       ? referenceImages.map((picture, index) => ({
           src: picture.dataUrl as string | null,
           label: `Picture ${index + 1}`,
+          badge: String(index + 1),
           clear: () => setReferenceImages((prev) => prev.filter((_, i) => i !== index)),
         }))
       : []),
   ].filter((frame) => frame.src);
   const generateNow = () => {
-    if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !readyToGenerate) return;
+    if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate) return;
     void handleGenerate();
   };
   // Enter flushes the typed prompt first; the run starts from the render that has it.
@@ -4759,7 +4795,7 @@ function VideoGenerator({
           </div>
         </>
       ) : (
-        <CreateHeader shelf="videos" model={modelPicker}>
+        <CreateHeader kind="video" model={modelPicker}>
           {status?.loaded && !hosted && <LoadedModelDetails status={status} />}
           <MediaApiButton
             kind="video"
@@ -4807,7 +4843,7 @@ function VideoGenerator({
             data-tour="video-preview"
             className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
           >
-            <ToolRail {...tools} />
+            <ToolRail {...tools} dataTour="video-tools" />
             <input
               ref={importFileRef}
               type="file"
@@ -4843,9 +4879,12 @@ function VideoGenerator({
                     }
                   >
                     <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
-                    Continue from last frame
+                    Continue this clip
                   </DropdownMenuItem>
-                  <DropdownMenuSeparator />
+                </>
+              )}
+              more={(item) => (
+                <>
                   <DropdownMenuItem onClick={() => withVideo(item, (video) => saveAs(video, "webm"))}>
                     Save as WebM (web embeds)
                   </DropdownMenuItem>
@@ -4857,13 +4896,14 @@ function VideoGenerator({
             />
             <MediaWall
               active={active && pageMode === "create"}
+              kind="video"
               pending={wallPending}
               onUsePrompt={(item) => setPrompt(wallPrompt(item))}
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
                   <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
                     <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
-                    Continue from last frame
+                    Continue this clip
                   </DropdownMenuItem>
                 ) : null
               }
@@ -4875,7 +4915,7 @@ function VideoGenerator({
               }
             />
             <CreateDock>
-              {!isMobileShell && <ToolBar {...tools} />}
+              <ToolBar {...tools} dataTour="video-tools" />
               <VideoQueuePanel
                 clips={moreClips}
                 onCancel={(clip) => handleCancelMore([clip])}
@@ -4891,24 +4931,44 @@ function VideoGenerator({
                 }}
               >
                 {frames.length > 0 && (
-                  <ComposerPictures
-                    pictures={frames.map((frame) => ({ src: frame.src ?? "", label: frame.label }))}
-                    onRemove={(index) => frames[index]?.clear()}
-                  />
+                  <div className="flex flex-wrap items-center gap-x-3">
+                    <ComposerPictures
+                      pictures={frames.map(({ src, label, badge }) => ({ src: src ?? "", label, badge }))}
+                      onRemove={(index) => frames[index]?.clear()}
+                    />
+                    {heldStart && !supportsFirstFrame && (
+                      <p className="min-w-0 flex-1 px-1 text-ui-13 text-muted-foreground">
+                        {modelKnown
+                          ? "This model cannot start from a picture. "
+                          : "Ready to use once a model that starts from a picture is loaded. "}
+                        <button
+                          type="button"
+                          onClick={() => setSelectorOpen(true)}
+                          className="rounded font-medium text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          Choose a model
+                        </button>
+                      </p>
+                    )}
+                  </div>
                 )}
-                <ComposerPrompt hint={(hosted ? null : status)?.prompt_hint || undefined}>
+                <ComposerPrompt
+                  hint={(hosted ? null : status)?.prompt_hint || undefined}
+                  onExample={prompt || hasStart ? undefined : () => setPrompt(VIDEO_EXAMPLE_PROMPT)}
+                >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
                     rows={1}
                     aria-label="Prompt"
                     className={COMPOSER_INPUT}
-                    placeholder={exampleDismissed ? undefined : VIDEO_EXAMPLE_PROMPT}
+                    placeholder={
+                      !hasStart
+                        ? "Describe the video you want"
+                        : startFrom === "continue"
+                          ? "Describe what happens next"
+                          : "Describe how the picture should move"
+                    }
                     value={prompt}
-                    onFocus={() => {
-                      if (exampleDismissed) return;
-                      dismissExample("video");
-                      setExampleDismissed(true);
-                    }}
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
@@ -4926,8 +4986,27 @@ function VideoGenerator({
                   />
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
-                  <AddPictureButton onFile={(file) => void addPicture(file)} />
-                  <MediaSwitch kind="video" />
+                  <AddPictureButton
+                    active={active}
+                    label={addLabel}
+                    title={
+                      picking === "continue"
+                        ? "Pick a clip to continue"
+                        : picking === "animate"
+                          ? "Pick a picture to animate"
+                          : addLabel
+                    }
+                    kind={picking === "continue" ? "video" : "image"}
+                    open={picking !== null || addingPicture}
+                    onOpenChange={(open) => {
+                      setAddingPicture(open);
+                      if (!open) setPicking(null);
+                    }}
+                    onFile={picking === "continue" ? undefined : (file) => void addPicture(file)}
+                    onItem={(item) =>
+                      picking === "continue" ? withVideo(item, continueClip) : void openLibraryImage(item, addStart)
+                    }
+                  />
                   <div className={COMPOSER_CHIPS}>
                     {isMobileShell && modelPicker}
                     {!hosted && (
@@ -4978,7 +5057,7 @@ function VideoGenerator({
                           variant="primary"
                           type="submit"
                           className="h-[calc(36px*var(--ui-space-scale,1))] px-5 py-0 text-ui-13 font-semibold bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-                          disabled={recoveringVideo || (!hosted && busy !== null) || !readyToGenerate}
+                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
                         >
                           Generate
                         </Button>
@@ -5005,6 +5084,9 @@ function VideoGenerator({
                 </div>
                 <div className="flex flex-col gap-1 empty:hidden [&>*]:pt-2">
                   {!hosted && reloadPending && canReapply && busy === null && !generating && <ReloadPendingNote />}
+                  {status !== null && !status.loaded && !hosted && !heldStart && localRefusal === null && busy === null && !generating && (
+                    <ComposerModelNote onChoose={() => setSelectorOpen(true)}>Load a video model to generate.</ComposerModelNote>
+                  )}
                   {hosted && (
                     <p
                       data-testid="video-order-notice"
@@ -5068,29 +5150,6 @@ function VideoGenerator({
                     }
                   }}
                 />
-              )}
-              {heldStart && !supportsFirstFrame && (
-                <div
-                  data-testid="video-held-start"
-                  className="flex items-center gap-3 rounded-lg border border-dashed border-border p-2 text-xs text-muted-foreground"
-                >
-                  <img src={heldStart.dataUrl} alt="" className="size-12 shrink-0 rounded-md object-cover" />
-                  <p className="min-w-0 flex-1 leading-snug">
-                    {modelKnown
-                      ? "This model cannot start from a picture. Pick one that can and it will be used."
-                      : "Ready to animate this picture. Pick a video model that can start from one."}
-                  </p>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 shrink-0 rounded-full"
-                    aria-label="Remove picture"
-                    onClick={() => setHeldStart(null)}
-                  >
-                    <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-                  </Button>
-                </div>
               )}
               {supportsKeyframes && (
                 <div className="grid gap-2" data-testid="video-keyframes">

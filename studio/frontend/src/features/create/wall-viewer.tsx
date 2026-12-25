@@ -3,6 +3,7 @@
 
 import {
   ArrowUpRight01Icon,
+  FlimSlateIcon,
   MagicWand01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -14,63 +15,86 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { WORKFLOW_TABS } from "@/features/images/workflows";
-import { editLibraryImage } from "@/features/library/actions";
+import {
+  editLibraryImage,
+  makeVideoFromLibraryImage,
+} from "@/features/library/actions";
 import type { LibraryItem } from "@/features/library/api";
+import { audioWorkflow } from "@/features/library/audio-items";
 import { LibraryItemViewer } from "@/features/library/components/library-item-viewer";
 import { useLibraryStore } from "@/features/library/store";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import type { ImageEditTool } from "@/stores/image-edit-handoff";
 
 import { useCreateView } from "./create-store";
 import { useWallStacks } from "./use-wall-stacks";
 import { deleteFromWall, fileIdOf } from "./wall-actions";
 import { type WallMedia, tileMembers, wallMedia } from "./wall-items";
 
-/** What the viewer's own edit bar cannot do. */
-const TOOLS: ImageEditTool[] = ["transform", "inpaint", "upscale", "reference"];
-const PAGE = {
-  image: ["/images", "Images"],
-  video: ["/video", "Video"],
-  audio: ["/audio", "Audio"],
-} as const;
-
 function ToolsMenu({
   item,
   children,
 }: { item: LibraryItem; children?: ReactNode }) {
   const navigate = useNavigate();
+  const picture = wallMedia(item.id) === "image";
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild={true}>
-        <ViewerPill icon={MagicWand01Icon} label="Tools" extra={true} />
+        <ViewerPill
+          icon={MagicWand01Icon}
+          label="Tools"
+          floating={wallMedia(item.id) !== "audio"}
+          extra={true}
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="unsloth-plus-menu sidebar-row-menu w-52"
+        className="unsloth-plus-menu sidebar-row-menu w-56"
       >
-        {(wallMedia(item.id) === "image" ? TOOLS : []).map((tool) => {
-          const tab = WORKFLOW_TABS.find(({ id }) => id === tool);
-          return (
-            tab && (
-              <DropdownMenuItem
-                key={tool}
-                title={tab.hint}
-                onClick={() => void editLibraryImage(navigate, item, tool)}
-              >
-                <HugeiconsIcon
-                  icon={tab.icon}
-                  strokeWidth={1.75}
-                  className="size-icon"
-                />
-                {tab.label}
-              </DropdownMenuItem>
-            )
-          );
-        })}
+        {picture &&
+          WORKFLOW_TABS.map(
+            ({ id, label, hint, icon }) =>
+              id !== "create" && (
+                <DropdownMenuItem
+                  key={id}
+                  title={hint}
+                  // Without a tool named, an edit goes to whichever one the loaded model has.
+                  onClick={() =>
+                    void editLibraryImage(
+                      navigate,
+                      item,
+                      id === "edit" ? undefined : id,
+                    )
+                  }
+                >
+                  <HugeiconsIcon
+                    icon={icon}
+                    strokeWidth={1.75}
+                    className="size-icon"
+                  />
+                  {label}
+                </DropdownMenuItem>
+              ),
+          )}
+        {picture && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onClick={() => void makeVideoFromLibraryImage(navigate, item)}
+            >
+              <HugeiconsIcon
+                icon={FlimSlateIcon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
+              Make a video
+            </DropdownMenuItem>
+          </>
+        )}
         {children}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -83,12 +107,14 @@ export function WallViewer({
   kind,
   extra,
   tools,
+  more,
 }: {
   active: boolean;
   kind: WallMedia;
-  /** What only the owning page can do, for its own kind: buttons, then entries for the Tools menu. */
+  /** What only the owning page can do, for its own kind: buttons, then entries for the Tools and "…" menus. */
   extra?: (item: LibraryItem) => ReactNode;
   tools?: (item: LibraryItem) => ReactNode;
+  more?: (item: LibraryItem) => ReactNode;
 }) {
   const t = useT();
   const navigate = useNavigate();
@@ -96,7 +122,7 @@ export function WallViewer({
   const setViewing = useCreateView((s) => s.setViewing);
   const items = useLibraryStore((s) => s.items);
   const refresh = useLibraryStore((s) => s.refresh);
-  const stacks = useWallStacks(viewing !== null);
+  const stacks = useWallStacks(viewing !== null, kind);
   const item = useMemo(
     () => items.find(({ id }) => id === viewing) ?? null,
     [items, viewing],
@@ -132,6 +158,14 @@ export function WallViewer({
   }, [missing, refresh, setViewing, t]);
 
   const media = item && wallMedia(item.id);
+  const own = media === kind;
+  // Speech and songs open here; the other audio tools have a view of their own, with the source beside the result.
+  const audioTool =
+    own && item && media === "audio" ? audioWorkflow(item) : null;
+  const toolView =
+    audioTool && audioTool.id !== "speak" && audioTool.id !== "music"
+      ? audioTool.label
+      : null;
   return (
     <LibraryItemViewer
       item={item}
@@ -142,26 +176,29 @@ export function WallViewer({
         setViewing(null);
         void deleteFromWall(tileMembers(shown, items));
       }}
+      tools={
+        item &&
+        (media === "image" || (own && tools)) && (
+          <ToolsMenu item={item}>{own && tools?.(item)}</ToolsMenu>
+        )
+      }
+      moreItems={own && item ? more?.(item) : undefined}
+      atHome={own}
       extra={
         item &&
-        media && (
+        own && (
           <>
-            {media === kind && extra?.(item)}
-            {(media === "image" || (media === kind && tools)) && (
-              <ToolsMenu item={item}>
-                {media === kind && tools?.(item)}
-              </ToolsMenu>
-            )}
-            {(media !== kind || media === "audio") && (
+            {extra?.(item)}
+            {toolView && (
               <ViewerPill
                 icon={ArrowUpRight01Icon}
-                label={`Open in ${PAGE[media][1]}`}
-                floating={media !== "audio"}
+                label={`Open in ${toolView}`}
+                floating={false}
                 extra={true}
                 onClick={() => {
                   setViewing(null);
                   void navigate({
-                    to: PAGE[media][0],
+                    to: "/audio",
                     search: { item: fileIdOf(item.id) },
                   });
                 }}

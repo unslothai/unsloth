@@ -71,7 +71,6 @@ import { buildImagesTourSteps } from "./tour";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
-  DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
@@ -155,6 +154,7 @@ import {
   AtLevel,
   COMPOSER_CARD,
   COMPOSER_CHIPS,
+  COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_MODEL,
   COMPOSER_ROW,
@@ -165,13 +165,14 @@ import {
   type CreateTool,
   HEADER_MODEL,
   HeaderButton,
-  MediaSwitch,
   MediaWall,
+  PictureStrip,
   WallViewer,
   RatioGlyph,
   RatioTiles,
   SettingsToggle,
   TOOL_RAIL_PANE,
+  TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
   type WallPending,
@@ -186,6 +187,7 @@ import {
   sameSettings,
   useModelSettings,
   CREATE_PANEL_BODY,
+  ComposerModelNote,
   ComposerPrompt,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
@@ -207,12 +209,7 @@ import {
   subscribeArchiveChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
-import {
-  dismissExample,
-  isExampleDismissed,
-  readLastPrompt,
-  saveLastPrompt,
-} from "@/lib/last-prompt";
+import { readLastPrompt, saveLastPrompt } from "@/lib/last-prompt";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
@@ -220,6 +217,7 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   offeredWorkflows,
   WORKFLOW_EXAMPLE_PROMPTS,
+  WORKFLOW_PLACEHOLDERS,
   WORKFLOW_TABS,
   madeByHand,
   recipeWorkflowLabel,
@@ -249,7 +247,7 @@ import {
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
 import { DescribeImageButton } from "./describe-image-button";
-import { EditHistory } from "./edit-history";
+import { ExtendPreview, type ExtendSides, ToolStart } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
 import { ComposerSources } from "./composer-sources";
@@ -498,6 +496,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
+import { galleryIdOf, openLibraryImage } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import {
   ALLOW_OVERSIZED_HINT,
@@ -717,7 +716,11 @@ const CONTROL_TYPE_LABELS: Record<string, string> = {
 };
 
 // The number box accepts higher typed values on purpose.
+// Over the picture's foot; a running job shows its progress there instead.
+const STAGE_BAR =
+  "absolute bottom-7 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted";
 const RUNS_SLIDER_MAX = 128;
+const COUNTS = [1, 2, 4, 8];
 const DIM_OPTIONS = [
   256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1152, 1280,
   1408, 1536, 1664, 1792, 1920, 2048, 2304, 2560, 2752,
@@ -1346,7 +1349,6 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-type ExtendSides = { left: boolean; right: boolean; top: boolean; bottom: boolean };
 
 function scaleToCanvas(source: CanvasImageSource, w: number, h: number): HTMLCanvasElement {
   const dst = document.createElement("canvas");
@@ -1892,11 +1894,6 @@ export function ImagesPage({
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
     ) as Record<WorkflowId, string>,
   );
-  const [examplesDismissed, setExamplesDismissed] = useState<Record<WorkflowId, boolean>>(() =>
-    Object.fromEntries(
-      WORKFLOW_TABS.map(({ id }) => [id, isExampleDismissed(`images:${id}`)]),
-    ) as Record<WorkflowId, boolean>,
-  );
   const setPromptFor = useCallback((id: WorkflowId, next: SetStateAction<string>) => {
     setPrompts((prev) => ({
       ...prev,
@@ -1978,6 +1975,8 @@ export function ImagesPage({
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
   const [stageView, setStageView] = useState<"paint" | "result">("paint");
+  // An upload has no gallery picture to show, so the stage shows the upload itself until there is a result.
+  const [uploadOnStage, setUploadOnStage] = useState(false);
   const [pendingMask, setPendingMask] = useState<AppliedMask | null>(null);
   const onMaskApplied = useCallback(() => setPendingMask(null), []);
   const onTextMask = useCallback(
@@ -2271,6 +2270,7 @@ export function ImagesPage({
     // Set now, not after the render: an in-flight gallery refresh reads it.
     galleryCache.selectedId = id;
     setSelectedId(id);
+    setUploadOnStage(false);
     setPickedDuringRun(true);
     setStageView("result");
   }, []);
@@ -3038,7 +3038,10 @@ export function ImagesPage({
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
         if (await resyncWindow(galleryCache.images.length, fresh)) {
           const loaded = galleryCache.images.some((image) => image.id === select);
-          if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);
+          if (select && loaded && !pickedDuringRunRef.current) {
+            setSelectedId(select);
+            setUploadOnStage(false);
+          }
           return;
         }
       }
@@ -3067,6 +3070,7 @@ export function ImagesPage({
     sourceEpoch.current += 1;
     setInitImage(dataUrl);
     setInitSourceId(dataUrl ? (galleryId ?? null) : null);
+    setUploadOnStage(Boolean(dataUrl) && !galleryId);
     setMaskImage(null);
     inpaintPaint.current = editPaint.current = null;
     setPaintRound((n) => n + 1);
@@ -3497,7 +3501,10 @@ export function ImagesPage({
       try {
         const intent = await registerNativeAttachmentPath(path);
         const file = await readNativeAttachmentFile(intent.path.token);
-        await importSettingsFromFile(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)));
+        const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+        const name = path.split(/[\\/]/).pop() ?? "picture.png";
+        const type = `image/${/jpe?g$/i.test(name) ? "jpeg" : (name.split(".").pop()?.toLowerCase() ?? "png")}`;
+        if (!takeDrop.current(new File([bytes], name, { type }), false)) await importSettingsFromFile(bytes);
       } catch (error) {
         toast.error("Could not read the image", {
           description: error instanceof Error ? error.message : String(error),
@@ -3513,6 +3520,8 @@ export function ImagesPage({
       event.dataTransfer.dropEffect = "copy";
     }
   }, []);
+  /** A dropped picture is what an open tool works on; on the results it brings its settings back. */
+  const takeDrop = useRef<(file: File, onComposer: boolean) => boolean>(() => false);
   const onImportDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
@@ -3520,7 +3529,8 @@ export function ImagesPage({
       event.preventDefault();
       const file = Array.from(event.dataTransfer.files).find((f) => f.type.startsWith("image/"));
       if (file) {
-        void importSettingsFromFile(file);
+        const onComposer = (event.target as Element).closest('[data-testid="images-composer"]') !== null;
+        if (!takeDrop.current(file, onComposer)) void importSettingsFromFile(file);
       } else {
         toast.error("Drop a PNG, JPEG or WebP image to load its settings");
       }
@@ -4372,6 +4382,7 @@ export function ImagesPage({
           (image) => {
             if (claimed !== editRequest.current) return;
             pickVersion(image);
+            setStageView("paint");
             then?.(image);
           },
           () => undefined,
@@ -4398,15 +4409,12 @@ export function ImagesPage({
             : null;
       if (target) setWorkflow(target);
       handleInitChange(dataUrl, galleryId);
-      if (target === "edit") {
-        toast.success("Image added to Edit. Describe the change and hit Generate.");
-      } else if (target === "transform") {
+      // Edit and Reference say what to do next themselves; the others need a word on why they were picked.
+      if (target === "transform") {
         toast.success("Image added to Transform", {
           description: "The loaded model cannot follow edit instructions, so it redraws the image from your prompt.",
         });
-      } else if (target === "reference") {
-        toast.success("Image added to Reference. Describe the change and hit Generate.");
-      } else {
+      } else if (target === null) {
         toast.info("Image set as the source", {
           description: "The loaded model cannot edit images. Load an edit model, then pick Edit.",
         });
@@ -6284,7 +6292,10 @@ export function ImagesPage({
         const visibleImages = pending.remaining(res.images);
         setImages((prev) => mergeGenerated(prev, visibleImages));
         res.images.forEach((image) => knownIds.add(image.id));
-        if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);
+        if (visibleImages[0] && !pickedDuringRunRef.current) {
+          setSelectedId(visibleImages[0].id);
+          setUploadOnStage(false);
+        }
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
         // A late reply never replaces the seed of a queued run that finished after it.
@@ -6454,6 +6465,7 @@ export function ImagesPage({
   );
   const compareAvailable = runsHere && Boolean(status?.loaded) && workflow === "create";
   const canQueue = runsHere && Boolean(status?.loaded);
+  const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const generateButton = generateGate({
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -6465,6 +6477,14 @@ export function ImagesPage({
     queueWaiting,
     canQueue,
     computerProblem,
+    missing:
+      workflow !== "create" && !initImage
+        ? noModel ? "" : "Pick a picture first."
+        : workflow === "inpaint" && !maskImage
+          ? "Paint over the part to change."
+          : prompt.trim()
+            ? null
+            : "",
   });
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
@@ -7011,6 +7031,9 @@ export function ImagesPage({
   );
   const stageShown = workflow !== "create";
   const showWall = () => setWorkflow("create");
+  const stageUpload = uploadOnStage ? initImage : null;
+  // The stage already shows what a one-picture tool works on, so the prompt bar need not repeat it.
+  const sourceOnStage = stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id);
   const withImage = (item: LibraryItem, use: (image: GalleryImage) => unknown) =>
     void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
       toast.error("Could not open the image", { description: error instanceof Error ? error.message : undefined }),
@@ -7098,23 +7121,60 @@ export function ImagesPage({
       .then((dataUrl) => claimed === editRequest.current && handleInitChange(dataUrl, stagePicture.id))
       .catch(() => toast.error("Could not read the image"));
   };
-  const tools = { label: "Tools", tools: toolList, value: workflow, onPick: pickTool };
-  const addPicture = async (file: File) => {
-    const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
-    if (!dataUrl) return;
-    if (workflow === "create") applyEditSource(dataUrl);
-    else if (!initImage) handleInitChange(dataUrl);
-    else if (takesMoreImages) setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
-    else handleInitChange(dataUrl);
+  const tools = {
+    label: "Tools",
+    tools: toolList,
+    value: workflow,
+    onPick: pickTool,
+    fix: { label: "Choose a model", onClick: () => setSelectorOpen(true) },
   };
-  const removePicture = (index: number) => {
-    if (index === 0) handleInitChange(null);
-    else setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
+  const workOn = (dataUrl: string, galleryId?: string) => {
+    handleInitChange(dataUrl, galleryId);
+    if (!galleryId) return;
+    const claimed = editRequest.current;
+    void imageRecord(galleryId).then(
+      (image) => {
+        if (claimed !== editRequest.current) return;
+        pickVersion(image);
+        setStageView("paint");
+      },
+      () => undefined,
+    );
   };
   const takesMoreImages =
     (workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit))) &&
     referenceImages.length < maxExtras;
+  const addSource = (dataUrl: string, galleryId?: string) => {
+    if (workflow === "create") applyEditSource(dataUrl, galleryId);
+    else if (initImage && takesMoreImages) setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
+    else workOn(dataUrl, galleryId);
+  };
+  const readFile = async (file: File, onRead: (dataUrl: string) => void) => {
+    const claimed = ++editRequest.current;
+    const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
+    if (dataUrl && claimed === editRequest.current) onRead(dataUrl);
+  };
+  const readItem = (item: LibraryItem, onRead: (dataUrl: string, galleryId?: string) => void) => {
+    const claimed = ++editRequest.current;
+    void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
+  };
+  const addPicture = (file: File) => readFile(file, addSource);
+  useEffect(() => {
+    takeDrop.current = (file, onComposer) => {
+      if (onComposer) void addPicture(file);
+      else if (stageShown) void readFile(file, workOn);
+      return onComposer || stageShown;
+    };
+  });
+  const removePicture = (index: number) => {
+    if (index === 0) handleInitChange(null);
+    else setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
+  };
   const composerImages = workflow === "create" || !initImage ? [] : [initImage, ...referenceImages.filter(Boolean)];
+  const [describing, setDescribing] = useState(false);
+  const [addingPicture, setAddingPicture] = useState(false);
+  const extending =
+    workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
   const generateNow = () => {
     if (generateButton.disabled) return;
     if (busy === "generating") {
@@ -7259,8 +7319,24 @@ export function ImagesPage({
       <UpscaleModelField models={upscaleModels} value={upscaleModel} onChange={setUpscaleModel} />
     </>
   );
+  const howMany = batchSize * count;
   const countControls = (
     <>
+      <Field label="How many images">
+        <PillTabs
+          compact
+          ariaLabel="How many images"
+          className="w-full"
+          value={String(howMany)}
+          onValueChange={(next) => {
+            // One at a time needs the least memory; a provider takes them in one request.
+            const batch = cloud ? Math.min(Number(next), maxBatch) : 1;
+            setBatchSize(batch);
+            setCount(Math.ceil(Number(next) / batch));
+          }}
+          tabs={COUNTS.map((n) => ({ value: String(n), label: String(n) }))}
+        />
+      </Field>
       <SliderField
         label={cloud ? "Images" : "Batch size"}
         hint={
@@ -7351,7 +7427,7 @@ export function ImagesPage({
           </div>
         </>
       ) : (
-        <CreateHeader shelf="images" model={modelPicker} back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
+        <CreateHeader kind="images" model={modelPicker} onHome={stageShown ? showWall : undefined}>
           <MediaApiButton
             kind="images"
             model={status?.loaded ? (status.repo_id ?? null) : null}
@@ -7392,7 +7468,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE, stageShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7408,7 +7484,15 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
-            <ToolRail {...tools} />
+            <ToolRail {...tools} dataTour="images-tools" />
+            {stageShown && (
+              <PictureStrip
+                active={active}
+                current={stageUpload || !selected ? null : `image:${selected.id}`}
+                onFile={(file) => void readFile(file, workOn)}
+                onPick={(item) => readItem(item, workOn)}
+              />
+            )}
             <WallViewer
               active={active && pageMode === "create"}
               kind="image"
@@ -7443,7 +7527,10 @@ export function ImagesPage({
                       Vary
                     </DropdownMenuItem>
                   )}
-                  <DropdownMenuSeparator />
+                </>
+              )}
+              more={(item) => (
+                <>
                   <DropdownMenuItem onClick={() => saveAs(item, "png")}>Save as PNG</DropdownMenuItem>
                   <DropdownMenuItem onClick={() => saveAs(item, "jpeg")}>Save as JPEG (smaller)</DropdownMenuItem>
                   <DropdownMenuItem onClick={() => saveAs(item, "webp")}>Save as WebP</DropdownMenuItem>
@@ -7460,6 +7547,7 @@ export function ImagesPage({
             <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
               <MediaWall
                 active={active && !stageShown}
+                kind="image"
                 pending={wallPending}
                 onUsePrompt={(item) => setPromptFor("create", wallPrompt(item))}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
@@ -7473,7 +7561,7 @@ export function ImagesPage({
             </div>
             <div
               className={cn(
-                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)]",
+                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
                 !stageShown && "hidden",
               )}
             >
@@ -7493,7 +7581,7 @@ export function ImagesPage({
                 )}
                 <div
                   className={cn(
-                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))]",
+                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4",
                     paintShown && "hidden",
                   )}
                 >
@@ -7509,9 +7597,6 @@ export function ImagesPage({
                       {painter === "inpaint" ? "Edit mask" : "Edit region"}
                     </Button>
                   )}
-                  {selected && !stagePreviewSrc && (
-                    <EditHistory image={selected} images={images} thumbs={thumbById} onPick={pickVersion} />
-                  )}
                   {stagePreviewSrc ? (
                     <img
                       src={stagePreviewSrc}
@@ -7520,6 +7605,17 @@ export function ImagesPage({
                       style={{ maxWidth: width, maxHeight: height }}
                       className="media-stage-shadow size-full object-contain shadow-sm"
                     />
+                  ) : extending && initImage ? (
+                    <ExtendPreview
+                      src={initImage}
+                      width={extending.width}
+                      height={extending.height}
+                      sides={extendSides}
+                      percent={extendPct}
+                      onToggle={(side) => setExtendSides((now) => ({ ...now, [side]: !now[side] }))}
+                    />
+                  ) : stageUpload ? (
+                    <img src={stageUpload} alt="The picture to work on" className="max-h-full max-w-full rounded-2xl object-contain" />
                   ) : selected && selectedSrc ? (
                     <>
                       {comparing && before ? (
@@ -7539,13 +7635,13 @@ export function ImagesPage({
                               setViewing(`image:${selected.id}`);
                             }
                           }}
-                          className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
+                          className="media-stage-shadow max-h-full max-w-full cursor-zoom-in rounded-2xl object-contain shadow-sm"
                         />
                       )}
                       {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
                           live in the Recipe popover. */}
                       {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                      <div className="absolute bottom-4 right-4 z-10 flex items-center gap-0.5 rounded-full bg-background/80 @[50rem]:bottom-auto @[50rem]:top-2 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
+                      <div className={cn(STAGE_BAR, busy === "generating" && "hidden")}>
                         <Button
                           size="icon-sm"
                           variant="ghost"
@@ -7572,6 +7668,22 @@ export function ImagesPage({
                             Before
                           </Button>
                         )}
+                        {initImage && !sourceOnStage && stagePicture && busy !== "generating" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Make this result the picture the next run starts from"
+                            onClick={() => {
+                              const claimed = ++editRequest.current;
+                              stagePicture
+                                .read()
+                                .then((dataUrl) => claimed === editRequest.current && workOn(dataUrl, stagePicture.id))
+                                .catch(() => toast.error("Could not read the image"));
+                            }}
+                          >
+                            Continue from this
+                          </Button>
+                        )}
                       </div>
                     </>
                   ) : selected ? (
@@ -7584,7 +7696,7 @@ export function ImagesPage({
                           className="size-full object-contain"
                         />
                       )}
-                      <div className="absolute bottom-4 right-4 z-10 flex items-center gap-0.5 rounded-full bg-background/80 @[50rem]:bottom-auto @[50rem]:top-2 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
+                      <div className={STAGE_BAR}>
                         {srcErrors[selected.id] ? (
                           <>
                             <span role="alert" className="sr-only">Full-resolution download failed.</span>
@@ -7613,8 +7725,12 @@ export function ImagesPage({
                         )}
                       </div>
                     </>
-                  ) : busy === "generating" ? null : (
-                    emptyStage
+                  ) : busy === "generating" || workflow === "create" ? null : (
+                    <ToolStart
+                      workflow={workflow}
+                      hasPictures={images.length > 0}
+                      onFile={(file) => void readFile(file, workOn)}
+                    />
                   )}
 
                   {busy === "generating" && (
@@ -7651,7 +7767,7 @@ export function ImagesPage({
                 onMove={handleMoveQueued}
                 onClear={handleClearQueue}
               />
-              {(stageShown || !isMobile) && <ToolBar {...tools} />}
+              <ToolBar {...tools} dataTour="images-tools" />
               <form
                 data-tour="images-settings"
                 data-testid="images-composer"
@@ -7661,7 +7777,7 @@ export function ImagesPage({
                   generateNow();
                 }}
               >
-                {workflow !== "create" && (
+                {workflow !== "create" && (composerImages.length > 1 || !sourceOnStage) && (
                   <ComposerSources
                     images={composerImages}
                     word={imageWord}
@@ -7670,21 +7786,17 @@ export function ImagesPage({
                     onUseStage={handleInitChange}
                   />
                 )}
-                <ComposerPrompt hint={(external ? remote : status)?.prompt_hint || undefined}>
+                <ComposerPrompt
+                  hint={(external ? remote : status)?.prompt_hint || undefined}
+                  onExample={prompt ? undefined : () => setPrompt(WORKFLOW_EXAMPLE_PROMPTS[workflow])}
+                >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
                     rows={1}
                     aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
                     className={COMPOSER_INPUT}
-                    placeholder={
-                      examplesDismissed[workflow] ? undefined : WORKFLOW_EXAMPLE_PROMPTS[workflow]
-                    }
+                    placeholder={WORKFLOW_PLACEHOLDERS[workflow]}
                     value={prompt}
-                    onFocus={() => {
-                      if (examplesDismissed[workflow]) return;
-                      dismissExample(`images:${workflow}`);
-                      setExamplesDismissed((prev) => ({ ...prev, [workflow]: true }));
-                    }}
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
@@ -7710,11 +7822,46 @@ export function ImagesPage({
                   />
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
-                  <AddPictureButton
-                    label={composerImages.length > 0 && !takesMoreImages ? "Replace the picture" : "Add a picture"}
-                    onFile={(file) => void addPicture(file)}
+                  <DescribeImageButton
+                    active={active}
+                    open={describing}
+                    onOpenChange={setDescribing}
+                    stageImage={
+                      selected
+                        ? async () =>
+                            fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
+                        : null
+                    }
+                    onUse={setPrompt}
+                    anchor={
+                      <AddPictureButton
+                        active={active}
+                        open={addingPicture}
+                        onOpenChange={setAddingPicture}
+                        label={composerImages.length > 0 && !takesMoreImages ? "Replace the picture" : "Add a picture"}
+                        onFile={(file) => void addPicture(file)}
+                        onItem={(item) => readItem(item, addSource)}
+                      >
+                        {workflow === "edit"
+                          ? undefined
+                          : (close) => (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="justify-start gap-2 rounded-xl text-ui-13"
+                                onClick={() => {
+                                  close();
+                                  setDescribing(true);
+                                }}
+                              >
+                                <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-4" />
+                                Write a prompt from a picture
+                              </Button>
+                            )}
+                      </AddPictureButton>
+                    }
                   />
-                  {!stageShown && <MediaSwitch kind="images" />}
                   <div className={COMPOSER_CHIPS}>
                     {isMobile && modelPicker}
                     {workflow === "transform" ? (
@@ -7728,6 +7875,11 @@ export function ImagesPage({
                     ) : workflow === "upscale" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" popover={upscaleControls}>
                         {upscaleFactor}×
+                        {sourceDims && (
+                          <span className="ml-1.5 font-normal text-muted-foreground">
+                            {Math.round(sourceDims.width * upscaleFactor)} × {Math.round(sourceDims.height * upscaleFactor)}
+                          </span>
+                        )}
                       </ComposerChip>
                     ) : workflow === "inpaint" || (cloud && workflow === "edit") || unifiedEditActive || (workflow === "edit" && !unifiedEdit) ? null : (
                       <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" popover={sizePopover}>
@@ -7739,21 +7891,17 @@ export function ImagesPage({
                       label="How many"
                       popover={countControls}
                     >
-                      {batchSize * count}
+                      {howMany === 1 ? "1 image" : `${howMany} images`}
                     </ComposerChip>
                   </div>
-                  {workflow !== "edit" && (
-                    <DescribeImageButton
-                      iconOnly={true}
-                      active={active}
-                      stageImage={
-                        selected
-                          ? async () =>
-                              fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
-                          : null
-                      }
-                      onUse={setPrompt}
-                    />
+                  {busy === null && !generateButton.disabled && estimate !== null && (
+                    <span
+                      data-testid="images-time-estimate"
+                      title={`From how long your earlier images took with this model${count * batchSize > 1 ? `, for ${count * batchSize} images` : ""}`}
+                      className={COMPOSER_ESTIMATE}
+                    >
+                      {estimateLabel(estimate)}
+                    </span>
                   )}
                   <SettingsToggle />
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -7815,19 +7963,12 @@ export function ImagesPage({
                       {HELD_BY_OTHER_ACCOUNT_NOTICE}
                     </p>
                   )}
-                  {generateButton.notice && (
-                    <p role="status" data-testid="images-generate-notice" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
-                      {generateButton.notice}
-                    </p>
+                  {noModel && !pickInFlight && (
+                    <ComposerModelNote onChoose={() => setSelectorOpen(true)}>Load an image model to generate.</ComposerModelNote>
                   )}
-                  {busy === null && !generateButton.disabled && estimate !== null && (
-                    <p
-                      data-testid="images-time-estimate"
-                      title="From how long your earlier images took with this model"
-                      className="w-full text-center text-ui-11 leading-snug tabular-nums text-muted-foreground"
-                    >
-                      {estimateLabel(estimate)}
-                      {count * batchSize > 1 ? ` for ${count * batchSize} images` : ""}
+                  {generateButton.notice && (
+                    <p role="status" data-testid="images-generate-notice" className="w-full px-2.5 text-right text-ui-12 text-muted-foreground">
+                      {generateButton.notice}
                     </p>
                   )}
                   {jsonNote && (
@@ -8343,7 +8484,9 @@ export function ImagesPage({
                   onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
                 />
               )}
-              {countControls}
+              <AtLevel level="advanced" inUse={howMany > 1}>
+                {countControls}
+              </AtLevel>
               <AtLevel level="advanced">
                 {upsamplerCapability.supported && (
                   <EnhancePromptControls

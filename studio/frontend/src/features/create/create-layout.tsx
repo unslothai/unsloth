@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  ArrowLeft02Icon,
   Cancel01Icon,
   FlimSlateIcon,
   ImageIcon,
@@ -48,62 +47,144 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import type { GalleryKind } from "@/lib/gallery-flags";
-import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, StarPointedIcon } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 import { type SettingsLevel, TILE_HEIGHT, useCreateView } from "./create-store";
-import type { WallFilter } from "./wall-items";
-
-const FILTERS: { value: WallFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "image", label: "Images" },
-  { value: "video", label: "Videos" },
-  { value: "audio", label: "Audio" },
-  { value: "favorites", label: "Favorites" },
-];
 
 const ORIGINS = [
-  { value: "all", label: "Everything" },
+  { value: "all", label: "Created and edited" },
   { value: "created", label: "Created from a prompt" },
   { value: "edits", label: "Edits" },
 ] as const;
 
-const TAB =
-  "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 rounded-full px-3 font-heading text-ui-14 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
+/** The panels' fields come from several features; here every label reads like the sliders'. */
+const EVEN_LABELS =
+  "[&_.text-xs.font-medium.text-muted-foreground]:text-ui-13 [&_.text-xs.font-medium.text-muted-foreground]:text-nav-fg";
 
 /** The model picker's place at the top left; a phone keeps it in the prompt bar. */
 export const HEADER_MODEL =
-  "min-w-24 max-w-60 shrink-0 overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] bg-card/95 shadow-sm ring-1 ring-border/70 hover:bg-accent [&_.text-ui-16]:!text-ui-13";
+  "min-w-24 max-w-80 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] bg-card/95 shadow-sm ring-1 ring-border/70 hover:bg-accent [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
 export const COMPOSER_MODEL =
-  "min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13";
+  "min-w-24 max-w-56 shrink overflow-hidden rounded-full !pl-3 !pr-2 !h-[calc(34px*var(--ui-space-scale,1))] hover:bg-accent [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden";
 
-/** What the wall shows, its search and its tile size; `back` replaces the tabs while one result is open. */
+const MEDIA: {
+  value: MediaRailKind;
+  label: string;
+  /** What the wall's "show everything" adds to this page. */
+  others: string;
+  icon: IconSvgElement;
+  to: "/images" | "/video" | "/audio";
+}[] = [
+  {
+    value: "images",
+    label: "Images",
+    others: "videos and audio",
+    icon: ImageIcon,
+    to: "/images",
+  },
+  {
+    value: "video",
+    label: "Video",
+    others: "images and audio",
+    icon: FlimSlateIcon,
+    to: "/video",
+  },
+  {
+    value: "audio",
+    label: "Audio",
+    others: "images and videos",
+    icon: AiSpeechIcon,
+    to: "/audio",
+  },
+];
+const SHELF: Record<MediaRailKind, GalleryKind> = {
+  images: "images",
+  video: "videos",
+  audio: "audio",
+};
+
+/** What to make. Each kind keeps its own page, prompt and settings; the open one leads back to its results. */
+function MediaSwitch({
+  kind,
+  onHome,
+}: { kind: MediaRailKind; onHome?: () => void }) {
+  const navigate = useNavigate();
+  return (
+    <nav
+      aria-label="What to make"
+      className="pointer-events-auto flex min-w-0 items-center gap-0.5"
+    >
+      {MEDIA.map(({ value, label, icon, to }) => {
+        const on = value === kind;
+        return (
+          <button
+            key={value}
+            type="button"
+            aria-label={label}
+            aria-current={on ? "page" : undefined}
+            onClick={() => (on ? onHome?.() : void navigate({ to }))}
+            className={cn(
+              "flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5 rounded-full px-3 font-heading text-ui-14 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              on
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <HugeiconsIcon
+              icon={icon}
+              strokeWidth={1.75}
+              className="size-icon"
+            />
+            <span
+              className={on ? "@max-[30rem]:hidden" : "@max-[52rem]:hidden"}
+            >
+              {label}
+            </span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/** The model, what to make, then what the wall shows. `onHome` is set while a tool covers the wall. */
 export function CreateHeader({
-  shelf,
+  kind,
   model,
-  back,
+  onHome,
   children,
 }: {
-  shelf: GalleryKind;
+  kind: MediaRailKind;
   model?: ReactNode;
-  back?: { label: string; onClick: () => void };
+  onHome?: () => void;
   children?: ReactNode;
 }) {
   const { isMobile, pinned } = useSidebar();
-  const filter = useCreateView((s) => s.filter);
-  const setFilter = useCreateView((s) => s.setFilter);
-  const query = useCreateView((s) => s.query);
-  const setQuery = useCreateView((s) => s.setQuery);
-  const tileHeight = useCreateView((s) => s.tileHeight);
-  const setTileHeight = useCreateView((s) => s.setTileHeight);
-  const origin = useCreateView((s) => s.origin);
-  const setOrigin = useCreateView((s) => s.setOrigin);
-  const stacked = useCreateView((s) => s.stacked);
-  const setStacked = useCreateView((s) => s.setStacked);
-  const setPicked = useCreateView((s) => s.setPicked);
-  const navigate = useNavigate();
-  const [searching, setSearching] = useState(query !== "");
+  const {
+    query,
+    setQuery,
+    tileHeight,
+    setTileHeight,
+    origin,
+    setOrigin,
+    stacked,
+    setStacked,
+    starred,
+    setStarred,
+    everything,
+    setEverything,
+    setPicked,
+  } = useCreateView();
+  const [asking, setAsking] = useState(false);
+  const searching = asking || query !== "";
+  const endSearch = () => {
+    setQuery("");
+    setAsking(false);
+  };
+  const shelf = SHELF[kind];
   return (
     <div
       className={cn(
@@ -117,51 +198,13 @@ export function CreateHeader({
       )}
     >
       {!isMobile && model && (
-        <div className="pointer-events-auto flex min-w-0 shrink-0 items-center gap-1.5">
+        <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
           {model}
         </div>
       )}
-      {back ? (
-        <button
-          type="button"
-          onClick={back.onClick}
-          className={cn(
-            TAB,
-            "pointer-events-auto flex items-center gap-2 text-muted-foreground hover:bg-muted hover:text-foreground",
-          )}
-        >
-          <HugeiconsIcon
-            icon={ArrowLeft02Icon}
-            strokeWidth={1.75}
-            className="size-icon"
-          />
-          {back.label}
-        </button>
-      ) : (
-        <nav
-          aria-label="Show"
-          className="pointer-events-auto flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
-        >
-          {FILTERS.map(({ value, label }) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={filter === value}
-              onClick={() => setFilter(value)}
-              className={cn(
-                TAB,
-                filter === value
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
-      )}
+      <MediaSwitch kind={kind} onHome={onHome} />
       <div className="pointer-events-auto ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-1">
-        {!back && (
+        {!onHome && (
           <>
             {searching ? (
               <span className="flex h-full items-center gap-1.5 rounded-full bg-muted pl-3 pr-1 text-ui-13">
@@ -171,25 +214,21 @@ export function CreateHeader({
                 />
                 <input
                   // biome-ignore lint/a11y/noAutofocus: opened by the search button
-                  autoFocus={query === ""}
+                  autoFocus={asking}
                   aria-label="Search results"
                   placeholder="Search"
                   value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Escape") return;
-                    setQuery("");
-                    setSearching(false);
+                  onChange={(event) => {
+                    setAsking(true);
+                    setQuery(event.target.value);
                   }}
-                  className="w-36 bg-transparent outline-none placeholder:text-muted-foreground"
+                  onKeyDown={(event) => event.key === "Escape" && endSearch()}
+                  className="w-36 bg-transparent outline-none placeholder:text-muted-foreground @max-[40rem]:w-24"
                 />
                 <button
                   type="button"
                   aria-label="Close search"
-                  onClick={() => {
-                    setQuery("");
-                    setSearching(false);
-                  }}
+                  onClick={endSearch}
                   className="flex size-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
                 >
                   <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
@@ -199,22 +238,39 @@ export function CreateHeader({
               <HeaderButton
                 label="Search"
                 icon={Search01Icon}
-                onClick={() => setSearching(true)}
+                onClick={() => setAsking(true)}
               />
             )}
+            <span className="flex @max-[30rem]:hidden">
+              <HeaderButton
+                label={starred ? "Show all results" : "Show favorites only"}
+                icon={StarPointedIcon}
+                pressed={starred}
+                onClick={() => setStarred(!starred)}
+              />
+            </span>
             <StripMenu
               active={true}
               noun="results"
               shelf={shelf}
               filter={origin}
-              filters={ORIGINS}
+              filters={kind === "images" || everything ? ORIGINS : []}
               onFilter={setOrigin}
               stacked={stacked}
               onStacked={setStacked}
+              toggles={[
+                {
+                  label: "Favorites only",
+                  checked: starred,
+                  onChange: setStarred,
+                },
+                {
+                  label: `Show ${MEDIA.find(({ value }) => value === kind)?.others} too`,
+                  checked: everything,
+                  onChange: setEverything,
+                },
+              ]}
               onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
-              onOpenLibrary={() =>
-                void navigate({ to: "/library", search: { show: shelf } })
-              }
               onOpenArchive={() =>
                 useSettingsDialogStore.getState().openArchivedMedia(shelf)
               }
@@ -227,7 +283,7 @@ export function CreateHeader({
               max={TILE_HEIGHT.max}
               value={tileHeight}
               onChange={(event) => setTileHeight(Number(event.target.value))}
-              className="mx-2 h-1 w-20 cursor-pointer accent-foreground @max-[56rem]:hidden"
+              className="mx-2 h-1 w-20 cursor-pointer accent-foreground @max-[60rem]:hidden"
             />
           </>
         )}
@@ -258,7 +314,11 @@ export function HeaderButton({
           onClick={onClick}
           className={cn(HEADER_ICON_BUTTON, pressed && "bg-nav-surface-hover")}
         >
-          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
+          <HugeiconsIcon
+            icon={icon}
+            strokeWidth={1.75}
+            className={cn("size-icon", pressed && "[&_path]:fill-current")}
+          />
         </button>
       </TooltipTrigger>
       <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
@@ -294,7 +354,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "pointer-events-none absolute bottom-0 left-1/2 z-20 flex w-[min(880px,100%-2rem)] -translate-x-1/2 flex-col items-center gap-2.5 pb-5 max-sm:w-[calc(100%-1rem)] max-sm:pb-2 [&>*]:pointer-events-auto",
+          "pointer-events-none absolute bottom-0 left-[calc(var(--tool-rail,0px)+1.5rem)] right-[calc(var(--tool-strip,0px)+1.5rem)] z-20 mx-auto flex max-w-[calc(880px*var(--ui-space-scale,1))] flex-col items-center gap-2.5 pb-5 max-sm:inset-x-2 max-sm:pb-2 [&>*]:pointer-events-auto",
           className,
         )}
       >
@@ -313,23 +373,54 @@ export const COMPOSER_ROW =
   "mt-2 flex items-center gap-1 @max-[34rem]/composer:flex-wrap @max-[34rem]/composer:justify-end";
 export const COMPOSER_CHIPS =
   "flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] @max-[34rem]/composer:order-first @max-[34rem]/composer:basis-full";
+export const COMPOSER_ESTIMATE =
+  "shrink-0 whitespace-nowrap px-1.5 text-ui-12 tabular-nums text-muted-foreground @max-[40rem]/composer:hidden";
 export const COMPOSER_CHIP =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-foreground hover:bg-accent aria-expanded:bg-accent dark:hover:bg-accent";
 
-/** The prompt, with the loaded model's writing tip at its end. */
+/** The prompt, with an example to start from while it is empty and the loaded model's writing tip at its end. */
 export function ComposerPrompt({
   hint,
+  onExample,
   children,
-}: { hint?: string; children: ReactNode }) {
+}: { hint?: string; onExample?: () => void; children: ReactNode }) {
   return (
     <div className="flex items-start gap-1">
       {children}
+      {onExample && (
+        <button
+          type="button"
+          onClick={onExample}
+          className="h-7 shrink-0 rounded-full px-2.5 text-ui-12 font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Use an example
+        </button>
+      )}
       {hint && (
         <span className="grid h-7 w-8 shrink-0 place-items-center">
           <InfoHint>{hint}</InfoHint>
         </span>
       )}
     </div>
+  );
+}
+
+/** Why Generate is off when the page has no model. */
+export function ComposerModelNote({
+  children,
+  onChoose,
+}: { children: ReactNode; onChoose: () => void }) {
+  return (
+    <p className="w-full px-2.5 text-right text-ui-12 text-muted-foreground">
+      {children}{" "}
+      <button
+        type="button"
+        onClick={onChoose}
+        className="ml-1 rounded underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        Choose a model
+      </button>
+    </p>
   );
 }
 
@@ -379,7 +470,11 @@ export function ComposerChip({
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus();
         }}
-        className={cn("flex w-80 flex-col gap-4 rounded-3xl p-4", className)}
+        className={cn(
+          "flex w-80 flex-col gap-4 rounded-3xl p-4",
+          EVEN_LABELS,
+          className,
+        )}
       >
         {children !== null && popover}
       </PopoverContent>
@@ -461,46 +556,11 @@ export function RatioTiles({
   );
 }
 
-const MEDIA: {
-  value: MediaRailKind;
-  label: string;
-  icon: IconSvgElement;
-  to: "/images" | "/video" | "/audio";
-}[] = [
-  { value: "images", label: "Image", icon: ImageIcon, to: "/images" },
-  { value: "video", label: "Video", icon: FlimSlateIcon, to: "/video" },
-  { value: "audio", label: "Audio", icon: AiSpeechIcon, to: "/audio" },
-];
-
-/** Picks what the prompt bar makes. Each kind keeps its own page, prompt and settings. */
-export function MediaSwitch({ kind }: { kind: MediaRailKind }) {
-  const navigate = useNavigate();
-  return (
-    <PillTabs
-      ariaLabel="What to make"
-      value={kind}
-      onValueChange={(next) => {
-        const target = MEDIA.find((entry) => entry.value === next);
-        if (target && target.value !== kind) void navigate({ to: target.to });
-      }}
-      fit={true}
-      className="self-center h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] shrink-0 @max-[46rem]/composer:[&>button>[data-pill-tab-label]]:sr-only"
-      tabs={MEDIA.map(({ value, label, icon }) => ({
-        value,
-        label,
-        icon: (
-          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
-        ),
-      }))}
-    />
-  );
-}
-
 export interface CreateTool {
   id: string;
   label: string;
   icon: IconSvgElement;
-  /** Why it cannot run now; the button stays visible and says so. */
+  /** Why it cannot run now; the button stays visible, greyed, and says so. */
   blocked?: string;
 }
 
@@ -508,15 +568,18 @@ interface ToolList {
   tools: readonly CreateTool[];
   value: string | null;
   onPick: (id: string) => void;
+  fix?: { label: string; onClick: () => void };
   label: string;
+  dataTour?: string;
 }
 
 function ToolButtons({
   tools,
   value,
   onPick,
+  fix,
   className,
-}: Omit<ToolList, "label"> & { className: string }) {
+}: Omit<ToolList, "label" | "dataTour"> & { className: string }) {
   return tools.map((tool) => (
     <button
       key={tool.id}
@@ -524,14 +587,17 @@ function ToolButtons({
       aria-pressed={value === tool.id}
       aria-disabled={tool.blocked ? true : undefined}
       title={tool.blocked}
-      onClick={() => !tool.blocked && onPick(tool.id)}
+      onClick={() =>
+        tool.blocked
+          ? toast.info(tool.blocked, { id: "create-tool", action: fix })
+          : onPick(tool.id)
+      }
       className={cn(
         "flex shrink-0 items-center font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         value === tool.id
           ? "bg-accent text-foreground"
           : "text-muted-foreground hover:text-foreground",
-        tool.blocked &&
-          "cursor-not-allowed opacity-45 hover:text-muted-foreground",
+        tool.blocked && "opacity-45 hover:text-muted-foreground",
         className,
       )}
     >
@@ -552,14 +618,19 @@ const FLOATING_TOOLS =
 export const TOOL_RAIL_PANE =
   "@[44rem]:[--tool-rail:calc(88px*var(--ui-space-scale,1))]";
 
+/** Goes on the same pane while a PictureStrip stands on its right. */
+export const TOOL_STRIP_PANE =
+  "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
+
 /** What the page can do, down its left side. A pane too narrow for it shows a ToolBar instead. */
-export function ToolRail({ label, ...list }: ToolList) {
+export function ToolRail({ label, dataTour, ...list }: ToolList) {
   return (
-    <div className="pointer-events-none absolute left-4 top-0 bottom-[var(--create-dock-height,180px)] z-20 hidden items-center py-2 @[44rem]:flex">
+    <div className="pointer-events-none absolute inset-y-0 left-4 z-20 hidden items-center py-2 @[44rem]:flex">
       <div
         role="toolbar"
         aria-orientation="vertical"
         aria-label={label}
+        data-tour={dataTour}
         className={cn(
           "pointer-events-auto flex max-h-full w-[calc(76px*var(--ui-space-scale,1))] flex-col gap-0.5 overflow-y-auto rounded-3xl p-1.5",
           FLOATING_TOOLS,
@@ -574,11 +645,12 @@ export function ToolRail({ label, ...list }: ToolList) {
   );
 }
 
-export function ToolBar({ label, ...list }: ToolList) {
+export function ToolBar({ label, dataTour, ...list }: ToolList) {
   return (
     <div
       role="toolbar"
       aria-label={label}
+      data-tour={dataTour}
       className={cn(
         "flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 @[44rem]:hidden",
         FLOATING_TOOLS,
@@ -643,8 +715,7 @@ export function SettingsToggle() {
 }
 
 /** The settings below the panel's title. A classic scrollbar comes out of the padding, not the content. */
-export const CREATE_PANEL_BODY =
-  "hover-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-8 [scrollbar-gutter:stable] max-sm:px-4 @[56rem]:pr-[calc(var(--spacing)*6-var(--classic-scrollbar-width,0px))]";
+export const CREATE_PANEL_BODY = `${EVEN_LABELS} hover-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-8 [scrollbar-gutter:stable] max-sm:px-4 @[56rem]:pr-[calc(var(--spacing)*6-var(--classic-scrollbar-width,0px))]`;
 
 const MAIN_MIN = 440;
 

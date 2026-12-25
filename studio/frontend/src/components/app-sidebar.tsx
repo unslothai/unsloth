@@ -3888,10 +3888,10 @@ export function AppSidebar() {
   };
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
-  // audio and images are temporarily pinned while active without saving the preference.
+  // A media page is temporarily pinned while active without saving the preference.
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
-    navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,
+    (["audio", "images", "video"] as const).find((id) => navRows[id].active) ?? null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";
   // Mirrors ImagesWorkflowList's own test: it decides which row owns the highlight.

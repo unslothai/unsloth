@@ -7,10 +7,10 @@ import type { TourStep } from "@/features/tour";
 const modeStep: TourStep = {
   id: "mode",
   target: "video-mode",
-  title: "Create or Train",
+  title: "Train your own",
   body: (
     <>
-      Create generates videos. Train fine-tunes a diffusion LoRA with the same
+      Train fine-tunes a diffusion LoRA with the same
       trainer as Images. Finished video LoRAs load here in Video, and image
       LoRAs load in Images.
     </>
@@ -32,10 +32,21 @@ export function buildVideoTourSteps({
           (step) => step.id !== "mode",
         ),
       ]
-    : [modeStep, ...createSteps];
+    : [...createSteps, modeStep];
 }
 
 const createSteps: TourStep[] = [
+  {
+    id: "tools",
+    target: "video-tools",
+    title: "Pick a tool",
+    body: (
+      <>
+        Create makes a clip from words. Animate starts from a picture, Continue
+        goes on from the end of a clip, and Restyle redraws one.
+      </>
+    ),
+  },
   {
     id: "model",
     target: "video-model",

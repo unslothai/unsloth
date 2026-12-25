@@ -7,12 +7,11 @@ import { ReadMore, type TourStep } from "@/features/tour";
 const modeStep: TourStep = {
   id: "mode",
   target: "images-mode",
-  title: "Create or Train",
+  title: "Train your own",
   body: (
     <>
-      Create generates images. Train fine-tunes a diffusion LoRA on your own
-      pictures. The other tools, such as edit, inpaint, extend and upscale, all
-      run in Create.
+      Train fine-tunes a diffusion LoRA on your own pictures. Everything else
+      happens in Create.
     </>
   ),
 };
@@ -54,7 +53,18 @@ export function buildImagesTourSteps({
   }
 
   return [
-    modeStep,
+    {
+      id: "tools",
+      target: "images-tools",
+      title: "Pick a tool",
+      body: (
+        <>
+          Create makes new images from words. The rest start from a picture:
+          change it, redraw it, paint over a part, extend it, enlarge it or use
+          it as a reference.
+        </>
+      ),
+    },
     {
       id: "model",
       target: "images-model",
@@ -88,5 +98,6 @@ export function buildImagesTourSteps({
         </>
       ),
     },
+    modeStep,
   ];
 }

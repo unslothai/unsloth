@@ -400,7 +400,7 @@ function PreviewBody({
       );
     case "audio":
       return (
-        <div className="m-auto flex w-full max-w-2xl flex-col gap-6 px-6">
+        <div className="flex w-full flex-col gap-6 px-6 pb-7 pt-3">
           <Waveform
             peaks={peaks}
             durationS={item.audio?.durationS ?? null}
@@ -503,7 +503,10 @@ export function LibraryPreview({
   pictures = NO_PICTURES,
   onOpenItem,
   onDownloadRun,
+  tools,
   extra,
+  moreItems,
+  atHome = false,
 }: {
   item: LibraryItem | null;
   onOpenChange: (open: boolean) => void;
@@ -518,7 +521,10 @@ export function LibraryPreview({
   pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
   onDownloadRun: (items: LibraryItem[]) => void;
+  tools?: ReactNode;
   extra?: ReactNode;
+  moreItems?: ReactNode;
+  atHome?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -562,7 +568,7 @@ export function LibraryPreview({
   const pageScale = item !== null && zoom?.itemId === item.id ? zoom.scale : 1;
   const revealLabel = useRevealLabel();
   const originOf = useLibraryOrigin();
-  const origin = item ? originOf(item) : null;
+  const origin = item && !atHome ? originOf(item) : null;
   // The preview has its own player: a card left playing would talk over it.
   const open = item !== null;
   useEffect(() => {
@@ -696,6 +702,9 @@ export function LibraryPreview({
       flush={true}
       editor={item && body === "image" ? editor(item) : undefined}
       noun={media ? body : "file"}
+      tools={tools}
+      moreItems={moreItems}
+      compact={body === "audio"}
       onKeyDown={(event) => {
         const saveKey = event.code === "KeyS" || event.key.toLowerCase() === "s";
         if ((event.metaKey || event.ctrlKey) && saveKey) {

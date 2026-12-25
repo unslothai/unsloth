@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
+import {
+  ArrowTurnBackwardIcon,
+  CheckmarkCircle02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 
@@ -189,7 +192,14 @@ export function ModelSettingsBar({
       data-testid="model-settings"
       className="-my-1 flex min-h-8 flex-wrap items-center justify-between gap-x-2"
     >
-      <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+      <span className="flex items-center gap-1 text-ui-12 text-muted-foreground">
+        {!changed && (
+          <HugeiconsIcon
+            icon={CheckmarkCircle02Icon}
+            strokeWidth={1.75}
+            className="size-3.5 text-control-accent"
+          />
+        )}
         {changed ? "Changed settings" : LABEL[start.source]}
         <InfoHint>
           {HINT[start.source]}

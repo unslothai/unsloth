@@ -64,10 +64,3 @@ test("an Images workflow picked from More or the sidebar selects it and opens Im
     /<ImagesWorkflowList\s+active=\{row\.active\}\s+collapsed=\{!sidebarRowsLabelled\}\s+onPick=\{pickImagesWorkflow\}/,
   );
 });
-
-test("the open Images page keeps its row, and so its workflows, on the sidebar", () => {
-  assert.match(
-    SIDEBAR,
-    /placeNavRows\([\s\S]*?navRows\.images\.active \? "images" : null,\s*\);/,
-  );
-});

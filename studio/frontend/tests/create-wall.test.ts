@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import {
+  gridRows,
   justifiedRows,
   visibleRows,
 } from "../src/features/create/wall-layout.ts";
@@ -64,6 +65,20 @@ test("only the rows near the viewport render", () => {
   );
 });
 
+test("sounds sit in even cells", () => {
+  const rows = gridRows(5, 1000, 300, 130, 8);
+  assert.deepEqual(
+    rows.map(({ from, to, top }) => [from, to, top]),
+    [
+      [0, 3, 0],
+      [3, 5, 138],
+    ],
+  );
+  assert.equal(rows[0].widths[0] * 3 + 16, 1000);
+  assert.equal(rows[1].widths[0], rows[0].widths[0]);
+  assert.deepEqual(gridRows(5, 0, 300, 130, 8), []);
+});
+
 test("the wall shows generated media, newest first, with a split song as one tile", () => {
   const library = [
     item("image:a", {
@@ -89,18 +104,17 @@ test("the wall shows generated media, newest first, with a split song as one til
     item("image:old", { archived: true }),
     item("file:notes"),
   ];
-  const none = new Set<string>();
-  assert.deepEqual(ids(wallItems(library, "all", "", none)), [
+  assert.deepEqual(ids(wallItems(library)), [
     "video:b",
     "audio:c",
     "image:a",
   ]);
-  assert.deepEqual(ids(wallItems(library, "audio", "", none)), ["audio:c"]);
+  assert.deepEqual(ids(wallItems(library, { kind: "audio" })), ["audio:c"]);
   assert.deepEqual(
-    ids(wallItems(library, "favorites", "", new Set(["video:b"]))),
+    ids(wallItems(library, { starred: new Set(["video:b"]) })),
     ["video:b"],
   );
-  assert.deepEqual(ids(wallItems(library, "all", " FOX red", none)), [
+  assert.deepEqual(ids(wallItems(library, { query: " FOX red" })), [
     "image:a",
   ]);
   assert.equal(wallRatio(library[0]), 2);
@@ -119,7 +133,7 @@ test("pins lead by pin time, the rest follow their dragged or saved place", () =
     item("image:first", media({ orderAt: 1, pinnedAt: 5 })),
     item("image:latest-pin", media({ orderAt: 2, pinnedAt: 9 })),
   ];
-  assert.deepEqual(ids(wallItems(library, "all", "", new Set())), [
+  assert.deepEqual(ids(wallItems(library)), [
     "image:latest-pin",
     "image:first",
     "video:dragged",
@@ -142,8 +156,7 @@ test("an edit stacks on its original, and the filters tell the two apart", () =>
     item("image:a", { createdAt: 1, ...media({}) }),
     item("video:v", { createdAt: 0 }),
   ];
-  const none = new Set<string>();
-  const wall = wallItems(library, "all", "", none);
+  const wall = wallItems(library);
   assert.deepEqual(
     wallStacks(wall, true).map(({ item: { id }, versions }) => [
       id,
@@ -156,10 +169,10 @@ test("an edit stacks on its original, and the filters tell the two apart", () =>
     ],
   );
   assert.equal(wallStacks(wall, false).length, 5);
-  assert.deepEqual(ids(wallItems(library, "all", "", none, "created")), [
+  assert.deepEqual(ids(wallItems(library, { origin: "created" })), [
     "image:a",
   ]);
-  assert.equal(wallItems(library, "all", "", none, "edits").length, 3);
+  assert.equal(wallItems(library, { origin: "edits" }).length, 3);
 });
 
 test("a song's tile acts on every stem that is still there", () => {
@@ -204,9 +217,9 @@ test("Enhance finishes a draft with the words it was drawn from, never a second 
 test("each Create page lists its tools down the side, so the sidebar repeats them only on a phone", () => {
   for (const page of ["images/images", "video/video", "audio/audio"]) {
     const src = readSrc(`features/${page}-page.tsx`);
-    assert.match(src, /TOOL_RAIL_PANE\)\}/, page);
-    assert.match(src, /<ToolRail \{\.\.\.tools\} \/>/, page);
-    assert.match(src, /<ToolBar \{\.\.\.tools\} \/>/, page);
+    assert.match(src, /TOOL_RAIL_PANE[,)]/, page);
+    assert.match(src, /<ToolRail \{\.\.\.tools\} dataTour=/, page);
+    assert.match(src, /<ToolBar \{\.\.\.tools\} dataTour=/, page);
     assert.match(src, /model=\{modelPicker\}/, page);
   }
   // Both sides of one width, or a pane in between would show two lists or none.

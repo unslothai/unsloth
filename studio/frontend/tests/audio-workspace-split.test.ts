@@ -130,20 +130,6 @@ test("each page tours its own model and settings", () => {
   assert.match(host, /buildAudioTourSteps\(\{ workflow: pageWorkflow \}\)/);
 });
 
-test("the prompt bar switches tools from a menu of every workflow", () => {
-  const host = readSrc("features/audio/audio-page.tsx");
-  assert.doesNotMatch(host, /ariaLabel="Audio workflow"/);
-  assert.match(
-    host,
-    /<WorkflowTitleMenu\s+workflow=\{pageWorkflow\}\s+onSelect=\{transitionWorkflow\}/,
-  );
-  const menu = readSrc("features/audio/components/workflow-title-menu.tsx");
-  assert.match(menu, /data-tour="audio-mode"/);
-  assert.match(menu, /AUDIO_WORKFLOWS\.map\(\(tab\) =>/);
-  assert.match(menu, /\{tab\.hint\}/);
-  assert.match(menu, /<DropdownMenuRadioGroup\s+value=\{current\.id\}/);
-});
-
 test("results show as a clip card with a waveform, never autoplaying", () => {
   const output = readSrc("features/audio/pages/tts-workspace.tsx");
   const card = readSrc("features/audio/components/clip-card.tsx");

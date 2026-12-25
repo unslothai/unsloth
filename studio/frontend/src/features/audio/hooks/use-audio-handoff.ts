@@ -19,6 +19,7 @@ import {
   clipWorkflow,
   isAudioWorkflowId,
 } from "../workflows";
+import type { AudioGalleryClip } from "../api";
 import type { AudioHostState } from "./audio-host-state";
 import { type AudioGallery, galleryCache } from "./use-audio-gallery";
 import type { AudioModelSlot } from "./use-audio-model-slot";
@@ -36,7 +37,7 @@ export function useAudioHandoff({
   loadingMoreRef,
   selectClip,
   onItemOpened,
-}: { onItemOpened: () => void } & Pick<AudioHostState, "active" | "busy" | "busyRef"> &
+}: { onItemOpened: (clip: AudioGalleryClip) => void } & Pick<AudioHostState, "active" | "busy" | "busyRef"> &
   Pick<AudioModelSlot, "handleModelSelect" | "transitionWorkflow"> &
   Pick<
     AudioGallery,
@@ -203,10 +204,10 @@ export function useAudioHandoff({
       if (lookup !== routedLookup.current) return;
       if (found) {
         selectClip(routedItem);
-        onItemOpened();
         const clip = galleryCache.clips.find((c) => c.id === routedItem);
         // Through ?workflow=, so a switch refused while busy stays in the URL and retries.
         if (clip) {
+          onItemOpened(clip);
           void navigateSelf({
             to: "/audio",
             search: (prev) => ({ ...prev, workflow: clipWorkflow(clip) }),

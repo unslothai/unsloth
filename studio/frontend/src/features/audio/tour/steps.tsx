@@ -10,12 +10,12 @@ const modeStep: TourStep = {
   title: "Pick a tool",
   body: (
     <>
-      Open this menu to switch tools. Speak turns text into speech, Clone
+      Speech turns text into speech, Clone
       speaks in the voice from a short recording, Edit changes words in a
       recording, Convert makes a recording sound like another voice, Music
       makes songs and sound effects, Separate splits a track into vocals and
       instruments, and Transcribe turns a recording into text. Each lists only
-      the models that can do it, so the picker beside it follows the tool.
+      the models that can do it, so the picker above follows the tool.
     </>
   ),
 };

@@ -233,7 +233,10 @@ export function MediaViewer({
   media,
   noun,
   actions,
+  tools,
   extra,
+  moreItems,
+  compact = false,
   onKeyDown,
   flush = false,
   redactFromReload = false,
@@ -251,7 +254,11 @@ export function MediaViewer({
   media: boolean;
   noun: MediaNoun;
   actions: MediaViewerActions;
+  /** Stands in for the Edit button, where there is more than one way to edit. */
+  tools?: ReactNode;
   extra?: ReactNode;
+  moreItems?: ReactNode;
+  compact?: boolean;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   flush?: boolean;
   redactFromReload?: boolean;
@@ -286,7 +293,8 @@ export function MediaViewer({
       )
     : "flex size-9 shrink-0 items-center justify-center rounded-full outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted";
   const hasMenu = Boolean(
-    actions.copy ||
+    moreItems ||
+      actions.copy ||
       actions.viewOriginal ||
       actions.reveal ||
       actions.onToggleFavorite ||
@@ -370,6 +378,12 @@ export function MediaViewer({
             sideOffset={lightbox ? 6 : undefined}
             className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-56"
           >
+            {moreItems && (
+              <>
+                {moreItems}
+                <DropdownMenuSeparator />
+              </>
+            )}
             {actions.copy && (
               <>
                 <DropdownMenuItem onClick={actions.copy.onClick}>
@@ -502,7 +516,10 @@ export function MediaViewer({
           lightbox
             ? // The whole window below the desktop titlebar; the picture is the only surface.
               "top-[var(--studio-window-chrome-top,0px)] right-0 bottom-0 left-0 flex h-auto max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] w-auto max-w-none translate-none flex-col gap-0 overflow-hidden rounded-none bg-transparent p-0 ring-0 duration-150 sm:max-w-none max-sm:h-auto"
-            : "flex h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] w-[min(92vw,1200px)] max-w-none flex-col gap-0 overflow-hidden rounded-3xl p-0 sm:max-w-none"
+            : cn(
+                "flex max-w-none flex-col gap-0 overflow-hidden rounded-3xl p-0 sm:max-w-none",
+                compact ? "w-[min(92vw,820px)] max-sm:h-auto" : "h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] w-[min(92vw,1200px)]",
+              )
         }
       >
         {lightbox ? (
@@ -576,10 +593,13 @@ export function MediaViewer({
                 <DialogDescription className="sr-only">{meta}</DialogDescription>
               </div>
               <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2">
-                {editButton}
-                {extra && (
+                {tools ? null : editButton}
+                {(tools || extra) && (
                   // A phone's top bar is full, and Close must stay on it.
-                  <div className="flex items-center gap-2 max-sm:absolute max-sm:right-3 max-sm:top-15">{extra}</div>
+                  <div className="flex items-center gap-2 max-sm:absolute max-sm:right-3 max-sm:top-15">
+                    {tools}
+                    {extra}
+                  </div>
                 )}
                 {zoomMenu}
                 {controls}
@@ -588,14 +608,14 @@ export function MediaViewer({
           </>
         ) : (
           <>
-            <div className="flex items-center gap-2 py-3 pl-6 pr-4">
-              <div className="min-w-0 flex-1">
+            <div className={cn("flex items-center gap-2 py-3 pl-6 pr-4", compact && "max-sm:flex-wrap max-sm:pl-4")}>
+              <div className={cn("min-w-0 flex-1", compact && "max-sm:basis-full")}>
                 <DialogTitle className="truncate text-ui-15 font-medium">{title}</DialogTitle>
                 <DialogDescription className="mt-0.5 truncate text-ui-13">
                   {meta}
                 </DialogDescription>
               </div>
-              {editButton}
+              {tools ?? editButton}
               {extra}
               {zoomMenu}
               {controls}

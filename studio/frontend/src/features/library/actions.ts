@@ -241,7 +241,7 @@ async function openImage(read: () => Promise<Blob>, use: (dataUrl: string) => vo
   }
 }
 
-const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
+export const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
   openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use);
 
 export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promise<void> {

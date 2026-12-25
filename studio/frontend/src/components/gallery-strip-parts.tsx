@@ -7,7 +7,6 @@ import {
   CheckListIcon,
   Download01Icon,
   FilterHorizontalIcon,
-  LibrariesIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -69,8 +68,8 @@ export function StripMenu<T extends string>({
   onFilter,
   stacked,
   onStacked,
+  toggles,
   onSelect,
-  onOpenLibrary,
   onOpenArchive,
 }: {
   active: boolean;
@@ -82,13 +81,13 @@ export function StripMenu<T extends string>({
   onFilter: (filter: T) => void;
   stacked?: boolean;
   onStacked?: (on: boolean) => void;
+  toggles: readonly { label: string; checked: boolean; onChange: (on: boolean) => void }[];
   onSelect: () => void;
-  onOpenLibrary: () => void;
   onOpenArchive: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const byKeyboard = useRef(false);
-  const shown = filter === filters[0].value ? null : filters.find((item) => item.value === filter)?.label;
+  const shown = filter === filters[0]?.value ? null : filters.find((item) => item.value === filter)?.label;
   const label = shown ? `Options for ${noun}, showing ${shown.toLowerCase()}` : `Options for ${noun}`;
   return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
@@ -113,37 +112,39 @@ export function StripMenu<T extends string>({
         align="end"
         // Focus returned after a mouse click would draw the keyboard ring.
         onCloseAutoFocus={(event) => !byKeyboard.current && event.preventDefault()}
-        className="unsloth-plus-menu sidebar-row-menu w-52"
+        className="unsloth-plus-menu sidebar-row-menu w-60"
       >
         <DropdownMenuItem onClick={onSelect}>
           <HugeiconsIcon icon={CheckListIcon} strokeWidth={1.75} className="size-icon" />
           Select {noun}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
-          {filters.map((item) => (
-            <DropdownMenuRadioItem key={item.value} value={item.value}>
-              {item.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        {onStacked && (
+        {toggles.map(({ label: name, checked, onChange }) => (
+          <DropdownMenuCheckboxItem key={name} checked={checked} onCheckedChange={(on) => onChange(on === true)}>
+            {name}
+          </DropdownMenuCheckboxItem>
+        ))}
+        {filters.length > 0 && (
           <>
+            <DropdownMenuSeparator />
+            <DropdownMenuRadioGroup value={filter} onValueChange={(value) => onFilter(value as T)}>
+              {filters.map((item) => (
+                <DropdownMenuRadioItem key={item.value} value={item.value}>
+                  {item.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
             <DropdownMenuCheckboxItem
               checked={stacked}
               disabled={shown !== null}
-              onCheckedChange={(on) => onStacked(on === true)}
+              onCheckedChange={(on) => onStacked?.(on === true)}
             >
               Group edits
             </DropdownMenuCheckboxItem>
           </>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={onOpenLibrary}>
-          <HugeiconsIcon icon={LibrariesIcon} strokeWidth={1.75} className="size-icon" />
-          Open in Library
-        </DropdownMenuItem>
         <DropdownMenuItem onClick={onOpenArchive}>
           <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
           Archived {shelf}

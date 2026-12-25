@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ImageIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ImageDropzone } from "@/components/image-dropzone";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
@@ -19,14 +17,17 @@ export function DescribeImageButton({
   active,
   stageImage,
   onUse,
-  iconOnly = false,
+  anchor,
+  open,
+  onOpenChange: setOpen,
 }: {
   active: boolean;
   stageImage: (() => Promise<string>) | null;
   onUse: (prompt: string) => void;
-  iconOnly?: boolean;
+  anchor: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [image, setImage] = useState<string | null>(null);
   const [models, setModels] = useState<DescribeModel[] | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -76,27 +77,15 @@ export function DescribeImageButton({
 
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <PopoverTrigger asChild={true}>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={
-            iconOnly
-              ? "size-8 shrink-0 rounded-full p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
-              : "-my-1 h-7 gap-1 px-2 text-xs text-muted-foreground"
-          }
-          aria-label="Write a prompt from a picture"
-          title="Write a prompt from a picture"
-        >
-          <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} className={iconOnly ? "size-icon" : "size-3.5"} />
-          {!iconOnly && "From image"}
-        </Button>
-      </PopoverTrigger>
+      <PopoverAnchor asChild={true}>
+        <span className="flex shrink-0">{anchor}</span>
+      </PopoverAnchor>
       <PopoverContent
-        align="end"
+        side="top"
+        align="start"
+        sideOffset={10}
         collisionPadding={12}
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-3 overflow-y-auto"
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-3 overflow-y-auto rounded-3xl p-4"
       >
         <div>
           <p className="text-sm font-medium">Prompt from an image</p>
