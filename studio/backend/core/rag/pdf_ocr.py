@@ -12,7 +12,7 @@ from . import config
 from .parsers import fitting_dpi, mupdf_isolated
 
 logger = logging.getLogger(__name__)
-_MAX_OCR_SECONDS = 600  # a page, on a slow computer
+_MAX_OCR_SECONDS = 600
 _UNREADABLE_PAGES = "Could not read scanned PDF pages: "
 
 

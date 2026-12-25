@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PDF that asks for too much work or memory costs a reader process, not Studio."""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +34,6 @@ def _pdf(
     *contents,
     password = None,
 ):
-    """One page with a line of text for each content stream."""
     with pymupdf.open() as doc:
         for number, content in enumerate(contents, 1):
             page = doc.new_page()
@@ -347,7 +344,7 @@ def test_quitting_ends_a_read_that_is_running(monkeypatch):
     time.sleep(2)
     started = time.monotonic()
     process_lifetime.mark_process_shutting_down()
-    for pid in _tracked() - before:  # as terminate_all() does
+    for pid in _tracked() - before:
         process_lifetime.terminate_pid(pid)
     thread.join(30)
     assert time.monotonic() - started < 20

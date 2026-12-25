@@ -1252,7 +1252,6 @@ _BLOCK_UPLOAD_LOCKS: dict[str, _AnyioLock] = {}
 
 
 async def _with_pdf_reader(read, *args) -> str:
-    """``read(*args)`` in a thread that waits for the reader process. Cancelling ends that process first."""
     from core.rag.pdf_worker import stop_when
 
     stopped = threading.Event()

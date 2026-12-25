@@ -41,9 +41,6 @@ def mupdf_serialized(fn):
 
 
 def mupdf_isolated(failed = None, seconds: float | None = None):
-    """Runs in a PDF reader process. ``failed(*args)`` is the answer when that reaches a limit; without it the
-    caller gets PdfStopped."""
-
     def isolate(fn):
         serialized = mupdf_serialized(fn)
 
@@ -65,7 +62,6 @@ def mupdf_isolated(failed = None, seconds: float | None = None):
 
 
 def _without_stopped_pages(read, failed):
-    """``read(skip)`` again without the page that reached a limit, for up to three of them, else ``failed``."""
     skip: frozenset[int] = frozenset()
     while True:
         try:
@@ -892,8 +888,7 @@ def _text_on_drawings_kept():
         pymupdf_rag.is_significant = is_significant
 
 
-# Finding tables and columns takes seconds for every 10,000 lines on a page. Maps and CAD plans have more; their
-# text is read without that.
+# Finding tables takes seconds per 10,000 drawings; maps and CAD plans have more and are read without tables.
 _MAX_PAGE_DRAWINGS = 100_000
 
 
@@ -914,8 +909,7 @@ def _pdf_markdown(
     plain: frozenset[int] = frozenset(),
 ) -> list[str] | None:
     """Per-page Markdown via pymupdf4llm (index i is page i+1); None when unavailable or misaligned,
-    so the caller falls back to plain PyMuPDF text. ``plain`` pages (1-based) and those with too many
-    drawings are left empty, which does the same for one page."""
+    so the caller falls back to plain PyMuPDF text."""
     try:
         import pymupdf4llm
     except Exception:
@@ -1128,7 +1122,6 @@ def _pdf(
     max_pages: int | None = None,
     first_page: int = 0,
 ) -> tuple[list[Page], list[ParsedImage], int]:
-    """A page that reaches a limit is read again as plain text; after three of them, or for a whole file, all are."""
     plain: frozenset[int] = frozenset()
     while True:
         try:

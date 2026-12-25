@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs PDF work in child processes that can be ended. MuPDF keeps the interpreter lock while it reads a page, and a
-small PDF can ask for hours of work or for any amount of memory: in this process that would stop all of Studio."""
+"""Runs PDF work in child processes that can be ended: MuPDF holds the interpreter lock while it reads a page."""
 
 from __future__ import annotations
 
@@ -24,12 +23,9 @@ logger = logging.getLogger(__name__)
 
 _MAX_BYTES = 2 * 1024 * 1024 * 1024
 _MAX_PAGE_SECONDS = 120
-# For one call: at least this, more for a document with many pages.
 _MIN_CALL_SECONDS = 600
 _CALL_SECONDS_PER_PAGE = 5
-# A reader starts in about a second, so it stays for the next PDF for a while.
 _IDLE_SECONDS = 120
-# After a reader could not start, PDFs are read in this process for that long.
 _RETRY_SECONDS = 300
 _READY = "ready"
 
@@ -44,7 +40,7 @@ _stop: contextvars.ContextVar[Callable[[], object] | None] = contextvars.Context
 
 
 class PdfStopped(ValueError):
-    """The reader reached a limit; ``page`` is the 1-based page it was on, if any."""
+    """``page`` is 1-based; None when unknown."""
 
     def __init__(self, page: int | None):
         self.page = page
@@ -59,7 +55,6 @@ class PdfCancelled(ValueError):
 
 @contextlib.contextmanager
 def stop_when(stopped: Callable[[], object]):
-    """Ends the PDF work of this thread once ``stopped()`` is true. The caller limits how much of it runs at once."""
     token = _stop.set(stopped)
     try:
         yield
@@ -68,7 +63,6 @@ def stop_when(stopped: Callable[[], object]):
 
 
 def here() -> bool:
-    """True where PDF work runs in this process: in a reader itself, or when readers are off or cannot start."""
     return (
         _in_child
         or time.monotonic() < _unavailable_until
@@ -96,14 +90,13 @@ class _Reader:
                 **windows_hidden_subprocess_kwargs(),
             )
         )
-        # Ended when Studio quits, also in the middle of a page.
         adopt_pid(self.process.pid)
         threading.Thread(target = self._reap, daemon = True).start()
         self.used = time.monotonic()
         try:
             if _quitting():
                 raise PdfCancelled
-            # Its own number: on Windows a virtual environment's python.exe starts the real one.
+            # Not process.pid: on Windows a virtual environment's python.exe starts the real reader.
             ready, self.pid = pickle.load(self.process.stdout)
         except Exception:
             self.close()
@@ -193,7 +186,6 @@ def call(
         kept = False
         try:
             ok, value = reader.run((function, args, kwargs, seconds or _MAX_PAGE_SECONDS), stopped)
-            # What a large file left behind must not count against the next one.
             kept = reader.process.poll() is None and not reader.larger_than(_MAX_BYTES // 4)
         finally:
             if kept:
@@ -211,9 +203,7 @@ def _serve() -> None:
     _in_child = True
     # Ctrl+C reaches the whole terminal; Studio ends its readers itself.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    os.environ.setdefault(
-        "PYMUPDF_SUGGEST_LAYOUT_ANALYZER", "0"
-    )  # an advertisement for each reader
+    os.environ.setdefault("PYMUPDF_SUGGEST_LAYOUT_ANALYZER", "0")
     logging.basicConfig(format = "%(levelname)s: %(message)s")
     jobs, answers = sys.stdin.buffer, os.fdopen(os.dup(1), "wb")
     nowhere = open(os.devnull, "w")
