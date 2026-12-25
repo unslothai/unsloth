@@ -99,6 +99,7 @@ _UV_INDEX_LINE = re.compile(
 )
 
 
+# The mirror the installers switch to by themselves; a Studio they start inherits the variable.
 _INSTALLER_PYPI_MIRROR = "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple"
 
 

@@ -6254,6 +6254,7 @@ _macos_torch213_host_ok() {
     [ "$_mth_gil" = "gil-enabled" ] && echo "yes" || echo "no"
 }
 
+# Prints "yes" or why not. `studio update` runs the installed release's setup, which would downgrade a newer torch.
 _pypi_unsloth_admits_torch() {
     _pua_off=$(printf '%s' "${UV_OFFLINE:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
     case "$_pua_off" in 1|t|true|y|yes|on) echo "offline mode is on (UV_OFFLINE)"; return ;; esac

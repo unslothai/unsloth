@@ -10297,6 +10297,7 @@ main()
     function Get-UnslothReleaseJson {
         param([Parameter(Mandatory = $true)][string]$Url, [int]$Seconds = 15)
         Add-Type -AssemblyName System.Net.Http
+        # 5.1 may pin TLS 1.0/1.1, which PyPI and the mirrors refuse.
         $savedProtocol = [System.Net.ServicePointManager]::SecurityProtocol
         if ([int]$savedProtocol -ne 0) { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 }
         $handler = New-Object System.Net.Http.HttpClientHandler

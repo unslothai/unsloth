@@ -7716,6 +7716,7 @@ def _url_is_public_pypi(url: str) -> bool:
         host = urlsplit(url.strip()).hostname
     except ValueError:
         return False
+    # The installers' own fallback mirror is a full copy of PyPI.
     return (host is not None and host.lower() == "pypi.org") or url.strip().rstrip("/") == (
         "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple"
     )
