@@ -109,8 +109,10 @@ import {
   type ChatFolder,
   arrangeChatFiles,
   chatFileBytes,
+  filesNamedElsewhere,
   scheduleChatFiles,
   settledMessageCount,
+  withoutMovedCopies,
 } from "../lib/chat-files";
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import { decodeHtmlAttachmentBytes } from "../attachment-content";
@@ -118,8 +120,10 @@ import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import {
+  showActivitySidebar,
   useActivitySidebar,
   useActivitySidebarFits,
+  useActivitySidebarShown,
 } from "../stores/activity-sidebar-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useSideChatFileSessions } from "../stores/side-chat-files";
@@ -169,6 +173,8 @@ export function ChatFilesBridge() {
   ]
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
+  // Projects the chat has left, listed only to recognise the copies it took along.
+  const leftKey = JSON.stringify(filesNamedElsewhere(found, sessionKey.split("\u0000")));
   const [listed, setListed] = useState<{
     key: string;
     folders: ChatFolder[];
@@ -197,22 +203,32 @@ export function ChatFilesBridge() {
     }
     let live = true;
     const sessions = sessionKey.split("\u0000");
+    const named: string[] = JSON.parse(leftKey);
+    const left = [...new Set(named.map((file) => file.split("\u0000")[0]))];
     Promise.all(
-      sessions.map((sessionId) =>
+      [...sessions, ...left].map((sessionId) =>
         listSandboxFiles(sessionId)
           .then((files) => ({ sessionId, files }))
           .catch(() => ({ sessionId, files: [] })),
       ),
-    ).then((folders) => {
+    ).then(([current, ...others]) => {
       if (live) {
+        const rest = others.slice(0, sessions.length - 1);
+        const earlier = rest.filter(({ sessionId }) => !sideSessions.includes(sessionId));
         listedKey.current = sessionKey;
-        setListed({ key: sessionKey, folders });
+        setListed({
+          key: sessionKey,
+          folders: [
+            withoutMovedCopies(current, earlier, others.slice(rest.length), named),
+            ...rest,
+          ],
+        });
       }
     });
     return () => {
       live = false;
     };
-  }, [sessionKey, running, uploads, sideSessions]);
+  }, [sessionKey, leftKey, running, uploads, sideSessions]);
 
   const folders = listed?.key === sessionKey ? listed.folders : NO_FOLDERS;
 
@@ -1407,7 +1423,8 @@ export function ChatFilesMenu() {
   const hasFiles = useChatFiles((state) => state.files.length > 0);
   const shown = useActivityShown();
   const fits = useActivitySidebarFits();
-  const docked = useActivitySidebar((state) => state.open) && fits;
+  const docked = useActivitySidebarShown();
+  const dockedPage = useActivitySidebar((state) => state.page);
   const [open, setOpen] = useState(false);
   // A new key per open resets the search without cutting the close animation.
   const [openCount, setOpenCount] = useState(0);
@@ -1425,8 +1442,12 @@ export function ChatFilesMenu() {
     "openChatFiles",
     () => {
       openedByTouch.current = false;
-      if (docked) useActivitySidebar.setState({ page: "files" });
-      else changeOpen(!open, "files");
+      if (!fits) return changeOpen(!open, "files");
+      if (docked && dockedPage === "files") return useActivitySidebar.setState({ open: false });
+      showActivitySidebar("files");
+      window.requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('[data-slot="activity-sidebar"] input[type="search"]')?.focus(),
+      );
     },
     { enabled: hasFiles },
   );
@@ -1439,7 +1460,7 @@ export function ChatFilesMenu() {
   const filesPage = page === "files" && hasFiles;
   const title = t("chatFiles.summary.title");
   return (
-    <Popover open={open && !docked} onOpenChange={(next) => changeOpen(next)}>
+    <Popover open={open && !fits} onOpenChange={(next) => changeOpen(next)}>
       <Tooltip>
         <TooltipPrimitive.Trigger asChild={true}>
           <PopoverTrigger asChild={true}>
@@ -1457,7 +1478,8 @@ export function ChatFilesMenu() {
                 if (!fits) return;
                 event.preventDefault();
                 setOpen(false);
-                useActivitySidebar.setState({ open: !docked, page: "summary" });
+                if (docked) useActivitySidebar.setState({ open: false });
+                else showActivitySidebar("summary");
               }}
             >
               <HugeiconsIcon

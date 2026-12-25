@@ -17,6 +17,7 @@ from core.inference import passthrough_healing, task_list
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference import studio_tool_loop as loop_mod
+from core.inference import tool_loop_controller
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
     ToolLoopRun,
@@ -245,6 +246,65 @@ def test_structured_call_executes_and_continues(executed):
     follow_up = transport.requests[1]["messages"]
     assert [message["role"] for message in follow_up[-2:]] == ["assistant", "tool"]
     assert follow_up[-1]["content"] == "RESULT<web_search>"
+
+
+def _asks(name, query = "x"):
+    call = {
+        "index": 0,
+        "id": f"c_{name}_{query}",
+        "function": {"name": name, "arguments": json.dumps({"query": query})},
+    }
+    return [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE]
+
+
+def test_a_wrong_tool_name_does_not_end_the_run(executed):
+    transport = FakeTransport(
+        [
+            _asks("google_search"),
+            _asks("web_search"),
+            [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport)
+
+    assert [call["name"] for call in executed] == ["web_search"]
+    assert "Found it." in _visible_text(lines)
+    second = transport.requests[1]
+    assert (
+        second["tools"]
+        and "The tools you have are: web_search." in second["messages"][-1]["content"]
+    )
+
+
+@pytest.mark.parametrize("third", ["web_search", "grep"])
+def test_two_wrong_names_in_a_row_still_get_an_answer(executed, third):
+    transport = FakeTransport(
+        [
+            _asks("google_search"),
+            _asks("bash"),
+            _asks(third),
+            [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport)
+
+    assert "Found it." in _visible_text(lines)
+    assert transport.requests[2]["tools"]
+    assert bool(transport.requests[3]["tools"]) == (third == "web_search") == bool(executed)
+
+
+def test_wrong_tool_names_never_use_up_the_answer(executed):
+    class Alternates(FakeTransport):
+        def stream(self, *, tools, **kwargs):
+            turn = len(self.requests)
+            self.turns = [
+                _asks("web_search" if turn % 2 else "bash", str(turn))
+                if tools
+                else [_sse({"content": "Found it."}), _sse(finish = "stop"), _DONE]
+            ]
+            return super().stream(tools = tools, **kwargs)
+
+    assert "Found it." in _visible_text(_run(Alternates([])))
 
 
 @pytest.mark.parametrize(
@@ -690,6 +750,56 @@ def test_denied_call_does_not_spend_an_iteration(executed, monkeypatch):
     assert executed[0]["arguments"] == {"query": "2"}
 
 
+@pytest.mark.parametrize("code", ["x", "x{}"])
+def test_an_unattended_run_whose_calls_are_all_refused_ends_with_an_answer(
+    executed, monkeypatch, code
+):
+    monkeypatch.setattr(loop_mod, "wait_tool_decision", lambda *_args, **_kwargs: "deny")
+    monkeypatch.setattr(loop_mod, "decision_reason", lambda _slot: "unattended")
+
+    def call(i):
+        function = {"name": "python", "arguments": json.dumps({"code": code.format(i)})}
+        return {"tool_calls": [{"index": 0, "id": f"c{i}", "function": function}]}
+
+    turns = [[_sse(call(i)), _sse(finish = "tool_calls"), _DONE] for i in range(10)]
+    transport = FakeTransport([*turns, [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    lines = _run(transport, tools = [PY], permission_mode = "ask", confirm_calls = True)
+    assert not executed and len(_events(lines, "tool_end")) == 10
+    assert not transport.requests[-1].get("tools") and '"ok"' in "".join(lines)
+
+
+def _refused_after_a_repeated_search(monkeypatch, after):
+    monkeypatch.setattr(loop_mod, "wait_tool_decision", lambda *_args, **_kwargs: "deny")
+    monkeypatch.setattr(loop_mod, "decision_reason", lambda _slot: "unattended")
+
+    def turn(i, name, arguments):
+        function = {"name": name, "arguments": json.dumps(arguments)}
+        call = {"tool_calls": [{"index": 0, "id": f"c{i}", "function": function}]}
+        return [_sse(call), _sse(finish = "tool_calls"), _DONE]
+
+    turns = [turn(i, "web_search", {"query": "q"}) for i in range(2)]
+    turns += [turn(i, "python", {"code": f"x{i}"}) for i in range(2, 12)]
+    transport = FakeTransport([*turns, *after(turn)])
+    lines = _run(
+        transport, tools = [WEB, PY], permission_mode = "auto", confirm_calls = True, max_calls = 9999
+    )
+    return transport, lines
+
+
+def test_a_repeated_call_before_the_refusals_does_not_cost_the_answer(executed, monkeypatch):
+    answer = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    transport, lines = _refused_after_a_repeated_search(monkeypatch, lambda _turn: [answer])
+    assert len(executed) == 1 and len(transport.requests) == 13
+    assert not transport.requests[-1].get("tools") and '"ok"' in "".join(lines)
+
+
+def test_a_provider_that_calls_without_tools_after_the_refusals_still_ends(executed, monkeypatch):
+    transport, _lines = _refused_after_a_repeated_search(
+        monkeypatch, lambda turn: [turn(i, "python", {"code": f"x{i}"}) for i in range(12, 60)]
+    )
+    assert len(executed) == 1 and len(transport.requests) == 13
+
+
 @pytest.mark.parametrize("verdict", ["allow", "deny"])
 def test_an_allowed_call_tells_every_follower_before_tool_end(executed, monkeypatch, verdict):
     """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""
@@ -817,6 +927,8 @@ def test_sharing_the_attached_image_asks_even_with_bypass(executed, monkeypatch)
 def test_settled_image_call_is_replayed_and_deduped_with_sent_arguments(executed, monkeypatch):
     from core.inference.mcp_image import ATTACHED_IMAGE, McpImage
 
+    monkeypatch.setattr(tool_loop_controller, "_SETTLED_RESULTS", 1)
+
     image = McpImage(mime = "image/png", data = b"IMG")
     shared = {
         "disclosure": {"server": "Trace", "tool": "lookup", "size_bytes": 3},
@@ -851,6 +963,26 @@ def test_settled_image_call_is_replayed_and_deduped_with_sent_arguments(executed
     assert json.loads(replayed["tool_calls"][0]["function"]["arguments"]) == {
         "image": ATTACHED_IMAGE
     }
+
+
+@pytest.mark.parametrize(("seconds", "runs"), [(0, 3), (60, 4)])
+def test_a_repeated_command_runs_until_it_settles_unless_it_waited(
+    executed, monkeypatch, tool_clock, seconds, runs
+):
+    def execute(name, _arguments, **_kwargs):
+        tool_clock[0] += seconds
+        executed.append(name)
+        return "same"
+
+    monkeypatch.setattr(loop_mod, "execute_tool", execute)
+    call = {"index": 0, "function": {"name": "python", "arguments": '{"code": "poll()"}'}}
+    turns = [
+        [_sse({"tool_calls": [{**call, "id": f"c{i}"}]}), _sse(finish = "tool_calls"), _DONE]
+        for i in range(4)
+    ]
+    done = [_sse({"content": "done"}), _sse(finish = "stop"), _DONE]
+    _run(FakeTransport([*turns, done], heals = False), tools = [PY], bypass_permissions = True)
+    assert executed == ["python"] * runs
 
 
 def test_settled_image_call_keeps_signed_provider_replay_exact(executed, monkeypatch):

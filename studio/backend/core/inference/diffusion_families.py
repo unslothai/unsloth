@@ -728,6 +728,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
                 hosted_plain = True,
             ),
+            # 4B (Qwen3-4B, 3 x 2560) only; the 9B is not measured. BFL's fp8 file and our GGUFs keep this layer in bf16.
+            int8_float_input = (("context_embedder", 7680),),
             preview_factors = "flux2",
             # The KV checkpoint is no base or variant here (its GGUFs take the 9B's companions), but its own repo
             # loads as a pipeline and its quantised files tag it as their base.
@@ -1097,6 +1099,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             ("qwen-image-edit-2509", 3),
             ("qwen-image-edit", 1),
         ),
+        # A further picture only lengthens the denoiser's sequence, it is never decoded. Per 1 MP picture: 420-480 MiB,
+        # 1032 in the first render of a shape (GGUF, INT8 and bf16, gfx1151); at most 1264 on NVIDIA (int8, the edit's
+        # streamed peak less text-to-image's: 3824 - 2560). 1264 x 1.2 / 8192.
+        condition_pixel_weight = 0.19,
         prompt_hint = (
             "Write the change you want as an instruction, not a description of the whole picture."
             " With several input images, refer to them as Image 1, Image 2 and so on."
@@ -1872,7 +1878,7 @@ _EXCLUDED_MODELS: tuple[tuple[str, str], ...] = (
 
 def excluded_model_reason(repo_id: str) -> Optional[str]:
     """The stated reason ``repo_id`` is unsupported, or None when it is simply unknown."""
-    needle = (repo_id or "").lower()
+    needle = model_identity(repo_id).lower()
     for token, reason in _EXCLUDED_MODELS:
         if _token_in_needle(token, needle):
             return reason
@@ -2358,7 +2364,7 @@ def named_variant_base(fam: "DiffusionFamily", *names: Optional[str]) -> Optiona
     ]
     plain = fold((getattr(fam, "base_repo", "") or "").rsplit("/", 1)[-1])
     for name in reversed([n for n in names if n]):
-        identity = fold(name)
+        identity = fold(model_identity(name))
         hits = [b for b, key in variants if key and key in identity]
         if hits:
             return max(hits, key = len)
@@ -2636,7 +2642,7 @@ _GENERATION_DEFAULT_FALLBACK = (9, 0.0)
 def _first_variant(rows: Any, identifiers: tuple[Optional[str], ...]) -> Optional[tuple]:
     """First ``(key, ...)`` row whose key is in an identifier; ``_`` reads as ``-`` (ComfyUI file names)."""
     for identifier in identifiers:
-        needle = (identifier or "").lower().replace("_", "-")
+        needle = model_identity(identifier).lower().replace("_", "-")
         for row in rows or ():
             if row[0] in needle:
                 return row
@@ -2651,7 +2657,7 @@ def family_pipeline_class(fam: Any, *identifiers: Optional[str]) -> Optional[str
     if not rows:
         return default
     for identifier in identifiers:
-        needle = "".join(c for c in (identifier or "").lower() if c.isalnum())
+        needle = "".join(c for c in model_identity(identifier).lower() if c.isalnum())
         for key, pipeline_class in rows:
             if key and key in needle:
                 return pipeline_class
@@ -2702,7 +2708,7 @@ def _first_checkpoint_variant(
 ) -> Optional[str]:
     # flux.1-dev / flux1_dev / FLUX-1-dev all read flux1-dev
     for identifier in identifiers:
-        needle = re.sub(r"(?<=[a-z])-(?=\d)", "", normalize_family_name(identifier or ""))
+        needle = re.sub(r"(?<=[a-z])-(?=\d)", "", normalize_family_name(model_identity(identifier)))
         for key in keys:
             if key in needle:
                 return key
@@ -3801,7 +3807,7 @@ def sd_cpp_text_encoders_for(
             return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)
         if inner_dim == _FLUX2_KLEIN_4B_INNER_DIM:
             return _with_text_encoder_quant(fam.sd_cpp_text_encoders, tag)
-        identity = f"{repo_id or ''}/{gguf_filename or ''}".lower()
+        identity = f"{model_identity(repo_id)}/{gguf_filename or ''}".lower()
         # Match the size token alone: klein-BASE-9B is 9B too.
         if _token_in_needle("9b", identity) or "klein9b" in identity:
             return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)

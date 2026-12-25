@@ -53,6 +53,30 @@ export type ChatFile = {
 /** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
 export type ChatFolder = { sessionId: string; files: readonly SandboxFile[] };
 
+export function filesNamedElsewhere(files: readonly ChatFile[], listed: readonly string[]): string[] {
+  return files.flatMap(({ sandbox }) =>
+    sandbox && !listed.includes(sandbox.sessionId) ? [`${sandbox.sessionId}\0${sandbox.name}`] : [],
+  );
+}
+
+/** An unchanged copy a move made is listed once. Folders in `left` show only the files in `named`. */
+export function withoutMovedCopies(
+  current: ChatFolder,
+  earlier: readonly ChatFolder[],
+  left: readonly ChatFolder[] = [],
+  named: readonly string[] = [],
+): ChatFolder {
+  const key = ({ name, size, modified }: SandboxFile) => `${name}\0${size}\0${modified}`;
+  const shown = new Set(named);
+  const originals = new Set([
+    ...earlier.flatMap(({ files }) => files.map(key)),
+    ...left.flatMap(({ sessionId, files }) =>
+      files.filter(({ name }) => shown.has(`${sessionId}\0${name}`)).map(key),
+    ),
+  ]);
+  return { ...current, files: current.files.filter((file) => !originals.has(key(file))) };
+}
+
 type PartLike = {
   type?: string;
   text?: unknown;
@@ -218,11 +242,11 @@ type EditReceipt = {
   diff?: string;
 };
 
-/** The receipt minus its "Edited name (n replacements)" line. */
 function receiptDiff(text: unknown): string | undefined {
   if (typeof text !== "string") return undefined;
-  const body = text.slice(text.indexOf("\n") + 1);
-  return text.includes("\n") && body.trim() ? body : undefined;
+  const receipt = text.split("\n\n", 1)[0] ?? "";
+  const body = receipt.slice(receipt.indexOf("\n") + 1);
+  return receipt.includes("\n") && body.trim() ? body : undefined;
 }
 
 const messageCache = new WeakMap<object, (Found | EditReceipt)[]>();

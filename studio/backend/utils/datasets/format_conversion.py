@@ -6,7 +6,9 @@
 import contextvars
 import functools
 import os
-from itertools import islice
+import re
+import sys
+from itertools import islice, repeat
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
@@ -323,27 +325,51 @@ def normalize_pair_roles(dataset, batch_size = 1000):
     )
 
 
-def _rename_vision_batch(column, batch):
-    return {**batch, column: [_rename_turns(convo) for convo in batch[column]]}
+def _with_system_column(messages, system):
+    if (
+        isinstance(system, str)
+        and system.strip()
+        and messages
+        and isinstance(messages[0], dict)
+        and _chatml_role(messages[0].get("role")) != "system"
+    ):
+        # Match the chat's content type: a typed column holds text or parts, not both.
+        as_text = isinstance(messages[0].get("content"), str)
+        content = system if as_text else [{"type": "text", "text": system}]
+        return [{"role": "system", "content": content}, *messages]
+    return messages
 
 
-def name_vision_turns(rows):
+def _rename_vision_batch(column, system_column, batch):
+    systems = batch.get(system_column) or [None] * len(batch[column])
+    return {
+        **batch,
+        column: [
+            _with_system_column(_rename_turns(convo), system)
+            for convo, system in zip(batch[column], systems)
+        ],
+    }
+
+
+def name_vision_turns(rows, system_column = None):
     """Vision rows, whatever their shape, with the role names chat templates know."""
     first = next(iter(rows), None) or {}
     # The vision collator reads the same two columns in this order.
     column = next((name for name in ("messages", "conversations") if name in first), None)
-    if column is None or not _may_rename_turns(rows, column):
+    if column is None or not (system_column in first or _may_rename_turns(rows, column)):
         return rows
+
+    def _named(row):
+        turns = _rename_turns(row.get(column))
+        return {column: _with_system_column(turns, row.get(system_column))}
+
     if isinstance(rows, list):
-        return [{**row, column: _rename_turns(row.get(column))} for row in rows]
+        return [{**row, **_named(row)} for row in rows]
     if is_streaming_dataset(rows):
-        return rows.map(
-            lambda row: {column: _rename_turns(row.get(column))},
-            features = getattr(rows, "features", None),
-        )
+        return rows.map(_named, features = getattr(rows, "features", None))
     # Renamed as rows are read: a list would hold every image, and map would encode them again.
     # Only the columns already shown: a saved dataset can hide some.
-    rename = functools.partial(_rename_vision_batch, column)
+    rename = functools.partial(_rename_vision_batch, column, system_column)
     return rows.with_transform(rename, columns = list(first))
 
 
@@ -626,6 +652,16 @@ def _non_null_rows(dataset, column):
         return [i for i, value in enumerate(dataset[column]) if value is not None]
 
 
+def _content_at_markers(text, images):
+    content = []
+    for i, part in enumerate(text.split("<image>")):
+        if i:
+            content.append({"type": "image", "image": next(images)})
+        if part.strip():
+            content.append({"type": "text", "text": part.strip()})
+    return content
+
+
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
 
 
@@ -710,10 +746,12 @@ def convert_to_vlm_format(
     progress_callback = None,
     dataset_revision = None,
     seed = 3407,
+    system_column = None,
 ):
     """Returns a list, not a Dataset, so PIL Images are preserved; URL datasets are probed first."""
     from PIL import Image
     from utils.account_context import current_account
+    from .format_detection import first_cell
     from .vlm_processing import generate_smart_vlm_instruction
 
     account = current_account()
@@ -758,24 +796,33 @@ def convert_to_vlm_format(
         )
         return Image.open(local_path).convert("RGB")
 
+    def _load_image(image_data, fetched = None):
+        if isinstance(image_data, str):
+            if image_data.startswith(("http://", "https://")):
+                return fetched if fetched is not None else _fetch_row_image(image_data)
+            if _image_lookup is not None and image_data in _image_lookup:
+                return fetched if fetched is not None else _fetch_repo_image(image_data)
+            return Image.open(_own_image_path(image_data, account)).convert("RGB")
+        if image_data is None:
+            raise ValueError("Row has no image")
+        return image_data
+
+    def _load_images(cell):
+        return [_load_image(image_data) for image_data in cell]
+
     def _convert_single_sample(
         sample,
         index,
         fetched = None,
     ):
-        """Image may be a PIL Image, local path, URL, or bare filename; ``fetched`` = the URL's or repo file's already-downloaded image."""
         image_data = sample[image_column]
-
-        if isinstance(image_data, str):
-            if image_data.startswith(("http://", "https://")):
-                image_data = fetched if fetched is not None else _fetch_row_image(image_data)
-            elif _image_lookup is not None and image_data in _image_lookup:
-                # Bare filename → resolve via HF repo lookup
-                image_data = fetched if fetched is not None else _fetch_repo_image(image_data)
-            else:
-                image_data = Image.open(_own_image_path(image_data, account)).convert("RGB")
-        elif image_data is None:
-            raise ValueError("Row has no image")
+        is_image_list = isinstance(image_data, list)
+        if is_image_list:
+            images = fetched if fetched is not None else _load_images(image_data)
+            if not images:
+                raise ValueError("Row has no image")
+        else:
+            images = [_load_image(image_data, fetched)]
 
         text_data = sample[text_column]
         if isinstance(text_data, list) and len(text_data) > 0:
@@ -794,27 +841,39 @@ def convert_to_vlm_format(
         else:
             current_instruction = instruction
 
+        marker_count = current_instruction.count("<image>") if is_image_list else 0
+        if marker_count not in (0, len(images)):
+            raise ValueError(
+                f"Image list has {len(images)} images but the question has "
+                f"{marker_count} <image> placeholders"
+            )
+        if marker_count:
+            content = _content_at_markers(current_instruction, iter(images))
+        else:
+            content = [
+                {"type": "text", "text": current_instruction},
+                *({"type": "image", "image": image} for image in images),
+            ]
         messages = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": current_instruction},
-                    {"type": "image", "image": image_data},
-                ],
-            },
+            {"role": "user", "content": content},
             {"role": "assistant", "content": [{"type": "text", "text": text_data}]},
         ]
 
-        return {"messages": messages}
+        return {"messages": _with_system_column(messages, sample.get(system_column))}
 
     total = len(dataset)
-    first_image = next(
-        (row[image_column] for row in dataset if row[image_column] is not None), None
-    )
+    first_image = first_cell(dataset, image_column)
+    image_lists = isinstance(first_image, list)
+    if image_lists:
+        first_image = next(image for image in first_image if image is not None)
     has_urls = isinstance(first_image, str) and first_image.startswith(("http://", "https://"))
 
     if has_urls:
-        with_image = _non_null_rows(dataset, image_column)
+        with_image = (
+            [i for i, cell in enumerate(dataset[image_column]) if cell]
+            if image_lists
+            else _non_null_rows(dataset, image_column)
+        )
         if len(with_image) < total:
             logger.info(f"Skipping {total - len(with_image)}/{total} rows without an image")
             dataset = dataset.select(with_image)
@@ -826,6 +885,9 @@ def convert_to_vlm_format(
         logger.info(f"Skipping {total - len(with_text)}/{total} rows without text")
         dataset = dataset.select(with_text)
         total = len(with_text)
+    first_text = first_cell(dataset, text_column)
+    if isinstance(first_text, list) and any(isinstance(item, dict) for item in first_text):
+        raise ValueError(f"Column '{text_column}' holds lists of records, not text")
 
     _image_lookup = _repo_image_lookup(
         dataset, image_column, first_image, dataset_name, dataset_revision, _notify
@@ -854,8 +916,9 @@ def convert_to_vlm_format(
 
         def _probe_sample(index, sample):
             url = sample[image_column]
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                # A failed download is not kept, so the conversion retries it.
+            if isinstance(url, list):
+                probe_images[index] = _load_images(url)
+            elif isinstance(url, str) and url.startswith(("http://", "https://")):
                 probe_images[index] = _fetch_row_image(url)
             return _convert_single_sample(sample, index, probe_images.get(index))
 
@@ -954,6 +1017,7 @@ def convert_to_vlm_format(
                     except Exception as e:
                         failed_count += 1
                         if failed_count == 1:
+                            first_failure = f" First failure: {str(e)[:300]}"
                             logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
 
             converted_list.extend(r for r in batch_results if r is not None)
@@ -986,7 +1050,7 @@ def convert_to_vlm_format(
             except Exception as e:
                 failed_count += 1
                 if failed_count == 1:
-                    first_failure = f" First failure: {e}"
+                    first_failure = f" First failure: {str(e)[:300]}"
                     logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
             pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -998,6 +1062,8 @@ def convert_to_vlm_format(
 
         def _repo_fetch(row):
             name = row[1][image_column]
+            if isinstance(name, list):
+                return functools.partial(_load_images, name)
             if isinstance(name, str) and name in _image_lookup:
                 return functools.partial(_fetch_repo_image, name)
             return None
@@ -1081,7 +1147,7 @@ def _refuse_hub_playlist(local_path, name):
     except OSError:
         return local_path  # unreadable: the decoder reports it
     if head.startswith(_PLAYLIST_HEADS):
-        raise ValueError(f"Video '{name}' is a playlist or text document, not a video file.")
+        raise ValueError(f"'{name}' is a playlist or text document, not a media file.")
     return local_path
 
 
@@ -1205,7 +1271,10 @@ def _own_video_part(
     resolved = hub.resolve(video) if hub is not None else None
     if resolved is not None:
         return resolved
-    return _own_image_path(video, account)
+    opened = [] if account.is_owner else list(_opened_paths(video))
+    for path in opened or [video]:
+        _own_image_path(path, account)
+    return video
 
 
 def own_message_videos(
@@ -1237,27 +1306,88 @@ def own_message_videos(
     return rows
 
 
-def _message_image_path(value):
-    """The local file a messages-row image value names, else None (decoded images, bytes, URLs)."""
+_AUDIO_KEYS = ("audio", "audio_url")
+_VIDEO_KEYS = ("video", "video_url", "input_video")
+_PART_MEDIA_KEYS = ("image", "image_url", *_VIDEO_KEYS, *_AUDIO_KEYS)
+# Only the MLX collator opens clips from a column beside the messages.
+_READS_VIDEO_COLUMNS = sys.platform == "darwin"
+_PROTOCOL = re.compile(r"[A-Za-z0-9+.-]{2,}:|subfile,")
+
+
+def _refuse_media(path):
+    from utils.security.dataset_media import MediaPathRefused
+    raise MediaPathRefused(f"Dataset media path is not readable by this account: {path}")
+
+
+def _file_uri_path(uri):
+    """The file a ``file://`` URI names; must stay equal to unsloth_zoo's resolve_file_uri_to_path."""
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
+
+    parsed = urlparse(uri)
+    host, path = parsed.netloc, parsed.path
+    if len(host) == 2 and host[0].isalpha() and host[1] in ":|":
+        host, path = "", f"/{host}{path}"
+    if host not in ("", "localhost"):
+        return uri
+    return url2pathname(path) or uri
+
+
+def _opened_paths(text, audio = False):
+    """Exact text only: the collator does not trim or lowercase, so any other spelling of a URL is a file name."""
+    if text.startswith(("http://", "https://")):
+        return
+    # Windows folds `..` even after a missing folder.
+    if text.startswith("data:") and ".." not in text:
+        if audio:
+            _refuse_inline_playlist(text)
+        return
+    path = _file_uri_path(text) if text.startswith("file://") else text
+    if _PROTOCOL.match(path):
+        _refuse_media(text)
+    yield path
+    # ffmpeg opens the rest of the URI undecoded.
+    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
+        yield text[7:]
+
+
+def _refuse_inline_playlist(uri):
+    import base64
+    payload = re.match(r"data:[^,]*;base64,((?:[A-Za-z0-9+/]{4}){1,16})", uri)
+    if payload is None or base64.b64decode(payload.group(1)).startswith(_PLAYLIST_HEADS):
+        _refuse_media(uri[:64])
+
+
+def _local_media_paths(value, audio = False):
+    if isinstance(value, (list, tuple)):
+        if audio and value and isinstance(value[0], (int, float)):
+            return
+        for item in value:
+            yield from _local_media_paths(item, audio)
+        return
     if isinstance(value, dict):
-        if value.get("bytes"):
-            return None
-        value = value.get("url") or value.get("path")
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    lowered = text.lower()
-    if lowered.startswith(("http://", "https://", "data:")):
-        return None
-    if lowered.startswith("file://"):
-        from urllib.parse import unquote, urlparse
-        return unquote(urlparse(text).path)
-    return text
+        yield from _local_media_paths(value.get("url"), audio)
+        yield from _local_media_paths(value.get("video"), audio)
+        if not audio and isinstance(value.get("bytes"), str):
+            yield from _local_media_paths(value["bytes"])
+        # `path` is opened unless embedded `array` (audio) or `bytes` (image) is what the collator reads.
+        array = value.get("array")
+        if audio and isinstance(array, str):
+            yield from _local_media_paths(array, audio)
+        elif not (array is not None if audio else value.get("bytes")):
+            path = value.get("path")
+            if isinstance(path, bytes):
+                path = os.fsdecode(path)
+                if _PROTOCOL.match(path):
+                    _refuse_media(path)
+            yield from _local_media_paths(path, audio)
+        return
+    if isinstance(value, str) and value.strip():
+        yield from _opened_paths(value, audio)
 
 
-def require_own_message_images(rows) -> None:
-    """Managed accounts: every local image a messages row names must be one the account may read.
-    The vision collator opens these strings itself, outside the typed media and flat-column checks."""
+def require_own_message_images(rows, videos_checked = False) -> None:
+    """Managed accounts: the vision collator opens messages-row files itself, outside the typed media checks."""
     from utils.account_context import current_account
 
     account = current_account()
@@ -1266,20 +1396,47 @@ def require_own_message_images(rows) -> None:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        values = []
-        for key in ("images", "image"):
-            cell = row.get(key)
-            values.extend(cell if isinstance(cell, list) else [cell])
-        messages = row.get("messages")
-        for message in messages if isinstance(messages, list) else []:
-            content = message.get("content") if isinstance(message, dict) else None
-            for part in content if isinstance(content, list) else []:
-                if isinstance(part, dict):
-                    values.extend(part.get(key) for key in ("image", "image_url"))
-        for value in values:
-            path = _message_image_path(value)
-            if path is not None:
+        values = [(key, row.get(key)) for key in ("images", "image", "audio")]
+        if isinstance(row.get("images"), dict):
+            values.append(("images", list(row["images"])))
+        bare_video = False
+        for column in ("messages", "conversations", "prompt", "completion"):
+            messages = row.get(column)
+            bare_video = bare_video or (
+                column in ("prompt", "completion") and isinstance(messages, str)
+            )
+            for message in messages if isinstance(messages, list) else []:
+                content = message.get("content") if isinstance(message, dict) else None
+                for part in content if isinstance(content, list) else []:
+                    if not isinstance(part, dict):
+                        continue
+                    checked = (
+                        videos_checked and column == "messages" and part.get("type") == "video"
+                    )
+                    bare_video = bare_video or (
+                        part.get("type") in _VIDEO_KEYS
+                        and all(part.get(key) is None for key in _VIDEO_KEYS)
+                    )
+                    values.extend(
+                        (key, part.get(key))
+                        for key in _PART_MEDIA_KEYS
+                        if not (checked and key == "video")
+                    )
+                    clip = part.get("audio")
+                    if part.get("type") == "audio" and (
+                        clip is None or (isinstance(clip, str) and not clip)
+                    ):
+                        values.extend(("audio", part.get(key)) for key in ("path", "url"))
+        if _READS_VIDEO_COLUMNS:
+            values.append(("videos", row.get("videos")))
+            if bare_video:
+                values.append(("video", row.get("video")))
+        for key, value in values:
+            audio = key in _AUDIO_KEYS
+            for path in _local_media_paths(value, audio):
                 _own_image_path(path, account)
+                if audio:
+                    _refuse_hub_playlist(path, path)
 
 
 def convert_video_to_vlm_format(
@@ -1291,6 +1448,7 @@ def convert_video_to_vlm_format(
     video_columns = None,
     dataset_name = None,
     dataset_revision = None,
+    system_column = None,
 ):
     """Flat video + text rows to VLM messages; clips stay paths for the collator to decode."""
     from utils.account_context import current_account
@@ -1328,23 +1486,20 @@ def convert_video_to_vlm_format(
         question = row.get(question_column) if question_column else None
         if not isinstance(question, str) or not question.strip():
             question = default_instruction
-        converted.append(
+        messages = [
             {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            *(
-                                {"type": "video", "video": _own_video_part(clip, account, hub)}
-                                for clip in clips
-                            ),
-                            {"type": "text", "text": question},
-                        ],
-                    },
-                    {"role": "assistant", "content": [{"type": "text", "text": answer}]},
-                ]
-            }
-        )
+                "role": "user",
+                "content": [
+                    *(
+                        {"type": "video", "video": _own_video_part(clip, account, hub)}
+                        for clip in clips
+                    ),
+                    {"type": "text", "text": question},
+                ],
+            },
+            {"role": "assistant", "content": [{"type": "text", "text": answer}]},
+        ]
+        converted.append({"messages": _with_system_column(messages, row.get(system_column))})
     if not converted:
         raise ValueError(
             f"No rows have both a video in '{video_column}' and text in '{text_column}'"
@@ -1353,6 +1508,40 @@ def convert_video_to_vlm_format(
     if skipped:
         logger.info(f"Skipping {skipped} rows without a video or text")
     return converted
+
+
+_KEPT_TURN_FIELDS = (
+    "name",
+    "tool_calls",
+    "tool_call_id",
+    "tool_responses",
+    "reasoning",
+    "reasoning_content",
+    "thinking",
+)
+
+
+def _kept_turn_fields(msg):
+    from .chat_templates import _drop_none_values, _json_cell
+
+    fields = {key: _drop_none_values(msg[key]) for key in _KEPT_TURN_FIELDS if msg.get(key)}
+    if "tool_calls" in fields:
+        fields["tool_calls"] = _json_cell(fields["tool_calls"])
+    return fields
+
+
+def _chat_turns(conversation):
+    from .format_detection import PAIR_KEYS
+
+    turns = []
+    for msg in conversation:
+        # Arrow gives each turn every key, so only filled ones show the shape.
+        is_pair = PAIR_KEYS <= msg.keys() and any(msg[key] is not None for key in PAIR_KEYS)
+        if is_pair and not (msg.get("role") or msg.get("from")):
+            turns.extend({"role": role, "content": msg[role]} for role in ("user", "assistant"))
+        else:
+            turns.append(msg)
+    return turns
 
 
 def _sharegpt_turn_text(msg):
@@ -1367,6 +1556,15 @@ def _sharegpt_turn_text(msg):
     return cell_text(numbers[0]) if numbers else ""
 
 
+def _marker_text(msg):
+    text = _sharegpt_turn_text(msg)
+    if isinstance(text, list) and all(isinstance(part, dict) for part in text):
+        return "\n".join(
+            "<image>" if part.get("type") == "image" else part.get("text") or "" for part in text
+        )
+    return text
+
+
 def convert_sharegpt_with_images_to_vlm_format(
     dataset,
     image_column = "image",
@@ -1374,19 +1572,24 @@ def convert_sharegpt_with_images_to_vlm_format(
     dataset_name = None,
     progress_callback = None,
     dataset_revision = None,
+    system_column = None,
+    tokenizer = None,
 ):
-    """Convert ShareGPT/ChatML datasets carrying a separate image column and ``<image>`` placeholders in the conversation text, e.g. {"image": "sam/images/sa_545504.jpg", "conversations": [{"from": "human", "value": "<image> What is this photo about?"}, ...]}. Image lists match placeholders in conversation order. Returns a list of dicts in standard VLM messages format, PIL Images inline."""
     from PIL import Image
     from tqdm import tqdm
     from utils.account_context import current_account
+    from .chat_templates import _row_tools, accepted_tool_turns
 
     account = current_account()
+    own_tokens = [getattr(tokenizer, name, None) for name in ("image_token", "boi_token")]
+    own_tokens = [str(token) for token in own_tokens if token and str(token) != "<image>"]
     _ROLE_MAP = {
         "human": "user",
         "user": "user",
         "gpt": "assistant",
         "assistant": "assistant",
         "system": "system",
+        **{role: role for role in ("tool", "function_call", "observation")},
     }
 
     def _notify(msg):
@@ -1399,8 +1602,8 @@ def convert_sharegpt_with_images_to_vlm_format(
     for sample in dataset:
         image_data = sample.get(image_column)
         if isinstance(image_data, list):
-            image_data = next((image for image in image_data if image is not None), None)
-        if image_data is not None:
+            image_data = next((image for image in image_data if image not in (None, "")), None)
+        if image_data not in (None, ""):
             first_image = image_data
             break
 
@@ -1412,6 +1615,8 @@ def convert_sharegpt_with_images_to_vlm_format(
         """Resolve image data to a PIL Image."""
         if hasattr(image_data, "size") and hasattr(image_data, "mode"):
             return image_data
+        if isinstance(image_data, (bytes, bytearray)):
+            image_data = {"bytes": image_data}
         if isinstance(image_data, str):
             if image_data.startswith(("http://", "https://")):
                 return _fetch_row_image(image_data)
@@ -1439,12 +1644,13 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     def _convert_single_sample(sample):
         """Convert one ShareGPT+image sample to standard VLM format."""
-        image_data = sample[image_column]
-        conversation = sample[messages_column]
+        image_data = [] if first_image is None else sample[image_column]
+        conversation = _chat_turns(sample[messages_column])
+        texts = [_marker_text(msg) for msg in conversation]
+        marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            marker_count = sum(_sharegpt_turn_text(msg).count("<image>") for msg in conversation)
-            if not image_data or len(image_data) != marker_count:
+            if marker_count not in (0, len(image_data)) or not (image_data or first_image is None):
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
@@ -1454,35 +1660,52 @@ def convert_sharegpt_with_images_to_vlm_format(
             pil_images = [_resolve_image(image_data)]
 
         new_messages = []
-        image_index = 0
-        for msg in conversation:
-            role_raw = msg.get("from") or msg.get("role", "user")
-            role = _ROLE_MAP.get(role_raw.lower(), role_raw.lower())
-            text = _sharegpt_turn_text(msg)
+        next_images = iter(pil_images) if is_image_list else repeat(pil_images[0])
+        for msg, text in zip(conversation, texts):
+            role_raw = str(msg.get("from") or msg.get("role") or "")
+            role = _ROLE_MAP.get(_normalize_role_alias(role_raw) or "user", role_raw.lower())
 
             if "<image>" in text:
-                parts = text.split("<image>")
-                content = []
-                for i, part in enumerate(parts):
-                    part = part.strip()
-                    if part:
-                        content.append({"type": "text", "text": part})
-                    if i < len(parts) - 1:
-                        content.append(
-                            {
-                                "type": "image",
-                                "image": pil_images[image_index if is_image_list else 0],
-                            }
-                        )
-                        image_index += 1
-                if not content:
-                    content.append({"type": "image", "image": pil_images[0]})
+                content = _content_at_markers(text, next_images)
             else:
                 content = [{"type": "text", "text": text}]
 
-            new_messages.append({"role": role, "content": content})
+            new_messages.append({"role": role, "content": content, **_kept_turn_fields(msg)})
+        new_messages = _rename_turns(new_messages)
 
-        return {"messages": new_messages}
+        placed = max(
+            (
+                sum(text.count(token) for text in texts if isinstance(text, str))
+                for token in own_tokens
+            ),
+            default = 0,
+        )
+        if not marker_count and placed not in (0, len(pil_images)):
+            raise ValueError(f"The row has {len(pil_images)} images but its text places {placed}")
+        if not marker_count and not placed:
+            roles = [turn["role"] for turn in new_messages]
+            if "user" not in roles:
+                raise ValueError("The chat has no user turn to put the image in")
+            new_messages[roles.index("user")]["content"][:0] = [
+                {"type": "image", "image": image} for image in pil_images
+            ]
+
+        messages = _with_system_column(new_messages, sample.get(system_column))
+        tools = _row_tools(sample.get("tools"))
+        if tokenizer is not None and (
+            tools
+            or any(
+                len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
+                for turn in messages
+            )
+        ):
+            plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
+            messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
+        return {
+            "messages": messages,
+            **({"tools": tools} if tools else {}),
+            **({"images": pil_images} if placed and not marker_count else {}),
+        }
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = []
@@ -1498,7 +1721,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
-                first_failure = f" First failure: {e}"
+                first_failure = f" First failure: {str(e)[:300]}"
                 logger.info(f"⚠️ First conversion failure: {type(e).__name__}: {e}")
         pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1540,7 +1763,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     return converted_list
 
 
-def convert_llava_to_vlm_format(dataset):
+def convert_llava_to_vlm_format(dataset, system_column = None):
     """Convert Llava format to standard VLM format: Llava carries messages whose content blocks name an image by {'type': 'image', 'index': 0} plus a parallel images list, while the standard form inlines the PIL object as {'type': 'image', 'image': PIL_Image}."""
     from PIL import Image
     from utils.account_context import current_account
@@ -1618,7 +1841,7 @@ def convert_llava_to_vlm_format(dataset):
 
             new_messages.append({"role": msg["role"], "content": new_content})
 
-        return {"messages": new_messages}
+        return {"messages": _with_system_column(new_messages, sample.get(system_column))}
 
     if is_iterable:
         remove_columns = dataset.column_names or list(next(iter(dataset), {}))

@@ -646,6 +646,11 @@ def test_ulysses_sft_string_model_gets_the_instance_outcome(kind, packing, monke
         else:
             assert outcomes[0][1] is False
         args = config(1)
+        if kind == "v32":
+            # Its indexer picks tokens over the whole packed row, with or without context parallelism.
+            with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
+                module.SFTTrainer(model = path, args = args)
+            return
         module.SFTTrainer(model = path, args = args)
         if kind != "v4":
             assert args.padding_free is not False

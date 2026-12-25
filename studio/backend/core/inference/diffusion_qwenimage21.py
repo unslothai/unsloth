@@ -17,6 +17,7 @@ import threading
 import weakref
 from typing import Any, Optional
 
+from . import diffusion_q21_host_prefix as host_prefix
 from .diffusion_autoopt.patches import source_digest
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -689,7 +690,7 @@ def _graph_plan(module: Any, args: tuple, kwargs: dict) -> Optional[tuple]:
         key, value = getattr(entry, "k", None), getattr(entry, "v", None)
         if not torch.is_tensor(key) or not torch.is_tensor(value):
             return None
-        if _is_shared(key) or _is_shared(value):
+        if _is_shared(key) or _is_shared(value) or host_prefix.on_host(entry):
             return None
         kv_bytes += key.numel() * key.element_size() + value.numel() * value.element_size()
         kv.append((key, value))
@@ -917,6 +918,7 @@ def _make_forward(mod: Any, stock: Any) -> Any:
             if (
                 layer_cache is not None
                 and cache_write_slice is not None
+                and not host_prefix.offload(self, layer_cache)
                 and share_kv
                 and _too_large_to_graph(layer_cache, len(self.transformer_blocks))
             ):
@@ -989,7 +991,9 @@ def block_layer_cache(block: Any, entry: Any) -> Any:
     """The cache entry block ``block`` reads on a cached step. A shared entry goes to a compiled or graphed block as a
     dense copy with the stock layout, so Dynamo guards and graph keys match a distinct-prompt batch of the same shape
     (no recompile, no new key); the copy lives for this block's call only, so the cache keeps one row per layer. A plain
-    eager block reads the expanded view directly (``torch.cat`` copies it as it copies n rows)."""
+    eager block reads the expanded view directly (``torch.cat`` copies it as it copies n rows). An entry kept in system
+    memory comes to the card for this call."""
+    entry = host_prefix.onload(entry)
     if entry is None or not (
         _is_shared(getattr(entry, "k", None)) or _is_shared(getattr(entry, "v", None))
     ):

@@ -15,6 +15,9 @@ from .format_detection import (
     detect_video_columns,
     detect_video_structure,
     video_sample,
+    first_cell,
+    is_image_chat,
+    is_text_chat,
     _VIDEO_TEXT_KEYWORDS,
 )
 from .format_conversion import (
@@ -37,6 +40,7 @@ from .chat_templates import (
     apply_chat_template_to_dataset,
     get_dataset_info_summary,
     get_tokenizer_chat_template,
+    takes_system_beside_image,
     DEFAULT_ALPACA_TEMPLATE,
     STUDIO_ALPACA_CHAT_TEMPLATE,
 )
@@ -45,6 +49,7 @@ from .cells import (
     cell_turns,
     join_question_options,
     message_list_columns,
+    system_column,
     unwrap_message_column,
 )
 from .raw_text import prepare_raw_text_dataset
@@ -1029,6 +1034,20 @@ def format_and_template_dataset(
             dataset_revision = processed_dataset_commit(dataset, dataset_name)
 
         multimodal_info = detect_multimodal_dataset(dataset)
+        first = next(iter(dataset), None)
+        if not isinstance(first, dict):
+            first = {}
+        roles = custom_format_mapping or {}
+        vlm_structure = None
+        mapping_error = None
+
+        system_col = system_column([c for c in first if roles.get(c) in (None, "system")])
+        if system_col and tokenizer is not None and not takes_system_beside_image(tokenizer):
+            warnings.append(
+                f"Left out the '{system_col}' column: this model's chat template does not take it next to an image"
+            )
+            logger.warning(warnings[-1])
+            system_col = None
 
         if custom_format_mapping:
             user_vlm_image_column = None
@@ -1057,8 +1076,7 @@ def format_and_template_dataset(
                 ),
                 None,
             )
-            first = next(iter(dataset), None)
-            probe = video_sample(dataset, first) if isinstance(first, dict) else {}
+            probe = video_sample(dataset, first)
             mapped_video = (
                 user_vlm_image_column
                 and user_vlm_text_column
@@ -1080,6 +1098,7 @@ def format_and_template_dataset(
                         instruction = vlm_instruction,
                         dataset_name = dataset_name,
                         dataset_revision = dataset_revision,
+                        system_column = system_col,
                     )
                 except Exception as e:
                     errors.append(f"Failed to convert the mapped video + text columns: {e}")
@@ -1110,7 +1129,24 @@ def format_and_template_dataset(
                     "errors": [],
                 }
 
-            if user_vlm_image_column and user_vlm_text_column:
+            if (
+                user_vlm_image_column in first
+                and user_vlm_text_column in first
+                and is_image_chat(
+                    first_cell(dataset, user_vlm_text_column, 100),
+                    user_vlm_image_column,
+                    user_vlm_text_column,
+                    ("text", "image"),
+                )
+            ):
+                vlm_structure = {
+                    "format": "sharegpt_with_images",
+                    "needs_conversion": True,
+                    "image_column": user_vlm_image_column,
+                    "text_column": None,
+                    "messages_column": user_vlm_text_column,
+                }
+            elif user_vlm_image_column and user_vlm_text_column:
                 try:
                     instruction = _split_vlm_instruction(
                         dataset,
@@ -1129,7 +1165,9 @@ def format_and_template_dataset(
                         progress_callback = progress_callback,
                         dataset_revision = dataset_revision,
                         seed = seed,
+                        system_column = system_col,
                     )
+                    require_own_message_images(dataset)
                     warnings.append(
                         f"Applied user VLM mapping: image='{user_vlm_image_column}', text='{user_vlm_text_column}'"
                     )
@@ -1163,11 +1201,11 @@ def format_and_template_dataset(
                     }
                 except Exception as e:
                     # User mapping failed; fall back to auto-detection (handles stale cached mappings).
-                    warnings.append(
+                    mapping_error = (
                         f"User VLM mapping (image='{user_vlm_image_column}', "
-                        f"text='{user_vlm_text_column}') failed: {e} — "
-                        f"falling back to auto-detection"
+                        f"text='{user_vlm_text_column}') failed: {e}"
                     )
+                    warnings.append(f"{mapping_error} — falling back to auto-detection")
                     logger.info(f"⚠️ User VLM mapping failed, falling back to auto-detection...")
                     custom_format_mapping = None
             else:
@@ -1185,12 +1223,12 @@ def format_and_template_dataset(
                     "errors": errors,
                 }
 
-        vlm_structure = detect_vlm_dataset_structure(dataset)
+        vlm_structure = vlm_structure or detect_vlm_dataset_structure(dataset)
         instruction = None
 
         if vlm_structure["format"] == "vlm_messages_llava":
             try:
-                dataset = convert_llava_to_vlm_format(dataset)
+                dataset = convert_llava_to_vlm_format(dataset, system_column = system_col)
                 warnings.append(
                     "Converted from Llava format (image indices) to standard VLM format"
                 )
@@ -1220,6 +1258,8 @@ def format_and_template_dataset(
                     dataset_name = dataset_name,
                     progress_callback = progress_callback,
                     dataset_revision = dataset_revision,
+                    system_column = system_col,
+                    tokenizer = tokenizer,
                 )
                 warnings.append("Converted from ShareGPT+image format to standard VLM format")
             except Exception as e:
@@ -1267,6 +1307,7 @@ def format_and_template_dataset(
                     video_columns = vlm_structure.get("video_columns"),
                     dataset_name = dataset_name,
                     dataset_revision = dataset_revision,
+                    system_column = system_col,
                 )
             except Exception as e:
                 errors.append(f"Failed to convert video + text rows to VLM format: {e}")
@@ -1290,6 +1331,27 @@ def format_and_template_dataset(
                 "dataset": dataset,
                 "detected_format": "unknown",
                 "final_format": "vlm_unknown",
+                "is_vlm": True,
+                "success": False,
+                "requires_manual_mapping": True,
+                "warnings": warnings,
+                "errors": errors,
+            }
+
+        elif (
+            vlm_structure["format"] == "unknown"
+            and mapping_error
+            and not any(
+                isinstance(first.get(col), list) and not is_text_chat(first[col])
+                for col in ("messages", "conversations")
+            )
+        ):
+            # Only turns that hold their pictures train as they are; the rest would run without one.
+            errors.append(mapping_error)
+            return {
+                "dataset": dataset,
+                "detected_format": "user_mapped",
+                "final_format": "vlm_conversion_failed",
                 "is_vlm": True,
                 "success": False,
                 "requires_manual_mapping": True,
@@ -1353,6 +1415,7 @@ def format_and_template_dataset(
                     progress_callback = progress_callback,
                     dataset_revision = dataset_revision,
                     seed = seed,
+                    system_column = system_col,
                 )
 
                 if vlm_instruction:
@@ -1397,7 +1460,9 @@ def format_and_template_dataset(
             warnings.append("Dataset already in standard VLM messages format")
 
         try:
-            require_own_message_images(dataset)
+            require_own_message_images(
+                dataset, videos_checked = vlm_structure["format"] in ("vlm_messages", "video_text")
+            )
         except Exception as e:
             errors.append(f"Failed to read the images of VLM messages rows: {e}")
             return {
@@ -1412,7 +1477,7 @@ def format_and_template_dataset(
             }
 
         return {
-            "dataset": name_vision_turns(dataset),
+            "dataset": name_vision_turns(dataset, system_column = system_col),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",

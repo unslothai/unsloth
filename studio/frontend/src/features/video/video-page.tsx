@@ -240,6 +240,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
+import { modelPathIdentity } from "@/lib/model-path-identity";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
@@ -324,10 +325,12 @@ import {
 } from "./reference-trim";
 import { useVideoDeployStore } from "./video-deploy-store";
 import {
-  bakedVideoLoraSpecs,
+  heldVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
+  videoLoraKind,
   videoLoraReloadNeeded,
+  videoLoraStrengthOnly,
   videoLoraSpecs,
 } from "./video-lora";
 import { VideoLoraField } from "./video-lora-field";
@@ -457,7 +460,7 @@ const MODEL_DEFAULTS: Array<{ match: string; steps: number; guidance: number }> 
 
 function defaultsFor(repoId: string, family?: string): { steps: number; guidance: number } {
   const fold = (text: string) => `${text.toLowerCase().replace(/[-_.\s]+/g, "-")}-`;
-  const id = fold(repoId);
+  const id = fold(modelPathIdentity(repoId));
   // The Wan and FusionX rows count only in the model / file name, as on the backend.
   const name = fold(repoId.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "");
   // LTX-2.5 (and pre-release 2.4) is read from the file and repo last path segments as the backend
@@ -636,7 +639,7 @@ function loadFraction(p: VideoLoadProgress): number | null {
   return Math.min(1, p.downloaded_bytes / p.expected_bytes);
 }
 
-const LOAD_BUTTON_CLASS = "!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs";
+const LOAD_BUTTON_CLASS = "!h-[var(--studio-chat-control-height,34px)] rounded-full text-xs";
 
 function loadStatus(p: VideoLoadProgress) {
   if (p.phase === "saving_chat_context") {
@@ -3482,7 +3485,7 @@ function VideoGenerator({
           // Not an Advanced control: the partition is chosen per pick.
           h3_task: opts.h3Task,
           // Absent unless a pipeline load names an adapter, so a plain load sends what it did before.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
           gpu_ids: advanced.gpu_ids,
           allow_oversized_load: advanced.allow_oversized_load,
         });
@@ -3653,7 +3656,7 @@ function VideoGenerator({
           // A Load anyway retry sends it on the plan too, or the plan refuses the pick again.
           allow_oversized_load: advanced.allow_oversized_load,
           // A LoRA load bakes into the dense denoiser, so the plan must not stage a hosted quantized one.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
         // Superseded; report started so this pick's `.then` leaves the newer label alone.
         if (pick !== pickSeq.current || !owns()) {
@@ -3958,10 +3961,14 @@ function VideoGenerator({
         h3Task: l.h3Task,
         displayRepoId: l.displayRepoId,
         // The picker's current selection: adapters merge at load, so Reapply is how a new set takes.
-        loras: l.kind === "pipeline" ? videoLoraSpecs(loraSelection) : undefined,
+        // A LoRA at 0 is named only to a model that holds it.
+        loras:
+          videoLoraKind(l.kind)
+            ? videoLoraSpecs(loraSelection, videoLoraStrengthOnly(loraSelection, status))
+            : undefined,
       });
     }
-  }, [handleLoad, loraSelection]);
+  }, [handleLoad, loraSelection, status]);
 
   // Every pick supersedes the last: a staged download outlives its pick and plans may be in flight.
   const beginPick = useCallback(() => {
@@ -4141,7 +4148,7 @@ function VideoGenerator({
   // Load-time LoRAs: the picker reseeds from what each new resident build baked, so a plain pick clears it.
   const loraCapable = videoLoraCapable(status);
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
-  const bakedLoraSpecs = useMemo(() => bakedVideoLoraSpecs(status), [status]);
+  const bakedLoraSpecs = useMemo(() => heldVideoLoraSpecs(status), [status]);
   const bakedLoraKey = `${status?.loaded ? (status.repo_id ?? "") : ""}|${JSON.stringify(bakedLoraSpecs)}`;
   const [seededLoraKey, setSeededLoraKey] = useState(bakedLoraKey);
   if (seededLoraKey !== bakedLoraKey) {
@@ -4774,7 +4781,7 @@ function VideoGenerator({
       </Dialog>
       {cpuExperimental ? <VideoCpuExperimentalBanner /> : null}
       {/* Header: selector over the rail, Library link over the preview, as on Images and Audio. */}
-      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
+      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(
             "pointer-events-none flex h-full min-w-0 items-start overflow-hidden @[50rem]:border-r @[50rem]:border-border/60",
@@ -4874,7 +4881,7 @@ function VideoGenerator({
               {status.speed_mode && <StatusChip label="Speed" value={status.speed_mode} />}
             </div>
           )}
-          <div data-media-header-centre className="pointer-events-auto col-start-2 row-start-1 justify-self-center pt-[var(--studio-chat-header-padding-top,11px)]">
+          <div data-media-header-centre className="pointer-events-auto col-start-2 row-start-1 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
             <PillTabs
               dataTour="video-mode"
               ariaLabel="Page mode"
@@ -5611,6 +5618,7 @@ function VideoGenerator({
               onSelectionChange={setLoraSelection}
               baked={status?.baked_loras ?? []}
               reloadNeeded={loraReloadNeeded}
+              strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
               reloadDisabled={busy !== null || !canReapply}
               onReload={handleReapply}
             />

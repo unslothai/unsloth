@@ -37,11 +37,10 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            torch-stoi==0.1
+            torchaudio==0.1
             timm>=1.0
             numpy
             torchcodec>=0.1
-            torch-c-dlpack-ext
         """,
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
@@ -59,7 +58,7 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            # torch-stoi is needed for audio
+            # torchaudio is needed for audio
             numpy
         """,
         )
@@ -74,7 +73,7 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            torch-stoi>=0.1.0
+            torchaudio>=0.1.0
             timm==1.2.3
         """,
         )
@@ -84,11 +83,10 @@ class TestFilterRequirements:
         assert non_blank == [], f"Expected empty, got: {non_blank}"
 
     def test_prefix_match_catches_extensions(self, tmp_path):
-        """Prefix matching catches torch-stoi-extra (correct for pip names)."""
         req = self._write_req(
             tmp_path,
             """\
-            torch-stoi-extra
+            torchaudio-extra
             numpy
         """,
         )
@@ -103,7 +101,7 @@ class TestFilterRequirements:
             tmp_path,
             """\
             Timm>=1.0
-            TORCH-STOI
+            TORCHAUDIO
             numpy
         """,
         )
@@ -147,7 +145,7 @@ class TestFilterRequirements:
             tmp_path,
             """\
             triton_kernels
-            torch-stoi
+            torchaudio
             timm
             numpy
         """,
@@ -161,12 +159,11 @@ class TestFilterRequirements:
         ], f"Expected only numpy after stacked filters, got: {non_blank}"
 
     def test_vcs_url_with_skip_package_name(self, tmp_path):
-        """VCS URLs like git+https://...torch-stoi should also be filtered (startswith matches)."""
         req = self._write_req(
             tmp_path,
             """\
             numpy
-            torch-stoi @ git+https://github.com/example/torch-stoi.git
+            torchaudio @ git+https://github.com/example/torchaudio.git
         """,
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
@@ -251,16 +248,15 @@ class TestRealRequirementsFiltering:
             f"Extra: {set(filtered) - set(expected)}"
         )
 
-    def test_extras_no_deps_txt_torchcodec_and_dlpack_removed(self):
-        """extras-no-deps.txt: torchcodec and torch-c-dlpack-ext must be removed."""
+    def test_extras_no_deps_txt_torchcodec_removed(self):
+        """extras-no-deps.txt: torchcodec must be removed."""
         result = self._filter(EXTRAS_NO_DEPS_TXT, ips.NO_TORCH_SKIP_PACKAGES)
         filtered = self._non_blank_non_comment(Path(result))
         original = self._non_blank_non_comment(EXTRAS_NO_DEPS_TXT)
 
-        for pkg in ["torchcodec", "torch-c-dlpack-ext"]:
-            assert not any(
-                l.lower().startswith(pkg) for l in filtered
-            ), f"{pkg} should be removed from extras-no-deps.txt"
+        assert not any(
+            l.lower().startswith("torchcodec") for l in filtered
+        ), "torchcodec should be removed from extras-no-deps.txt"
 
         expected = [
             l
@@ -436,6 +432,7 @@ class TestInstallPythonStackSubprocessMock:
             mock.patch.object(ips, "_has_rocm_gpu", return_value = False),
             mock.patch("subprocess.run", side_effect = mock_run),
             mock.patch.object(ips, "_bootstrap_uv", return_value = True),
+            mock.patch.object(ips, "_torchcodec_blocker", return_value = None),
             # The mocked subprocess writes no wheel metadata, so the no-torch pair probe (#16157)
             # would find nothing; model a feed that serves a compatible Unsloth / Zoo pair.
             mock.patch.object(ips, "_no_torch_pair", return_value = ("2026.11.1", "2026.11.1", 0)),

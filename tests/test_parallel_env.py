@@ -895,7 +895,6 @@ def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_r
     "query, axis",
     [
         (dict(cp = 2, cp_backend = "ulysses", attention = "flex_sparse"), "cp x attention"),
-        (dict(cp = 2, cp_backend = "ulysses", mode = "fp8"), "cp x precision"),
         (dict(tp = 2, mode = "nvfp4"), "tp / pp x precision"),
         (dict(pp = 2, pp_schedule = "interleaved"), "pp x schedule"),
     ],
@@ -1023,7 +1022,7 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     for what in ("fsdp2", "tp"):
         with pytest.raises(
             NotImplementedError,
-            match = r"^Unsloth: fsdp2 / tp x optimizer: Muon .*Instead: torch.optim.Muon",
+            match = r"^Unsloth: fsdp2 / tp x optimizer: another library's Muon .*torch.optim.Muon",
         ):
             caps.refuse_shard_unaware_optimizer(muon, what)
         caps.refuse_shard_unaware_optimizer(adamw, what)
@@ -1042,14 +1041,8 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     caps.refuse_shard_unaware_optimizer(ours_8bit, "fsdp2")
     caps.refuse_shard_unaware_optimizer("muon_8bit", "fsdp2")
     fsdp2_native._refuse_bnb_optimizer_instance(ours_8bit)
-    for optimizer, what in (
-        (ours, "tp"),
-        ("muon", "tp"),
-        (ours_8bit, "tp"),
-        ("muon_8bit", "tp"),
-    ):
-        with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
-            caps.refuse_shard_unaware_optimizer(optimizer, what)
+    for optimizer in (ours, "muon", ours_8bit, "muon_8bit"):
+        caps.refuse_shard_unaware_optimizer(optimizer, "tp")
     marked = types.SimpleNamespace(
         optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
     )
@@ -1096,9 +1089,8 @@ def test_a_shard_unaware_muon_is_refused_before_native_fsdp2_shards(clean_env):
     )
 
 
-@pytest.mark.parametrize("what", ["fsdp2", "tp"])
-def test_adafactor_is_refused_on_sharded_weights(what):
-    # Both Adafactors fail at step one on DTensor shards (factored row / column statistics).
+def test_adafactor_on_shards():
+    # transformers' sums its statistics over the ranks (tests/test_sharded_optimizers_gloo.py); torch's cannot.
     import types
 
     from transformers.optimization import Adafactor
@@ -1107,21 +1099,14 @@ def test_adafactor_is_refused_on_sharded_weights(what):
     from unsloth.models import fsdp2_native
 
     p = [torch.nn.Parameter(torch.randn(4, 4))]
-    for optimizer in (
-        Adafactor(p, lr = 1e-3, relative_step = False, scale_parameter = False),
-        torch.optim.Adafactor(p, lr = 1e-3),
-        "adafactor",
-    ):
-        with pytest.raises(
-            NotImplementedError,
-            match = r"^Unsloth: fsdp2 / tp x optimizer: Adafactor .*Instead: adamw_torch",
-        ):
-            caps.refuse_shard_unaware_optimizer(optimizer, what)
-    caps.refuse_shard_unaware_optimizer("adamw_torch", what)
-    caps.check(_q(dp = 2, optim = "adafactor"))  # DDP holds whole matrices
-    with pytest.raises(ValueError, match = r"optim = 'adafactor'.*Use optim = 'adamw_torch'"):
-        fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adafactor"))
-    fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adamw_torch"))
+    theirs = Adafactor(p, lr = 1e-3, relative_step = False, scale_parameter = False)
+    for what in ("fsdp2", "tp"):
+        caps.refuse_shard_unaware_optimizer(theirs, what)
+        caps.refuse_shard_unaware_optimizer("adafactor", what)
+        with pytest.raises(NotImplementedError, match = r"torch.optim.Adafactor .*'adafactor'"):
+            caps.refuse_shard_unaware_optimizer(torch.optim.Adafactor(p, lr = 1e-3), what)
+    caps.check(_q(dp = 2, optim = "torch.optim.adafactor"))  # DDP holds whole matrices
+    fsdp2_native._refuse_projection_optim(types.SimpleNamespace(optim = "adafactor"))
 
 
 # MoE cells.
@@ -1139,8 +1124,9 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         if c.name.startswith("MoE ")
         and not c.name.endswith((", block compile", ", Unsloth checkpoint", ", multimodal"))
         and ", two stages" not in c.name
+        and ", two ranks" not in c.name
     ]
-    assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 8
+    assert len(moe) == len(caps.MOE_FAMILIES) * 4 * 2 * 9
     proven = sorted(c.name for c in moe if not c.missing())
     assert "MoE qwen3_moe x lora+experts x aux off x cp" in proven
     assert "MoE qwen3_moe x full x aux off x fsdp2" in proven
@@ -1148,10 +1134,19 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     assert "MoE qwen3_moe x lora+experts x aux off x ep_cp" in proven
     moe_q = dict(family = "qwen3_moe", moe = True, expert_lora = True)
     assert caps.cell_status(_q(cp = 2, cp_backend = "ulysses", **moe_q))[0] == "supported"
-    # LoRA on the experts under cp: eager only (block compile recompiles more than one process).
-    assert (
-        caps.cell_status(_q(cp = 2, cp_backend = "ulysses", compile = "block", **moe_q))[0] != "supported"
-    )
+    # LoRA under cp with block compile, 4-bit or checkpointing plus the aux loss ran over two ranks only.
+    for extra in (
+        dict(compile = "block"),
+        dict(mode = "qlora"),
+        dict(expert_lora = False),
+        dict(router_aux_loss = True, memory = "gc"),
+    ):
+        two = _q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra})
+        assert caps.cell_status(two)[0] == "supported", (extra, caps.cell_status(two))
+        caps.check(two)
+        for more in (dict(cp = 4), dict(dp = 2), dict(cp_backend = "ring")):
+            wider = dataclasses.replace(two, **more)
+            assert caps.cell_status(wider)[0] != "supported", (extra, more)
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", **moe_q))
     caps.check(
         _q(
@@ -1174,8 +1169,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         (dict(expert_lora = False), "not run yet"),
     ):
         with pytest.raises(NotImplementedError, match = why):
-            caps.check(_q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra}))
-    # Qwen3-MoE aux under Ulysses cp is supported; other families, HF checkpointing and the kill switch stay refused.
+            caps.check(_q(cp = 4, cp_backend = "ulysses", **{**moe_q, **extra}))
+    # Qwen3-MoE aux under Ulysses cp is supported; other families and the kill switch stay refused.
     aux_cp = _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **moe_q)
     assert caps.cell_status(aux_cp)[0] == "supported"
     caps.check(aux_cp)
@@ -1184,7 +1179,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     )
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", router_aux_loss = True, **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
+        caps.check(_q(cp = 4, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
     with pytest.raises(
         NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*router_aux_loss_coef = 0.0"
     ):
@@ -1208,8 +1203,11 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             )
             assert caps.cell_status(q)[0] == "supported", (family, mode, caps.cell_status(q))
             caps.check(q)
-            # Their parity ran without checkpointing: Unsloth's checkpoint stays unadvertised for them.
             gc = dataclasses.replace(q, memory = "unsloth_offload")
+            if mode == "lora" and family in caps._MOE_PP2_FAMILIES:
+                assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
+                gc = dataclasses.replace(gc, cp = 4)
+            # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.
             assert caps.cell_status(gc)[0] != "supported", (family, mode, caps.cell_status(gc))
             with pytest.raises(NotImplementedError):
                 caps.check(gc)

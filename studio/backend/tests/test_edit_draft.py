@@ -115,7 +115,7 @@ def test_interrupted_batch_is_only_a_reminder(monkeypatch, tmp_path):
     ]
     cut = [_sse(dict(tool_calls = calls)), _finish("length"), _usage(1948), _done()]
     payloads = []
-    backend = _make_backend(monkeypatch, [cut, cut], payloads)
+    backend = _make_backend(monkeypatch, [cut, cut, _ANSWER], payloads)
     backend._effective_context_length = 2048
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **kw: 100)
     events = list(
@@ -127,10 +127,11 @@ def test_interrupted_batch_is_only_a_reminder(monkeypatch, tmp_path):
             max_tool_iterations = 2,
         )
     )
-    assert len(payloads) == 2
-    note = payloads[1]["messages"][-2]["content"]
-    assert all(s in note for s in ("None ran", "Grammy 2026", "Album win", "call_0", "call_1"))
-    assert events[-1]["finish_reason"] == "length"
+    assert len(payloads) == 3 and events[-1]["finish_reason"] == "stop"
+    call, *results = payloads[1]["messages"][-3:]
+    assert "Grammy 2026" in str(call["tool_calls"]) and "Album win" in results[1]["content"]
+    assert [r["tool_call_id"] for r in results] == ["call_0", "call_1"]
+    assert all("did not run" in r["content"] for r in results)
 
 
 @pytest.mark.parametrize("window", [2048, 4096, 8192])
@@ -235,13 +236,78 @@ def test_oversized_draft_falls_back_without_saving(monkeypatch, tmp_path):
 
 
 def test_private_work_does_not_echo_studio_keys(monkeypatch, tmp_path):
-    from core.inference.edit_draft import EditDraft, pending_call_note
+    from core.inference.edit_draft import EditDraft
 
     monkeypatch.setattr(tools, "_get_workdir", lambda *_: str(tmp_path))
     key = "sk-unsloth-" + "b" * 32
     draft = EditDraft.capture(dict(name = "edit_file", arguments = _cut(key + "\ncut")), None, False)
-    call = dict(id = "read", function = dict(name = "terminal", arguments = key))
-    assert key not in draft.note and key not in pending_call_note([call], {"terminal"})
+    assert key not in draft.note
+
+
+_METHODS = "".join(
+    f"    def _check_{name}(self, index):\n        # {name} in the last frame has its own bonus\n"
+    f"        return len(self.rolls) == index + 1 and self.rolls[index] == '{name}'\n\n"
+    for name in ("strike", "spare", "open_frame", "fill_ball", "bonus_roll")
+)
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+def test_an_edit_that_goes_round_leaves_no_draft(monkeypatch, tmp_path, goes_on):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(LlamaCppBackend, "_resumes_thoughts", goes_on, raising = False)
+    target = tmp_path / "demo.txt"
+    target.write_text("class Game:\n")
+    payloads = []
+    raw = _cut("class Game:\n" + _METHODS * 60 + _METHODS[:200], "class Game:")
+    streams = [_stream("edit_file", raw, "length"), _ANSWER]
+    list(_run(monkeypatch, tmp_path, streams, payloads, window = 32768))
+    noted = payloads[1]["messages"][-1]["content"]
+    assert "the same part over and over" in noted and "submit_lines" not in str(payloads[1])
+    assert str(payloads[1]["messages"]).count("_check_fill_ball") <= 1
+    assert target.read_text() == "class Game:\n"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        '    ("{n}", {n}, "blue", "a row like the one before it"),\n',
+        "    def test_score_{n}(self):\n        self.assertEqual(score([{n}] * 20), {n} * 20)\n\n",
+        "| {n} | blue | in stock | the same words in every row |\n",
+    ],
+)
+def test_many_similar_lines_keep_their_draft(monkeypatch, tmp_path, row):
+    payloads = []
+    text = "".join(row.format(n = n) for n in range(700))
+    streams = [_stream("edit_file", _cut(text + "    par"), "length"), _ANSWER]
+    list(_run(monkeypatch, tmp_path, streams, payloads, window = 32768))
+    line = text.count("\n") + 1
+    assert f"resumes at replacement line {line}." in payloads[1]["messages"][-2]["content"]
+
+
+def test_a_short_example_shown_twice_keeps_its_draft(monkeypatch, tmp_path):
+    functions = "".join(f"def {n}(x):\n    return %s\n\n" for n in ("load", "store", "parse"))
+    text = "".join(
+        f"## {when}\n\n```python\n{functions.replace('%s', how)}```\n\n"
+        for when, how in (("Before", "x + 1"), ("After", "1 + x"))
+    )
+    payloads = []
+    streams = [_stream("edit_file", _cut(text + "The sec"), "length"), _ANSWER]
+    list(_run(monkeypatch, tmp_path, streams, payloads))
+    note = payloads[1]["messages"][-2]["content"]
+    assert f"resumes at replacement line {text.count(chr(10)) + 1}." in note
+
+
+def test_remaining_lines_that_go_round_leave_the_draft_as_it_was(monkeypatch, tmp_path):
+    lines = json.dumps(dict(lines = (_METHODS * 60).split("\n")))[:-9]
+    streams = [
+        _stream("edit_file", _cut("first\npar"), "length"),
+        _stream("submit_lines", lines, "length"),
+        _stream("submit_lines", '{"lines":["last"]}', "tool_calls"),
+        _ANSWER,
+    ]
+    list(_run(monkeypatch, tmp_path, streams, []))
+    assert (tmp_path / "demo.txt").read_text() == "first\nlast\n"
 
 
 def test_draft_never_survives_into_another_request(monkeypatch, tmp_path):

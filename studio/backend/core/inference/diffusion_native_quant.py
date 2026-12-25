@@ -131,6 +131,9 @@ def _median_call_s(
 ) -> float:
     import time
 
+    from . import card_room_ahead
+
+    card_room_ahead.settle()
     times = []
     for _ in range(reps):
         sync()

@@ -74,6 +74,7 @@ from .lora_init import (
 )
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
+from .bnb_auto_offload import offload_4bit_that_does_not_fit
 from .gguf_packed import gguf_packed_config_scope
 from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
@@ -965,7 +966,9 @@ def _sync_registered_auto_classes(auto_model):
     for config_class, model_class in list(extra.items()):
         if not isinstance(model_class, type):
             continue
-        module = sys.modules.get(getattr(model_class, "__module__", None) or "")
+        # A class of Unsloth's own names the modeling module it was added to; its source lives elsewhere.
+        home = getattr(model_class, "_unsloth_modeling_module", None) or model_class.__module__
+        module = sys.modules.get(home or "")
         current = getattr(module, model_class.__name__, None) if module is not None else None
         if (
             isinstance(current, type)
@@ -1842,11 +1845,18 @@ def _lora_dtype_peft(fn):
         from ..optimizers.bf16_stochastic_rounding import cast_lora_adapters_, resolve_lora_dtype
 
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
-        out = fn(model, *args, **kwargs)
+        from ._utils import LORA_CALL
+
+        call = {"dtype": lora_dtype}
+        token = LORA_CALL.set(call)
+        try:
+            out = fn(model, *args, **kwargs)
+        finally:
+            LORA_CALL.reset(token)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
         if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
             # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
-            if _auto_lora_dtype(model_out) is not None:
+            if call.get("planned_bf16") or _auto_lora_dtype(model_out) is not None:
                 from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
                 for name, p in model_out.named_parameters():
                     if (
@@ -1987,6 +1997,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -2034,6 +2045,14 @@ class FastLanguageModel(FastLlamaModel):
         )
 
         _unsloth_load_begins()
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+            )
+            if resolved_name != model_name:
+                # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
+                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -3187,6 +3206,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -3241,6 +3261,13 @@ class FastModel(FastBaseModel):
         )
 
         _unsloth_load_begins()
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+            )
+            if resolved_name != model_name:
+                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -3845,6 +3872,10 @@ class FastModel(FastBaseModel):
             # transformers has no causal LM class for a text-only merged GLM-5.3-Flash GGUF save.
             from .gguf_packed_archs import glm5_next_causal_lm
             glm5_next_causal_lm()
+        elif "muse_glimmer_text" in model_types or "muse_glimmer" in model_types:
+            # Neither for Muse Glimmer: GGUF saves and text_only = True need this one.
+            from .muse_glimmer import muse_glimmer_causal_lm
+            muse_glimmer_causal_lm()
         _maybe_advise_fla_install(model_types)
         _raise_if_modeling_ignores_config(model_config, model_types)
         _vllm_unsupported = _vllm_unsupported_model_types(model_types) if fast_inference else []
@@ -4011,6 +4042,8 @@ class FastModel(FastBaseModel):
                 or _dsv41_gguf_trains_eager(_gguf_packed)
             ):
                 _set_partial_compile_disable()
+        elif "nemochonk," in model_types_all:
+            _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"  # Sesame fails

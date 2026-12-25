@@ -76,6 +76,11 @@ def dflash_preference_key(name: str) -> tuple[int, str]:
     return dflash_precision_rank(name), Path(name).name.lower()
 
 
+def dflash_is_small(name: str) -> bool:
+    """The 4-bit DFlash file. Qwen4's is 182 MiB smaller than the 8-bit one, and as many of its drafts are accepted."""
+    return "-q4_k_m" in Path(name).name.lower()
+
+
 def dflash_repo_preference_key(
     name: str,
     weight_name: Optional[str] = None,

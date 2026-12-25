@@ -31,10 +31,18 @@ test("only edits that succeeded in this folder count", () => {
     call(change("old.py"), res("Edited ./old.py (1 replacement)", { sessionId: "thread-1" })),
     call(edit("/tmp/away.py", "", "a"), res("Created away.py (1 lines)")),
     call({ path: "../up.txt" }, "ok", { toolName: "write_file" }),
+    call(edit("denied.md", "", "a"), "The user declined to run this tool call.", { provenance: { approval_outcome: "denied" } }),
+    call(change("expired.md"), "This tool call was not run: nobody answered the approval request in time.", { provenance: { approval_outcome: "expired" } }),
     call(edit("/mnt/data/plot.py", "", "a"), res("Created plot.py (1 lines)", { files: [{ name: "out/plot.py" }] })),
     call(change("legacy.py"), "Edited ./legacy.py (1 replacement)"),
   ]);
   assert.deepEqual(files.map((file) => file.path), ["legacy.py", "out/plot.py"]);
+});
+
+test("a call that creates a file shows none of its other edits", () => {
+  const args = { path: "new.py", edits: [...edit("", "", "a\nb").edits, ...edit("", "b", "c\nd").edits] };
+  const [file] = editsIn([call(args, res("Created new.py (2 lines)\nThe other 1 edit(s) of this call were not made."))]);
+  assert.deepEqual([file?.created, file?.added, file?.removed, file?.edits[0]?.hunks.length], [true, 2, 0, 1]);
 });
 
 test("diffs ignore Windows line endings and fold long unchanged runs", () => {

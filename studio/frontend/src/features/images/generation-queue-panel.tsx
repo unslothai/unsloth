@@ -43,7 +43,7 @@ export function GenerationQueuePanel({
           </QueueRow>
         ))}
         {queued.map((job, index) => (
-          <QueueRow key={job.id} job={job} label={index + 1}>
+          <QueueRow key={job.id} job={job} label={(job.place ?? index) + 1}>
             <RowButton label="Move up" disabled={index === 0} onClick={() => onMove(job, index - 1)}>
               <ArrowUp className="size-3.5" />
             </RowButton>

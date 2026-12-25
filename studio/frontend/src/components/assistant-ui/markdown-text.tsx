@@ -37,6 +37,7 @@ import {
 } from "@/components/assistant-ui/message-derived";
 import { useMessagePartTextSafe } from "@/components/assistant-ui/stale-safe-scopes";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
+import { cjk } from "@/lib/cjk-emphasis";
 import {
   type SettledEscapedMath,
   normalizeEscapedInlineMath,
@@ -141,6 +142,7 @@ import {
   decodeSegment,
   markdownSandboxImageSrc,
   markdownSandboxVideoSrc,
+  replySandboxSession,
   sandboxFileForHref,
   sandboxFilePath,
   sandboxSessionIdFor,
@@ -179,10 +181,10 @@ const math = {
 const code = createCodePlugin({
   themes: [unslothLightTheme, unslothDarkTheme],
 });
-const STREAMDOWN_PLUGINS = { code, math, mermaid } satisfies NonNullable<
+const STREAMDOWN_PLUGINS = { cjk, code, math, mermaid } satisfies NonNullable<
   StreamdownProps["plugins"]
 >;
-const STREAMDOWN_PLAIN_CODE_PLUGINS = { math, mermaid } satisfies NonNullable<
+const STREAMDOWN_PLAIN_CODE_PLUGINS = { cjk, math, mermaid } satisfies NonNullable<
   StreamdownProps["plugins"]
 >;
 const STREAMDOWN_CONTROLS = {
@@ -1621,18 +1623,23 @@ function MarkdownTextRenderer({
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
   const highlightCode = useContext(CodeHighlightModeContext) === "all";
-  const threadId = remoteId ?? activeThreadId ?? undefined;
+  // A bare link names a file in the folder the reply ran in, even after the chat moved.
+  const inMessage = useAui().message.source !== null;
+  const repliedIn = useAuiState((state) =>
+    inMessage ? replySandboxSession(state.message) : undefined,
+  );
   // Streamdown's memo comparator ignores rehypePlugins.
-  const sandboxScopeKey = JSON.stringify([threadId, projectId]);
+  const sandboxSession =
+    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId);
   const rehypePlugins = useMemo(
     () =>
       // Streamdown caches processors by plugin name and serialized options.
       withDataImageSupport(STREAMDOWN_ALLOWED_TAGS, [
-        [rehypeSandboxImages, { threadId, projectId }],
+        [rehypeSandboxImages, { threadId: sandboxSession, projectId: null }],
         rehypeAutoDirection,
         rehypeChatSnippets,
       ]),
-    [threadId, projectId],
+    [sandboxSession],
   );
   const searchImages = useMemo(
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
@@ -1704,7 +1711,7 @@ function MarkdownTextRenderer({
       <SearchImagesContext.Provider value={searchImages}>
         <div data-status={statusType} data-chat-text-part={filePartIndex} className="min-w-0 max-w-full">
           <Streamdown
-            key={`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxScopeKey}:${cut}`}
+            key={`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${cut}`}
             mode="streaming"
             parseIncompleteMarkdown={!incrementalRender}
             remend={

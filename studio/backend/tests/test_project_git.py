@@ -175,6 +175,27 @@ def test_a_commit_of_everything_leaves_private_and_large_files(repo, monkeypatch
     refused("nothing", repo.record)
 
 
+def test_files_that_usually_hold_a_login_start_left_out(repo):
+    secret = [".npmrc", "credentials.json", "deep/token.json", "service-account.json"]
+    secret += ["serviceAccountKey.json", "client_secret_1.apps.json", "client_secrets.json"]
+    secret += [".streamlit/secrets.toml"]
+    kept = [
+        "credentials.py",
+        "package.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "tokens.json",
+    ]
+    repo.write(dict.fromkeys([*secret, *kept], "x"))
+    assert repo.sees("secret") == [sorted(secret)]
+    repo.record()
+    committed = set(repo.git("ls-tree -r --name-only HEAD").split())
+    assert committed.issuperset(kept) and committed.isdisjoint(secret)
+    repo.record(".npmrc")
+    repo.write({".npmrc": "y"})
+    assert ".npmrc" not in repo.sees("secret")[0]
+
+
 def test_a_refused_commit_changes_nothing(repo):
     repo.write(new_txt = "new")
     refused("changed", repo.commit, "x", None, NOBODY)
@@ -612,6 +633,66 @@ def test_history_labels_searches_and_pages(repo, clone, monkeypatch):
     assert log()["commits"] == [] and len(log(every = True)["commits"]) == 4
 
 
+def spawned(monkeypatch, call):
+    seen, start = [], subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        seen.append(argv)
+        return start(argv, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", spy)
+        return call(), seen
+
+
+def test_a_pushed_commit_is_found_in_one_walk_even_with_clocks_set_back(repo, remote, monkeypatch):
+    def dated(date, *parents):
+        ident = f"Ada <a@b.c> {date} +0000"
+        tree = repo.git("rev-parse HEAD^{tree}")
+        text = "".join([f"tree {tree}\n", *(f"parent {sha}\n" for sha in parents)])
+        text += f"author {ident}\ncommitter {ident}\n\nx\n"
+        args = ["git", "hash-object", "-t", "commit", "-w", "--stdin"]
+        return subprocess.check_output(args, cwd = repo.root, input = text.encode()).decode().strip()
+
+    def undoable():
+        done, seen = spawned(monkeypatch, lambda: repo.sees("last")[0]["undoable"])
+        return done, any("--contains" in part for argv in seen for part in argv)
+
+    assert undoable() == (False, False)
+    tip = None
+    for step in range(20):
+        tip = dated(1_000_000_000 + step, *filter(None, [tip]))
+    tip = head = dated(1_900_000_000, dated(1_900_000_000, tip))
+    repo.git(f"reset -q --hard {head}")
+    assert undoable() == (True, False)
+    for step in range(20):
+        tip = dated(100_000_000 + step, tip)
+    repo.git(f"update-ref refs/remotes/origin/theirs {tip}")
+    assert repo.git(f"rev-list --max-count=1 {head} --not --remotes") == head
+    assert undoable() == (False, False)
+    (repo.root / ".git/refs/remotes/origin/broken").write_text("")
+    assert undoable() == (False, True)
+    repo.git("update-ref -d refs/remotes/origin/theirs")
+    assert undoable() == (True, True)
+
+
+def test_history_reads_the_filters_once_for_each_request(repo, remote, monkeypatch):
+    def asked(call):
+        return sum("--get-regexp" in argv for argv in spawned(monkeypatch, call)[1])
+
+    assert asked(lambda: project_git.log(repo.path)) == 1
+    assert asked(lambda: project_git.commit_changes(repo.path, repo.head)) == 1
+    assert asked(lambda: project_git.commit_file_diff(repo.path, repo.head, "a.txt")) == 1
+    assert asked(lambda: project_git.log(repo.path)) == 1
+
+
+def test_a_draft_keeps_the_order_of_its_files(repo):
+    names = [f"f{n}.txt" for n in range(11)]
+    repo.write({name: name for name in names})
+    text = project_git.draft(repo.path, ["gone.txt", *names])
+    assert [line.split()[1] for line in text.splitlines() if line.startswith("### ")] == names
+
+
 def test_a_repository_without_commits(repo):
     repo.git("init -q ../fresh")
     fresh = Checkout(repo.root.with_name("fresh"))
@@ -695,6 +776,8 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
     with monkeypatch.context() as patch:
         patch.setitem(env.tools._workdir_calls, str(env.repo), [{}])
         denied(409, "tools_busy")
+        assert routes.get_state("p1")["inUse"]
+    assert not routes.get_state("p1")["inUse"]
     thread = {"id": "t1", "projectId": "p1", "modelType": "base", "createdAt": 1}
     studio_db.upsert_chat_thread(thread)
     with active_generations.ActiveGeneration(threading.Event(), thread_id = "t1"):
@@ -703,6 +786,31 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
         routes.set_identity("p1", routes.IdentityRequest(name = "Ada", email = "a@b.c"))
     assert routes.get_state("p1")["replying"] == []
     assert routes.commit("p1", body)["files"] == 1
+
+
+def test_a_worktree_keeps_the_skill_choices_and_memories_of_its_project(project):
+    from core import chat_memory
+
+    def known(project_id):
+        entries = chat_memory.read(project_id)["entries"]
+        return {key: entry["value"] for key, entry in entries.items()}
+
+    studio_db.update_chat_project("p1", {"skillChoices": {"house-style": False, "review": True}})
+    chat_memory.update("p1", "rounding", "Totals use two decimals.", 0)
+    made = routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic"))
+    assert made.skillChoices == {"house-style": False, "review": True}
+    assert not made.folderSkills
+    assert known(made.id) == {"rounding": "Totals use two decimals."}
+
+    studio_db.update_chat_project(made.id, {"skillChoices": {"review": None}})
+    chat_memory.update(made.id, "rounding", None, chat_memory.read(made.id)["revision"])
+    chat_memory.update(made.id, "tax", "Tax is 21%.", chat_memory.read(made.id)["revision"])
+    again = routes.open_worktree(made.id, routes.WorktreeRequest(branch = "deeper"))
+    assert again.skillChoices == {"house-style": False}
+    assert known(again.id) == {"tax": "Tax is 21%."}
+    assert known("p1") == {"rounding": "Totals use two decimals."}
+    assert routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic")).id == made.id
+    assert known(made.id) == {"tax": "Tax is 21%."}
 
 
 def test_a_worktree_gets_its_own_project(project, monkeypatch):
