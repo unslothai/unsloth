@@ -2589,6 +2589,7 @@ export const es419 = {
       levelHigh: "Alto",
       levelLow: "Bajo",
       levelHighShort: "Agrega aislamiento del sistema a Python y Terminal",
+      levelHighFolderShort: "Desactivado en la carpeta de este proyecto. Actívalo en la configuración del proyecto",
       editorMcpWarning: "{name} MCP ejecuta código con los permisos de la app fuera del entorno aislado de Unsloth, incluso con el nivel de aislamiento alto. El código puede acceder a archivos fuera de tu proyecto.",
       levelLowShort: "Solo software. El código riesgoso pregunta primero",
       levelFullAccessNote:
@@ -10337,7 +10338,7 @@ export const es419 = {
       instructionsHint: "Se envían con cada chat de este proyecto, antes de la conversación.",
       instructionsPlaceholder: "¿Cómo debe responder el modelo en este proyecto?",
       sandboxLabel: "Mantener el sandbox activado en esta carpeta",
-      sandboxHint: "Con el sandbox en Alto, Python y Terminal solo pueden cambiar archivos en esta carpeta y no pueden leer tus otros archivos. Las compilaciones que necesiten carpetas fuera de ella pueden fallar.",
+      sandboxHint: "Con el sandbox en Alto, Python y Terminal solo pueden cambiar archivos en esta carpeta y no pueden leer tus otros archivos. Las compilaciones que necesiten carpetas fuera de ella pueden fallar. Si está desactivado, se ejecutan fuera del sandbox del sistema, solo con protecciones de software.",
       mcpLoadFailed: "No se pudieron cargar los servidores MCP.",
       saveFailed: "No se pudo guardar el proyecto",
     },

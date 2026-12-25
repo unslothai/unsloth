@@ -4,6 +4,14 @@
 import os
 import sys
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 _ENV = "CUDA_BINARY_LOADER_THREAD_COUNT"
 _REBUILD_ENV = "CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE"
 _MAX_THREADS = 8
@@ -33,7 +41,9 @@ def _cpu_quota(root = "/sys/fs/cgroup", proc_cgroup = "/proc/self/cgroup"):
         (root, "", ("cpu.max",)),
         *((os.path.join(root, name), "cpu", v1) for name in ("cpu", "cpu,cpuacct", "cpuacct,cpu")),
     ):
-        folder = os.path.normpath(os.path.join(base, own.get(controller, "/").lstrip("/")))
+        folder = os.path.normpath(
+            os.path.join(base, cgroup_path_in_mount(base, own.get(controller, "/")).lstrip("/"))
+        )
         folders = [base]
         while folder.startswith(base + os.sep):
             folders.append(folder)

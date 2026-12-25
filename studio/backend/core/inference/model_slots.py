@@ -37,8 +37,10 @@ slots: list[ExtraSlot] = []
 lock = threading.Lock()
 # (slot, model_path) while a load fills a slot of its own.
 loading: Optional[tuple[ExtraSlot, str]] = None
-# Out of routing, but their server would not stop: still priced for VRAM and retried by every drop.
+# Out of routing, server not yet stopped (saving or failed to stop): still priced, retried by drops.
 stuck: list[ExtraSlot] = []
+_claimed: list[ExtraSlot] = []
+_saving: list[ExtraSlot] = []
 primary_last_used = 0.0
 
 
@@ -64,7 +66,7 @@ def in_use(slot: ExtraSlot) -> bool:
 
 
 def busy() -> bool:
-    return any_loading() or any(in_use(slot) for slot in list(slots))
+    return any_loading() or any(in_use(slot) for slot in [*slots, *stuck])
 
 
 def resident() -> list[ExtraSlot]:
@@ -202,12 +204,11 @@ def evict(
     return evict_these(eviction_victims(exclude, short_mib, gpu_indices))
 
 
-def evict_these(victims) -> list[ExtraSlot]:
+def evict_these(victims, save_kv = None) -> list[ExtraSlot]:
     """Unload ``victims``, skipping any a request reached since they were picked."""
     dropped = []
     for victim in victims:
-        if claim_victim(victim):
-            drop(victim)
+        if claim_victim(victim) and not drop(victim, save_kv):
             dropped.append(victim)
     return dropped
 
@@ -225,7 +226,43 @@ def routed_generation_count() -> int:
     return active_generations.count(None, elsewhere) if elsewhere else active_generations.count()
 
 
-def drop(slot: ExtraSlot) -> None:
+def drop(slot: ExtraSlot, save_kv: Optional[Callable] = None) -> bool:
+    """Whether the slot stays loaded: ``save_kv`` returned that its unload was called off."""
+    with suppress(ValueError):
+        slots.remove(slot)
+    with lock:
+        # Already stuck and not claimed: another teardown is saving it, or its teardown failed.
+        saves = save_kv is not None and (slot not in stuck or slot in _claimed)
+        for held in (_claimed, _saving):
+            with suppress(ValueError):
+                held.remove(slot)
+        if saves:
+            _saving.append(slot)
+            if slot not in stuck:
+                stuck.append(slot)
+    if saves:
+        called_off = save_kv(slot)
+        with lock:
+            # Gone from _saving: another drop is tearing it down.
+            if slot in _saving:
+                _saving.remove(slot)
+                if called_off:
+                    stuck.remove(slot)
+                    slots.append(slot)
+                    return True
+    _tear_down(slot)
+    return False
+
+
+def claim_to_save(victims) -> list[ExtraSlot]:
+    claimed = [victim for victim in victims if claim_victim(victim)]
+    with lock:
+        stuck.extend(claimed)
+        _claimed.extend(claimed)
+    return claimed
+
+
+def _tear_down(slot: ExtraSlot) -> None:
     from core.inference.llama_cpp import unregister_serving_backend
 
     with suppress(ValueError):
@@ -266,16 +303,20 @@ def stop_orchestrator_workers() -> None:
         )
 
 
-def _drop_where(predicate, strict: bool = False) -> int:
+def _drop_where(
+    predicate,
+    strict: bool = False,
+    save_kv = None,
+) -> int:
     """``strict`` raises once every slot was tried if any teardown failed: a GPU handoff must not
     proceed past a server that may still hold VRAM."""
     filling = loading[0] if loading else None
     doomed = [slot for slot in list(slots) if predicate(slot, slot is filling)]
     retried = list(stuck)
-    failed = []
+    failed, kept = [], 0
     for slot in doomed:
         try:
-            drop(slot)
+            kept += bool(drop(slot, save_kv))
         except Exception as exc:
             logger.warning("Could not unload an extra model: %s", exc)
             failed.append(exc)
@@ -286,13 +327,14 @@ def _drop_where(predicate, strict: bool = False) -> int:
             failed.append(exc)
     if strict and failed:
         raise RuntimeError(f"Could not unload {len(failed)} model(s) kept alongside") from failed[0]
-    return len(doomed)
+    return len(doomed) - kept
 
 
 def unload_extra_models(
     keep = None,
     spare_filling: bool = False,
     strict: bool = False,
+    save_kv = None,
 ) -> int:
     """Drop every slot, or with ``keep`` only the loaded ones it does not spare. Returns how many."""
 
@@ -302,13 +344,13 @@ def unload_extra_models(
             keep is None or bool(loaded and not keep(slot.llama))
         )
 
-    return _drop_where(doomed, strict)
+    return _drop_where(doomed, strict, save_kv)
 
 
-def unload_idle() -> int:
+def unload_idle(save_kv = None) -> int:
     filling = loading[0] if loading else None
     idle = [s for s in list(slots) if s is not filling and not s.generations and not s.refs]
-    return len(evict_these(idle))
+    return len(evict_these(idle, save_kv))
 
 
 def audio_cpp_model_names(orchestrator) -> list[str]:
