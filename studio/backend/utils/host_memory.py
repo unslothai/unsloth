@@ -18,17 +18,12 @@ _MIB = 1024 * 1024
 _UNLIMITED_FLOOR = 1 << 60
 
 
-def _text(path: str) -> Optional[str]:
+def _first_line(path: str) -> Optional[str]:
     try:
         with open(path, "r", encoding = "utf-8") as f:
-            return f.read()
+            return f.readline().strip()
     except (OSError, UnicodeDecodeError):
         return None
-
-
-def _first_line(path: str) -> Optional[str]:
-    text = _text(path)
-    return None if text is None else text.partition("\n")[0].strip()
 
 
 def _integer(raw: Optional[str], *, limit: bool = False) -> Optional[int]:
@@ -107,8 +102,12 @@ def cgroup_path_in_mount(root: str, relative: str) -> str:
         pid = str(os.getpid())
         for directory in glob.iglob(glob.escape(root) + "/*" * base.count("..")):
             path = os.path.normpath(directory + relative)
-            if pid in (_text(os.path.join(path, "cgroup.procs")) or "").split():
-                return path[len(root) :]
+            try:
+                with open(os.path.join(path, "cgroup.procs"), encoding = "utf-8") as f:
+                    if pid in f.read().split():
+                        return path[len(root) :]
+            except OSError:
+                continue
     return relative
 
 
