@@ -16549,7 +16549,7 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_measured_host(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Windows; on Linux only the experts loaded into RAM (about 96 GB and more), the mapped plan for 64 GB is unmeasured."""
+    """On Linux only with the experts loaded into RAM: the mapped plan (64 GB of RAM) is unmeasured."""
     return sys.platform == "win32" or (_x86_64_linux() and _argv_loads_pinned(cmd, env))
 
 
