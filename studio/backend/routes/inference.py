@@ -5770,11 +5770,9 @@ def _anthropic_reasoning_args(payload) -> dict:
     return args
 
 
-def _anthropic_preserve_thinking(llama_backend, payload) -> bool:
-    """None means unset: keep the launch preserve mode; coercing to False would strip replayed reasoning."""
-    if payload.preserve_thinking is not None:
-        return bool(payload.preserve_thinking)
-    return bool(getattr(llama_backend, "preserve_thinking_default", False))
+def _anthropic_preserve_thinking(payload) -> bool:
+    """Unset leaves it to the template, as for a chat caller: some keep every thought without a switch."""
+    return payload.preserve_thinking is not False
 
 
 def _resolved_kwargs_think(llama_backend, resolved) -> bool:
@@ -53410,7 +53408,7 @@ async def anthropic_count_tokens(
     openai_messages = anthropic_messages_to_openai(
         [m.model_dump() for m in payload.messages],
         payload.system,
-        preserve_thinking = _anthropic_preserve_thinking(llama_backend, payload),
+        preserve_thinking = _anthropic_preserve_thinking(payload),
         tool_result_images = llama_backend.is_vision,
         tools = payload.tools,
     )
@@ -54295,7 +54293,7 @@ async def anthropic_messages(
     openai_messages = anthropic_messages_to_openai(
         [m.model_dump() for m in payload.messages],
         payload.system,
-        preserve_thinking = _anthropic_preserve_thinking(llama_backend, payload),
+        preserve_thinking = _anthropic_preserve_thinking(payload),
         tool_result_images = llama_backend.is_vision,
         tools = payload.tools,
     )

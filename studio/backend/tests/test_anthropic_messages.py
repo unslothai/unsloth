@@ -6418,7 +6418,7 @@ class TestALiteralTagAfterBlankSpaceIsNotDuplicated:
 
 
 class TestPreserveThinkingHonoursTheBackendDefault:
-    """An omitted preserve_thinking must keep the loaded template's default, not coerce to False."""
+    """An omitted preserve_thinking leaves the thought in, so the template and launch value decide."""
 
     TRACE = "The user prefers metric units."
 
@@ -6440,60 +6440,18 @@ class TestPreserveThinkingHonoursTheBackendDefault:
         base.update(fields)
         return AnthropicMessagesRequest(**base)
 
-    @staticmethod
-    def _backend(default):
-        from types import SimpleNamespace
-        return SimpleNamespace(
-            supports_preserve_thinking = True,
-            preserve_thinking_default = default,
-        )
-
-    @pytest.mark.parametrize(
-        "default, override, expected",
-        [
-            # Omitted on a preserve-by-default model must keep the block.
-            (True, None, True),
-            (False, None, False),
-            (True, True, True),
-            (True, False, False),
-            (False, True, True),
-            (False, False, False),
-        ],
-    )
-    def test_resolver_is_three_valued(self, default, override, expected):
+    @pytest.mark.parametrize("override, kept", [(None, True), (True, True), (False, False)])
+    def test_only_an_explicit_off_takes_the_thought_out(self, override, kept):
         from routes.inference import _anthropic_preserve_thinking
-        resolved = _anthropic_preserve_thinking(
-            self._backend(default), self._payload(preserve_thinking = override)
-        )
-        assert resolved is expected
+        assert _anthropic_preserve_thinking(self._payload(preserve_thinking = override)) is kept
 
-    def test_none_and_explicit_false_are_distinguishable(self):
-        """bool() made None and False identical; on a default-true backend they must differ."""
-        from routes.inference import _anthropic_preserve_thinking
-
-        backend = self._backend(True)
-        assert _anthropic_preserve_thinking(backend, self._payload()) is True
-        assert (
-            _anthropic_preserve_thinking(backend, self._payload(preserve_thinking = False)) is False
-        )
-
-    def test_a_backend_without_the_attribute_stays_off(self):
-        """Test doubles and non-reasoning backends lack the property."""
-        from types import SimpleNamespace
-
-        from routes.inference import _anthropic_preserve_thinking
-
-        assert _anthropic_preserve_thinking(SimpleNamespace(), self._payload()) is False
-
-    @pytest.mark.parametrize("default", [True, False])
     @pytest.mark.parametrize("override", [None, True, False])
-    def test_conversion_and_counting_cannot_drift(self, default, override):
+    def test_conversion_and_counting_cannot_drift(self, override):
         """Both routes share one helper, so the counted prompt is the one generation renders."""
         from routes.inference import _anthropic_preserve_thinking
 
         payload = self._payload(preserve_thinking = override)
-        backend = self._backend(default)
-        resolved = _anthropic_preserve_thinking(backend, payload)
+        resolved = _anthropic_preserve_thinking(payload)
 
         converted = anthropic_messages_to_openai(
             [m.model_dump() for m in payload.messages],
@@ -6503,12 +6461,12 @@ class TestPreserveThinkingHonoursTheBackendDefault:
         counted = anthropic_messages_to_openai(
             [m.model_dump() for m in payload.messages],
             payload.system,
-            preserve_thinking = _anthropic_preserve_thinking(backend, payload),
+            preserve_thinking = _anthropic_preserve_thinking(payload),
         )
         assert converted == counted
 
         assistant = next(m for m in converted if m["role"] == "assistant")
-        expected_kept = override if override is not None else default
+        expected_kept = override is not False
         assert ("reasoning_content" in assistant) is expected_kept
         if expected_kept:
             assert assistant["reasoning_content"] == self.TRACE
@@ -6516,7 +6474,7 @@ class TestPreserveThinkingHonoursTheBackendDefault:
 
     @pytest.mark.parametrize(
         "default, override, expect_block",
-        [(True, None, True), (False, None, False), (True, False, False), (False, True, True)],
+        [(True, None, True), (False, None, True), (True, False, False), (False, True, True)],
     )
     def test_the_route_hands_the_block_to_the_generator(
         self, monkeypatch, default, override, expect_block
