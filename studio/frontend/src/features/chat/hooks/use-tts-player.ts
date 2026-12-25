@@ -57,8 +57,11 @@ interface Stream {
 }
 
 function currentVoiceKey(): string {
-  const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker } = useChatRuntimeStore.getState();
-  return `${selectedVoiceModelId ?? ""}\u0000${selectedVoiceId ?? ""}\u0000${selectedVoiceSpeaker ?? ""}`;
+  const { selectedVoiceModelId, selectedVoiceVariant, selectedVoiceId, selectedVoiceSpeaker } =
+    useChatRuntimeStore.getState();
+  return [selectedVoiceModelId, selectedVoiceVariant, selectedVoiceId, selectedVoiceSpeaker]
+    .map((part) => part ?? "")
+    .join("\u0000");
 }
 
 const ASIDE_MAX_LATE_MS = 4000;
