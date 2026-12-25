@@ -390,8 +390,8 @@ function saveNow(leaving = false): void {
     });
     beacons.set(id, { row, done });
   }
-  for (const id of unsavedReleases) {
-    void sendThreadScopedSettingsBeacon(id, RELEASED, true).then((saved) => saved && unsavedReleases.delete(id));
+  for (const [id, release] of unsavedReleases) {
+    void sendThreadScopedSettingsBeacon(id, RELEASED, true).then((saved) => saved && releaseSaved(id, release));
   }
 }
 
@@ -642,13 +642,19 @@ function pickInNewChat(preset: Preset): void {
 /** Chats whose Max Tokens was changed in them: a read from before that does not bring the old one back. */
 const releasedMaxTokens = new Set<string>();
 
-const unsavedReleases = new Set<string>();
+/** Per chat, its latest clear, which is saved only when that one is. */
+const unsavedReleases = new Map<string, symbol>();
 const RELEASED: CompareRow = { maxTokens: null };
 
 async function saveReleasedMaxTokens(threadId: string): Promise<void> {
-  unsavedReleases.add(threadId);
+  const release = Symbol();
+  unsavedReleases.set(threadId, release);
   await mergeThreadScopedSettingsIntoRow(threadId, RELEASED);
-  unsavedReleases.delete(threadId);
+  releaseSaved(threadId, release);
+}
+
+function releaseSaved(threadId: string, release: symbol): void {
+  if (unsavedReleases.get(threadId) === release) unsavedReleases.delete(threadId);
 }
 
 export function adoptChatMaxTokens(threadId: string, settings: ThreadScopedSettings | null | undefined): void {
