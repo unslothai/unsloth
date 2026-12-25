@@ -2509,7 +2509,11 @@ def _refresh_lora_cast(cache, lora_A, lora_B, dtype):
     return True
 
 
-_DECODE_LORA_FIRST = os.environ.get("UNSLOTH_DECODE_LORA_FIRST", "1") != "0"
+# =0 turns it off; =all also takes Radeon, where only the layers without a one-launch kernel would use it: not measured.
+_DECODE_LORA_FIRST = os.environ.get("UNSLOTH_DECODE_LORA_FIRST", "1")
+_DECODE_LORA_FIRST = _DECODE_LORA_FIRST == "all" or (
+    _DECODE_LORA_FIRST != "0" and not _is_rocm_torch(torch)
+)
 
 
 def _add_product(out, X, W):

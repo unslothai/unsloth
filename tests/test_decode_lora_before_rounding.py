@@ -27,6 +27,7 @@ def layer(monkeypatch):
     monkeypatch.setattr(U, "_has_active_dora_adapter", lambda proj: False)
     # The one launch kernels of some cards round once by themselves.
     monkeypatch.setattr(U, "_ROCM_SKINNY_LINEAR", False)
+    monkeypatch.setattr(U, "_DECODE_LORA_FIRST", True)  # off by default on Radeon
 
     def call(
         X,
