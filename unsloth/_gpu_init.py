@@ -513,6 +513,7 @@ from .import_fixes import (
     fix_transformers_rope_scaling_drops_theta,
     fix_transformers_fp8_modulelist_experts,
     fix_transformers_fp8_unscaled_checkpoint_linears,
+    fix_transformers_bnb_dense_checkpoint_linears,
     fix_transformers_quantizer_unquantized_converters,
     fix_transformers_awq_gptqmodel_meta_import,
     fix_transformers_validate_rope_ignore_keys,
@@ -613,6 +614,7 @@ del check_transformers_prequantized_vlm_quant_state
 fix_transformers_rope_scaling_drops_theta()
 fix_transformers_fp8_modulelist_experts()
 fix_transformers_fp8_unscaled_checkpoint_linears()
+fix_transformers_bnb_dense_checkpoint_linears()
 fix_transformers_quantizer_unquantized_converters()
 fix_transformers_awq_gptqmodel_meta_import()
 fix_transformers_validate_rope_ignore_keys()
@@ -715,6 +717,7 @@ del fix_transformers_rope_scaling_drops_theta
 del fix_transformers_bnb_prequantized_save
 del fix_transformers_fp8_modulelist_experts
 del fix_transformers_fp8_unscaled_checkpoint_linears
+del fix_transformers_bnb_dense_checkpoint_linears
 del fix_transformers_quantizer_unquantized_converters
 del fix_transformers_awq_gptqmodel_meta_import
 del fix_transformers_validate_rope_ignore_keys

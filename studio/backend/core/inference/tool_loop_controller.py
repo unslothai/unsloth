@@ -1225,6 +1225,7 @@ _SAME_RESULTS = 200
 _SAME_ERRORS = 30
 # And for calls that differ, all with a result one of the last few already gave. Long enough to be content, not "OK".
 # Not for an MCP tool that may change something: it can confirm 40 changes in the same words.
+# Studio's own look-ups change nothing, so there a short result ("No results found.") counts too.
 _SAME_CONTENTS = 50
 _CONTENT_CHARS = 200
 _SAME_CONTENT_NOTES = range(3, _SAME_CONTENTS, 5)
@@ -1232,6 +1233,12 @@ _SAME_CONTENT_NOTES = range(3, _SAME_CONTENTS, 5)
 
 def _same_content_note(tool_name: str, times: int) -> str:
     return f"[{tool_name} returned exactly this for the last {times} calls, although they differ.]"
+
+
+def _looks_up(tool_name: str) -> bool:
+    """One of Studio's own tools that only fetch something, so waiting for it or a short answer is no work done."""
+    own = tool_name in RAG_SEARCH_TOOLS or safe_to_rerun(tool_name) or reads_only(tool_name)
+    return own and not tool_name.startswith(_MCP_TOOL_PREFIX)
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1935,7 +1942,8 @@ class ToolLoopController:
         may_change = decision.tool_name == "edit_file" or (
             decision.tool_name.startswith(_MCP_TOOL_PREFIX) and not reads_only(decision.tool_name)
         )
-        own_work = may_change or repeatable(decision.tool_name) or decision.waited
+        waited = decision.waited and not _looks_up(decision.tool_name)
+        own_work = may_change or repeatable(decision.tool_name) or waited
         if not (own_work or stale_search or failed):
             result_text = self._note_same_content(decision, result_text)
         elif not stale_search and outcome not in self._outcomes:
@@ -2042,7 +2050,8 @@ class ToolLoopController:
 
         body, suffix = _split_frontend_suffix(text, decision.tool_name)
         output = hash(body) if decision.output is None else decision.output
-        if len(body) < _CONTENT_CHARS:
+        short = len(body) < _CONTENT_CHARS
+        if short and not _looks_up(decision.tool_name):
             if (decision.key, output) not in self._outcomes:
                 self._contents.clear()
             return text
@@ -2058,7 +2067,7 @@ class ToolLoopController:
         self._same_content = self._same_content + 1 if before and in_a_row else 1
         if self._same_contents >= _SAME_CONTENTS:
             self._force_final_answer = True
-        elif self._same_content in _SAME_CONTENT_NOTES:
+        elif self._same_content in _SAME_CONTENT_NOTES and not (short or decision.waited):
             return f"{body}\n\n{_same_content_note(decision.tool_name, self._same_content)}{suffix}"
         return text
 

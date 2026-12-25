@@ -3373,8 +3373,7 @@ def _offline_quantize_to_fp8(
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    version = _fp8_source_version(source, revision, token)
-    cache_name += "-" + hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
+    cache_name += "-" + _fp8_source_digest(source, revision, token)
     if revision is not None:
         # Sanitizing is lossy (release/v1 and release.v1 collapse), so a digest of the raw ref rides along and two refs never share an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3480,6 +3479,15 @@ def _fp8_source_version(
     return "".join(f"\n{name} {size} {changed}" for name, size, changed in sorted(files))
 
 
+def _fp8_source_digest(
+    source,
+    revision = None,
+    token = None,
+):
+    version = _fp8_source_version(source, revision, token)
+    return hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
+
+
 def _record_fp8_source(artifact, source, revision):
     """Name the 16-bit checkpoint an fp8 artifact was converted from, so save_pretrained_merged merges LoRA into those
     weights: the artifact holds torchao FP8 tensors, which a 16-bit merge cannot read as weights. Also backfills
@@ -3494,6 +3502,23 @@ def _record_fp8_source(artifact, source, revision):
         os.replace(partial, path)
     except OSError as error:
         print(f"Unsloth: could not record the fp8 source of {artifact} ({error}).")
+
+
+def fp8_source_checkpoint(artifact, token = None):
+    """The 16-bit source of an fp8 artifact; None if unrecorded, a pinned revision, or no longer the converted weights."""
+    try:
+        with open(os.path.join(artifact, FP8_SOURCE_FILE), encoding = "utf-8") as f:
+            record = json.load(f)
+        source = record.get("model_name")
+        if not source or record.get("revision") is not None:
+            return None
+        return (
+            source
+            if _fp8_source_digest(source, token = token) in os.path.basename(artifact)
+            else None
+        )
+    except (OSError, ValueError):
+        return None
 
 
 def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
