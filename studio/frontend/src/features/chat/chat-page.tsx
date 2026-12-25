@@ -1286,7 +1286,7 @@ function useCompareVariant(pairId: string): {
     listStoredChatThreads({ pairId })
       .then(async (threads) => {
         // The listing leaves the settings out.
-        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id)));
+        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
         if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
         adoptCompareSettings(
           pairId,

@@ -547,6 +547,8 @@ test("after Reset the panel shows what the pane that ran last was sent, with tha
     assert.equal(params.temperature, resolveQwenThinkingParams(qwen, pane === "model1")?.temperature, pane);
     assert.equal(page.shown()[1], params.temperature, pane);
   }
+  useCompareReasoningStore.getState().setChoice("model2", { enabled: true });
+  assert.equal(page.shown()[1], resolveQwenThinkingParams(qwen, true)?.temperature, "Think switched after the run");
 });
 
 const QWEN = "unsloth/Qwen3-4B-GGUF";
@@ -1248,6 +1250,8 @@ test("Run settings, a Compare's rows and its runs all use its settings", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
   assert.match(provider, /settings \?\? \(pairId \? compareSettingsForRow\(pairId, threadId\) : undefined\)/);
   assert.match(provider, /await saveStoredChatThread\(record\);\s*if \(pairId\) compareRowSaved\(pairId\);/);
+  // A read that never ends would leave the Compare blank, without its Retry.
+  assert.match(readSrc("features/chat/chat-page.tsx"), /getStoredChatThreadReadResult\(id, \{ bounded: true \}\)/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /withComparePaneQwenSampling\([^;]*;\s*if \(!queuedRunSettings \|\| options\.pairId\)\s*runtime = withCompareSettings\(runtime, options\.pairId, comparePane, resolvedThreadId\);/);
 });
