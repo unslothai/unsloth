@@ -627,8 +627,8 @@ export function watchProjectFolderJob(
             break;
           }
           watched.read = true;
-          // The timer only starts plain syncs, so a rebuild found after a reload is the user's.
-          if (job.mode === "rebuild") watched.awaited = true;
+          // The job knows who started it, also after a reload or when a user's sync joined it.
+          if (!job.background) watched.awaited = true;
           holdSends(projectId, watched, watched.awaited || folderJobHasWorkLeft(job));
         } catch (error) {
           // An answered 4xx means the job rows are gone (unlink or history prune).

@@ -1127,6 +1127,9 @@ def _request_sync(folder_id: str, *, rebuild: bool = False) -> str:
         ).fetchone()
         if active is not None:
             _fold_into_active_job(conn, active, "rebuild" if rebuild else "sync")
+            conn.execute(
+                "UPDATE linked_folder_sync_jobs SET periodic=0 WHERE id=?", (active["id"],)
+            )
             conn.commit()
             return active["id"]
         conn.execute(
@@ -2407,8 +2410,8 @@ def _enqueue_periodic() -> None:
         for row in rows:
             conn.execute(
                 "INSERT OR IGNORE INTO linked_folder_sync_jobs"
-                "(id, folder_id, kind, status, stage, created_at) "
-                "VALUES(?,?,'sync','pending','queued',?)",
+                "(id, folder_id, kind, status, stage, periodic, created_at) "
+                "VALUES(?,?,'sync','pending','queued',1,?)",
                 (str(uuid.uuid4()), row["id"], now),
             )
         _reap_orphaned_documents(conn, now)

@@ -217,6 +217,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             checked INTEGER NOT NULL DEFAULT 0,
             error TEXT,
             successor_kind TEXT,
+            periodic INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             started_at TEXT,
             completed_at TEXT
@@ -356,6 +357,11 @@ def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
     if job_cols and "checked" not in job_cols:
         conn.execute(
             "ALTER TABLE linked_folder_sync_jobs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0"
+        )
+    # 1 while only the rescan timer wants the job; 0 once a user asked for it
+    if job_cols and "periodic" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN periodic INTEGER NOT NULL DEFAULT 0"
         )
     # vanished paths already granted their one grace pass before removal
     folder_cols = {r[1] for r in conn.execute("PRAGMA table_info(linked_folders)").fetchall()}

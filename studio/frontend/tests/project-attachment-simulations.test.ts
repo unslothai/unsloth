@@ -221,7 +221,7 @@ const settle = async () => {
 /** One linked folder with a running pass whose progress the test moves. */
 function stubPass(lastSyncedAt: string | null, jobId: string) {
   const job: Record<string, unknown> = {
-    id: jobId, linkedFolderId: "folder", status: "running", discoveredFiles: 0, syncedFiles: 0,
+    id: jobId, linkedFolderId: "folder", status: "running", background: true, discoveredFiles: 0, syncedFiles: 0,
   };
   const fetched = stubFetch((url) => ({
     status: 200,
@@ -297,18 +297,18 @@ test("a sync the user asks for holds even when a timed rescan is already running
   }
 });
 
-test("a rebuild found after a reload holds through its scan", async (t) => {
+test("a sync the user started holds through its scan when found after a reload", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-rebuild");
-  job.mode = "rebuild";
+  const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-manual");
+  job.background = false;
   try {
-    await rag.reconcileProjectFolderJobs("p-rebuild");
+    await rag.reconcileProjectFolderJobs("p-manual");
     await settle();
-    assert.equal(rag.projectWorkCount("p-rebuild"), 1);
+    assert.equal(rag.projectWorkCount("p-manual"), 1);
     job.status = "completed";
     t.mock.timers.tick(3000);
     await settle();
-    assert.equal(rag.projectWorkCount("p-rebuild"), 0);
+    assert.equal(rag.projectWorkCount("p-manual"), 0);
   } finally {
     restore();
   }
@@ -323,7 +323,7 @@ test("the first look holds until the pass it found says what is left", async (t)
     const isJob = input.includes("linked-folder-jobs");
     if (isJob) await answered;
     const body = isJob
-      ? { id: "job-slow", linkedFolderId: "folder", status, discoveredFiles: 3, syncedFiles: 3 }
+      ? { id: "job-slow", linkedFolderId: "folder", status, background: true, discoveredFiles: 3, syncedFiles: 3 }
       : { linkedFolders: [{ id: "folder", lastSyncedAt: "2026-12-25T00:00:00Z", activeJobId: "job-slow" }] };
     return { ok: true, status: 200, json: async () => body } as Response;
   });
@@ -355,7 +355,7 @@ for (const [stage, afterList] of [["its list", false], ["the pass's first status
       const isJob = input.includes("linked-folder-jobs");
       await (isJob ? read : list);
       const body = isJob
-        ? { id: project, linkedFolderId: "folder", status, discoveredFiles: 3, syncedFiles: 3 }
+        ? { id: project, linkedFolderId: "folder", status, background: true, discoveredFiles: 3, syncedFiles: 3 }
         : { linkedFolders: [{ id: "folder", lastSyncedAt: "2026-12-25T00:00:00Z", activeJobId: project }] };
       return { ok: true, status: 200, json: async () => body } as Response;
     });
@@ -386,7 +386,7 @@ for (const [stage, afterList] of [["its list", false], ["the pass's first status
 
 test("sources indexed by a rescan are visible to the send it releases", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const job = { id: "job-fresh", linkedFolderId: "folder", status: "running", discoveredFiles: 1, syncedFiles: 0 };
+  const job = { id: "job-fresh", linkedFolderId: "folder", status: "running", background: true, discoveredFiles: 1, syncedFiles: 0 };
   let documents: unknown[] = [];
   const fetched = stubFetch((url) => ({
     status: 200,
@@ -415,10 +415,10 @@ test("sources indexed by a rescan are visible to the send it releases", async (t
   }
 });
 
-test("an older backend without sync counts still holds a running pass", async (t) => {
+test("an older backend that does not say who started a job still holds a running pass", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-old");
-  delete job.syncedFiles;
+  delete job.background;
   try {
     await rag.reconcileProjectFolderJobs("p-old");
     await settle();

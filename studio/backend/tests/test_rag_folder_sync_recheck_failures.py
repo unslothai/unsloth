@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 
 import pytest
 
@@ -171,3 +172,45 @@ def test_a_file_remembered_as_failed_leaves_no_work(linked, monkeypatch):
     monkeypatch.setattr(folder_sync, "_set_job", spy)
     assert _periodic(folder)["failed"] == 1
     assert left and not any(left)
+
+
+def test_a_job_says_whether_only_the_timer_wants_it(linked):
+    _, folder = linked
+
+    def active() -> dict:
+        row = folder_sync.list_folders(folder["scope"])[0]
+        return _folder_job_view(folder_sync.get_job(row["active_job_id"]))
+
+    folder_sync._enqueue_periodic()
+    timed = active()
+    assert timed["background"] is True
+
+    # A user's request joins the queued rescan, which is then theirs to wait for.
+    assert folder_sync.request_sync(folder["id"]) == timed["id"]
+    assert active()["background"] is False
+    folder_sync._enqueue_periodic()
+    assert active()["background"] is False
+    folder_sync.reconcile_folder(timed["id"])
+
+    # Joining a running rescan also queues a follow-up; both are the user's.
+    folder_sync._enqueue_periodic()
+    running = active()["id"]
+    with rag_db.get_connection() as conn:
+        conn.execute("UPDATE linked_folder_sync_jobs SET status='running' WHERE id=?", (running,))
+        conn.commit()
+    folder_sync.request_sync(folder["id"])
+    assert active()["background"] is False
+    folder_sync.reconcile_folder(running)
+    assert active()["id"] != running and active()["background"] is False
+
+
+def test_an_existing_job_table_gains_the_periodic_column():
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE linked_folder_sync_jobs(id TEXT, successor_kind TEXT, up_to_date INTEGER, "
+        "checked INTEGER)"
+    )
+    conn.execute("INSERT INTO linked_folder_sync_jobs(id) VALUES('old')")
+    rag_db.ensure_linked_folder_columns(conn)
+    rag_db.ensure_linked_folder_columns(conn)
+    assert conn.execute("SELECT periodic FROM linked_folder_sync_jobs").fetchone()[0] == 0

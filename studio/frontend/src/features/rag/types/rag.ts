@@ -143,6 +143,8 @@ export interface FolderSyncJob {
   id: string;
   linkedFolderId: string;
   mode: FolderSyncMode;
+  /** A timed rescan nobody asked for. Older backends do not say. */
+  background?: boolean;
   status: JobStatus;
   stage?: string | null;
   progress?: number | null;

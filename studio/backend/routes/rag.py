@@ -1022,6 +1022,8 @@ def _folder_job_view(row: dict) -> dict:
         "id": row["id"],
         "linkedFolderId": row["folder_id"],
         "mode": row["kind"],
+        # A timed rescan nobody asked for, so a chat need not wait for it.
+        "background": bool(row.get("periodic")),
         "status": row["status"],
         "stage": row.get("stage"),
         "progress": row.get("progress") or 0.0,
