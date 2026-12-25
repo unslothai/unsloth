@@ -2251,6 +2251,58 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
     assert M._segment_mask(layer, hidden, padded) is padded
 
 
+@pytest.mark.parametrize("checkpoint", ["plain", "unsloth", "offload_hooks"])
+@pytest.mark.parametrize("sliding", [True, False])
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_recompute_rebuilds_the_bounds_of_its_own_forward(sliding, seen, checkpoint, monkeypatch):
+    """Pipeline stages run a padded micro-batch forward between an unpadded one's forward and its recompute. With the
+    offload hooks of the default checkpointing, the recompute gets new tensor objects."""
+    run = torch.utils.checkpoint.checkpoint
+    run = getattr(run, "_unsloth_original", run)
+    if checkpoint != "plain":
+        from unsloth.models.non_reentrant_checkpoint import non_reentrant_checkpoint
+        def hooks(function):
+            return torch.autograd.graph.saved_tensors_hooks(lambda x: x.detach(), lambda x: x)
+
+        run = non_reentrant_checkpoint(run, hooks if checkpoint == "offload_hooks" else None)
+    M = _load()
+    if sliding:
+        layer, attn = _segment_layer(M, monkeypatch)
+        tag, record, step = M._SEGMENTS_ATTR, M._SEGMENTS_SEEN, M._segment_mask
+    else:
+        attn = type("Gemma4TextAttention", (), {"head_dim": 512, "is_sliding": False})()
+        layer = types.SimpleNamespace(self_attn = attn)
+        tag, record, step = M._INTERVALS_ATTR, M._INTERVALS_SEEN, M._global_interval_mask
+        kernel = types.SimpleNamespace(
+            _PATCHED = [True],
+            _enabled = lambda: True,
+            _SELF_CHECK = {("cpu", torch.bfloat16): True},
+            _is_capturing = lambda device: False,
+            _dense_intervals = lambda *args: "bounds",
+        )
+        monkeypatch.setitem(sys.modules, M._LH_MODULE, kernel)
+    attn.is_causal = True
+    M._normalise_mask(
+        layer, torch.zeros(2, 6, 4), {"attention_mask": _window_mask(6, 6, (0, 6), (0, 6))}
+    )
+    bounds = []
+
+    def block(hidden):
+        kwargs = M._normalise_mask(layer, hidden, {"attention_mask": None})
+        for name in M._MASK_FLAG_ATTRS:
+            setattr(kwargs["attention_mask"], name, False)
+        M._settle_mask_flags(layer, kwargs, hidden)
+        bounds.append(hasattr(step(layer, hidden, kwargs)["attention_mask"], tag))
+        return hidden * hidden
+
+    layer.__dict__[record] = seen
+    hidden = torch.ones(2, 6, 4, dtype = torch.bfloat16, requires_grad = True)
+    out = run(block, hidden, use_reentrant = False)
+    layer.__dict__[record] = not seen
+    out.sum().backward()
+    assert bounds == [seen, seen]
+
+
 def test_gemma4_segments_are_checked_again_after_every_sdpa_setting(monkeypatch):
     from torch.nn.attention import SDPBackend, sdpa_kernel
 

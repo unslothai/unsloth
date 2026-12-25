@@ -63,6 +63,20 @@ try:
 except Exception:
     pass
 
+# Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
+try:
+    from utils.rocm_pal_env import (
+        apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
+    )
+    if _apply_linux_shared_ram_copy_default():
+        print(
+            "Unsloth: GPU_PINNED_MIN_XFER_SIZE=4194304, so that ROCm does not pin ordinary memory for copies on "
+            "this chip, which shares the RAM (UNSLOTH_ROCM_PIN_COPIES=1 keeps ROCm's default).",
+            file = sys.stderr,
+        )
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
@@ -1177,6 +1191,9 @@ async def lifespan(app: FastAPI):
     from core.inference.llama_keepwarm import idle_unload_loop, sweep_slot_save_dir
 
     sweep_slot_save_dir()
+    from core.inference.sd_cpp_lora_copies import sweep_leftovers
+
+    sweep_leftovers()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
 
     from core.external_import.sync import sync_loop as external_import_sync_loop
@@ -3309,11 +3326,10 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
     nvidia = _nvidia_backend()
     found: dict = {}
+    names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
     # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-
-        names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
         tiers = h3_diffusers_fit_tiers(
             nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
         )
@@ -3324,6 +3340,12 @@ def _diffusers_offload_tiers(gpu_info = None) -> dict:
     try:
         from core.inference.media_fit_rows import measured_fit_tiers
         found.update(measured_fit_tiers(nvidia = nvidia))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import shared_memory_fit_tiers
+        for repo, rows in shared_memory_fit_tiers(names).items():
+            found[repo] = [*found.get(repo, ()), *rows]
     except Exception:  # noqa: BLE001
         pass
     return found
@@ -3355,9 +3377,9 @@ def _checkpoint_quant_formats() -> list[str]:
         return []
 
 
-def _lora_precision_support() -> Optional[dict]:
+def _lora_precision_support(probe: bool = True) -> Optional[dict]:
     """Core's verdict per LoRA precision choice on a CUDA / ROCm GPU; None while pending (the UI polls), {} when
-    there is nothing to gate."""
+    there is nothing to gate. The probe imports torch and Unsloth in a child: ``probe`` False only reads its answer."""
     try:
         from utils.hardware import hardware
 
@@ -3367,7 +3389,7 @@ def _lora_precision_support() -> Optional[dict]:
             return {}
         from core.training.low_precision import lora_precision_support
 
-        return lora_precision_support()
+        return lora_precision_support(start = probe)
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
         return {}
 
@@ -3445,6 +3467,7 @@ def get_system_info(
     refresh_memory: bool = False,
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
+    probe_lora_precision: bool = True,
 ):
     """Get system information.
 
@@ -3616,7 +3639,8 @@ def get_system_info(
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
-        "lora_precision_support": _lora_precision_support(),
+        # On by default: older frontends and API clients send no flag and wait for the verdict here.
+        "lora_precision_support": _lora_precision_support(probe_lora_precision),
         "repair_recommendation": _repair_recommendation(),
     }
 

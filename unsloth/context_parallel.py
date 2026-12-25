@@ -749,6 +749,19 @@ def _router_aux_scale(trainer, size: int) -> float:
     return 1.0 / size
 
 
+def _install_in_local_import(model) -> None:
+    """Unpatched, TRL's chunked loss forms a router loss per shard (it imports the function in its forward)."""
+    name = "load_balancing_loss_func"
+    for fn in _forward_functions(_causal_lm(model)):
+        if name not in fn.__code__.co_names or name in fn.__globals__:
+            continue
+        from transformers.models.mixtral import modeling_mixtral
+        if not hasattr(modeling_mixtral.load_balancing_loss_func, "_unsloth_cp_original"):
+            modeling_mixtral.load_balancing_loss_func = _cp_load_balancing_loss(
+                modeling_mixtral.load_balancing_loss_func
+            )
+
+
 def _install_cp_router_aux(trainer, manager) -> None:
     """Under Ulysses cp, form the router aux loss over the cp group; no-op otherwise."""
     if not getattr(trainer, "_unsloth_cp_router_aux", False):
@@ -759,6 +772,7 @@ def _install_cp_router_aux(trainer, manager) -> None:
     scope, original = target
     if getattr(scope.get("load_balancing_loss_func"), "_unsloth_cp_original", None) is not original:
         scope["load_balancing_loss_func"] = _cp_load_balancing_loss(original)
+    _install_in_local_import(getattr(trainer, "model", None))
     manager.router_aux_scale = _router_aux_scale(trainer, manager.size)
 
 

@@ -186,7 +186,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     # Same plan apart from the added env and the larger --fit-target.
     argv = list(plans["g12"]["argv"])
     at = argv.index("--fit-target") + 1
-    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("832", "512")
+    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("896", "512")
     argv[at] = "512"
     plain = {**plans["g12"], "argv": argv, "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})
@@ -353,6 +353,14 @@ def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
     assert _env(plans["q4_cpu"], "GGML_CPU_Q8_THREE") == "1"
     for key in ("q4", "q4_16", "q4_rocm16", "g_cpu", "g_cpu16", "ink_cpu", "g12_ot"):
         assert _env(plans[key], "GGML_CPU_Q8_THREE") is None, key
+
+
+def test_text_only_retry_carries_the_logits_guard_too(tmp_path):
+    retry = {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    row = H.plan_variants(tmp_path, [([CELLS["g12"]], {}, retry)])[0][CELLS["g12"]][0]
+    assert row["retry_via_start"]
+    for env in (row["env_added"], row["retry_env_added"]):
+        assert (env[f"{KV_LEND}_KEEP"], env[LOGITS_PRESERVE]) == ("2", "0")
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):

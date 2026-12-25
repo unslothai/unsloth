@@ -188,11 +188,32 @@ function codeSpan(text: string): string {
   return `${ticks}${pad}${text}${pad}${ticks}`;
 }
 
-// textContent drops <br>, which some editors use for the line breaks in code.
+function isLine(node: PasteNode): boolean {
+  const classes = attr(node, "class").split(/\s+/);
+  return (
+    BLOCK.has(node.nodeName.toUpperCase()) ||
+    /^(?:li|tr)$/i.test(node.nodeName) ||
+    // Prism calls pieces of a line "token line" and "token block".
+    (!classes.includes("token") && (classes.includes("block") || classes.includes("line"))) ||
+    /(?:^|;)\s*display:\s*(?:block|flex|grid)/i.test(attr(node, "style"))
+  );
+}
+
+// textContent drops <br> and the end of a line drawn as its own block, as Studio's code blocks do.
 function preText(node: PasteNode): string {
   if (node.nodeType === 3) return text(node);
   if (node.nodeName.toUpperCase() === "BR") return "\n";
-  return Array.from(node.childNodes).map(preText).join("");
+  const parts: string[] = [];
+  let ended = false;
+  for (const child of Array.from(node.childNodes)) {
+    const part = preText(child);
+    if (!part) continue;
+    const line = isLine(child);
+    if ((line || (ended && !part.startsWith("\n"))) && parts.at(-1)?.endsWith("\n") === false) parts.push("\n");
+    parts.push(part);
+    ended = line;
+  }
+  return parts.join("");
 }
 
 function preBlock(node: PasteNode): string {

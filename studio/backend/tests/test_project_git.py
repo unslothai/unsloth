@@ -776,6 +776,8 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
     with monkeypatch.context() as patch:
         patch.setitem(env.tools._workdir_calls, str(env.repo), [{}])
         denied(409, "tools_busy")
+        assert routes.get_state("p1")["inUse"]
+    assert not routes.get_state("p1")["inUse"]
     thread = {"id": "t1", "projectId": "p1", "modelType": "base", "createdAt": 1}
     studio_db.upsert_chat_thread(thread)
     with active_generations.ActiveGeneration(threading.Event(), thread_id = "t1"):
@@ -784,6 +786,31 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
         routes.set_identity("p1", routes.IdentityRequest(name = "Ada", email = "a@b.c"))
     assert routes.get_state("p1")["replying"] == []
     assert routes.commit("p1", body)["files"] == 1
+
+
+def test_a_worktree_keeps_the_skill_choices_and_memories_of_its_project(project):
+    from core import chat_memory
+
+    def known(project_id):
+        entries = chat_memory.read(project_id)["entries"]
+        return {key: entry["value"] for key, entry in entries.items()}
+
+    studio_db.update_chat_project("p1", {"skillChoices": {"house-style": False, "review": True}})
+    chat_memory.update("p1", "rounding", "Totals use two decimals.", 0)
+    made = routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic"))
+    assert made.skillChoices == {"house-style": False, "review": True}
+    assert not made.folderSkills
+    assert known(made.id) == {"rounding": "Totals use two decimals."}
+
+    studio_db.update_chat_project(made.id, {"skillChoices": {"review": None}})
+    chat_memory.update(made.id, "rounding", None, chat_memory.read(made.id)["revision"])
+    chat_memory.update(made.id, "tax", "Tax is 21%.", chat_memory.read(made.id)["revision"])
+    again = routes.open_worktree(made.id, routes.WorktreeRequest(branch = "deeper"))
+    assert again.skillChoices == {"house-style": False}
+    assert known(again.id) == {"tax": "Tax is 21%."}
+    assert known("p1") == {"rounding": "Totals use two decimals."}
+    assert routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic")).id == made.id
+    assert known(made.id) == {"tax": "Tax is 21%."}
 
 
 def test_a_worktree_gets_its_own_project(project, monkeypatch):

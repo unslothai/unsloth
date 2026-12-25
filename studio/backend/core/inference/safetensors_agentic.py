@@ -730,6 +730,8 @@ def run_safetensors_tool_loop(
     from core.inference.tool_stream_exec import stream_tool_execution
     from core.inference.tools import (
         _PAGE_CONTEXT_SHARE,
+        ROOM_FOR_MOST,
+        LaterRoom,
         PythonCallAnalyses,
         StartedUrlRead,
         is_own_file_url,
@@ -943,6 +945,20 @@ def run_safetensors_tool_loop(
                 strip_tool_markup(held, final = True, enabled_tool_names = _enabled_tool_names)
             )
             return cleaned if len(cleaned) > len(last_emitted) else ""
+
+        def _only_bare_calls(text: str, *, at_end: bool = True) -> bool:
+            """The last answer is nothing but bare-JSON calls, also of the code tools that never run from one."""
+            if not (
+                final_attempt_done and auto_heal_tool_calls and _enabled_names_gate and text.strip()
+            ):
+                return False
+            rest = strip_llama3_leading_sentinels(
+                strip_leading_bare_json_call(text, _enabled_names_gate, blocked_too = True).lstrip()
+            )
+            # While it streams, an object still open may become one.
+            return not rest or (
+                not at_end and rest.startswith("{") and _balanced_brace_end(rest, 0) is None
+            )
 
         detect_state = _state_buffering
         content_buffer = ""
@@ -1215,6 +1231,9 @@ def run_safetensors_tool_loop(
                     detect_state = _state_draining
                     continue
 
+            if len(stripped) < _MAX_BARE_JSON_BUFFER and _only_bare_calls(stripped, at_end = False):
+                continue
+
             # Gemma call:NAME{...} has no signal entry, so buffer it or it streams raw until end-of-turn; (?<!\w) keeps recall: out.
             _gemma_lead = leading_bare_gemma_call_is_promotable(stripped, _enabled_tool_names)
             _gemma_chain = blocked_gemma_chain_may_continue(stripped, _enabled_tool_names)
@@ -1335,6 +1354,11 @@ def run_safetensors_tool_loop(
                 conversation = cut_replies.noted(conversation, notes, spent)
             continue
         content_accum = cut_replies.closed or content_accum
+
+        if detect_state == _state_buffering and _only_bare_calls(content_buffer):
+            yield {"type": "content", "text": _FINAL_ANSWER_TOOL_LIMIT_MESSAGE}
+            yield {"type": "status", "text": ""}
+            return
 
         if detect_state == _state_buffering:
             # [ARGS] is name-gated so prose with a literal foo[ARGS]{...} is not parsed.
@@ -1955,6 +1979,7 @@ def run_safetensors_tool_loop(
                     if provisional_match:
                         provisional_resolved = True
                     denial = decision.tool_denied_event(_decision_reason)
+                    tool_controller.record_refusal(_decision_reason)
                     yield denial
                     tool_denied = True
                     denied_message = {
@@ -2109,17 +2134,20 @@ def run_safetensors_tool_loop(
                         and kwargs["result_budget_tokens"]
                         < int(int(context_length) * _PAGE_CONTEXT_SHARE)
                     ):
-                        after = reset_preview([*conversation, probe], active_tools)
-                        if after is not None:
-                            kwargs["result_budget_tokens"] = max(
-                                kwargs["result_budget_tokens"],
-                                tool_result_budget(
-                                    int(context_length),
-                                    max_tokens,
-                                    after + waiting,
-                                )
-                                // (len(pending) + 1),
+                        now = kwargs["result_budget_tokens"]
+
+                        def _grown(prompt = [*conversation, probe], tools = active_tools):
+                            after = reset_preview(prompt, tools)
+                            if after is None:
+                                return now
+                            room = tool_result_budget(
+                                int(context_length), max_tokens, after + waiting
                             )
+                            return max(now, room // (len(pending) + 1))
+
+                        kwargs["result_budget_tokens"] = (
+                            LaterRoom(now, _grown) if now >= ROOM_FOR_MOST else _grown()
+                        )
                     if (
                         reset_preview is not None
                         and _decision.tool_call_id
