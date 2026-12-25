@@ -10,6 +10,7 @@ from typing import Optional
 import torch
 from trl import SFTConfig
 
+from ..context_parallel import _cp_requested
 from ..trainer import UnslothTrainer
 from .diffusion_loss import compile_backbone_layers, diffusion_compile_mode
 from .diffusion_profiles import resolve_diffusion_profile, unwrap_diffusion_model
@@ -110,10 +111,26 @@ class DiffusionTrainer(UnslothTrainer):
                 "Unsloth: DiffusionTrainer needs a text-diffusion model. "
                 f"Got model_type={getattr(_unwrap_config(model), 'model_type', None)!r}."
             )
+        if _cp_requested(kwargs) or (getattr(args, "context_parallel_size", 1) or 1) > 1:
+            raise NotImplementedError(
+                "Unsloth: DiffusionTrainer does not support context parallelism: every token attends to the whole "
+                "row, which is split over the GPUs. Unset UNSLOTH_CP_SIZE / context_parallel_size (or cp in "
+                "UNSLOTH_PARALLEL) and train with DDP, UNSLOTH_FSDP2=1 or UNSLOTH_TP_SIZE."
+            )
         self.diffusion_profile = profile
         self._diffusion_metrics = defaultdict(list)
         diffusion_compile_mode(args)  # reject a bad value before any work
+        args._unsloth_noise_rank = None  # args from an earlier run may still carry one
         super().__init__(model, args, *pos, **kwargs)
+        if args.world_size > 1:
+            # TP peers hold the same rows, so they must share their noise.
+            layout = getattr(self.accelerator, "parallelism_config", None)
+            peers = layout.non_data_parallel_size if layout is not None else 1
+            ranks, rank = self.accelerator.__dict__.get("_unsloth_tp_data") or (
+                args.world_size // peers,
+                args.process_index // peers,
+            )
+            self.args._unsloth_noise_rank = rank if ranks > 1 else None
         # A globally normalized loss already includes gradient accumulation in its denominator.
         self.model_accepts_loss_kwargs = self._uses_global_masked_tokens()
         if diffusion_compile_mode(args) == "full" and profile.compile_backbone:
