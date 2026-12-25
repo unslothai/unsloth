@@ -33,6 +33,8 @@ export interface ModelCatalogEntry {
   efforts: readonly ReasoningEffortLevel[];
   mandatory: boolean;
   defaultEffort: ReasoningEffortLevel | null;
+  /** The served template keeps earlier thoughts unless told otherwise. */
+  preserveThinking?: boolean;
   inputModalities: readonly string[] | null;
   maxOutputTokens: number | null;
   contextLength: number | null;
@@ -210,6 +212,7 @@ function fromLiveModel(model: ProviderModelCapabilityInfo): ModelCatalogEntry {
     efforts: sortReasoningEfforts(reasoning?.supported_efforts ?? []),
     mandatory: reasoning?.mandatory === true,
     defaultEffort: isEffortLevel(defaultEffort) ? defaultEffort : null,
+    preserveThinking: reasoning?.preserve_thinking_default === true,
     inputModalities: Array.isArray(model.input_modalities)
       ? model.input_modalities
       : null,

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as toolText from "../src/components/assistant-ui/tool-arg-text.ts";
 import * as activity from "../src/features/chat/lib/activity.ts";
 import { stableList } from "../src/features/chat/lib/stable-list.ts";
 import { en } from "../src/i18n/locales/en.ts";
@@ -35,6 +36,24 @@ test("each call reads as a verb and an object, and a failure in plain words; boo
     ["browser_navigate", { url: "localhost:3000" }, "r", "Couldn't open localhost", true],
   ];
   for (const [name, args, result, line, isError] of cases) assert.deepEqual(say([turn("m", tool(name, args, result, isError))]), line ? [line] : []);
+});
+
+test("a call that was not allowed says so, and is not grouped with the calls that ran", () => {
+  const refused = (name: string, args: unknown, outcome: string) => ({ ...tool(name, args, "The user declined to run this tool call."), provenance: { approval_outcome: outcome } });
+  const create = { path: "lease.md", edits: [{ old_string: "", new_string: "a" }] };
+  for (const outcome of ["denied", "expired", "cancelled", "unattended", "connection_changed"]) {
+    const calls = turn("m", refused("edit_file", create, outcome), refused("terminal", { command: "rm a.txt" }, outcome), refused("python", {}, outcome), refused("browser_click", {}, outcome));
+    assert.deepEqual(say([calls]), ["Not allowed: lease.md", "Not allowed: rm a.txt", "Not allowed: Python", "Not allowed: browser click"]);
+  }
+  const steps = activity.chatToolActivity([turn("m", { ...refused("edit_file", create, "denied"), toolCallId: "first" }, tool("edit_file", create, "Created ./lease.md (1 lines)"))]);
+  assert.deepEqual(activity.groupActivity(steps).map(({ items }) => activity.describeGroup(items, tr)), ["Not allowed: lease.md", "Created lease.md"]);
+  assert.equal(activity.arrangeActivity(steps, new Set()).failed, 0);
+});
+
+test("a call stopped at its question was not allowed; one stopped after it was allowed did run", () => {
+  const asked = (toolCallId: string, result?: string) => ({ ...tool("terminal", { command: `rm ${toolCallId}` }, result), toolCallId, toolApprovalId: `approval-${toolCallId}` });
+  toolText.noteUnansweredApproval("approval-a.txt");
+  assert.deepEqual(say([turn("m", asked("a.txt"), asked("b.txt"), asked("a.txt", "removed"))]), ["Not allowed: rm a.txt", "Ran rm b.txt · stopped", "Ran rm a.txt"]);
 });
 
 test("a call runs only while its turn streams; one left without a result was stopped", () => {
@@ -84,4 +103,14 @@ test("a streamed token hands back the same list, and a call that moves, ends or 
   assert.deepEqual(read([{ type: "text", text: "H" }, done, open]).map((item) => item.part), [1, 2]);
   assert.deepEqual(read([done, { ...open, result: "ok" }]).map((item) => item.state), ["done", "done"]);
   assert.deepEqual(read([done, open], false).map((item) => item.state), ["done", "stopped"]);
+});
+
+test("a call that moved to the background follows its task, even once the call is edited away", () => {
+  const notice = "tick\n[Started in the background as task bg-k3f9q2mx, and it keeps running. Do not start it again.\n- See its progress: background_task with {}]";
+  const calls = activity.chatToolActivity([turn("m", tool("terminal", { command: "npm test" }, notice))]);
+  assert.equal(calls[0].task, "bg-k3f9q2mx");
+  const task = { label: "bg-k3f9q2mx", kind: "terminal", command: "npm test", state: "running", exitCode: null, note: "" } as const;
+  const orphan = { ...task, label: "bg-aaaaaaaa" };
+  assert.deepEqual(activity.tasksWithoutCall([task, orphan], calls), [orphan]);
+  assert.equal(activity.taskActivityState({ ...task, state: "finished", exitCode: 3 }), "failed");
 });

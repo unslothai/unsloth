@@ -21,6 +21,8 @@ from utils.third_party_source import (
     import_deepseek_ocr_module,
 )
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 BODY = "VALUE = 'pinned'\n"
 
@@ -214,7 +216,8 @@ def test_the_trainer_entry_point_reports_success_from_the_pinned_source(tmp_path
     _write_package(pinned)
     monkeypatch.setattr(third_party_source, "ensure_deepseek_ocr_source", lambda *a, **k: pinned)
 
-    from core.training import trainer
+    with stubbed_unsloth():
+        from core.training import trainer
 
     assert trainer._ensure_deepseek_ocr_installed() is True
 
@@ -225,7 +228,8 @@ def test_the_trainer_entry_point_returns_false_when_the_source_is_unavailable(mo
 
     monkeypatch.setattr(third_party_source, "ensure_deepseek_ocr_source", unavailable)
 
-    from core.training import trainer
+    with stubbed_unsloth():
+        from core.training import trainer
 
     assert trainer._ensure_deepseek_ocr_installed() is False
 

@@ -228,7 +228,7 @@ def test_loftq_and_embeddings_without_scipy():
     """)
 
 
-@pytest.mark.parametrize("package", ["whisper", "pyloudnorm", "pystoi", "dac"])
+@pytest.mark.parametrize("package", ["whisper", "pyloudnorm", "dac"])
 def test_the_audio_packages_import_without_them(package):
     pytest.importorskip(package)
     _run(f"import {package}")

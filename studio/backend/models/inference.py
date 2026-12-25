@@ -726,8 +726,8 @@ class TranscribeRequest(SttContextSettings):
     )
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers' (default), 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp)",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
+        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
@@ -745,8 +745,8 @@ class SttLoadRequest(SttContextSettings):
     model: Optional[str] = Field(None, description = "STT model id; defaults server-side")
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers' (default), 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp)",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
+        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
@@ -2070,7 +2070,7 @@ class _InferenceRuntimeFields(BaseModel):
     )
     preserve_thinking_default: bool = Field(
         False,
-        description = "Default preserve_thinking value resolved for the active model family",
+        description = "Default preserve_thinking value resolved for the active chat template",
     )
     reasoning_effort_default: Optional[str] = Field(
         None,
@@ -3278,6 +3278,7 @@ class ChatCompletionRequest(BaseModel):
     _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_reasoning_effort: Optional[str] = PrivateAttr(default = None)
     _scheduled_seed: Optional[int] = PrivateAttr(default = None)
+    _scheduled_pictures: Optional[list] = PrivateAttr(default = None)
     _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
     _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 

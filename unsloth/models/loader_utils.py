@@ -600,8 +600,10 @@ def raise_if_bnb_cpu_spill(
     # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
     if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
         return
+    from .bnb_auto_offload import BnbDoesNotFit
+
     free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
-    raise ValueError(
+    raise BnbDoesNotFit(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
@@ -1387,6 +1389,23 @@ def expert_lora_rank_cap(plan):
 
 def auto_plan_expert_lora_rank():
     return _LAST_AUTO_PLAN["expert_lora_rank"]
+
+
+def planner_takes_config():
+    """Whether this unsloth_zoo's single GPU offload planner can size a model from a config instead of the repo."""
+    try:
+        from unsloth_zoo.device_map_planner import build_meta_model
+        return "config" in inspect.signature(build_meta_model).parameters
+    except Exception:
+        return False
+
+
+def planner_text_config(config, model_name):
+    """A copy of a text_only decoder's config for the planner, which may write to it. A nested config has no repo name, and the planner needs one to find a decoder class in the repo's code."""
+    config = copy.deepcopy(config)
+    if not getattr(config, "_name_or_path", None):
+        config._name_or_path = model_name
+    return config
 
 
 def auto_block_swap_last_plan():
@@ -3039,6 +3058,36 @@ def _private_fp8_cache_dir():
     return directory
 
 
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None; includes Transformers' skips."""
+    from ._meta_init import init_empty_weights_no_alloc
+    from ._utils import resolve_remote_code_model_class
+
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:
+        from transformers.integrations import get_keys_to_not_convert
+
+    # from_config cannot take a token or revision for remote code.
+    is_remote, remote_class = resolve_remote_code_model_class(
+        auto_model, config, model_name, trust_remote_code, **hub_kwargs
+    )
+    if is_remote and remote_class is None:
+        return None  # from_pretrained reports why
+    with init_empty_weights_no_alloc():
+        model = (
+            remote_class._from_config(config)
+            if is_remote
+            else auto_model.from_config(config, trust_remote_code = trust_remote_code)
+        )
+    odd = [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
+    ]
+    return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3089,7 +3138,8 @@ def _offline_quantize_to_fp8(
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    cache_name += "-" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    version = _fp8_source_version(source, revision, token)
+    cache_name += "-" + hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
     if revision is not None:
         # Sanitizing is lossy (release/v1 and release.v1 collapse), so a digest of the raw ref rides along and two refs never share an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3105,8 +3155,6 @@ def _offline_quantize_to_fp8(
     if not os.path.isdir(new_model_name):
         from ._utils import _apply_text_only_key_mapping
 
-        qconfig = _get_torchao_fp8_config(fp8_mode)
-        qconfig = TorchAoConfig(qconfig)
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
         device_map = (
@@ -3115,9 +3163,9 @@ def _offline_quantize_to_fp8(
             else "auto"
         )
         load_kwargs = dict(
-            torch_dtype = "auto",
+            # torchao converts while loading: its row mode takes bfloat16 only, and "auto" keeps a float32 / float16 repo.
+            torch_dtype = torch.bfloat16,
             device_map = device_map,
-            quantization_config = qconfig,
             trust_remote_code = trust_remote_code,
         )
         if text_config is not None:
@@ -3125,6 +3173,16 @@ def _offline_quantize_to_fp8(
             config = text_config
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        skips = None
+        if fp8_mode == "block":
+            skips = _fp8_block_skips(
+                auto_model, config, model_name, trust_remote_code, revision = revision, token = token
+            )
+        qconfig = TorchAoConfig(
+            _get_torchao_fp8_config(fp8_mode),
+            **({"modules_to_not_convert": skips} if skips else {}),
+        )
+        load_kwargs["quantization_config"] = qconfig
         with sync_load_when_quantizing(qconfig, config):
             model = auto_model.from_pretrained(
                 model_name,
@@ -3160,6 +3218,31 @@ def _offline_quantize_to_fp8(
 
 
 FP8_SOURCE_FILE = "unsloth_fp8_source.json"
+
+
+def _fp8_source_version(
+    source,
+    revision = None,
+    token = None,
+):
+    """Changes with the weights behind `source`: a model saved to the same folder again, or a repo's new commit,
+    must not load the FP8 copy of the old weights."""
+    if not os.path.isdir(source):
+        from transformers.utils import cached_file
+
+        # Not config._commit_hash: Transformers 4.57 leaves it None for Qwen2.5-VL. The cache path names the commit.
+        try:
+            path = cached_file(source, "config.json", revision = revision, token = token)
+        except OSError:
+            return ""
+        commit = re.search(r"[\\/]snapshots[\\/]([^\\/]+)[\\/]", path or "")
+        return f"\n{commit.group(1)}" if commit else ""
+    files = []
+    for entry in os.scandir(source):
+        if entry.name.endswith((".safetensors", ".bin", ".json", ".py")) and entry.is_file():
+            info = entry.stat()
+            files.append((entry.name, info.st_size, info.st_mtime_ns))
+    return "".join(f"\n{name} {size} {changed}" for name, size, changed in sorted(files))
 
 
 def _record_fp8_source(artifact, source, revision):
@@ -5826,25 +5909,54 @@ _ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 @contextlib.contextmanager
 def sync_load_when_quantizing(quantization_config, model_config):
     """Sync-load on-the-fly quantization: transformers 5.0-5.3 worker threads put full-precision
-    tensors on the card faster than they are quantized (5.4+ already loads these synchronously)."""
+    tensors on the card faster than they are quantized."""
     if getattr(quantization_config, "_unsloth_gguf_packed", False):
         # `gguf_packed = True`: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernels.
         from .gguf_packed import gguf_packed_load
         with gguf_packed_load():
             yield
         return
-    if (
-        quantization_config is None
-        or getattr(model_config, "quantization_config", None) is not None
-        or _ASYNC_LOAD_ENV in os.environ
-    ):
+    with keep_compile_settings():
+        if (
+            quantization_config is None
+            or getattr(model_config, "quantization_config", None) is not None
+            or _ASYNC_LOAD_ENV in os.environ
+        ):
+            yield
+            return
+        os.environ[_ASYNC_LOAD_ENV] = "1"
+        try:
+            yield
+        finally:
+            os.environ.pop(_ASYNC_LOAD_ENV, None)
+
+
+@contextlib.contextmanager
+def keep_compile_settings():
+    """Restore torch.compile settings torchao changes process-wide; left on, the first training step takes minutes."""
+    try:
+        from torch._inductor import config
+    except ImportError:
         yield
         return
-    os.environ[_ASYNC_LOAD_ENV] = "1"
+    names = (
+        "coordinate_descent_tuning",
+        "coordinate_descent_check_all_directions",
+        "force_fuse_int_mm_with_mul",
+        "fx_graph_cache",
+    )
+    before = {name: getattr(config, name) for name in names if hasattr(config, name)}
+    precision = (
+        torch.get_float32_matmul_precision()
+    )  # older torchao (0.16) lowers it to "high" as well
     try:
         yield
     finally:
-        os.environ.pop(_ASYNC_LOAD_ENV, None)
+        if torch.get_float32_matmul_precision() != precision:
+            torch.set_float32_matmul_precision(precision)
+        for name, value in before.items():
+            if getattr(config, name) != value:
+                setattr(config, name, value)
 
 
 def gptq_trainable_quantization_config(model_config, user_quantization_config):
@@ -6631,7 +6743,7 @@ def _get_fp8_mode_and_check_settings(
     load_in_8bit: bool = False,
     load_in_16bit: bool = False,
 ) -> str:
-    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either H100+ with torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
+    """Validate `load_in_fp8` settings/environment and return the fp8 mode ("row" or "block"). Requires torch 2.9.0+ and either an NVIDIA GPU with FP8 cores (compute capability 8.9, or 9.0 with fast_inference) and torchao 0.15.0+, or Intel XPU with torchao 0.18.0+ and fast_inference = False. fbgemm_gpu_genai 1.4.1+ is used if installed."""
     assert load_in_fp8 is not False
     if load_in_fp8 is True:
         fp8_mode = "row"  # default
@@ -6654,14 +6766,21 @@ def _get_fp8_mode_and_check_settings(
                 "Unsloth: On the fly `load_in_fp8` on Intel XPU needs `fast_inference = False`."
             )
         min_torchao = "0.18.0"
-    elif not (
-        torch.cuda.is_available()
-        and torch.version.cuda
-        and torch.cuda.get_device_capability() >= (9, 0)
-    ):
-        raise ValueError(
-            "Unsloth: On the fly `load_in_fp8` requires H100 GPUs or after. Try `unsloth/Qwen3-8B` instead."
-        )
+    else:
+        capability = (0, 0)
+        if torch.cuda.is_available() and torch.version.cuda:
+            capability = tuple(torch.cuda.get_device_capability())
+        if capability < (8, 9):
+            raise ValueError(
+                "Unsloth: this GPU cannot multiply in FP8, so `load_in_fp8` cannot convert a model here. "
+                "Use `load_in_4bit = True`, or 16 bit with `load_in_4bit = False`."
+            )
+        if capability < (9, 0) and fast_inference:
+            raise ValueError(
+                "Unsloth: `load_in_fp8` with `fast_inference = True` cannot convert a model on this GPU. "
+                "Set `fast_inference = False`, load a model that has an FP8 repository, or use "
+                "`load_in_4bit = True`."
+            )
 
     if Version(torch.__version__) < Version("2.9.0"):
         raise ValueError(

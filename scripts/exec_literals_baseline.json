@@ -82,13 +82,6 @@
     {
       "file": "unsloth/models/_utils.py",
       "sink": "exec",
-      "digest": "16b70ffbbdbad15f",
-      "count": 2,
-      "reason": "Re-imports a transformers config module by its dotted path, derived from the installed package layout, and runs a config source this file generated."
-    },
-    {
-      "file": "unsloth/models/_utils.py",
-      "sink": "exec",
       "digest": "48b77ebd764afeec",
       "count": 1,
       "reason": "Re-imports a transformers config module by its dotted path, derived from the installed package layout, and runs a config source this file generated."
@@ -145,9 +138,9 @@
     {
       "file": "unsloth/models/_utils.py",
       "sink": "exec",
-      "digest": "ffa18102ffbe15dd",
+      "digest": "e9369725d8fe8f41",
       "count": 2,
-      "reason": "Re-imports a transformers config module by its dotted path, derived from the installed package layout, and runs a config source this file generated."
+      "reason": "Runs the source of the installed transformers Trainer, read with inspect and edited by fixed rules, in a copy of the module's names."
     },
     {
       "file": "unsloth/models/cohere.py",
@@ -250,16 +243,9 @@
     {
       "file": "unsloth/models/llama.py",
       "sink": "exec",
-      "digest": "bf2e8c51f0f6c2ed",
+      "digest": "3f80b11dbae225c9",
       "count": 1,
-      "reason": "Installs the patched inner training loop and attention this file generates from a fixed template."
-    },
-    {
-      "file": "unsloth/models/llama.py",
-      "sink": "exec",
-      "digest": "ffa18102ffbe15dd",
-      "count": 1,
-      "reason": "Installs the patched inner training loop and attention this file generates from a fixed template."
+      "reason": "Runs the source of the installed transformers Trainer, read with inspect and edited by fixed rules, in a copy of the module's names."
     },
     {
       "file": "unsloth/models/mistral.py",

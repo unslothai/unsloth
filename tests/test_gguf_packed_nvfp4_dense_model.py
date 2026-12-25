@@ -168,6 +168,17 @@ def test_dense_base_for_exports_holds_every_weight(pair, tmp_path, merged):
         torch.testing.assert_close(got[name], value, rtol = 1e-5, atol = 1e-6)
 
 
+def test_plain_save_pretrained_reloads_with_the_same_weights(pair, tmp_path):
+    from transformers import AutoModelForCausalLM
+
+    packed, dense = pair
+    packed.save_pretrained(str(tmp_path))
+    again = AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.float32).state_dict()
+    for name, value in dense.state_dict().items():
+        torch.testing.assert_close(again[name], value, rtol = 1e-5, atol = 1e-6)
+    assert _linears(packed)  # the live model stays packed
+
+
 @pytest.mark.parametrize("unmerged", (False, True), ids = ("merged", "unmerged_again"))
 def test_merged_save_finds_its_base_after_merge_adapter(files, tmp_path, monkeypatch, unmerged):
     # A 16-bit head and LoRA on every Linear: no packed layer is left, and the GGUF folder is no checkpoint.

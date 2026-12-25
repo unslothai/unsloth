@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import types
 import numpy as np
 import pytest
 import torch
@@ -89,13 +90,15 @@ def test_generic_decode_graph_fingerprint_does_not_decode(decoded, monkeypatch):
         pass
 
     quant = Quantized(4, 4)
-    quant.weight.quant_state = type("QS", (), {"absmax": torch.ones(1)})()
+    quant.weight.quant_state = types.SimpleNamespace(absmax = torch.ones(1))
     tree.add_module("quant", quant)
     decoded.update(bytes = 0, calls = 0)
     fp = GG._fingerprint(tree)
     assert fp is not None
     assert decoded["bytes"] == 0, decoded
-    assert (id(quant.weight.quant_state), quant.weight.quant_state.absmax.data_ptr()) in fp
+    state = quant.weight.quant_state
+    absmax = (state.absmax.data_ptr(), state.absmax.dtype, tuple(state.absmax.shape))
+    assert (id(state), (absmax,)) in fp
     packed = tree.base_model.model.proj.base_layer.weight_packed
     assert (packed.data_ptr(), packed.dtype, tuple(packed.shape)) in fp
 

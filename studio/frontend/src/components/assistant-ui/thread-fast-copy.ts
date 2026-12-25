@@ -2,12 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 /**
- * Copy handler that writes text/plain itself, skipping the costly styled text/html flavour.
+ * Copy handler that writes text/plain and a small text/html itself, skipping the costly styled one.
  * `Selection.toString()` differs from the clipboard's text/plain, so the known deltas (img alt,
  * U+00A0, text-transform) are patched into the live DOM for one synchronous turn, the engine's own
  * `toString()` is read, and everything is restored. Only engines whose `toString()` is proven to
  * match (Chromium) take this path; form controls are refused, since a password could leak.
  */
+
+import { selectionHtml } from "./thread-copy-html.ts";
 
 /** Why a copy was left to the browser. Named so a test can assert the reason, not just the miss. */
 export type NativeCopyReason =
@@ -338,11 +340,15 @@ export function attachThreadFastCopy(viewport: HTMLElement): () => void {
     if (!engineClipboardIsMapped(view as Window & typeof globalThis)) return;
 
     let text: string;
+    let html = "";
     try {
       text = faithfulSelectionText(
         selection as Selection,
         scopeElement(selection as Selection, viewport),
       );
+      if (selection?.rangeCount === 1) {
+        html = selectionHtml(selection.getRangeAt(0), text);
+      }
     } catch {
       // The patch failed; let the browser copy (slow and right beats fast and wrong).
       return;
@@ -352,6 +358,7 @@ export function attachThreadFastCopy(viewport: HTMLElement): () => void {
 
     event.preventDefault();
     event.clipboardData?.setData("text/plain", text);
+    if (html !== "") event.clipboardData?.setData("text/html", html);
   };
 
   viewport.addEventListener("copy", onCopy);

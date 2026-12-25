@@ -1068,7 +1068,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             access TEXT NOT NULL DEFAULT 'sandboxed',
             sandbox_level TEXT NOT NULL DEFAULT 'high',
             max_tool_calls INTEGER NOT NULL DEFAULT 50,
-            max_run_minutes INTEGER NOT NULL DEFAULT 30
+            max_run_minutes INTEGER NOT NULL DEFAULT 30,
+            language TEXT
         )
         """
     )
@@ -1101,6 +1102,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
+    if "language" not in scheduled_task_cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN language TEXT")
     if "tools_json" not in scheduled_task_cols:
         # One unit: the column marks the migration done, so it can't land without the backfill.
         conn.execute("SAVEPOINT scheduled_task_tools")
@@ -2686,6 +2689,17 @@ def _chat_message_from_row(row: sqlite3.Row) -> dict:
 
 class ChatThreadDeletedError(RuntimeError):
     """Raised when a stale writer tries to recreate a deleted thread id."""
+
+
+def chat_thread_deleted(thread_id: str) -> bool:
+    conn = get_connection()
+    try:
+        _raise_if_chat_thread_deleted(conn, thread_id)
+        return False
+    except ChatThreadDeletedError:
+        return True
+    finally:
+        conn.close()
 
 
 def _raise_if_chat_thread_deleted(conn: sqlite3.Connection, thread_id: str) -> None:
@@ -5157,10 +5171,14 @@ def _chat_attachment_inventory_entries(
     return entries
 
 
-def count_chat_message_attachments(
-    attachments_json: Optional[str], content_json: Optional[str]
-) -> int:
-    return len(_chat_attachment_inventory_entries(attachments_json, content_json))
+def chat_attachment_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Attachments per message id, from the inventory: counting them anew hashes every stored picture."""
+    _ensure_chat_attachment_inventory_current(conn)
+    return dict(
+        conn.execute(
+            "SELECT message_id, COUNT(*) FROM chat_attachment_inventory GROUP BY message_id"
+        ).fetchall()
+    )
 
 
 def _replace_chat_attachment_inventory(
@@ -6364,6 +6382,40 @@ def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> b
             (project_id, thread_id, sha256),
         ).fetchone()
         return row is not None
+    finally:
+        conn.close()
+
+
+def chat_message_thread_id(message_id: str) -> Optional[str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT thread_id FROM chat_messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        return row["thread_id"] if row is not None else None
+    finally:
+        conn.close()
+
+
+def chat_attachment_files(session_ids: Optional[Iterable[str]] = None) -> set[tuple[str, str]]:
+    """(sha256, name) of the documents held by the chats that use these tool sessions: a chat's own
+    id, or ``project-<id>`` for a project's chats. By default those of every chat."""
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        rows = conn.execute(
+            """
+            WITH sessions AS (SELECT value FROM json_each(?1))
+            SELECT DISTINCT i.original_sha256, i.name
+            FROM chat_attachment_inventory i
+            JOIN chat_messages m ON m.id = i.message_id
+            JOIN chat_threads t ON t.id = m.thread_id
+            WHERE i.original_sha256 IS NOT NULL
+              AND (?1 IS NULL OR t.id IN sessions OR 'project-' || t.project_id IN sessions)
+            """,
+            (None if session_ids is None else json.dumps(list(session_ids)),),
+        ).fetchall()
+        return {(row[0], row[1]) for row in rows}
     finally:
         conn.close()
 
@@ -7599,6 +7651,24 @@ def get_external_import_mark(source: str, session_id: str) -> Optional[tuple[int
             (source, session_id),
         ).fetchone()
         return None if row is None else (row["turns_imported"], row["revision"])
+    finally:
+        conn.close()
+
+
+def get_external_import_states(source: str) -> tuple[dict[str, int], dict[str, tuple[int, str]]]:
+    """Chat revisions and session marks; any write to a chat moves its revision."""
+    conn = get_connection()
+    try:
+        chats = conn.execute(
+            "SELECT t.id, COALESCE(r.revision, 0) FROM chat_threads AS t"
+            " LEFT JOIN chat_history_revisions AS r ON r.scope = t.id"
+        ).fetchall()
+        marks = conn.execute(
+            "SELECT session_id, turns_imported, revision FROM external_import_sessions"
+            " WHERE source = ?",
+            (source,),
+        ).fetchall()
+        return {row[0]: row[1] for row in chats}, {row[0]: (row[1], row[2]) for row in marks}
     finally:
         conn.close()
 
