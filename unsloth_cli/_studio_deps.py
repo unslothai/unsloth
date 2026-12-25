@@ -605,8 +605,9 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
                 # A trailing slash is a directory entry, which has nothing to check.
                 if not rel or rel.endswith("/"):
                     continue
-                # Installer-owned metadata drifts from its recorded size; .pyc is regenerated.
-                if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith(".pyc"):
+                # Installer-owned metadata drifts from its recorded size; .pyc is regenerated; nothing loads a .a,
+                # so our Docker image leaves them out.
+                if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith((".pyc", ".a")):
                     continue
                 try:
                     target = dist.locate_file(rel)

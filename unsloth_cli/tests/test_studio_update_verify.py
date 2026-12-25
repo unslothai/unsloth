@@ -160,6 +160,14 @@ def test_a_file_missing_in_a_linked_folder_is_not_damage(site, tmp_path):
     assert _deps().damaged_installed_files() == ["own: nvidia/own/lib/c.so is missing"]
 
 
+def test_a_missing_static_library_is_not_damage(site):
+    _make_dist(site, "numpy", {"numpy/lib/libnpymath.a": b"x", "numpy/core.so": b"x"})
+    (site / "numpy/lib/libnpymath.a").unlink()
+    assert _deps().damaged_installed_files() == []
+    (site / "numpy/core.so").unlink()
+    assert _deps().damaged_installed_files() == ["numpy: numpy/core.so is missing"]
+
+
 def test_deletion_is_seen_whatever_Distribution_files_does(site):
     # Distribution.files differs across CPython versions for missing files, so RECORD is parsed directly.
     import importlib.metadata as md
