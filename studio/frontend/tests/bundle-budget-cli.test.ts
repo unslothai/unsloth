@@ -50,7 +50,7 @@ function fixture(
     writeFileSync(join(root, "dist", "index.html"), html);
     writeFileSync(
       join(root, "dist", "assets", "index-aaa.js"),
-      "console.log(1)\n",
+      'import{a}from"./react-bbb.js";console.log(a)\n',
     );
     writeFileSync(
       join(root, "dist", "assets", "react-bbb.js"),
@@ -94,12 +94,42 @@ test("running through a symlinked checkout still runs the check", () => {
   );
 });
 
-test("an entry with no modulepreload links is a shape change, not a small app", () => {
+test("an import the page does not preload is a shape change, not a small app", () => {
   const html = INDEX_HTML.replace(/<link rel="modulepreload"[^>]*>\n?/, "");
   const { code, err } = runIn(fixture({ html }));
   assert.equal(code, 2);
+  assert.ok(err.includes("assets/react-bbb.js"), err);
   assert.ok(err.includes("modulepreload"), err);
   assert.ok(err.includes("nothing trustworthy to measure"), err);
+});
+
+test("a start joined into one file is measured", () => {
+  const html = INDEX_HTML.replace(/<link rel="modulepreload"[^>]*>\n?/, "");
+  const root = fixture({ html });
+  writeFileSync(
+    join(root, "dist", "assets", "index-aaa.js"),
+    "const sample = 'import x from \"./not-built.js\"';console.log(sample);import(\"./react-bbb.js\")\n",
+  );
+  const { code, out } = runIn(root);
+  assert.equal(code, 0);
+  assert.match(out, /transfer, 1 chunks/);
+});
+
+test("a start split into many files exits 1 and names the plugin", () => {
+  const names = Array.from({ length: 40 }, (_, i) => `part-${i}.js`);
+  const links = names
+    .map(
+      (name) =>
+        `<link rel="modulepreload" crossorigin href="/assets/${name}">`,
+    )
+    .join("\n");
+  const root = fixture({ html: INDEX_HTML.replace("</head>", `${links}</head>`) });
+  for (const name of names) {
+    writeFileSync(join(root, "dist", "assets", name), "export {};\n");
+  }
+  const { code, err } = runIn(root);
+  assert.equal(code, 1);
+  assert.ok(err.includes("vite-plugin-start-files.ts"), err);
 });
 
 test("the inlined-entry layout is measured, not rejected", () => {
