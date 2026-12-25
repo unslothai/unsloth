@@ -12,7 +12,7 @@ const TOKEN = /(--[\w-]+):\s*([^;]+);/g;
 const HEX = /^#[0-9a-f]{6}$/i;
 const PALETTE_ATTR = /data-palette="([\w-]+)"/g;
 const DIM_RULE =
-  /\n\t:root:is\(([^)]*)\)\.dark\s+\.composer-pill-btn\[data-active="false"\]:not\([^)]*\) \{\s*color: color-mix\(in oklab, var\(--foreground-base\) (\d+)%, transparent\);/;
+  /\n\t:root:is\(([^)]*)\)\.dark\s+\.composer-pill-btn\[data-active="false"\]:not\([^)]*\) \{\s*color: color-mix\(in oklab, var\(--foreground\) calc\((\d+)% \/ min\(1, var\(--contrast-wash-gain, 1\)\)\), transparent\);/;
 const COLLIDES = 0.1;
 // OKLab chroma. Below this a dimmer accent reads as faded ink rather than a colour: Espresso is 0.105, the next palette 0.121.
 const NEAR_GREY = 0.11;
