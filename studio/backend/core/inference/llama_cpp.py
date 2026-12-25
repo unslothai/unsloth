@@ -17517,7 +17517,7 @@ _PIN_OPT_INS = (
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = frozenset({"gfx1151"}),
     ),
-    # llama.cpp takes it only on a lone AMD integrated GPU, for batches of 64+ tokens.
+    # llama.cpp uses it only for batches of 64+ tokens.
     _PinOptIn(
         "GGML_VK_SITU",
         "UNSLOTH_VK_SITU",
@@ -42930,7 +42930,6 @@ class LlamaCppBackend:
 
         def _pin_hip_arch() -> Optional[str]:
             if _pin_backend() == "vulkan":
-                # Vulkan reports a name, not a gfx version.
                 names = [str(r.get("name") or "") for r in self._run_vulkan_probe(cmd[0])]
                 lone = len(names) == 1 and _VULKAN_LARGE_APU_NAME_RE.search(names[0])
                 return "gfx1151" if lone else None
