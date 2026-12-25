@@ -224,6 +224,15 @@ test("each model keeps its own sampling and prompt until the Compare changes it"
   assert.deepEqual(page.sent("pair"), ["only for A", 0.2]);
 });
 
+test("typing the number a changed Compare already shows sets it for both models", async () => {
+  const page = await start("compare-same-number");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.heat(RECOMMENDED[A]);
+  page.load(B);
+  assert.deepEqual(page.sent("pair"), [FRENCH, RECOMMENDED[A]]);
+});
+
 test("a slider put back where it was leaves each model its own again", async () => {
   const page = await start("compare-put-back");
   page.openCompare("pair");

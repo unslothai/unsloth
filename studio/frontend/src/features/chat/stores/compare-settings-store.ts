@@ -570,8 +570,13 @@ function ownedParams(state: ChatRuntime, params: InferenceParams): PresetOwnedPa
   return owned.maxTokens >= top ? { ...owned, maxTokens: REMEMBERED_MAX_TOKENS_MAX } : owned;
 }
 
+/** The setting the next setParams was called for: typing the number already shown is a choice too. */
+let editedKey: RecommendedSamplingKey | undefined;
+
 const setParams: ChatRuntime["setParams"] = (params, options) => {
   const state = useChatRuntimeStore.getState();
+  const edited = editedKey;
+  editedKey = undefined;
   const next = ownedParams(state, params);
   const others = (Object.keys(params) as (keyof InferenceParams)[]).filter(
     (key) => !(key in next) && params[key] !== state.params[key],
@@ -588,6 +593,7 @@ const setParams: ChatRuntime["setParams"] = (params, options) => {
   }
   const shown = ownedParams(state, shownState(state).params);
   const moved = new Set(OWNED_KEYS.filter((key) => next[key] !== shown[key]));
+  if (edited) moved.add(edited);
   // The number and who picks it are one choice.
   if (moved.has("minP") || moved.has("minPMode")) moved.add("minP").add("minPMode");
   if (moved.size > 0) change({ set: pick(next, [...moved]) });
@@ -600,7 +606,8 @@ const setActivePreset: ChatRuntime["setActivePreset"] = (name) => {
   change({ preset: name, ...(preset && { set: { maxTokens: preset.params.maxTokens } }) });
 };
 
-const setActivePresetSource: ChatRuntime["setActivePresetSource"] = (source) => {
+const setActivePresetSource: ChatRuntime["setActivePresetSource"] = (source, edited) => {
+  editedKey = source === "modified" ? edited : undefined;
   const { openId, byPair, waiting } = useCompareSettingsStore.getState();
   if (source === "builtin-default" && openId !== null && (byPair[openId] || waiting[openId])) {
     change({ undo: RECOMMENDED_SAMPLING_KEYS });
