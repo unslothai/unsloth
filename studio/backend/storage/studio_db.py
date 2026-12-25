@@ -6717,27 +6717,39 @@ def _same_question_groups(
         parents[thread_id] = _displayed_parent_ids(messages)
         questions.update(message["id"] for message in messages if message["role"] == "user")
 
-    def turn(row) -> int:
-        above: set[str] = set()
-        message_id = row["id"]
-        while message_id and message_id not in above:
-            above.add(message_id)
-            message_id = parents[row["thread_id"]].get(message_id)
-        return len(above & questions)
-
-    def same_question(a, b) -> bool:
-        if a["thread_id"] != b["thread_id"]:
-            sent_apart = abs(a["created_at"] - b["created_at"])
-            return sent_apart <= _COMPARE_SEND_WINDOW_MS and turn(a) == turn(b)
-        of_thread = parents[a["thread_id"]]
-        return (of_thread[a["id"]] or None) == (of_thread[b["id"]] or None)
-
-    groups: list[list] = []
+    versions: dict[tuple, list] = {}
     for row in rows:
-        same = [group for group in groups if any(same_question(row, held) for held in group)]
-        groups = [group for group in groups if group not in same]
-        groups.append([row, *(held for group in same for held in group)])
-    return groups
+        parent = parents[row["thread_id"]][row["id"]] or None
+        versions.setdefault((row["thread_id"], parent), []).append(row)
+    if len({thread_id for thread_id, _ in versions}) == 1:
+        return list(versions.values())
+
+    turn_of: dict[str, int] = {}
+
+    def turn(row) -> int:
+        above: list[str] = []
+        message_id = row["id"]
+        while message_id and message_id not in turn_of:
+            turn_of[message_id] = 0
+            above.append(message_id)
+            message_id = parents[row["thread_id"]].get(message_id)
+        count = turn_of.get(message_id, 0)
+        for message_id in reversed(above):
+            count += message_id in questions
+            turn_of[message_id] = count
+        return count
+
+    def sent_together(a, b) -> bool:
+        apart = abs(a["created_at"] - b["created_at"])
+        return a["thread_id"] != b["thread_id"] and apart <= _COMPARE_SEND_WINDOW_MS
+
+    turns: dict[int, list[list]] = {}
+    for group in versions.values():
+        of_turn = turns.setdefault(turn(group[0]), [])
+        same = [held for held in of_turn if any(sent_together(a, b) for a in group for b in held)]
+        of_turn[:] = [held for held in of_turn if held not in same]
+        of_turn.append([*group, *(row for held in same for row in held)])
+    return [group for of_turn in turns.values() for group in of_turn]
 
 
 def _same_content_groups(
