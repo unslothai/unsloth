@@ -198,20 +198,22 @@ def _without_local_links(character: sqlite3.Row) -> dict:
     return {**dict(character), "extensions_json": characters_db._dumps(extensions)}
 
 
-def _id_here(character: dict) -> Optional[str]:
+def _id_here(character: dict, taken: set[str]) -> Optional[str]:
     starters.seed_starters()
     with studio_db.connection() as conn:
         rows = conn.execute(
             "SELECT ch.*, s.starter_id FROM characters ch"
-            " LEFT JOIN character_starters s ON s.seeded_at = ch.created_at"
+            " LEFT JOIN character_starters s"
+            " ON s.seeded_at = ch.created_at AND ch.updated_at = ch.created_at"
             " WHERE ch.id = :id OR ch.name = :name OR s.starter_id = :starter_id"
-            " ORDER BY ch.id = :id DESC",
+            " ORDER BY ch.id = :id DESC, ch.rowid",
             character,
         ).fetchall()
     for row in map(_without_local_links, rows):
-        if (
-            row["id"] == character["id"]
-            or (row["starter_id"] and row["starter_id"] == character["starter_id"])
+        if row["id"] == character["id"]:
+            return row["id"]
+        if row["id"] not in taken and (
+            (row["starter_id"] and row["starter_id"] == character["starter_id"])
             or all(row[key] == character[key] for key in _DEFINITION)
         ):
             return row["id"]
@@ -234,13 +236,13 @@ def _scene(conn: sqlite3.Connection, session_id: str) -> Optional[dict]:
         " WHERE c.thread_id = ? ORDER BY c.position",
         (session_id,),
     ).fetchall()
-    return {
-        **dict(scene),
-        "persona": dict(persona) if persona else None,
-        "cast": [
-            {**member, "id_here": _id_here(member)} for member in map(_without_local_links, cast)
-        ],
-    }
+    members = [_without_local_links(member) for member in cast]
+    # Two copies of one character stay two members of their group.
+    taken = {member["id"] for member in members}
+    for member in members:
+        member["id_here"] = _id_here(member, taken)
+        taken.add(member["id_here"])
+    return {**dict(scene), "persona": dict(persona) if persona else None, "cast": members}
 
 
 def _copy_row(conn: sqlite3.Connection, table: str, row: dict) -> None:

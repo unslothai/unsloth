@@ -567,6 +567,61 @@ def test_unsloth_import_keeps_an_edited_starter_apart_from_the_built_in_one(othe
     assert names.count("Teacher") == 2
 
 
+def test_unsloth_import_does_not_reuse_a_built_in_assistant_edited_here(other, monkeypatch):
+    from core.characters import starters
+    from storage import characters_db
+
+    _own, _teacher, opened = _add_source_assistants(other, monkeypatch)
+    starters.seed_starters()
+    mine = next(c for c in characters_db.list_characters() if c["name"] == "Teacher")
+    characters_db.update_character(mine["id"], {"description": "Only teach chess."})
+    run_import(unsloth.SOURCE, home = other)
+    scene = characters_db.get_chat_scene(_thread(unsloth.SOURCE, opened["teacher"])["id"])
+    assert characters_db.get_character(scene["cast"][0]["characterId"])["description"] == (
+        "An older release's wording."
+    )
+    assert characters_db.get_character(mine["id"])["description"] == "Only teach chess."
+
+
+def test_unsloth_import_keeps_two_copies_of_one_character_in_a_group(other, monkeypatch):
+    from core.characters import chats
+    from storage import characters_db
+
+    fields = {"name": "Twin", "description": "Same."}
+    here = characters_db.create_character(fields)["id"]
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        first, second = (characters_db.create_character(fields)["id"] for _ in range(2))
+        group = chats.create_character_chat(
+            character_ids = [first, second], persona_id = None, user_name = "Me"
+        )["threadId"]
+
+    def reply(number, speaker):
+        with monkeypatch.context() as m:
+            m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+            turn = _msg(group, number, None, "assistant", _text("ok"))
+            turn |= {"metadata": {"roleplay": {"kind": "reply", "speakerId": speaker}}}
+            turn |= {"createdAt": studio_db.now_ms() + number}
+            studio_db.sync_chat_messages(group, [turn], prune_missing = False)
+
+    def speakers():
+        run_import(unsloth.SOURCE, home = other)
+        rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, group)["id"])
+        return [
+            row["metadata"]["roleplay"]["speakerId"]
+            for row in rows
+            if row["content"] == _text("ok")
+        ]
+
+    reply(8, first)
+    reply(9, second)
+    assert speakers() == [here, second]
+    cast = characters_db.get_chat_scene(_thread(unsloth.SOURCE, group)["id"])["cast"]
+    assert [member["characterId"] for member in cast] == [here, second]
+    reply(10, first)
+    assert speakers() == [here, second, here]
+
+
 def test_unsloth_import_leaves_out_an_assistant_picture_that_is_not_an_image(other, monkeypatch):
     from storage import characters_db
 
