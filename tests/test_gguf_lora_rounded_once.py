@@ -5,6 +5,7 @@
 than half a rounding step of the base output is kept, in the output and in the input gradient."""
 
 import contextlib
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -189,6 +190,32 @@ def test_compiled(name):
     assert torch.allclose(cy.float(), y.float(), rtol = 0.02, atol = 1e-2)
     for share in _shares(layer, torch.compile(layer, backend = "aot_eager"), *_data()):
         assert 0.9 < share < 1.1
+
+
+@pytest.mark.parametrize("name", list(BASES))
+def test_a_compiled_recompute_decodes_the_weight_once(name, monkeypatch):
+    """A checkpoint's second forward keeps the decoded weight for its backward, with the same bits."""
+    model, layer = _lora(BASES[name]())
+    x, dy = _data(300)
+    base, decodes = layer.base_layer, []
+
+    def dequantize(*args):
+        decodes.append(1)
+        return gp.gguf_ops().dequantize(*args)
+
+    ops = SimpleNamespace(linear = gp.gguf_ops().linear, dequantize = dequantize)
+    shared = (ops, base.weight_packed, base.ggml_type, [N, K], None, False)
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    monkeypatch.setattr(gp, "_shared_graph_args", lambda module, inverse = None: shared)
+    want = _run(model, x, dy)
+    monkeypatch.setattr(gp, "_reuse_recompute_weight", lambda: True)
+    decodes.clear()
+    got = _run(model, x, dy)
+    assert len(decodes) == 1
+    assert all(torch.equal(a, b) for a, b in zip(got, want))
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.bfloat16):
+        model(x)
+    assert len(decodes) == 1
 
 
 def test_the_state_of_a_gguf_base_adds_the_lora_first():

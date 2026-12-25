@@ -674,6 +674,26 @@ def _shared_weight(shared, dtype, rows):
     return torch.ops.unsloth.gguf_cached_dense(packed, ggml_type, shape, dtype, inverse, rows)
 
 
+def recompute_dense_weight(module, dtype, rows):
+    """In a compiled layer's checkpoint recompute: the decoded weight, for this forward and the backward that follows it,
+    as `UnslothGGUFLinear.forward` keeps it (one decode, not two). None elsewhere: the packed blocks are read."""
+    if (
+        not _compiling()
+        or not torch.is_grad_enabled()
+        or not _reuse_recompute_weight()
+        or "_unsloth_gguf_int8_codes" in module.__dict__
+        or "_unsloth_gguf_packed_home" in module.__dict__
+        or _keeps_output(module, module._parameters["weight_packed"])
+    ):
+        return None
+    shared = _shared_graph_args(module, module._inverse_permutation())
+    if shared is None:
+        return None
+    weight = _shared_weight(shared, dtype, rows)
+    _count_kept_weight(weight.device, weight.numel() * weight.element_size())
+    return weight
+
+
 class _GGUFLinearFunction(torch.autograd.Function):
     """Frozen packed base: forward and dX only. Nothing 16-bit is saved for backward and dX decodes again, except
     in a gradient-checkpoint recompute (`keep_weight`), whose backward follows at once: the decoded weight is

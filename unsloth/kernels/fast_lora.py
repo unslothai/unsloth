@@ -2469,6 +2469,11 @@ def packed_gguf_lora_forward(proj, x, args, kwargs):
     if not _is_compiling():
         PACKED_GGUF_LORA_STATS["fused"] += 1
     shape, X = x.shape, x if x.dtype is dtype else x.to(dtype)
+    from ..models.gguf_packed import recompute_dense_weight
+
+    dense = recompute_dense_weight(proj.base_layer, dtype, X.numel() // shape[-1])
+    if dense is not None:
+        W, W_quant = dense, None
     # LoRA_W's backward reads (batch, tokens, hidden).
     out = _apply(LoRA_W, X if len(shape) == 3 else X.reshape(1, -1, shape[-1]), W, W_quant, A, B, S)
     if proj.base_layer.bias is not None:
