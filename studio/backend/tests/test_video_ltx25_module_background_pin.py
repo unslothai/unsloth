@@ -51,8 +51,11 @@ def placed(fake, monkeypatch):  # noqa: F811
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda *_a, **_k: 64 << 10)
     monkeypatch.setattr(dm, "trim_host_heap_after_pin", lambda *_a, **_k: None)
 
+    pipes = []
+
     def make(spare = 0, device = "meta"):
         pipe = _pipe(device, "transformer", "connectors", "vae")
+        pipes.append(pipe)
         pipe.model_cpu_offload_seq = "text_encoder->connectors->transformer->vae"
         dm.request_fast_pins(pipe)
         dm.request_background_pins(pipe)
@@ -63,7 +66,11 @@ def placed(fake, monkeypatch):  # noqa: F811
         dm.apply_memory_plan(pipe, _plan(), device = device)
         return pipe
 
-    return make
+    yield make
+    # A thread that outlives its test pins through the next test's patches.
+    for pipe in pipes:
+        dm.stop_background_pins(pipe)
+        assert all(pinner.join(0) for pinner in getattr(pipe, dm._PENDING_PINS_ATTR, None) or ())
 
 
 def _locked(module):

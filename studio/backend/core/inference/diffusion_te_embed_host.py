@@ -27,6 +27,55 @@ def enabled() -> bool:
     return (os.environ.get(EMBED_HOST_ENV) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
+def merge_tied_token_tables(model: Any) -> int:
+    """Point T5/UMT5's duplicate embedding modules at the table owner ``get_input_embeddings`` returns. Call before hooks go on; never raises."""
+    if not enabled():
+        return 0
+    try:
+        import torch
+
+        emb = model.get_input_embeddings()
+        if type(emb) is not torch.nn.Embedding:
+            return 0
+
+        def plain(module: Any) -> bool:
+            return not (
+                "forward" in module.__dict__
+                or module._forward_hooks
+                or module._forward_pre_hooks
+                or module._buffers
+                or hasattr(module, "_diffusers_hook")
+                or hasattr(module, "_hf_hook")
+            )
+
+        def lookup(module: Any) -> tuple:
+            return (
+                module.padding_idx,
+                module.max_norm,
+                module.norm_type,
+                module.scale_grad_by_freq,
+                module.sparse,
+            )
+
+        if not plain(emb):
+            return 0
+        twins = [
+            (parent, name)
+            for parent in model.modules()
+            for name, child in parent._modules.items()
+            if type(child) is torch.nn.Embedding
+            and child is not emb
+            and child.weight is emb.weight
+            and plain(child)
+            and lookup(child) == lookup(emb)
+        ]
+        for parent, name in twins:
+            parent._modules[name] = emb
+        return len(twins)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def file_mapped(tensor: Any) -> bool:
     """Whether a contiguous CPU tensor's bytes lie inside one file-backed mapping (Linux ``/proc/self/maps``)."""
     if not sys.platform.startswith("linux"):

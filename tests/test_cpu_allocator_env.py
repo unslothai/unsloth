@@ -73,6 +73,7 @@ def test_runs_before_anything_imports_torch():
         "_import_gc",
         "_import_metadata_cache",
         "_windows_refused_libraries",
+        "_windows_without_scipy",
         "_cpu_allocator_env",
     }
     for node in body[:call]:

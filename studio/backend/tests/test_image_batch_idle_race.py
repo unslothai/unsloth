@@ -1739,3 +1739,118 @@ def test_every_race_render_blocks_the_engines_oom_retry(monkeypatch):
     )
     assert any(n == 1 for n, _ in seen) and any(n == 2 for n, _ in seen)
     assert all(blocked for _, blocked in seen), seen
+
+
+def _spells(
+    monkeypatch,
+    *,
+    stop_at,
+    between = lambda state, finished: None,
+    spells = 40,
+):
+    """Race batch 2 in idle spells of ``stop_at`` calls each: (calls spent, report of the last spell, finished)."""
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    state = types.SimpleNamespace(cuda_graphs = (), speed_optims = ())
+    now, spell, total, finished = {"t": 0.0}, {"n": 0}, 0, {}
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        spell["n"] += 1
+        if spell["n"] > stop_at:
+            raise RuntimeError("Diffusion generation was cancelled.")
+        rows = list(prompts) if prompts else [prompt]
+        now["t"] += 1.0 if len(rows) == 1 else 1.5
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    for _ in range(spells):
+        spell["n"] = 0
+        report = race.run_race(
+            generate,
+            state,
+            idle = lambda: spell["n"] <= stop_at,
+            width = 1024,
+            height = 1024,
+            steps = 4,
+            guidance = 1.0,
+            sizes = (2,),
+            repeats = 5,
+            clock = lambda: now["t"],
+            idle_safe = True,
+            finished = finished,
+        )
+        total += min(spell["n"], stop_at)
+        if not report.get("aborted"):
+            break
+        between(state, finished)
+    return total, report, finished
+
+
+def test_an_aborted_size_goes_on_from_its_finished_repeats(monkeypatch):
+    """Warm-ups (2 calls), five repeats (3 calls each) and the checks never fit a spell of 12 calls: each spell
+    started the size from zero, so a user who came back often paid for the race and never got a verdict."""
+    _, whole, _ = _spells(monkeypatch, stop_at = 1000)
+    calls, report, finished = _spells(monkeypatch, stop_at = 12)
+    assert not report.get("aborted") and calls <= 36
+    assert report["sizes"]["2"]["promoted"] and report["sizes"]["2"]["repeats"] == 5
+    drop = lambda verdict: {k: v for k, v in verdict.items() if k != "t"}  # noqa: E731
+    assert drop(report["sizes"]["2"]) == drop(whole["sizes"]["2"]), "the verdict of one long spell"
+    assert finished == {}
+
+
+def _kernel_race_wins():
+    """The deferred INT8 race's worker runs one winning unit; the next user render switches to the winner."""
+    int8_defer.schedule(0, [lambda: 1], None, before = lambda: True, after = lambda: None)
+    int8_defer.render_begin()
+    int8_defer.render_end()
+    deadline = time.monotonic() + 30
+    while not int8_defer.refresh_pending() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert int8_defer.refresh_pending()
+    assert int8_defer.render_begin()
+    int8_defer.render_end()
+
+
+@pytest.mark.parametrize("change", ["graphs", "load", "kernels"])
+def test_finished_repeats_never_mix_with_a_load_that_runs_differently(monkeypatch, change):
+    seen = []
+
+    def between(state, finished):
+        seen.append(len(finished[2][1]["batched"]))
+        if change == "graphs":
+            state.speed_optims = (*state.speed_optims, "fused")
+        elif change == "load":
+            state.transformer_quant = f"int8-{len(seen)}"
+        else:
+            _kernel_race_wins()
+
+    int8_defer._reset_for_tests()
+    monkeypatch.setenv(int8_defer.IDLE_ENV, "0")
+    try:
+        _spells(monkeypatch, stop_at = 12, between = between, spells = 3)
+    finally:
+        int8_defer._reset_for_tests()
+    assert seen == [3, 3, 3], "every spell starts the size again"
+
+
+def test_the_idle_race_hands_one_store_to_every_spell_of_a_load(_isolated):
+    clock = _isolated
+
+    def body(plan, abort):
+        plan["finished"][2] = "kept"
+        if len(backend.runs) == 1:
+            _request_arrives()
+            return {"aborted": True, "sizes": {}}
+        return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
+
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    _step(clock, at = clock.t + IDLE)
+    first, second = (run["finished"] for run in backend.runs)
+    assert first is second and second == {2: "kept"}

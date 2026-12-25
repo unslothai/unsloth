@@ -851,8 +851,8 @@ def write_portable_optimizer(
     if why:
         from .tp_native import _print_rank0
         _print_rank0(
-            f"Unsloth: {output_dir} resumes only on the layout it was saved on: the optimizer state of {why} "
-            "is not written in the 1-GPU form."
+            f"Unsloth: {output_dir} resumes only on the layout it was saved on: its optimizer state is not "
+            f"written in the 1-GPU form ({why})."
         )
 
 
@@ -1074,12 +1074,12 @@ def as_named_state(
     named = _named_from_positional(model, inner, state_dict)
     shapes = {n: tuple(p.shape) for n, p in _named_parameters(model)}
     eps = {n: g.get("eps", 1e-8) for g in named["param_groups"] for n in g["params"]}
-    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer
+    from .fsdp2_bnb_optim import ONE_STATE_NAMES, is_local_shard_bnb_optimizer
 
-    # bitsandbytes Lion (state1 only) and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
+    # One-state bitsandbytes optimizers and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
     adam = not (
         is_local_shard_bnb_optimizer(inner)
-        and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
+        and getattr(inner, "optimizer_name", None) in (*ONE_STATE_NAMES, "ademamix")
     )
     stepped_on = _recorded_ademamix_layout(state_dict) or next(
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
@@ -1213,7 +1213,11 @@ def _keep_adafactor_precision(inner, state_dict):
         live = inner.state.get(p) or {}
         for name, value in (state_dict["state"].get(key) or {}).items():
             now = live.get(name)
-            if type(value) is type(now) is torch.Tensor and value.dtype != now.dtype:
+            if (
+                isinstance(value, torch.Tensor)
+                and type(value) is type(now)
+                and value.dtype != now.dtype
+            ):
                 live[name] = value.detach().to(now.device, copy = True)
 
 
@@ -2110,6 +2114,9 @@ def install_portable_resume(trainer):
             or _sharded_trainer(trainer)
         ):
             return original(checkpoint, *args, **kwargs)
+        from .adafactor_sharded import refuse_adafactor_on_another_layout
+
+        refuse_adafactor_on_another_layout(trainer, checkpoint)
         has_opt = os.path.isfile(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
         tp_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_tp"))
         ep_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))

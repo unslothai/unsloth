@@ -2077,6 +2077,18 @@ jobs:
           python -m pytest -q --tb=short -s tests/_moe_coverage_shim.py
           rm -f tests/_moe_coverage_shim.py
 
+      - name: Models load on the CPU on a machine without Triton (HARD GATE)
+        # Last, because it removes Triton for good. Every test runs in full: a skip here would hide the guard.
+        if: ${{ !cancelled() && matrix.combo.id == 'pyproject' }}
+        run: |
+          set -euo pipefail
+          python -m pip install gguf compressed-tensors
+          python -m pip uninstall -y triton
+          python -c "import importlib.util as u; assert u.find_spec('triton') is None"
+          python -m pytest -v --tb=short -rs tests/test_cpu_load_without_triton.py \
+            tests/test_cpu_load_keeps_cpu_trainers.py -k no_triton | tee "$RUNNER_TEMP/no_triton.txt"
+          ! grep -E '^SKIPPED|[0-9]+ skipped' "$RUNNER_TEMP/no_triton.txt"
+
       - name: Summary
         if: always()
         run: |

@@ -616,7 +616,7 @@ function activePath(byId: Map<string, Node>, currentId: unknown): Set<string> {
   return path;
 }
 
-function collectNodes(chat: Dict): Node[] {
+export function orderedMessageTree(chat: Dict): Node[] {
   const history = isDict(chat.history) ? chat.history : null;
   const historyMessages = history && isDict(history.messages) ? history.messages : null;
 
@@ -729,7 +729,7 @@ export function openWebUIRecordToConversation(
   const outer = isDict(record) ? record : {};
 
   const threadId = crypto.randomUUID();
-  const nodes = collectNodes(chat);
+  const nodes = orderedMessageTree(chat);
   // `updated_at` is the conversation end, so prefer the first message's time.
   const createdAt =
     epochMs(outer.created_at) ??
@@ -742,6 +742,7 @@ export function openWebUIRecordToConversation(
   // Stored messages sort by createdAt, so timestamps must strictly increase.
   let previousTs = createdAt - 1;
   const keptIdByOriginal = new Map<string, string>();
+  const sourceIds = new Map<string, string>();
   const turns = new Map<string, SourcedTurn | undefined>();
 
   for (const node of nodes) {
@@ -763,6 +764,7 @@ export function openWebUIRecordToConversation(
 
     const id = crypto.randomUUID();
     keptIdByOriginal.set(node.id, id);
+    sourceIds.set(id, node.id);
     const sourceTimestamp = epochMs(node.raw.timestamp);
     const ts = Math.max(previousTs + 1, sourceTimestamp ?? 0);
     previousTs = ts;
@@ -789,6 +791,7 @@ export function openWebUIRecordToConversation(
     title: str(chat.title) ?? str(outer.title) ?? fallbackTitle,
     threadId,
     messages,
+    sourceIds,
     archived: outer.archived === true,
     createdAt,
   };

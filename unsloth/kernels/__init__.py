@@ -54,6 +54,10 @@ from .utils import (
     matmul_lora,
 )
 
+from .nf4_generic_decode import install_generic_nf4_decode
+
+install_generic_nf4_decode()
+
 from .flex_attention import (
     HAS_FLEX_ATTENTION,
     slow_attention_softcapping,

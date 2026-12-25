@@ -613,10 +613,13 @@ def _model_type_is_audio(model_type) -> bool:
 def _weights_are_servable(load_dir) -> bool:
     """On-disk shape only: safetensors weights, and no diffusers, bare LoRA or embedder markers."""
     from hub.services.models.common import _is_diffusers_pipeline_dir
+    from utils.checkpoint_config import holds_mistral_release
 
-    if _is_diffusers_pipeline_dir(load_dir) or not (load_dir / "config.json").is_file():
+    if _is_diffusers_pipeline_dir(load_dir):
         return False
-    if not _has_safetensors_weights(load_dir):
+    if not holds_mistral_release(load_dir) and not (
+        (load_dir / "config.json").is_file() and _has_safetensors_weights(load_dir)
+    ):
         return False
     if any((load_dir / name).is_file() for name in _ADAPTER_MARKERS):
         return False
@@ -711,8 +714,10 @@ def _native_audio_pipeline_is_servable_here(load_dir) -> bool:
 
 
 def _local_weights_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
-    """Needs config.json beside safetensors; adapters, partial downloads and pipelines are rejected."""
+    """Needs a config beside safetensors; adapters, partial downloads and pipelines are rejected."""
     from pathlib import Path
+
+    from utils.checkpoint_config import read_checkpoint_config
 
     path = getattr(info, "path", None)
     if not isinstance(path, str) or getattr(info, "partial", False):
@@ -729,7 +734,7 @@ def _local_weights_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
             return _LocalGgufEntry(loader_id, str(load_dir), (), is_gguf = False)
         if not _weights_are_servable(load_dir):
             return None
-        config = _read_json(load_dir / "config.json")
+        config = read_checkpoint_config(load_dir)
         # Listing passes the raw id, the index the alias: both must see a path-keyed approval.
         approval_ids = (loader_id, getattr(info, "id", None), path, str(load_dir))
         if not isinstance(config, dict) or not _config_is_servable_here(

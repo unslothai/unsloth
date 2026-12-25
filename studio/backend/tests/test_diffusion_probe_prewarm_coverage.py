@@ -19,6 +19,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from core.inference import diffusion_int8_cutlass as cut
 from core.inference import diffusion_int8_gemm as g8
 
 _BACKEND = Path(__file__).resolve().parents[1]
@@ -76,6 +77,8 @@ class _Card:
             g8.INT8_GEMM_TMA_ENV,
         ):
             monkeypatch.delenv(name, raising = False)
+        # an installed INT8 library would serve the faked RTX 30
+        monkeypatch.setenv(cut.CUTLASS_ENV, "0")
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
         monkeypatch.setattr(torch.cuda, "synchronize", lambda index = None: None)

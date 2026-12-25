@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ollama's desktop app: ``db.sqlite`` beside its settings. The CLI keeps only typed
-prompts, so there is nothing to import from it. Chats land in Recents."""
+"""Ollama's desktop app (Windows and macOS only): ``db.sqlite`` beside its settings. The CLI keeps
+only typed prompts, so there is nothing to import from it. Chats land in Recents."""
 
 from __future__ import annotations
 
 import base64
 import json
-import os
 import sqlite3
-import sys
 from pathlib import Path
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -24,16 +23,17 @@ from core.external_import import (
     table_names,
     text_part,
     tool_call,
+    with_reasoning,
 )
 from utils.device_sync_settings import sniff_image_type
 
 
-def _locate() -> Path:
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Ollama"
-    if os.name == "nt":
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "Ollama"
-    return Path.home() / ".ollama"
+def _locate(machine: Machine) -> Path:
+    if machine.os == "macos":
+        return machine.app_support / "Ollama"
+    if machine.os == "windows":
+        return machine.local_app_data / "Ollama"
+    return machine.home / ".ollama"
 
 
 def _chat_ids(home: Path) -> list[str]:
@@ -69,7 +69,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if chat is None:
             raise OSError(f"chat {session_id} is gone")
         rows = conn.execute(
-            "SELECT id, role, content, strftime('%s', created_at) AS created,"
+            "SELECT *, strftime('%s', created_at) AS created,"
             " strftime('%s', updated_at) AS updated FROM messages WHERE chat_id = ? ORDER BY id",
             (session_id,),
         ).fetchall()
@@ -121,6 +121,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             else:
                 open_calls.append(part)
             parts.append(part)
+        if "thinking" in row.keys():
+            parts = with_reasoning(parts, row["thinking"])
         turns.append((str(row["id"]), row["role"], parts, stamp + index if stamp else None))
     transcript = linear_transcript(
         "ollama",

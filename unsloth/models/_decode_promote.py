@@ -4,6 +4,7 @@
 import functools
 import inspect
 import os
+import sys
 import time
 
 import torch
@@ -13,7 +14,7 @@ __all__ = [
     "demote_for_training",
     "before_cache_growth",
     "layers_lifted",
-    "caches_experts",
+    "cached_experts",
 ]
 
 # Set by an out-of-memory generate after a promotion: promotion stays off for the process.
@@ -79,10 +80,10 @@ def _caches_experts(swapper):
     return getattr(swapper, "_experts", None) is not None
 
 
-def caches_experts(model):
-    """Whether forwards of `model` copy routed experts to the card: host work a captured graph would skip."""
-    swapper = _live_swap(model)
-    return swapper is not None and _caches_experts(swapper)
+def cached_experts(model):
+    """The running generate's reader of routed experts (unsloth_zoo.offloaded_experts), else None. A captured decode
+    step is cut where it copies them."""
+    return getattr(_live_swap(model), "_experts", None)
 
 
 def layers_lifted(model):
@@ -279,6 +280,16 @@ def _usable_bytes(model, device):
     return _offload_free_bytes(model, [device])[device]
 
 
+def _lift_shortfall(swapper, budget):
+    """Bytes that `lift` lacks beside `budget`; 0 when it would not lift these layers whatever is free."""
+    if not (
+        hasattr(swapper, "_pool_sizes") and hasattr(swapper, "_can_lift") and swapper._can_lift()
+    ):
+        return 0
+    layers = sum(b.nbytes() for b in swapper.blocks if not b.in_vram())
+    return max(0, layers - int(budget) - sum(n for _, n in swapper._pool_sizes()))
+
+
 def _promote(
     model,
     swapper,
@@ -306,6 +317,14 @@ def _promote(
     if hasattr(swapper, "lift") and _streams_host_layers(swapper):
         # All of them at once: the slots they stream through are free too, and the fast decode runs its CUDA graphs.
         host, host_bytes = swapper.lift({device: free - lift_need})
+        # GRPO can move its optimizer to host RAM for this rollout.
+        make_room = swapper.__dict__.get("_unsloth_make_room")
+        missing = _lift_shortfall(swapper, free - lift_need) if make_room and not host else 0
+        if missing and make_room(missing):
+            torch.cuda.empty_cache()
+            free = _usable_bytes(model, device)
+            budget = free - need
+            host, host_bytes = swapper.lift({device: free - lift_need})
         if host:
             _demote_on_train(model)
             _print_host_once(swapper, host, host_bytes, lift_need)
@@ -371,9 +390,13 @@ def before_cache_growth(model, layers, swapper, kv_len, past_key_values):
 
 
 def _expert_cache_on():
-    """Off unless UNSLOTH_DECODE_EXPERT_CACHE=1: a training step after such a generate once had wrong gradients."""
-    value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "0").strip().lower()
-    return value in ("1", "true", "yes", "on")
+    """UNSLOTH_DECODE_EXPERT_CACHE; unset: Linux with an NVIDIA card, where it is measured (Windows and AMD are not)."""
+    value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    if value in ("1", "true", "yes", "on"):
+        return True
+    return sys.platform.startswith("linux") and getattr(torch.version, "hip", None) is None
 
 
 def _lift_experts(swapper, budgets):

@@ -57,6 +57,7 @@ def _counting(dist, counts):
 def _abandoned(rank, device, reentrant):
     """What is still kept after passes that never finish their backward, the garbage collector off."""
     import gc
+    import time
 
     from unsloth.models import ep_native
 
@@ -75,6 +76,14 @@ def _abandoned(rank, device, reentrant):
     shards = _shards(model)
     ids = torch.randint(0, 128, (1, SEQ), generator = torch.Generator().manual_seed(rank)).to(device)
     left = lambda: sum(len(v) for v in ep_native._KEPT_ROWS.values())
+
+    def released():
+        """Another thread can hold on to a finished pass for a few milliseconds more."""
+        end = time.monotonic() + 10
+        while left() and time.monotonic() < end:
+            time.sleep(0.001)
+        return left()
+
     loss = lambda: model(input_ids = ids, labels = ids).loss
     seen = {}
     gc.collect()
@@ -83,7 +92,7 @@ def _abandoned(rank, device, reentrant):
     kept = loss()
     seen["graph alive"] = left()
     del kept
-    seen["forward without backward"] = left()
+    seen["forward without backward"] = released()
 
     kept = loss()
     model.eval()
@@ -93,7 +102,7 @@ def _abandoned(rank, device, reentrant):
     seen["eval between"] = left()
     kept.backward()
     del kept
-    seen["after that backward"] = left()
+    seen["after that backward"] = released()
 
     # The second block raises on every rank: in the first pass, then in the recompute.
     experts, fail = ep_native._ep_experts, {"replay": False}
@@ -109,7 +118,7 @@ def _abandoned(rank, device, reentrant):
         loss()
     except RuntimeError as e:
         assert "stopped here" in str(e), e
-    seen["forward raised"] = left()
+    seen["forward raised"] = released()
     fail.update(replay = True, armed = False)
     kept = loss()
     fail["armed"] = True
@@ -119,7 +128,7 @@ def _abandoned(rank, device, reentrant):
         assert "stopped here" in str(e), e
         seen["raised in the recompute"] = left()
     del kept
-    seen["backward raised"] = left()
+    seen["backward raised"] = released()
     gc.enable()
     return {"seen": seen}
 

@@ -3,8 +3,11 @@
 
 """Windows: keeps `import unsloth` alive when Smart App Control refuses a library. Stdlib only; Studio loads it by path."""
 
+import atexit
 import copy
-import importlib
+import hashlib
+import importlib.machinery
+import importlib.util
 import os
 import re
 import sys
@@ -222,7 +225,134 @@ def _check_hf_xet(runtime):
     runtime.is_package_available = is_package_available
 
 
+def _signed_helper(name, source):
+    suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+    place = importlib.util.find_spec("unsloth_triton_helper")
+    if place is None or not place.origin:
+        return None
+    source = source.encode() if isinstance(source, str) else source
+    source = source.replace(b"\r\n", b"\n")
+    libhip = _LIBHIP.search(source)
+    if libhip:  # Triton writes the path of AMD's library into the source; the signed file asks for it instead
+        os.environ["UNSLOTH_TRITON_LIBHIP"] = libhip[1].decode().replace("\\\\", "\\")
+        source = source.replace(libhip[1], b"/*py_libhip_search_path*/", 1)
+    folder = hashlib.sha256(source).hexdigest()[:16]
+    file = os.path.join(os.path.dirname(place.origin), folder, name + suffix)
+    return file if os.path.isfile(file) else None
+
+
+def _use_signed_triton_helper(build):
+    # Triton 3.8 and later compile through _compile_so; 3.7 through compile_module_from_src.
+    entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
+    original = getattr(build, entry, None)
+    if original is None or getattr(original, _MARK, False):
+        return
+
+    def compile_module(src, *args, **kwargs):
+        name = kwargs.get("name", args[0] if args else None)
+        if name in COMPILED_HERE and kwargs.get("load_module", True):
+            try:
+                file = _signed_helper(name, src)
+                if file is not None:
+                    spec = importlib.util.spec_from_file_location(name, file)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    return module
+            except Exception as error:
+                _say(f"Triton builds its helper here, the signed one does not load: {error}")
+        return original(src, *args, **kwargs)
+
+    setattr(compile_module, _MARK, True)
+    setattr(build, entry, compile_module)
+
+
+def _ask_rocm_sdk_without_its_exe():
+    """Triton expects rocm-sdk to be missing or to fail, never refused: a refusal stops every Triton kernel."""
+    import subprocess
+
+    original = subprocess.check_output
+    if getattr(original, _MARK, False):
+        return
+
+    def check_output(*args, **kwargs):
+        if not args or args[0] != _ROCM_SDK_ROOT:
+            return original(*args, **kwargs)
+        if importlib.util.find_spec("rocm_sdk") is not None:
+            if importlib.util.find_spec("rocm_sdk_devel") is None:
+                raise FileNotFoundError(2, "rocm[devel] is not installed", "rocm-sdk")
+            args = ([sys.executable, "-m", "rocm_sdk", *_ROCM_SDK_ROOT[1:]], *args[1:])
+        try:
+            return original(*args, **kwargs)
+        except OSError as error:
+            if not is_refusal(error):
+                raise
+            raise FileNotFoundError(2, str(error), "rocm-sdk") from error
+
+    setattr(check_output, _MARK, True)
+    subprocess.check_output = check_output
+
+
+def _smart_app_control_is_on():
+    """Keep identical to import_fixes.py, which this file cannot import."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def _load_cloud_storage_on_first_use(run, module):
+    """pyarrow.fs loads its cloud storage at import, used or not. Smart App Control can refuse the parts that have a
+    library of their own (PyArrow 26 and later), with a notification for each try in each process."""
+    files = {file.partition(".")[0] for file in os.listdir(os.path.dirname(module.__file__))}
+    # A part inside arrow.dll stays: S3 can start there without its module, and then nothing would shut it down.
+    parts = {
+        part: names
+        for part, (library, names) in _CLOUD_STORAGE.items()
+        if part not in sys.modules and files & {library, f"lib{library}"}
+    }
+    sys.modules.update(dict.fromkeys(parts))
+    try:
+        run(module)
+    finally:
+        for part in parts:
+            sys.modules.pop(part, None)
+    if not parts:
+        return
+    original = module.__getattr__
+
+    def __getattr__(name):
+        for part, names in parts.items():
+            if name in names:
+                loaded = importlib.import_module(part)
+                vars(module).update(
+                    {each: getattr(loaded, each) for each in names if hasattr(loaded, each)}
+                )
+                return getattr(loaded, name)
+        return original(name)
+
+    module.__getattr__ = __getattr__
+    if "pyarrow._s3fs" in parts:
+        atexit.register(_shut_s3_down)
+
+
+def _shut_s3_down():
+    """As pyarrow.fs does, or the process crashes at its end. Unpickling loads S3 without pyarrow.fs."""
+    s3 = sys.modules.get("pyarrow._s3fs")
+    if s3 is not None:
+        s3.ensure_s3_finalized()
+
+
 def _execute(name, run, module):
+    if name == _PYARROW_FS and _smart_app_control_is_on():
+        _load_cloud_storage_on_first_use(run, module)
+        return
+    if name == _TRITON_AMD:
+        _ask_rocm_sdk_without_its_exe()
     # Python drops a module from sys.modules when its import fails, so the absent ones go back in.
     sys.modules.update(_absent)
     try:
@@ -234,6 +364,8 @@ def _execute(name, run, module):
     else:
         if name == _HUB_RUNTIME:
             _check_hf_xet(module)
+        elif name == _TRITON_BUILD:
+            _use_signed_triton_helper(module)
         return
     if name == "torch":
         if not isinstance(refused, OSError) or not is_refusal(refused):
@@ -253,6 +385,30 @@ def _execute(name, run, module):
 
 
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
+_TRITON_BUILD = "triton.runtime.build"
+_TRITON_AMD = "triton.backends.amd.driver"
+_ROCM_SDK_ROOT = ["rocm-sdk", "path", "--root"]
+_PYARROW_FS = "pyarrow.fs"
+_CLOUD_STORAGE = {
+    "pyarrow._azurefs": ("arrow_azure", ("AzureFileSystem",)),
+    "pyarrow._gcsfs": ("arrow_gcs", ("GcsFileSystem",)),
+    "pyarrow._s3fs": (
+        "arrow_s3",
+        (
+            "AwsDefaultS3RetryStrategy",
+            "AwsStandardS3RetryStrategy",
+            "S3FileSystem",
+            "S3LogLevel",
+            "S3RetryStrategy",
+            "ensure_s3_finalized",
+            "ensure_s3_initialized",
+            "finalize_s3",
+            "initialize_s3",
+            "resolve_s3_region",
+        ),
+    ),
+}
+_LIBHIP = re.compile(rb'hipLibSearchPaths\[\] = \{"([^"]*)"\}')
 
 
 class _Loader:
@@ -287,7 +443,8 @@ class _Finder:
         target = None,
     ):
         if not (
-            name == "torch" or name == _HUB_RUNTIME or name.startswith(("transformers.", "trl."))
+            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD, _TRITON_AMD, _PYARROW_FS)
+            or name.startswith(("transformers.", "trl."))
         ):
             return None
         if getattr(self.busy, "name", None) == name:  # asked by another finder that asks them all
@@ -332,5 +489,9 @@ def install():
     _wrap_ctypes(ctypes)
     if _HUB_RUNTIME in sys.modules:
         _check_hf_xet(sys.modules[_HUB_RUNTIME])
+    if _TRITON_BUILD in sys.modules:
+        _use_signed_triton_helper(sys.modules[_TRITON_BUILD])
+    if _TRITON_AMD in sys.modules:
+        _ask_rocm_sdk_without_its_exe()
     sys.meta_path.insert(0, _Finder())
     return True

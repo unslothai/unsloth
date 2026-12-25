@@ -1854,6 +1854,12 @@ async def get_model_config(
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
+                if _cfg is None:
+                    # The reader above also picks a transformers version, and transformers opens no Mistral release.
+                    from utils.models.model_config import read_mistral_release_config
+                    _cfg = read_mistral_release_config(
+                        inspection_target, hf_token, probe_local_only
+                    )
                 if isinstance(_cfg, dict):
                     config_read = True
                     num_params = language_model_params(_cfg)
@@ -2706,6 +2712,8 @@ async def scan_diffusion_controlnets(
                 "families": list(e.families),
                 "control_types": list(e.control_types),
                 "is_union": e.is_union,
+                "size_bytes": e.size_bytes,
+                "downloaded": diffusion_controlnet.is_downloaded(e),
             }
             for e in entries
         ],
@@ -3863,11 +3871,15 @@ async def get_kv_cache_estimate(
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
                         _mmproj_picker,
+                        _resolved_mmproj_offload,
                         _snapshot_dir_of,
                     )
 
                     if _snapshot_dir_of(path) is not None:
-                        mmproj = _companion_snapshot_sibling(path, _mmproj_picker(repo_id, path))
+                        _on_cpu = _resolved_mmproj_offload(_planner_extras) is False
+                        mmproj = _companion_snapshot_sibling(
+                            path, _mmproj_picker(repo_id, path, _on_cpu)
+                        )
                     else:
                         mmproj = detect_mmproj_file(path, search_root = repo_id if is_local else None)
                         if not mmproj and is_local:

@@ -16,6 +16,7 @@ from state.tool_policy import needs_tool_confirmation
 from storage import mcp_servers_db as db
 
 READS, CHANGES = {"readOnlyHint": True}, {"destructiveHint": True}
+WRITES = {"readOnlyHint": False, "destructiveHint": False}
 ASKS = {
     "send_email": (CHANGES, True),
     "createIssue": ({}, True),
@@ -24,6 +25,11 @@ ASKS = {
     "mystery": ({}, True),
     "delete_all": (READS, True),
     "lookup": (CHANGES, True),
+    "respond_to_event": (WRITES, True),
+    "schedule_meeting": (WRITES, True),
+    "completeTask": ({"read_only_hint": False}, True),
+    "click": (WRITES, True),
+    "list_events": (READS, False),
 }
 
 
@@ -69,6 +75,14 @@ def test_choices_for_the_app_and_for_one_tool():
     assert _asks("list_issues") is True
     _update(tool_permissions = {"*": "changes"})
     assert saved_permissions(db.get_server("app1")) == {}
+
+
+def test_a_tool_marked_as_changing_something_is_shown_as_asking_and_can_be_allowed():
+    listed = routes_mcp.list_mcp_server_tools("app1", current_subject = "u")
+    assert {t["name"] for t in listed if t["changes"]} >= {"respond_to_event", "completeTask"}
+    assert not {t["name"] for t in listed if t["changes"]} & {"list_events", "list_issues"}
+    _update(tool_permissions = {"respond_to_event": "allow"})
+    assert _asks("respond_to_event") is False and _asks("schedule_meeting") is True
 
 
 def test_apps_with_their_own_approval_do_not_ask_twice_and_managed_ones_do_ask():

@@ -24,7 +24,12 @@ from core.inference.video_color import (
     sdr_image,
     tagged_rgb_kwargs,
 )
-from core.inference.video_frames import square_pixels
+from core.inference.video_frames import (
+    decoded_frames,
+    frame_threads_first,
+    packet_frames,
+    square_pixels,
+)
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.audio_resampler import AudioResampler, freed_encoders
@@ -284,6 +289,7 @@ def _frame_time(frame) -> float:
     return float(frame.time) if frame.time is not None else 0.0
 
 
+@frame_threads_first
 def frame_png(
     source: Path,
     at: str = "first",
@@ -330,7 +336,7 @@ def frame_png(
                         f"at={seconds:g} is past the end of the clip ({duration:.2f} s)."
                     )
                 src.seek(int((origin + seconds) / stream.time_base), stream = stream, backward = True)
-                for candidate in src.decode(stream):
+                for candidate in decoded_frames(src, stream):
                     if frame is not None and _frame_time(candidate) > origin + seconds + 1e-6:
                         break
                     frame = candidate
@@ -338,7 +344,7 @@ def frame_png(
                 # Seek close to the end and keep the final frame; a failed seek falls back to a full decode.
                 for start in (max(0.0, duration - 2.0), 0.0):
                     src.seek(int((origin + start) / stream.time_base), stream = stream, backward = True)
-                    for candidate in src.decode(stream):
+                    for candidate in decoded_frames(src, stream):
                         frame = candidate
                     if frame is not None or start == 0.0:
                         break
@@ -393,6 +399,7 @@ def transcode(video_id: str, fmt: str) -> Optional[bytes]:
         dest.unlink(missing_ok = True)
 
 
+@frame_threads_first
 def _transcode_webm(path: Path, dest: Path) -> None:
     """Transcode ``path`` to VP9 (+ Opus when the clip has audio) at ``dest``."""
     try:
@@ -443,7 +450,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             # demux both streams together so the muxer sees them interleaved rather than buffering every video packet
             for packet in src.demux(*([in_v] + ([in_a] if out_a is not None else []))):
                 if packet.stream is in_v:
-                    for frame in packet.decode():
+                    for frame in packet_frames(packet):
                         for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
                             dst.mux(out_packet)
                     continue

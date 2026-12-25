@@ -106,7 +106,7 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
         return result, []
     if not all(_is_image(image) for image in images):
         return result, []
-    # Only Studio marks an image as taken, and only where it knows the tool (mark_as_taken).
+    # Only Studio marks an image as taken or names it, and only where it knows the tool (mark_as_taken).
     return head.rstrip(), [
         {k: v for k, v in image.items() if k != _AS_TAKEN} if _AS_TAKEN in image else image
         for image in images
@@ -114,6 +114,9 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
 
 
 def mark_as_taken(images: list[dict], tool_name: Any) -> list[dict]:
+    if tool_name != "view_image":
+        # The name is shown in a user turn, so a server or the page it read must not write it.
+        images = [{k: v for k, v in image.items() if k != "name"} for image in images]
     if tool_name not in AS_TAKEN_TOOLS:
         return images
     return [{**image, _AS_TAKEN: True} for image in images]
@@ -608,6 +611,29 @@ def _note_total(text, original: int) -> int:
 
 def _is_image_turn_note(text) -> bool:
     return str(text or "").startswith((IMAGE_TURN_TEXT, DETACHED_IMAGE_TURN_TEXT, _IMAGE_FILE_TEXT))
+
+
+def without_image_notes(message: dict) -> dict:
+    """A user turn without Studio's lines beside a tool's pictures: they hold file names, which must
+    not read as the user's words where the conversation is told as text."""
+    content = message.get("content")
+    if message.get("role") != "user" or not isinstance(content, list):
+        return message
+    own = [p for p in content if not (isinstance(p, dict) and _is_image_turn_note(p.get("text")))]
+    return message if len(own) == len(content) else {**message, "content": own}
+
+
+_LEAD = (
+    rf"(?:{re.escape(IMAGE_TURN_TEXT)}|{re.escape(DETACHED_IMAGE_TURN_TEXT)})(?: \(\d+ of \d+\))?"
+)
+_FILE_LINE = rf"{_IMAGE_FILE_TEXT.strip()} [^\n]{{1,{MAX_IMAGE_NAME_CHARS}}}:"
+_NAMES_BEFORE = re.compile(rf"^(user: )?(?:{_FILE_LINE}\n\s*)+(?={_LEAD})", re.MULTILINE)
+_NAMES_AFTER = re.compile(rf"({_LEAD})(?:\s*\n{_FILE_LINE}$)+", re.MULTILINE)
+
+
+def without_image_names(text: str) -> str:
+    """The same for a turn that is stored as text: only the names beside the lead line go."""
+    return _NAMES_AFTER.sub(r"\1", _NAMES_BEFORE.sub(r"\1", text))
 
 
 def _image_parts(conversation: Sequence[dict], part_type: str):
