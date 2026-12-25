@@ -532,6 +532,7 @@ def _case_train(
     weights_changed = False,
     fp32 = False,
     base = None,
+    int8 = None,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -664,6 +665,11 @@ def _case_train(
             model._unsloth_full_finetuning = True
     if formats is not None:
         base_calls = formats.attach_base(model, base)
+    int8_ran = None
+    if int8 is not None:
+        # The automatic int8 LoRA base, decided at the first step (tests/test_int8_lora_ddp_gloo.py).
+        from _int8_lora_ddp_worker import pend
+        int8_ran = pend(model, rank, world, **int8)
     count = device != "cpu" or os.environ.get("UNSLOTH_TEST_COUNT_MOE") == "1"
     moe_calls = _count_moe_backend_calls() if count else None
     if router_aux:
@@ -1017,6 +1023,7 @@ def _case_train(
         "n_layers": int(trainer.model.config.num_hidden_layers),
         "gdn_calls": len(gdn_calls),
         "base_calls": None if base_calls is None else base_calls(),
+        "int8": None if int8_ran is None else int8_ran(trainer),
         "cp_aux_calls": len(aux_calls),
         "aux_scaler": any(
             "unsloth_ga_scale_aux_loss" in fn.__code__.co_names

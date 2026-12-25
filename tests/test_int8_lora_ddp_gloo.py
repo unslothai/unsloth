@@ -124,6 +124,31 @@ def test_int8_under_ddp_matches_int8_in_one_process(ranks, one):
     assert _far(ranks[0]["no_room"]["grads"], one["bf16"]["grads"]) < 1e-4
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
+@pytest.mark.parametrize("no_room_on", [None, 1])
+def test_context_parallel_trains_on_int8_like_one_process(no_room_on):
+    """2 rows of 16 tokens cut in two: 16 tokens per GPU reach the floor, and one GPU without room keeps both out."""
+    from test_parallel_cp_compose_gloo import _spawn
+
+    env = dict(UNSLOTH_INT8_LORA_MIN_HIDDEN = "0", UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS = "16")
+    run = lambda world, **kwargs: _spawn(
+        "train", world, env, bs = 2, arch = "llama_wide", dtype = "bfloat16", fp32 = True, **kwargs
+    )
+    (one,) = run(1, int8 = {} if no_room_on is None else None)
+    assert "error" not in one, (one.get("error"), one.get("trace"))
+    for rank, res in enumerate(run(2, cp = 2, int8 = dict(no_room_on = no_room_on))):
+        assert "error" not in res, (rank, res.get("error"), res.get("trace"))
+        assert res["cp_backend"] == "ulysses" and res["ulysses_calls"] > 0
+        layers = one["int8"]["layers"] if no_room_on is None else 0
+        assert layers or no_room_on is not None
+        assert res["int8"]["layers"] == layers and bool(res["int8"]["forwards"]) == bool(layers)
+        assert res["int8"]["record"] == {"int8_layers": layers}
+        assert res["losses"][0] == pytest.approx(one["losses"][0], rel = 1e-5), rank
+        # Rounding of bfloat16 attention on half a row, as in tests/test_cp_low_precision_gloo.py.
+        far = _far(*({k: v.tolist() for k, v in side["grads"].items()} for side in (res, one)))
+        assert far < 5e-2, (rank, far)
+
+
 LAYERS = 10
 
 
