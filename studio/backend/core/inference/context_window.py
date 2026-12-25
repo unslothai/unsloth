@@ -675,7 +675,6 @@ _THOUGHT_END_CHARS = 600
 
 
 def ends_of_own_text(message: dict) -> dict:
-    """Of the long thought and the long answer that stand before a call only the ends."""
     ends = {}
     for key, mark in (("reasoning_content", ""), ("content", "[… omitted …]\n")):
         if not isinstance(message.get(key), str):
@@ -690,7 +689,6 @@ def ends_of_own_text(message: dict) -> dict:
 
 
 def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
-    """The call that just ran in short, and of a long thought or answer before it only the end."""
     shortened = compact_executed_call_arguments(messages, call_id)
     at = _last_index_with_call(shortened, call_id) if call_id else -1
     if at < 0:

@@ -2214,7 +2214,6 @@ def run_safetensors_tool_loop(
                 reset_preview is not None
                 and context_length
                 and decision.tool_call_id
-                # The call's message, with the thought and the answer before the call.
                 and len(
                     json.dumps(
                         conversation[_last_index_with_call(conversation, decision.tool_call_id)],

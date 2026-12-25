@@ -70677,7 +70677,6 @@ class LlamaCppBackend:
 
             opening = [m for m in conversation if m.get("role") in ("system", "developer")]
             opening += [m for m in conversation if m.get("role") == "user"][-1:]
-            # An answer that went on over several windows may stand before the call.
             for in_short in (False, True):
                 try:
                     least = _fit_count_tokens(

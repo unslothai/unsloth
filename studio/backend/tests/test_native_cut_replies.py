@@ -455,7 +455,6 @@ def test_a_run_goes_on_after_a_long_answer_that_ends_in_a_call(monkeypatch, line
     assert len(ran) == 1 and result["content"] == "ok" and shown[-1] == "Finished."
     assert _count(writer.prompts[-1], [_TOOL]) <= 4096 * 3 // 4
     assert own["content"].strip().endswith(f"line {lines - 1} of the story")
-    # Where there is room the answer stays as it was.
     assert own["content"].startswith(thought.strip())
     said = own["content"].removeprefix(thought.strip()).strip()
     assert said.startswith("0. line 0" if lines == 100 else "[… omitted …]")

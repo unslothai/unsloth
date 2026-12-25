@@ -392,7 +392,6 @@ def test_a_run_goes_on_after_a_long_answer_that_ends_in_a_call(ask, whole, parts
     assert result["role"] == "tool" and "Not enough context" not in result["content"]
     assert ("No such file" in result["content"]) is whole
     assert own["content"].endswith("line 249 of the story.\n\nNow I save it.")
-    # Where there is room the answer stays as it was.
     assert own["content"].startswith("In part p0, line 0" if parts == 1 else "[… omitted …]")
     assert events[-1]["finish_reason"] == "stop"
 
