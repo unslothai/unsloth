@@ -450,32 +450,58 @@ def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo
     assert _select(repo, data) == {TWO}
 
 
+DEEP = """class Runner:
+    def prepare(self):
+        return deep()
+
+def middle():
+    return Runner().prepare()
+
+def outer():
+    return middle()
+
+def deep():
+    return 1
+"""
+
+
 @pytest.mark.parametrize(
-    "before, after, lost, tests",
+    "before, after, reached, lost, tests",
     [
-        ("used(inner(x))", "used(inner(x + 0))", False, {ONE}),
-        ("used(inner(x))", "used(inner(x + 0))", True, {ONE, TWO}),
-        ("inner(x)", "used(inner(x))", False, {ONE, TWO}),
+        ("Runner().prepare()", "Runner().prepare() or 0", True, False, {ONE}),
+        ("Runner().prepare()", "Runner().prepare() or 0", True, True, {ONE, TWO}),
+        ("m", "Runner().prepare()", False, False, {ONE, TWO}),
+        ("m", "m.prepare()", False, False, {ONE, TWO}),
+        ("m", "outer()", False, False, {ONE, TWO}),
+        ("m and Runner().prepare()", "Runner().prepare()", False, False, {ONE, TWO}),
+        ("m and outer()", "outer()", False, False, {ONE, TWO}),
     ],
-    ids = ["called it before", "old version not at hand", "calls it now"],
+    ids = [
+        "called it before",
+        "old version not at hand",
+        "calls it now",
+        "calls a method of an object it is given",
+        "calls it now through older functions",
+        "called it before under a condition",
+        "called it before through older functions under a condition",
+    ],
 )
-def test_a_function_merged_after_the_record_that_calls_an_older_one_the_tests_ran(
-    repo, before, after, lost, tests
+def test_a_function_merged_after_the_record_that_calls_what_leads_to_the_change(
+    repo, before, after, reached, lost, tests
 ):
-    text = A.replace("return inner(x)", f"return {before}").replace(
-        "def used(x):\n", "def used(x):\n    x = deep(x)\n"
-    )
-    text += "\ndef deep(x):\n    return x\n"
-    _commit(repo, {"unsloth/a.py": text})
-    _, data = _record(repo, {ONE: {"ran": ["unsloth/a.py:used", "unsloth/a.py:deep"]}})
+    imports = "" if after == "m.prepare()" else "from .deep import Runner, outer\n"
+    start = imports + "\ndef start(m):\n    return "
+    _commit(repo, {"unsloth/deep.py": DEEP, "unsloth/start.py": start + before})
+    both = ["unsloth/deep.py:Runner.prepare"]
+    ran = {
+        ONE: {"ran": [*both, "unsloth/deep.py:deep"]},
+        TWO: {"ran": ["unsloth/start.py:start", *(both if reached else ())]},
+    }
+    _, data = _record(repo, ran)
     if lost:
-        data["blobs"]["unsloth/a.py"] = "1" * 40
-    text = text.replace(f"return {before}", f"return {after}")
-    _commit(repo, {"unsloth/a.py": text})
-    _commit(
-        repo,
-        {"unsloth/a.py": text.replace("def deep(x):\n    return x", "def deep(x):\n    return 2")},
-    )
+        data["blobs"]["unsloth/start.py"] = "1" * 40
+    _commit(repo, {"unsloth/start.py": start + after})
+    _commit(repo, {"unsloth/deep.py": DEEP.replace("return 1", "return 2")})
     assert _select(repo, data) == tests
 
 

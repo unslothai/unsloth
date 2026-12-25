@@ -789,25 +789,29 @@ def select(
         return unit[1] if unit else set()
 
     def climb(path, name):
-        """Queues the newer units that call a function, and those that since the record call one of its callers. What
-        the tests ran before that is in the record."""
-        todo = [(path, name, False)]
+        """Queues the newer units that call a function, and those that since the record call something that leads to it.
+        A call that was there before counts for the tests that ran the unit but not what it calls."""
+        todo = [(path, name, 0)]
         while todo:
-            path, name, caller = todo.pop()
+            path, name, depth = (
+                todo.pop()
+            )  # 0: the function, 1: its callers, 2: theirs, through any chain
             for part in name.split("."):
-                if part == "<locals>" or part.startswith("__") or (path, part, caller) in climbed:
+                if part == "<locals>" or part.startswith("__") or (path, part, depth) in climbed:
                     continue
-                climbed.add((path, part, caller))
+                climbed.add((path, part, depth))
                 for user, key, unit in users[part]:
                     if key[0] == "i":
                         continue
                     near = user == path or _module(path) in git.names(tree[user])
-                    if (user, key) in newer:
-                        if not caller or near and part not in named(user, key):
+                    if (user, key) in newer and (near or depth < 2):
+                        if not depth or key[0] != "f" or part not in named(user, key):
                             queue.append((user, key, unit, unit))
                             continue
-                    if key[0] in "fc" and near and not caller:
-                        todo.append((user, key[2:], True))
+                        ran = record.ran.get(f"{user}:{key[2:]}", set())
+                        tests.update(ran - record.ran.get(f"{path}:{name}", set()))
+                    if key[0] in "fc" and near:
+                        todo.append((user, key[2:], min(depth + 1, 2)))
 
     while queue or names:
         while needing:
