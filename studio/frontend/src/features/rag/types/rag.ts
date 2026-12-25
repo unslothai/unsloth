@@ -189,6 +189,13 @@ export function jobChangedSources(job: FolderSyncJob): boolean {
   );
 }
 
+/** Files found but not yet indexed or given up on; none while the scan itself runs. */
+export function folderJobHasWorkLeft(job: FolderSyncJob): boolean {
+  // An older backend does not say, so assume there is.
+  if (job.discoveredFiles === undefined || job.syncedFiles === undefined) return true;
+  return job.syncedFiles < job.discoveredFiles;
+}
+
 /** One SSE frame from /linked-folder-jobs/{jobId}/events. */
 export interface FolderSyncJobEvent extends Partial<FolderSyncJob> {
   type: "progress" | "complete" | "error" | "cancelled";

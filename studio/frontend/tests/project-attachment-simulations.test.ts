@@ -214,8 +214,108 @@ test("a failed look leaves the project open to the next one", async () => {
   }
 });
 
-// A job may scan before writing rows, so the gate must cover the lookup itself.
-test("every look for folder jobs gates the composer while it runs", async () => {
+const settle = async () => {
+  for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+};
+
+/** One linked folder with a running pass whose progress the test moves. */
+function stubPass(lastSyncedAt: string | null, jobId: string) {
+  const job: Record<string, unknown> = {
+    id: jobId, linkedFolderId: "folder", status: "running", discoveredFiles: 0, syncedFiles: 0,
+  };
+  const fetched = stubFetch((url) => ({
+    status: 200,
+    body: url.includes("linked-folder-jobs")
+      ? { ...job }
+      : { linkedFolders: [{ id: "folder", lastSyncedAt, activeJobId: jobId }] },
+  }));
+  return { job, restore: fetched.restore };
+}
+
+// The backend rescans every folder each 30 s; a slow rescan used to hold every message (#26520).
+test("a timed rescan holds the composer only while it has files left", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-timed");
+  const tick = async () => {
+    t.mock.timers.tick(3000);
+    await settle();
+  };
+  try {
+    await rag.reconcileProjectFolderJobs("p-timed");
+    await settle();
+    assert.equal(rag.projectWorkCount("p-timed"), 0, "the scan itself holds nothing");
+    Object.assign(job, { discoveredFiles: 10, syncedFiles: 8 });
+    await tick();
+    assert.equal(rag.projectWorkCount("p-timed"), 1, "new files are being indexed");
+    await tick();
+    assert.equal(rag.projectWorkCount("p-timed"), 1, "and count once");
+    job.syncedFiles = 10;
+    await tick();
+    assert.equal(rag.projectWorkCount("p-timed"), 0);
+    job.status = "completed";
+    await tick();
+    assert.equal(rag.projectWorkCount("p-timed"), 0);
+  } finally {
+    restore();
+  }
+});
+
+test("a folder's first pass holds the composer from its scan to its end", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { job, restore } = stubPass(null, "job-first");
+  try {
+    await rag.reconcileProjectFolderJobs("p-first");
+    await settle();
+    assert.equal(rag.projectWorkCount("p-first"), 1);
+    job.status = "failed";
+    t.mock.timers.tick(3000);
+    await settle();
+    assert.equal(rag.projectWorkCount("p-first"), 0);
+  } finally {
+    restore();
+  }
+});
+
+test("a sync the user asks for holds even when a timed rescan is already running", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-joined");
+  try {
+    await rag.reconcileProjectFolderJobs("p-joined");
+    await settle();
+    assert.equal(rag.projectWorkCount("p-joined"), 0);
+    rag.watchProjectFolderJob("p-joined", "job-joined");
+    assert.equal(rag.projectWorkCount("p-joined"), 1);
+    t.mock.timers.tick(3000);
+    await settle();
+    assert.equal(rag.projectWorkCount("p-joined"), 1, "the next read must not release it");
+    job.status = "completed";
+    t.mock.timers.tick(3000);
+    await settle();
+    assert.equal(rag.projectWorkCount("p-joined"), 0);
+  } finally {
+    restore();
+  }
+});
+
+test("an older backend without sync counts still holds a running pass", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-old");
+  delete job.syncedFiles;
+  try {
+    await rag.reconcileProjectFolderJobs("p-old");
+    await settle();
+    assert.equal(rag.projectWorkCount("p-old"), 1);
+    job.status = "completed";
+    t.mock.timers.tick(3000);
+    await settle();
+    assert.equal(rag.projectWorkCount("p-old"), 0);
+  } finally {
+    restore();
+  }
+});
+
+// A job may scan before writing rows, so the gate must cover the first lookup itself.
+test("the first look for folder jobs gates the composer while it runs, a repeat does not", async () => {
   let release!: () => void;
   const answered = new Promise<void>((done) => { release = done; });
   const urls: string[] = [];
@@ -234,7 +334,9 @@ test("every look for folder jobs gates the composer while it runs", async () => 
     await looking;
     assert.equal(rag.projectWorkCount("p-folder-gate"), 0, "and must not wait past it");
     clock += 60_000;
-    await rag.reconcileProjectFolderJobs("p-folder-gate");
+    const repeat = rag.reconcileProjectFolderJobs("p-folder-gate", { quiet: true });
+    assert.equal(rag.projectWorkCount("p-folder-gate"), 0, "a slow repeat must not hold a send");
+    await repeat;
     assert.equal(urls.length, 2);
     assert.equal(rag.projectWorkCount("p-folder-gate"), 0);
   } finally {

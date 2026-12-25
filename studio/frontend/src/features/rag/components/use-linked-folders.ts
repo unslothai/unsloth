@@ -116,11 +116,11 @@ export function useLinkedFolders(
   );
 
   const trackJob = useCallback(
-    (initial: FolderSyncJob) => {
+    (initial: FolderSyncJob, { background = false }: { background?: boolean } = {}) => {
       if (controllers.current.has(initial.id)) return;
       // The count follows the job, not this component: leaving the tab does not stop the sync.
       if (scopeType === "project" && scopeId) {
-        watchProjectFolderJob(scopeId, initial.id);
+        watchProjectFolderJob(scopeId, initial.id, { background });
       }
       setJobs((current) => ({ ...current, [initial.linkedFolderId]: initial }));
       setFolders((current) =>
@@ -237,7 +237,7 @@ export function useLinkedFolders(
               const job = await getFolderSyncJob(folder.activeJobId);
               if (!isCurrent()) return false;
               if (job.status === "pending" || job.status === "running") {
-                trackJob(job);
+                trackJob(job, { background: Boolean(folder.lastSyncedAt) });
               } else {
                 setJobs((current) => ({ ...current, [folder.id]: job }));
                 if (sourcesChanged) notifiedJobs.current.add(job.id);
@@ -414,7 +414,7 @@ export function useLinkedFolders(
           activeJob &&
           (activeJob.status === "pending" || activeJob.status === "running")
         ) {
-          trackJob(activeJob);
+          trackJob(activeJob, { background: true });
         } else {
           void refresh({ quiet: true });
         }

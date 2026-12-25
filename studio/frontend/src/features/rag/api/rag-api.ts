@@ -6,7 +6,7 @@ import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
-import { terminalJobStatus } from "../types/rag";
+import { folderJobHasWorkLeft, terminalJobStatus } from "../types/rag";
 import type {
   DocumentUploadResult,
   FolderSyncJob,
@@ -567,15 +567,42 @@ export function projectWorkCount(projectId: string): number {
 
 const MAX_FOLDER_JOB_READ_FAILURES = 20;
 
-const watchedFolderJobs = new Set<string>();
+interface WatchedFolderJob {
+  /** The user is waiting for this sync, or it is the folder's first: hold sends until it ends. */
+  awaited: boolean;
+  holding: boolean;
+}
 
-/** Tied to the backend job, not its starter, since leaving the Sources tab does not stop the sync. */
-export function watchProjectFolderJob(projectId: string, jobId: string): void {
-  if (watchedFolderJobs.has(jobId)) {
+const watchedFolderJobs = new Map<string, WatchedFolderJob>();
+
+function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean): void {
+  if (watched.holding === hold) return;
+  watched.holding = hold;
+  noteProjectWork(projectId, hold ? 1 : -1);
+}
+
+/**
+ * Tied to the backend job, not its starter, since leaving the Sources tab does not stop the sync.
+ * The backend also rescans every folder on a timer: such a `background` pass holds a send only
+ * while it has files left to index, or a slow rescan would keep the chat waiting for nothing.
+ */
+export function watchProjectFolderJob(
+  projectId: string,
+  jobId: string,
+  { background = false }: { background?: boolean } = {},
+): void {
+  const known = watchedFolderJobs.get(jobId);
+  if (known) {
+    // A sync the user asks for joins the pass already running.
+    if (!background) {
+      known.awaited = true;
+      holdSends(projectId, known, true);
+    }
     return;
   }
-  watchedFolderJobs.add(jobId);
-  noteProjectWork(projectId, 1);
+  const watched: WatchedFolderJob = { awaited: !background, holding: false };
+  watchedFolderJobs.set(jobId, watched);
+  holdSends(projectId, watched, watched.awaited);
   void (async () => {
     // A failed read is not a finished job: a backend restart can miss a tick.
     let consecutiveFailures = 0;
@@ -587,6 +614,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
           if (terminalJobStatus(job.status)) {
             break;
           }
+          holdSends(projectId, watched, watched.awaited || folderJobHasWorkLeft(job));
         } catch (error) {
           // An answered 4xx means the job rows are gone (unlink or history prune).
           if (isRagClientError(error)) break;
@@ -601,7 +629,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
       watchedFolderJobs.delete(jobId);
       // Announce before releasing the gate, or a released send reads the cached "no sources".
       announceProjectSourcesUpdated(projectId);
-      noteProjectWork(projectId, -1);
+      holdSends(projectId, watched, false);
     }
   })();
 }
@@ -614,27 +642,31 @@ const FOLDER_RECONCILE_MIN_GAP_MS = 5000;
 
 /**
  * Pick up folder syncs already running (e.g. after a reload): the backend scans before
- * writing rows, so the composer's list cannot see them.
+ * writing rows, so the composer's list cannot see them. The first look holds sends until it is
+ * answered; a `quiet` repeat does not, or a slow backend would hold them most of the time.
  */
 export async function reconcileProjectFolderJobs(
   projectId: string,
+  { quiet = false }: { quiet?: boolean } = {},
 ): Promise<void> {
   const now = Date.now();
   if ((folderReconcileNotBefore.get(projectId) ?? 0) > now) return;
   folderReconcileNotBefore.set(projectId, now + FOLDER_RECONCILE_MIN_GAP_MS);
-  noteProjectWork(projectId, 1);
+  if (!quiet) noteProjectWork(projectId, 1);
   try {
     const folders = await listLinkedFolders({ type: "project", id: projectId });
     for (const folder of folders) {
       if (folder.activeJobId) {
-        watchProjectFolderJob(projectId, folder.activeJobId);
+        watchProjectFolderJob(projectId, folder.activeJobId, {
+          background: Boolean(folder.lastSyncedAt),
+        });
       }
     }
   } catch {
     // Do not record a project as reconciled on an answer that never came.
     folderReconcileNotBefore.delete(projectId);
   } finally {
-    noteProjectWork(projectId, -1);
+    if (!quiet) noteProjectWork(projectId, -1);
   }
 }
 

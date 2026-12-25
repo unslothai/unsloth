@@ -474,7 +474,7 @@ export function useRagDocuments(
     void reconcileProjectFolderJobs(workScopeId);
     // The backend also enqueues per-folder jobs on its own timer with no announcement.
     const reconcile = setInterval(() => {
-      void reconcileProjectFolderJobs(workScopeId);
+      void reconcileProjectFolderJobs(workScopeId, { quiet: true });
     }, FOLDER_RECONCILE_INTERVAL_MS);
     subscribeProjectSourcesBroadcast();
     return () => {
