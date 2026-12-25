@@ -60290,8 +60290,9 @@ async def _remote_unsloth_image_generation(
 ) -> DiffusionGenerateResponse:
     from PIL import Image
 
-    from core.inference import image_gallery
+    from core.inference import image_gallery, image_sources
 
+    @image_sources.saving()
     def _persist(pictures: list) -> list[dict]:
         kept_sources = _record_image_sources(body)
         created_at = time.time()
