@@ -127,7 +127,6 @@ _BLACKWELL_MIN_SM = 100
 _BLACKWELL_MIN_TOOLKIT = (12, 8)
 _BLACKWELL_SM_MIN_TOOLKIT = {103: (12, 9), 121: (12, 9)}
 
-# The Linux bundles that link the system's libgomp.so.1 do not start on a plain Ubuntu or Debian.
 LIBGOMP_INSTALL_HINT = (
     "To fix it, install libgomp and try again: "
     "sudo apt-get update && sudo apt-get install -y libgomp1 "
