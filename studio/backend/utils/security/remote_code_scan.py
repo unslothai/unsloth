@@ -544,6 +544,8 @@ class RemoteCodeFiles(dict):
         super().__init__()
         # key -> (repo, filename there); an own file may be named "a/b--c.py", so the key cannot tell.
         self.external: dict[str, tuple[str, str]] = {}
+        # The keys auto_map names: what transformers starts from. The other files may never run.
+        self.entries: set[str] = set()
 
 
 def repo_remote_code_files(
@@ -824,6 +826,8 @@ def _add_external_refs(files: dict, refs, hf_token, model_name: str) -> bool:
     hf_hub_download = anonymous_retrying(hf_hub_download)
     list_repo_files = anonymous_retrying(list_repo_files)
 
+    if isinstance(files, RemoteCodeFiles):
+        files.entries = {fn if repo is None else f"{repo}--{fn}" for repo, fn in refs}
     entries: dict = {}
     for repo, fn in refs:
         if repo is None:

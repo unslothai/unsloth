@@ -327,6 +327,7 @@ import {
   bakedVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
+  videoLoraKind,
   videoLoraReloadNeeded,
   videoLoraSpecs,
 } from "./video-lora";
@@ -3482,7 +3483,7 @@ function VideoGenerator({
           // Not an Advanced control: the partition is chosen per pick.
           h3_task: opts.h3Task,
           // Absent unless a pipeline load names an adapter, so a plain load sends what it did before.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
           gpu_ids: advanced.gpu_ids,
           allow_oversized_load: advanced.allow_oversized_load,
         });
@@ -3653,7 +3654,7 @@ function VideoGenerator({
           // A Load anyway retry sends it on the plan too, or the plan refuses the pick again.
           allow_oversized_load: advanced.allow_oversized_load,
           // A LoRA load bakes into the dense denoiser, so the plan must not stage a hosted quantized one.
-          ...(opts.kind === "pipeline" && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
+          ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras) ? { loras: videoLoraSpecs(opts.loras) } : {}),
         });
         // Superseded; report started so this pick's `.then` leaves the newer label alone.
         if (pick !== pickSeq.current || !owns()) {
@@ -3958,7 +3959,7 @@ function VideoGenerator({
         h3Task: l.h3Task,
         displayRepoId: l.displayRepoId,
         // The picker's current selection: adapters merge at load, so Reapply is how a new set takes.
-        loras: l.kind === "pipeline" ? videoLoraSpecs(loraSelection) : undefined,
+        loras: videoLoraKind(l.kind) ? videoLoraSpecs(loraSelection) : undefined,
       });
     }
   }, [handleLoad, loraSelection]);

@@ -8,6 +8,9 @@ import {
 } from "@/components/assistant-ui/tool-arg-text";
 import { describeToolCall } from "./voice-loop-bridge";
 
+const BRIEF_MAX = 60;
+const SEARCH_TOOLS = new Set(["web_search", "search_knowledge_base"]);
+
 function hostOf(url: string): string {
   try {
     return new URL(
@@ -53,5 +56,34 @@ export function toolBrief(toolCallId: string): string {
     if (gist) break;
   }
   if (!gist) return name;
-  return `${name} · "${gist.length > 60 ? `${gist.slice(0, 59)}…` : gist}"`;
+  return `${name} · "${gist.length > BRIEF_MAX ? `${gist.slice(0, BRIEF_MAX - 1)}…` : gist}"`;
+}
+
+type Ask = {
+  toolName?: string;
+  imageDisclosure?: unknown;
+  computerUse?: unknown;
+  sandboxPaths?: unknown;
+  mcpConnection?: string;
+};
+
+/** Only a search whose whole query fits the brief may be allowed from it; the chat card shows the rest in full. */
+export function approvalNeedsCard(toolCallId: string, ask: Ask): boolean {
+  const call = describeToolCall(toolCallId);
+  if (!call || !SEARCH_TOOLS.has(call.toolName)) return true;
+  if (ask.toolName && ask.toolName !== call.toolName) return true;
+  if (
+    ask.imageDisclosure ||
+    ask.computerUse ||
+    ask.sandboxPaths ||
+    ask.mcpConnection
+  )
+    return true;
+  const { query, ...rest } = (call.args ?? {}) as Record<string, unknown>;
+  const text = toolArgText(query).trim();
+  return (
+    !text ||
+    text.length > BRIEF_MAX ||
+    Object.values(rest).some((v) => typeof v !== "number" && toolArgText(v))
+  );
 }

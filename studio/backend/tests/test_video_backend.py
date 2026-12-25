@@ -1843,6 +1843,25 @@ def test_hv15_cancel_unwinds_scheduler_loop(fake_runtime):
     assert pipe.hooks_freed == 1
 
 
+@pytest.mark.parametrize("offload_policy, freed", [("model", 1), ("group", 0), ("none", 0)])
+def test_a_failed_clip_leaves_no_offloaded_part_on_the_card(fake_runtime, offload_policy, freed):
+    backend = VideoBackend()
+    backend.load_pipeline(
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v",
+        model_kind = "pipeline",
+    )
+    backend._state = replace(backend._state, offload_policy = offload_policy)
+    pipe = _FakeHV15Pipeline.instance
+
+    def fail(n):
+        raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    pipe.scheduler.on_step = fail
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        backend.generate(prompt = "a fox", steps = 4)
+    assert pipe.hooks_freed == freed
+
+
 def test_cancel_during_export_discards_clip(fake_runtime, monkeypatch):
     # A cancel during the blocking export/mux must still discard the clip: cancel_generate() already reported success.
     backend = VideoBackend()

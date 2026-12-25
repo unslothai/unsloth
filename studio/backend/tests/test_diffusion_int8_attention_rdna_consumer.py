@@ -32,11 +32,13 @@ def _fake_rocm(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
 def test_consumer_rdna_runs_the_gfx1201_head_dim_128_config(monkeypatch, arch):
+    # the long-call tile is measured on gfx1201 only
+    short = I.select_config(I.ROCM_KERNEL_CONFIGS["gfx1201"][128], 4301)
     _fake_rocm(monkeypatch, arch)
-    assert I.device_config(0, 128) == I.ROCM_KERNEL_CONFIGS["gfx1201"][128]
+    assert I.device_config(0, 128) == short
     assert I.device_config(0, 64) is None
     _fake_rocm(monkeypatch, arch + ":sramecc-:xnack-")
-    assert I.device_config(0, 128) == I.ROCM_KERNEL_CONFIGS["gfx1201"][128]
+    assert I.device_config(0, 128) == short
 
 
 KLEIN = "Flux3Transformer2DModel"

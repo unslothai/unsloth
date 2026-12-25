@@ -24,7 +24,7 @@ from core.inference.context_window import (
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
 )
-from core.inference.instruction_pin import _FUNCTION_WORDS
+from core.inference.instruction_pin import _FUNCTION_WORDS, LATIN, UNSPACED
 from core.inference.message_content import is_injected
 from core.inference.tool_loop_controller import is_tool_error
 
@@ -66,18 +66,23 @@ _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
 _URL = re.compile(r"https?://\S+")
-_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
-# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request.
-_TOKEN = re.compile(rf"[{_CJK}]+|\d+(?:[.,:]\d+)+|[^\W_]+(?:['’][^\W_]+)?")
-_CJK_RUN = re.compile(rf"[{_CJK}]+")
-# Next to one of these a word goes on; CJK is written without gaps.
-_WORD_CHAR = rf"[^\W{_CJK}]"
+# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request. A name
+# in Latin letters is one, also where the text around it has no spaces or joins a letter to it.
+_NAME = rf"[{LATIN}][{LATIN}\d]*(?:['’][{LATIN}\d]+)?"
+_TOKEN = re.compile(
+    rf"{_NAME}|[{UNSPACED}]+|\d+(?:[.,:]\d+)+|\d+{_NAME}"
+    rf"|[^\W_{LATIN}{UNSPACED}]+(?:['’][^\W_]+)?"
+)
+_UNSPACED_RUN = re.compile(rf"[{UNSPACED}]+")
+# Next to one of these a word goes on.
+_WORD_CHAR = rf"[^\W{UNSPACED}]"
 _HEADING = re.compile(r"\s*#{1,6}\s")
-_BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
-_SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
+# From a line's start only: tried at each character, one long run of spaces takes quadratic time.
+_BLOCK = re.compile(r"^(?:[^\n]*\S[^\n]*(?:\n|\Z))+", re.MULTILINE)
+_SENTENCE = re.compile(r".+?(?:[.!?؟।](?=\s|$)|[。！？]|$)", re.DOTALL)
 _OWN = "You wrote:"
-_SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
-_ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
+_SENTENCES = re.compile(r"[;\n؛；。？！]|[.?!؟।](?=\s|$)")
+_ITEMS = re.compile(r"[,،、，]|\b(?:and|or|then)\b", re.IGNORECASE)
 _LABELLED = re.compile(
     r"^[ \t]*\|?([^:：=|\n]{1,60})[:：=|][ \t]*\S|^([^#\d\n][^\d\n]{0,80})\d", re.MULTILINE
 )
@@ -97,7 +102,7 @@ _LIST_LIKE = re.compile(
     r"|Exact quotes |Other exact passages |The newest removed )"
 )
 _DIGITS = re.compile(r"\d+")
-_FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)
+_FURTHER = re.compile(r"^\[character (\d{1,12})\] ", re.MULTILINE)
 _MORE = 'Also on the page, not shown here. Read each with its "start": '
 _LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
@@ -431,7 +436,7 @@ def _words(text: str) -> list[tuple[str, int, int]]:
     words = []
     for match in _TOKEN.finditer(text):
         word = match.group().casefold()
-        if _CJK_RUN.fullmatch(word):
+        if _UNSPACED_RUN.fullmatch(word):
             pairs = [word[i : i + 2] for i in range(len(word) - 1)] or [word]
             words += [(pair, match.start(), match.start()) for pair in pairs]
             continue

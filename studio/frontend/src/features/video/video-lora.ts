@@ -49,9 +49,14 @@ export function videoLoraReloadNeeded(
   return specKey(videoLoraSpecs(selection)) !== specKey(bakedVideoLoraSpecs(status));
 }
 
-/** Only a loaded pipeline with no lora_refusal; GGUF, single-file and two-expert refuse. */
+/** The load kinds that take LoRAs; a GGUF only where the backend says so (`lora_refusal`). */
+export function videoLoraKind(kind: string | null | undefined): boolean {
+  return kind === "pipeline" || kind === "gguf";
+}
+
+/** Only a loaded pipeline or GGUF with no lora_refusal; single-file and two-expert refuse. */
 export function videoLoraCapable(status: VideoStatus | null | undefined): boolean {
-  return Boolean(status?.loaded && status.model_kind === "pipeline" && !status.lora_refusal);
+  return Boolean(status?.loaded && videoLoraKind(status.model_kind) && !status.lora_refusal);
 }
 
 /** The catalog id of a trained adapter: its file stem, as the LoRA scan keys a local file. */

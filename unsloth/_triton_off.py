@@ -18,7 +18,7 @@ import sysconfig
 import torch
 
 from ._windows_refused_libraries import _try_again, came_from_refusal, is_refusal
-from .torch_native_fallback import _DRIVER, _driver_ready, logger
+from .torch_native_fallback import _DRIVER, REFUSED_ENV, _driver_ready, logger
 
 IS_OFF = False
 
@@ -130,6 +130,40 @@ def _say_refused(error):
         error,
     )
     _DRIVER["ready"] = False  # torch 2.13 / 2.14's overrides ask later: said already
+    if isinstance(
+        error, Exception
+    ):  # a too-old Triton is found again by each process, so it is not remembered
+        os.environ[REFUSED_ENV] = "1"
+
+
+def _refused_before():
+    if os.environ.get(REFUSED_ENV) != "1":
+        return False
+    logger.warning(
+        "Unsloth: Triton stays off because Windows refused it earlier in this session, so PyTorch's standard kernels "
+        "are used (same maths, slower). Windows may allow it later: restart the program to try again."
+    )
+    _DRIVER["ready"] = False
+    return True
+
+
+def _does_not_work():
+    try:
+        import triton  # noqa: F401
+    except Exception as error:
+        if not came_from_refusal(error):
+            # Not a refusal: the rest of `import unsloth` reports a broken install.
+            return False
+        _say_refused(error)
+        return True
+    if _libcuda_is_linked_later():
+        return False
+    if _driver_ready():
+        error = _compiler_refused()
+        if error is None:
+            return False
+        _say_refused(error)
+    return True
 
 
 def switch_off():
@@ -140,22 +174,8 @@ def switch_off():
     too_old = _too_old_for_smart_app_control()
     if too_old:
         _say_refused(too_old)
-    else:
-        try:
-            import triton  # noqa: F401
-        except Exception as error:
-            if not came_from_refusal(error):
-                # Not installed or broken: the rest of `import unsloth` handles and reports it.
-                return False
-            _say_refused(error)
-        else:
-            if _libcuda_is_linked_later():
-                return False
-            if _driver_ready():
-                error = _compiler_refused()
-                if error is None:
-                    return False
-                _say_refused(error)
+    elif not _refused_before() and not _does_not_work():
+        return False
     IS_OFF = True
     os.environ.update(_SWITCHES)
     if "torch._dynamo" in sys.modules:

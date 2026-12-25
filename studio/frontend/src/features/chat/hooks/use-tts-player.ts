@@ -167,11 +167,14 @@ function voiceModeTtsOptions(modelId: string | null | undefined) {
 }
 
 function currentVoiceKey(): string {
-  const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker } = useChatRuntimeStore.getState();
+  const { selectedVoiceModelId, selectedVoiceVariant, selectedVoiceId, selectedVoiceSpeaker } =
+    useChatRuntimeStore.getState();
   // Fillers cached at another speed or language must not play.
   const options = JSON.stringify(voiceModeTtsOptions(selectedVoiceModelId) ?? {});
   // A model with no preset speaker redraws its voice each session.
-  return `${selectedVoiceModelId ?? ""}\u0000${selectedVoiceId ?? ""}\u0000${selectedVoiceSpeaker ?? ""}\u0000${voicePinGeneration()}\u0000${options}`;
+  return [selectedVoiceModelId, selectedVoiceVariant, selectedVoiceId, selectedVoiceSpeaker, voicePinGeneration(), options]
+    .map((part) => part ?? "")
+    .join("\u0000");
 }
 
 const ASIDE_MAX_LATE_MS = 4000;

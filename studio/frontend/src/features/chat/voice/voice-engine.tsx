@@ -54,7 +54,7 @@ import {
 import { ORB_IDLE_GRADIENT, orbConfig } from "@/features/chat/voice/orb-config";
 import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
 import { armDictationWhenFree } from "./arm-dictation";
-import { latestReplySettled, replyAfter } from "@/features/chat/voice/latest-reply";
+import { latestReplySettled, reopenedFence, replyAfter } from "@/features/chat/voice/latest-reply";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import { stillInTurn } from "@/features/chat/voice/turn-end";
 import {
@@ -1337,7 +1337,6 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (isThreadRunning) {
-      cancelReplySettle();
       prevRunningAcrossMounts = true;
       endHeldEdit();
       earlyInterjectRef.current?.reset();
@@ -1351,13 +1350,16 @@ export const VoiceEngine: FC = () => {
         return;
       }
       runFlickerRef.current = false;
+      cancelReplySettle();
       if (voiceModeRef.current === "active") {
         const composer = auiRef.current.composer();
         if (composer.getState().dictation) composer.stopDictation();
         // The run may start before the last one's tail was handed over.
         if (continued) endStreamRef.current(replyAfter(continued, spokenBeforeRef.current));
         if (!continued || !continueStreamRef.current()) {
-          beginStreamRef.current({ turnId: liveVoiceTurn() ?? undefined, base: continued.length });
+          // The reopened fence is fed but is not in the reply, so heard offsets start before it.
+          const base = continued.length - reopenedFence(continued).length;
+          beginStreamRef.current({ turnId: liveVoiceTurn() ?? undefined, base });
           spokenBeforeRef.current = continued;
         }
         streamBegunRef.current = true;
@@ -1491,6 +1493,13 @@ export const VoiceEngine: FC = () => {
     clearFiller();
     const spokenRun = spokenRunRef.current;
     spokenRunRef.current = false;
+    const noteSpoken = (): string => {
+      const text = currentReplyText();
+      const tail = lastOf(auiRef.current.thread().getState().messages);
+      if (text) spokenReplyRef.current = tail ? { id: tail.id, text } : null;
+      return text;
+    };
+    if (voiceModeRef.current === "active") noteSpoken();
     const deadline = Date.now() + REPLY_SETTLE_MAX_MS;
     // A run starting meanwhile cancels this: it owns the stream.
     const closeReply = () => {
@@ -1503,9 +1512,7 @@ export const VoiceEngine: FC = () => {
       prevRunningAcrossMounts = false;
       if (voiceModeRef.current !== "active") return;
       // No isSpeaking guard: beginStream supersedes, and skipping would dead-end the loop.
-      const text = currentReplyText();
-      const tail = lastOf(msgs);
-      if (text) spokenReplyRef.current = tail ? { id: tail.id, text } : null;
+      const text = noteSpoken();
       if (spokenRun && streamBegun && spokenClipsRef.current > 0) {
         const gen = streamGenRef.current;
         setTimeout(() => {

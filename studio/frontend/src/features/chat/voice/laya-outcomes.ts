@@ -50,11 +50,7 @@ const PARTICLE =
 const particles = (text: string) =>
   (text.toLowerCase().match(PARTICLE) ?? []).join(" ");
 
-/**
- * The same request again: adds no word of its own ("five minutes" for "ten minutes"), keeps the
- * order of the words it shares ("beta into alpha" reverses "alpha into beta") and opens with no
- * correction cue ("No, ...", "Actually ...").
- */
+/** No new word ("five minutes" for "ten"), no reordering ("beta into alpha") and no correction cue ("No, ..."). */
 export function isSameAsk(earlier: string, later: string): boolean {
   if (CORRECTION_CUE.test(later)) return false;
   if (particles(earlier) !== particles(later)) return false;

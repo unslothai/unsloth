@@ -1348,14 +1348,65 @@ def _vae_tile_pixels_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     return text is not None and VAE_TILE_PIXELS_HELP in " ".join(text.split())
 
 
+# Fork #165: tiles share the picture's normalization, at the price of a first pass. Few full-width strips win it back.
+VAE_SHARED_NORM_HELP = "tiles are normalized alike"
+VAE_SMALL_TILE = 256
+VAE_STRIP_OVERLAP = 64
+VaeTile = tuple[int, int, Optional[float]]
+# ``moss-image``: a FLUX VAE whose whole decode was not measured.
+SHARED_NORM_VAE_FAMILIES = GROUP_NORM_VAE_FAMILIES | {"moss-image"}
+
+
+@functools.lru_cache(maxsize = 16)
+def _vae_shared_norm_in_help(binary: str, size: int, mtime_ns: int) -> bool:
+    from core.inference.sd_cpp_backend import _sd_cpp_probe_output
+    text = _sd_cpp_probe_output(binary, "--help")
+    return text is not None and VAE_SHARED_NORM_HELP in " ".join(text.split())
+
+
+def sd_cpp_vae_tiles_share_norm(binary: Optional[str]) -> bool:
+    """Fails closed."""
+    try:
+        st = os.stat(binary or "")
+    except OSError:
+        return False
+    return _vae_shared_norm_in_help(str(binary), st.st_size, st.st_mtime_ns)
+
+
+def shared_norm_vae_tile(width: int, height: int, tile: int) -> Optional[VaeTile]:
+    """Strips of at most ``tile`` squared pixels, or squares where those would be too thin. None = keep ``tile``."""
+    best: Optional[tuple[float, VaeTile]] = None
+    for cut, span, wide in ((height, width, True), (width, height, False)):
+        most = tile * tile // span // 16 * 16
+        if most < VAE_SMALL_TILE:
+            continue
+        count = max(2, -((VAE_STRIP_OVERLAP - cut) // (most - VAE_STRIP_OVERLAP)))
+        side = -(-(cut + VAE_STRIP_OVERLAP * (count - 1)) // (count * 16)) * 16
+        cost = count * side / cut
+        if best is None or cost < best[0]:
+            overlap = round(1 - (cut - side) / ((count - 1) * side), 5)
+            best = cost, ((span, side, overlap) if wide else (side, span, overlap))
+    if best is not None:
+        return best[1]
+    side = max(VAE_SMALL_TILE, -(-max(width, height) // 256) * 64)
+    return (side, side, None) if side < tile else None
+
+
 def vae_tile_for_picture(
-    flags: Sequence[str], family: Optional[str], binary: Optional[str], width: int, height: int
-) -> Optional[tuple[int, int]]:
-    """(w, h) px of the VAE tile for one picture, None = the tile of the load's ``flags``. That tile is a square, so
-    what it says is how many pixels fit at once: a picture with no more of them (1536x640 in a 1024 px tile) is decoded
-    whole."""
+    flags: Sequence[str],
+    family: Optional[str],
+    binary: Optional[str],
+    width: int,
+    height: int,
+    whole: bool = True,
+) -> Optional[VaeTile]:
+    """(w, h, overlap) of the VAE tile for one picture, in px and as a fraction of the tile (None = the engine's
+    default). None = the tile of the load's ``flags``. That tile is a square, so what it says is how many pixels fit at
+    once: a picture with no more of them (1536x640 in a 1024 px tile) is decoded whole, unless ``whole`` is False. A
+    larger one gets ``shared_norm_vae_tile`` where the build keeps its colours."""
     flags, name = list(flags or ()), (family or "").strip().lower()
-    if "--vae-tiling" not in flags or name not in WHOLE_VAE_DECODE_MIB:
+    whole = whole and name in WHOLE_VAE_DECODE_MIB
+    if "--vae-tiling" not in flags or not (whole or name in SHARED_NORM_VAE_FAMILIES):
         return None
     if not sd_cpp_vae_tile_size_in_pixels(binary):
         return None
@@ -1363,16 +1414,20 @@ def vae_tile_for_picture(
         tile = int(flags[flags.index("--vae-tile-size") + 1]) if "--vae-tile-size" in flags else 0
     except (ValueError, IndexError):
         return None
-    tile = tile or 256
+    tile = tile or VAE_SMALL_TILE
     width, height = int(width), int(height)
     if width <= tile and height <= tile:
         return None
     # The engine rounds a tile down to whole latents (8 or 16 px).
     width, height = -(-width // 16) * 16, -(-height // 16) * 16
-    return (width, height) if width * height <= tile * tile else None
+    if whole and width * height <= tile * tile:
+        return width, height, None
+    if name in SHARED_NORM_VAE_FAMILIES and sd_cpp_vae_tiles_share_norm(binary):
+        return shared_norm_vae_tile(width, height, tile)
+    return None
 
 
-def with_vae_tile(flags: Sequence[str], tile: Optional[tuple[int, int]]) -> list[str]:
+def with_vae_tile(flags: Sequence[str], tile: Optional[VaeTile]) -> list[str]:
     """``flags`` with their VAE tile replaced by ``tile`` (``vae_tile_for_picture``)."""
     out = list(flags or ())
     if tile is None:
@@ -1380,7 +1435,8 @@ def with_vae_tile(flags: Sequence[str], tile: Optional[tuple[int, int]]) -> list
     if "--vae-tile-size" in out:
         at = out.index("--vae-tile-size")
         del out[at : at + 2]
-    return out + ["--vae-tile-size", f"{tile[0]}x{tile[1]}"]
+    out += ["--vae-tile-size", f"{tile[0]}x{tile[1]}"]
+    return out if tile[2] is None else out + ["--vae-tile-overlap", str(tile[2])]
 
 
 def offload_flags(
@@ -1794,7 +1850,7 @@ def build_img_gen_request(
     hires: Optional[dict] = None,
     extra_sample_args: Optional[str] = None,
     ref_image_args: Optional[str] = None,
-    vae_tile: Optional[tuple[int, int]] = None,
+    vae_tile: Optional[VaeTile] = None,
 ) -> dict:
     """Guidance is split: FLUX distilled values go to distilled_guidance, real CFG scales to txt_cfg."""
     if not str(prompt).strip():
@@ -1853,6 +1909,8 @@ def build_img_gen_request(
             "tile_size_w": int(vae_tile[0]),
             "tile_size_h": int(vae_tile[1]),
         }
+        if vae_tile[2] is not None:
+            req["vae_tiling_params"]["target_overlap"] = float(vae_tile[2])
     return req
 
 

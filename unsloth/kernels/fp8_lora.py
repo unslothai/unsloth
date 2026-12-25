@@ -1505,8 +1505,12 @@ def detach_fp8_lora_base(
     hook = module.__dict__.pop("_unsloth_fp8_lora_load_hook", None)
     if hook is not None:
         hook.remove()
+    if state is None:
+        # Detached before (a restore that ran out of memory is retried): the methods are the layer's own again.
+        return
     module.__dict__.pop("forward", None)
     module.__dict__.pop("_apply", None)
+    module.__dict__.update(getattr(state, "module_methods", {}))
 
 
 def fp8_lora_memory(model) -> dict:

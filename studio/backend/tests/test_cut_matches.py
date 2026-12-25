@@ -200,9 +200,16 @@ def test_what_the_model_looks_for_on_the_page_counts_too(monkeypatch):
     assert FACT in result
 
 
-def test_words_without_spaces_are_matched(monkeypatch):
-    fact = "灯塔管理员于一九三七年退休。"
-    result = _read(monkeypatch, PAGE.replace(FACT, fact), request = "灯塔管理员什么时候退休？")
+@pytest.mark.parametrize(
+    "fact, request_text",
+    [
+        ("灯塔管理员于一九三七年退休。", "灯塔管理员什么时候退休？"),
+        ("Arlow灯塔的管理员于一九三七年退休。", "Arlow的管理员什么时候退休？"),
+        ("ผู้ดูแลประภาคารเกษียณในปี 1937", "ผู้ดูแลประภาคารเกษียณเมื่อไหร่"),
+    ],
+)
+def test_words_without_spaces_are_matched(monkeypatch, fact, request_text):
+    result = _read(monkeypatch, PAGE.replace(FACT, fact), request = request_text)
     assert fact in result
 
 

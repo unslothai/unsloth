@@ -5,7 +5,7 @@ import { reacquireMic } from "@/features/chat/adapters/studio-voice-loop-adapter
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { decideToolCall } from "@/features/chat/tool-decision";
 import { translate } from "@/i18n";
-import { toolBrief, toolLabel } from "./approval-brief";
+import { approvalNeedsCard, toolBrief, toolLabel } from "./approval-brief";
 import { SPECTRUM_SIDE } from "./orb-config";
 import {
   onMainFocus,
@@ -65,7 +65,11 @@ function approval(): OrbWidgetApproval | null {
       pending.more > 0
         ? translate("orbWidget.more", { n: String(pending.more) })
         : null,
-    allow: translate("browser.agent.allow"),
+    allow: translate(
+      approvalNeedsCard(pending.id, s.toolConfirmations[pending.id])
+        ? "voiceControls.backToChat"
+        : "browser.agent.allow",
+    ),
     deny: translate("browser.agent.deny"),
   };
 }

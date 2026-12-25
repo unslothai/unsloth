@@ -1842,11 +1842,18 @@ def _lora_dtype_peft(fn):
         from ..optimizers.bf16_stochastic_rounding import cast_lora_adapters_, resolve_lora_dtype
 
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
-        out = fn(model, *args, **kwargs)
+        from ._utils import LORA_CALL
+
+        call = {"dtype": lora_dtype}
+        token = LORA_CALL.set(call)
+        try:
+            out = fn(model, *args, **kwargs)
+        finally:
+            LORA_CALL.reset(token)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
         if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
             # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
-            if _auto_lora_dtype(model_out) is not None:
+            if call.get("planned_bf16") or _auto_lora_dtype(model_out) is not None:
                 from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
                 for name, p in model_out.named_parameters():
                     if (

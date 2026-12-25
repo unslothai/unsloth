@@ -21,6 +21,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from core.inference.mcp_images import without_image_names, without_image_notes
 from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
@@ -2802,7 +2803,7 @@ def _transcript_records(messages):
         record = 0
         for message in _archivable(group):
             role = message["role"]
-            text = _text_of(message.get("content"))
+            text = _text_of(without_image_notes(message).get("content"))
             if text:
                 record += 1
                 yield (
@@ -2834,11 +2835,13 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
                     if isinstance(part, dict) and part.get("type") == "tool-call"
                 ]
     query = arguments["query"]
-    role = arguments.get("role")
-    first = arguments.get("turn", 1)
-    last = arguments.get("end_turn", arguments.get("turn", 1 << 60))
-    context = arguments.get("context", 96)
-    cursor = arguments.get("cursor", "1.1.0")
+    # A model that spells out every optional argument sends "", 0 or null, not nothing.
+    role = arguments.get("role") or None
+    first = arguments.get("turn") or 1
+    last = arguments.get("end_turn") or arguments.get("turn") or 1 << 60
+    context = arguments.get("context")
+    context = 96 if context in (None, "") else context
+    cursor = arguments.get("cursor") or "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
         or any(type(n) is not int for n in (first, last, context))
@@ -2914,7 +2917,7 @@ def recall(
 ) -> Optional[tuple[str, list[dict]]]:
     """Lexical first, since recall is mostly exact match; no relevance floor, as weak matches beat none."""
     with retrieval.query_vector_memo(), recall_session():
-        return _recall(
+        found = _recall(
             thread_id,
             query,
             top_k = top_k,
@@ -2922,6 +2925,13 @@ def recall(
             extra_queries = extra_queries,
             forced = forced,
         )
+    if not found:
+        return None
+    # Cleaned here and not where a turn is stored: another stored text would archive old chats again.
+    text, sources = found
+    return without_image_names(text), [
+        {**source, "text": without_image_names(source.get("text") or "")} for source in sources
+    ]
 
 
 def _recall(

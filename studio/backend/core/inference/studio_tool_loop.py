@@ -2400,7 +2400,7 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
-                return execute_tool(call.tool_name, call.arguments, **kwargs)
+                return call.run(execute_tool, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
             if tool_stream is not None and not (

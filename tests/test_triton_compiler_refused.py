@@ -191,3 +191,4 @@ def test_such_a_triton_compiles_nothing(monkeypatch):
     monkeypatch.setattr(off, "sys", types.SimpleNamespace(platform = "win32", modules = modules))
     assert off.switch_off() and modules["triton"] is None and off._DRIVER["ready"] is False
     assert len(said) == 1 and "Triton 3.6 is too old." in said[0]
+    assert off.REFUSED_ENV not in off.os.environ

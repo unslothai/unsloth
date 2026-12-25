@@ -3476,6 +3476,7 @@ class InferenceOrchestrator:
                 max_tokens = fit_max_tokens,
                 count_tokens = _count,
                 anchor_ids = anchor_ids,
+                thread_id = thread_id,
                 keeps_boundary = keeps_boundary or _keeps_compaction_boundary(thread_id),
                 can_reset = can_reset,
                 recall_offered = recall_offered,
@@ -4202,6 +4203,7 @@ class InferenceOrchestrator:
                 _fit_without_reset,
                 _memory_tool_withheld,
                 _request_uses_checkpoint,
+                _rolling_fit,
             )
             from core.inference.mcp_images import image_marker_parts
 
@@ -4242,9 +4244,9 @@ class InferenceOrchestrator:
                     tools_withheld = _memory_tool_withheld(thread_id, active_tools),
                 ):
                     # Nothing here may reset, so the next fit drops the oldest results.
-                    fitted = _fit_without_reset(
+                    fitted = _rolling_fit(_fit_without_reset, context_policy, thread_id)(
                         conversation,
-                        _turn_record.preview(),
+                        turn_record = _turn_record.preview(),
                         source = _request_branch,
                         force = True,
                         **limits,

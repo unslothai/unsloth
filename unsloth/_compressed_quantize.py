@@ -173,6 +173,31 @@ def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_leng
     return ds.map(_tokenize, remove_columns = ds.column_names)
 
 
+def _use_the_cpu_without_a_card():
+    """llm-compressor asks compressed-tensors for the memory of every device. Without an accelerator some versions find no
+    device at all, and the others read the RAM in a way Windows does not have. True if the CPU was filled in."""
+    import torch
+
+    try:
+        from compressed_tensors.offload import dispatch
+        dispatch.get_device_memory
+    except (ImportError, AttributeError):
+        return False
+    accelerator = getattr(torch, "accelerator", None)
+    if torch.cuda.is_available() or (accelerator is not None and accelerator.is_available()):
+        return False
+    try:
+        if dispatch.get_device_memory():
+            return False
+    except Exception:
+        pass
+    import psutil
+
+    memory = psutil.virtual_memory().total
+    dispatch.get_device_memory = lambda: {torch.device("cpu"): memory}
+    return True
+
+
 def _from_pretrained(auto_model, model_path, trust_remote_code):
     import torch
 
@@ -193,6 +218,84 @@ def _from_pretrained(auto_model, model_path, trust_remote_code):
             trust_remote_code = trust_remote_code,
             torch_dtype = torch.bfloat16,
         )
+
+
+def _fp4_piece(x):
+    return 1 << 19 if x.device.type == "cpu" else max(1, x.numel())
+
+
+def _cast_to_fp4(x):
+    """`x` rounded to the nearest of 0, 0.5, 1, 1.5, 2, 3, 4 and 6 with its sign, ties to the even code."""
+    import torch
+
+    values = x.reshape(-1)
+    out = torch.empty_like(values)
+    piece = _fp4_piece(x)
+    for start in range(0, values.numel(), piece):
+        part = values[start : start + piece]
+        size = part.abs()
+        step = (size >= 2).to(x.dtype).add_(size >= 4).exp2_().mul_(0.5)
+        size = size.div_(step).round_().mul_(step).clamp_(max = 6.0)
+        out[start : start + piece] = size.mul_(part.sign())
+    return out.reshape(x.shape)
+
+
+def _pack_fp4_to_uint8(x):
+    import torch
+
+    rows, cols = x.shape
+    if cols % 2 != 0:
+        raise ValueError("tensor must have an even number of columns for nvfp4 compression")
+    out = torch.empty((rows, cols // 2), dtype = torch.uint8, device = x.device)
+    step = _fp4_piece(x) // max(1, cols) or 1
+    for start in range(0, rows, step):
+        # The exponent and the first mantissa bit of a float32 count the values up, from 252 for 0.5 and 254 for 1.
+        bits = x[start : start + step].float().view(torch.int32)
+        code = ((bits >> 22) & 0x1FF).sub_(252)
+        code = torch.where((code > 0) & (code < 8), code, (code == 0).int())
+        code |= (bits >> 28) & 8
+        out[start : start + step] = code[:, ::2] | (code[:, 1::2] << 4)
+    return out
+
+
+def _use_plain_fp4_helpers():
+    """Swap in plain FP4 rounding and packing: same bytes, faster; True if swapped, for the versions compared."""
+    if os.environ.get("UNSLOTH_FAST_FP4_EXPORT", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    ):
+        return False
+    import importlib
+    from importlib.metadata import version
+
+    try:
+        release = tuple(int(x) for x in version("compressed-tensors").split(".")[:2])
+        if not (0, 10) <= release < (0, 18):
+            return False
+        from compressed_tensors.quantization.quant_args import FP4_E2M1_DATA
+
+        packers = []
+        for name in (
+            "compressors.nvfp4.base",
+            "compressors.quantized_compressors.fp4_quantized",
+            "compressors.quantized_compressors.nvfp4_quantized",
+        ):
+            try:
+                module = importlib.import_module("compressed_tensors." + name)
+            except ImportError:
+                continue
+            if hasattr(module, "pack_fp4_to_uint8"):
+                packers.append(module)
+        if not packers or not hasattr(FP4_E2M1_DATA, "cast_to_fp4"):
+            return False
+    except Exception:
+        return False
+    FP4_E2M1_DATA.cast_to_fp4 = staticmethod(_cast_to_fp4)
+    for module in packers:
+        module.pack_fp4_to_uint8 = _pack_fp4_to_uint8
+    return True
 
 
 def _lora_rounding():
@@ -294,6 +397,9 @@ def main():
     from llmcompressor import oneshot
     from llmcompressor.modifiers.quantization import QuantizationModifier
 
+    if "FP4" in args.scheme.upper():
+        _use_plain_fp4_helpers()
+
     # Some transformers versions lack the VLM auto-class; the text path must not fail over it.
     if args.is_vlm:
         from transformers import AutoProcessor
@@ -311,6 +417,7 @@ def main():
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
+    _use_the_cpu_without_a_card()
     model = _from_pretrained(auto_model, args.model, args.trust_remote_code)
     model.eval()
     # A tokenizer may be absent if the caller saved it separately; only calibration needs one.

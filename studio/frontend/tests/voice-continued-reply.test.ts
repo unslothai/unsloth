@@ -15,6 +15,7 @@ type Player = typeof import("../src/features/chat/hooks/use-tts-player.ts");
 
 function player() {
   const said: string[] = [];
+  const voice = { selectedVoiceModelId: "pocket-tts", selectedVoiceVariant: "english", selectedVoiceId: "", params: {} };
   const sources: { onended: (() => void) | null; stopped: boolean }[] = [];
   const ctx = {
     currentTime: 0,
@@ -49,7 +50,7 @@ function player() {
         },
       },
       "@/features/chat/stores/chat-runtime-store": {
-        useChatRuntimeStore: { getState: () => ({ selectedVoiceModelId: "kokoro", selectedVoiceId: "", params: {} }) },
+        useChatRuntimeStore: { getState: () => voice },
       },
       "@/lib/toast": { toast: { error: () => {} } },
       "../voice/speech-text": speechText,
@@ -82,7 +83,7 @@ function player() {
   );
   let ends = 0;
   const tts = useTtsPlayer(() => (ends += 1));
-  return { tts, said, sources, ends: () => ends };
+  return { tts, said, sources, voice, ends: () => ends };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -118,6 +119,16 @@ test("a reply continued as its last clip drains is still spoken", async () => {
   await sleep(300);
   assert.deepEqual(p.said, ["One is first.", "Two is second."]);
   p.tts.stop();
+});
+
+test("another variant of the same voice model never plays the asides the last one made", async () => {
+  const p = player();
+  await p.tts.warmAsides(["Hmm."]);
+  await p.tts.warmAsides(["Hmm."]);
+  assert.deepEqual(p.said, ["Hmm."]);
+  p.voice.selectedVoiceVariant = "german";
+  await p.tts.warmAsides(["Hmm."]);
+  assert.deepEqual(p.said, ["Hmm.", "Hmm."]);
 });
 
 test("a stream that finished or was cut is not reopened", () => {

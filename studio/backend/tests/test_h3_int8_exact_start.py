@@ -790,6 +790,35 @@ def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
     assert all(m.processor is old for m, old in saved.items())
 
 
+def test_rdna4_video_shares_the_qkv_rounding(monkeypatch):
+    """One rotation + rounding for Q, K and V on the R9700, only where all three run on the RDNA kernels."""
+    from core.inference import diffusion_int8_gemm as gemm
+
+    model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    proc = next(iter(saved))
+
+    def shared(
+        arch,
+        native = True,
+        switch = None,
+    ):
+        for m, old in saved.items():
+            m.set_processor(old)
+        monkeypatch.delenv(A.SHARED_QKV_ENV, raising = False)
+        if switch is not None:
+            monkeypatch.setenv(A.SHARED_QKV_ENV, switch)
+        monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
+        monkeypatch.setattr(gemm, "rdna_native_rotated", lambda _: native)
+        assert install() == 50
+        assert not proc.processor._unsloth_qk_rope
+        return proc.processor._unsloth_shared_qkv
+
+    assert shared("gfx1201")
+    assert not shared("gfx1201", native = False)
+    assert not shared("gfx1201", switch = "0")
+    assert not shared("gfx1151")
+
+
 def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
     """The resident block count is read from free VRAM next: the probe's tensors are gone before the cache is emptied."""
     import weakref
@@ -818,11 +847,15 @@ def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
     assert all(m.processor is old for m, old in saved.items())
 
 
-@pytest.mark.parametrize("arch, engaged", [("gfx1201", 50), ("gfx1151", 0)])
-def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, engaged):
-    """The R9700's config has no long variant, so its card check reports none. gfx1151 has one: it must have passed."""
+@pytest.mark.parametrize(
+    "arch, long, engaged", [("gfx1201", False, 50), ("gfx1201", True, 0), ("gfx1151", True, 0)]
+)
+def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, long, engaged):
+    """A config without a long variant reports none in its card check. One that has it must have passed it."""
     model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
+    if not long:
+        monkeypatch.setitem(I8.ROCM_KERNEL_CONFIGS, arch, I8.ROCM_KERNEL_CONFIGS["gfx1200"])
     monkeypatch.setattr(I8, "verdict", lambda *a, **kw: {"ok": True, "impl": "triton"})
     assert install() == engaged and len(raced) == (1 if engaged else 0)
 

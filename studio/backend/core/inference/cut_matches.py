@@ -19,7 +19,7 @@ _LEAST_CHARS = 60
 _SCAN_CHARS = 400_000
 _REQUEST_CHARS = 8000
 _MAX_ITEMS = 24
-_ITEMS = re.compile(r"[,;\n、，；]|[.?!。？！](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
+_ITEMS = re.compile(r"[,;\n،؛、，；。？！]|[.?!؟।](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
 # BM25's usual saturation, with less weight on length: passages are short already.
 _K1, _B = 1.2, 0.4
 # What two words of the request side by side are worth next to the rarer of the two.

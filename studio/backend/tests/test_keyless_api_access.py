@@ -161,6 +161,7 @@ GET /v1/fine_tuning/jobs/{job_id}|POST /v1/fine_tuning/jobs/{job_id}/cancel|GET 
 GET /v1/fine_tuning/jobs/{job_id}/events|POST /v1/fine_tuning/jobs/{job_id}/pause|POST /v1/fine_tuning/jobs/{job_id}/resume
 POST /v1/sandbox-download-link|GET /v1/sandbox/{session_id}|POST /v1/sandbox/{session_id}/open
 POST /v1/sandbox/{session_id}/reveal|POST /v1/sandbox/{session_id}/upload|GET /v1/sandbox/{session_id}/{filename:path}
+POST /v1/voice/judge|POST /v1/voice/filler|POST /v1/voice/interject|POST /v1/voice/outcome
 POST /v1/external/openai/containers/create|POST /v1/external/openai/containers/delete|POST /v1/external/openai/containers/list
 GET /p|GET /p/_assets/{asset_path:path}|GET /p/{run}|GET /p/{run}/{checkpoint}|GET /p/{run}/v1/models
 GET /p/{run}/{checkpoint}/v1/models|POST /p/{run}/v1/chat/completions|POST /p/{run}/{checkpoint}/v1/chat/completions

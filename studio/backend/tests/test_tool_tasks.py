@@ -93,6 +93,11 @@ def _pid_alive(pid):
     return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
 
 
+@pytest.mark.parametrize("empty", [0, "", None])
+def test_an_option_sent_empty_has_its_default(empty):
+    assert tool_tasks._int_arg(empty, 40, 1, 200) == 40
+
+
 @posix_only
 def test_fast_call_returns_its_normal_result(thread_id):
     result, _ = _run("terminal", {"command": "echo hello"}, thread_id, timeout = 30)

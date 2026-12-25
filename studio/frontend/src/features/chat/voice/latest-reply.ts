@@ -22,9 +22,16 @@ export function latestReplyText(messages: readonly ReplyMessage[]): string {
   return "";
 }
 
+/** Reopens a code block that `spoken` was cut inside, or its rest is read out and the prose after it dropped. */
+export function reopenedFence(spoken: string): string {
+  return spoken.split("```").length % 2 === 0 ? "```\n" : "";
+}
+
 /** `text` without the `spoken` part it continues. */
 export function replyAfter(text: string, spoken: string): string {
-  return text.startsWith(spoken) ? text.slice(spoken.length) : text;
+  if (!spoken || !text.startsWith(spoken)) return text;
+  const added = text.slice(spoken.length);
+  return added && reopenedFence(spoken) + added;
 }
 
 /** The store's run ends before the thread state shows the last tokens, by a whole reply on a fast model. */

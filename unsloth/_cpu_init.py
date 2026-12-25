@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
+
+fix_transformers_awq_gptqmodel_meta_import()
+del fix_transformers_awq_gptqmodel_meta_import
+
 from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 
 separate_avx2_compile_cache()
@@ -964,6 +969,14 @@ except ImportError:
             raise ImportError("Unsloth: CPU training needs TRL. Install it with `pip install trl`.")
 
     _SFTTrainer = _SFTConfig
+
+
+try:
+    from ._row_tools import patch_trl_row_tools
+    patch_trl_row_tools()
+    del patch_trl_row_tools
+except ImportError:
+    pass
 
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)

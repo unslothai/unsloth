@@ -27,6 +27,12 @@ def _names(file: str, platform: str) -> set[str]:
     return names
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_windows_does_not_install_the_library_of_the_jsonpath_filter(platform):
+    names = _names("single-env/data-designer-deps.txt", platform)
+    assert ("jsonpath-rust-bindings" in names) is (platform != "win32")
+
+
 def test_windows_gets_tensorboard_without_grpcio():
     assert "tensorboard" not in _names("extras.txt", "win32")
     assert "absl-py" in _names("extras.txt", "win32")
@@ -82,3 +88,21 @@ def test_the_log_writer_works_without_grpcio(tmp_path):
     )
     assert run.returncode == 0, run.stderr[-2000:]
     assert list(tmp_path.glob("events.out.tfevents.*"))
+
+
+def test_windows_gets_no_scipy_scikit_learn_or_numba():
+    with_dependencies = _names("extras.txt", "win32") | _names(
+        "single-env/data-designer-deps.txt", "win32"
+    )
+    # Each would pull in scipy, scikit-learn, numba or librosa, so these four install without dependencies.
+    alone = {"pyloudnorm", "openai-whisper", "pystoi", "torch-stoi"}
+    assert not with_dependencies & (alone | {"scipy", "scikit-learn", "numba", "librosa"})
+    assert alone <= _names("extras-no-deps.txt", "win32")
+    assert {"soxr", "tiktoken", "inflect"} <= _names("extras.txt", "win32")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_other_systems_keep_scipy_and_the_rest(platform):
+    names = _names("extras.txt", platform)
+    assert {"scikit-learn", "librosa", "openai-whisper", "pyloudnorm", "pystoi"} <= names
+    assert "scipy" in _names("single-env/data-designer-deps.txt", platform)

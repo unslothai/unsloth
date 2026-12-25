@@ -466,6 +466,8 @@ function forgetSessionLoad(key: string): void {
 
 // The session (epoch and STT model) whose STT and turn model have settled: frames flow from then on.
 let inputsReadyKey: string | null = null;
+// The key the newest session waits on: an older model finishing late must not take the gate back.
+let inputsWantedKey: string | null = null;
 
 onVoiceOff(() => {
   releaseVoiceMic();
@@ -1340,13 +1342,16 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         // Speech taken before STT (and the turn model) is up waited out the whole load: a 43 s first turn.
         const epoch = voiceOffEpoch();
         const inputsKey = `${epoch}:${sttRef}`;
-        if (inputsReadyKey !== inputsKey) {
+        inputsWantedKey = inputsKey;
+        if (inputsReadyKey === inputsKey) {
+          ports.setVoiceInputsLoading(false);
+        } else {
           ports.setVoiceInputsLoading(true);
           const turnWarm = loadOncePerSession("turn", () =>
             warmTurnModel(() => voiceOffEpoch() === epoch),
           );
           void Promise.allSettled([sttLoad, turnWarm]).then(() => {
-            if (voiceOffEpoch() !== epoch) return;
+            if (voiceOffEpoch() !== epoch || inputsWantedKey !== inputsKey) return;
             inputsReadyKey = inputsKey;
             ports.setVoiceInputsLoading(false);
           });

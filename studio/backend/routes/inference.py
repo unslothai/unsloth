@@ -31877,6 +31877,7 @@ def _clip_http_error(exc: Exception, what: str) -> HTTPException:
         SttUnavailableError,
     )
 
+    # The clip's fault, as on the transcription route.
     if isinstance(exc, SttAudioTooLongError):
         return HTTPException(status_code = 413, detail = str(exc))
     if isinstance(exc, SttAudioDecodeError):
@@ -32082,8 +32083,7 @@ async def turn_detect(
     return JSONResponse(content = result)
 
 
-# Voice mode's small text models, on ``router`` so ``/v1/voice/*`` mirrors them; ``log`` opts a call into
-# the voice decision log (the app sends it from its settings toggle, an API client has to ask).
+# On ``router`` so ``/v1/voice/*`` mirrors them; ``log`` opts a call into the voice decision log.
 class VoiceJudgeRequest(BaseModel):
     text: str
     threshold: Optional[float] = Field(None, ge = 0, le = 1)
@@ -35347,6 +35347,7 @@ def _fit_external_context(
             context_length = context_length,
             max_tokens = max_tokens,
             count_tokens = _count,
+            thread_id = thread_id,
             keeps_boundary = _keeps_compaction_boundary(thread_id),
             recall_offered = recall_offered,
             reserve_tokens = _conversation_recall_reserve(thread_id),
@@ -52848,6 +52849,7 @@ def _count_chat_context_tokens(
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
                 **recap,
+                thread_id = thread_id,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
