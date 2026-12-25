@@ -5536,11 +5536,22 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         return False
 
 
-def stop_early_probe_prewarm() -> None:
-    """A Stop: skip the ROCm builds that have not started, then join. A later load builds what is missing."""
+def skip_early_builds() -> None:
+    """Skip the ROCm builds that have not started; a later load builds what is missing."""
     with _EARLY_LOCK:
         for stop in _EARLY_STOP.values():
             stop.set()
+
+
+def early_builds_running(index: int) -> bool:
+    with _EARLY_LOCK:
+        thread = _EARLY_PREWARM.get(index)
+    return thread is not None and thread.is_alive()
+
+
+def stop_early_probe_prewarm() -> None:
+    """A Stop: skip the ROCm builds that have not started, then join. A later load builds what is missing."""
+    skip_early_builds()
     join_early_probe_prewarm()
 
 

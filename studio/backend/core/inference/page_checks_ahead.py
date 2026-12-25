@@ -5,7 +5,8 @@
 
 A new Studio folder, driver or PyTorch makes the first load check the INT8 kernels, the compiled blocks and the
 attention kernels (10 s on gfx1151) and store the answers. None of it needs a model, so an open page starts it beside its
-own imports. A load that comes meanwhile waits for the running check instead of starting its own.
+own imports. A load that comes meanwhile waits for the running check instead of starting its own, and starts no other here.
+Nothing starts while chat answers or a training runs; when one begins meanwhile, what has not started is skipped.
 
 ``UNSLOTH_DIFFUSION_PAGE_CHECKS=0`` leaves the checks to the load. Nothing here raises.
 """
@@ -19,6 +20,7 @@ import time
 from typing import Any, Callable, Optional
 
 ENV = "UNSLOTH_DIFFUSION_PAGE_CHECKS"
+_WATCH_S = 0.25
 _lock = threading.Lock()
 _started: set = set()
 
@@ -67,6 +69,16 @@ def _int8_plan() -> Optional[tuple]:
         if getattr(fam, "name", None) in rows:
             return fam, target
     return None, target
+
+
+def _make_way(index: int, stop: Callable[[], bool]) -> None:
+    """Chat or training began meanwhile: skip the kernel builds that have not started. Not once a load waits for them."""
+    from . import diffusion_int8_gemm as gemm
+    while gemm.early_builds_running(index) and not stop():
+        if _busy():
+            gemm.skip_early_builds()
+            return
+        time.sleep(_WATCH_S)
 
 
 def _is_radeon() -> bool:
@@ -120,10 +132,16 @@ def start_checks(
                 logger = logger,
                 attention = None if fam is None else _first_start_attention(fam, index),
             )
+            threading.Thread(
+                target = _make_way,
+                args = (index, stop),
+                name = "unsloth-page-checks-watch",
+                daemon = True,
+            ).start()
 
         def finish() -> None:
             try:
-                if stop():
+                if stop() or _busy():
                     return
                 from .diffusion_rocm_compile import rocm_block_compile_probe
                 from .diffusion_speed import rocm_compile_probe_passes  # noqa: F401 - the load's own imports

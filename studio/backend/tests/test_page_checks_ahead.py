@@ -153,3 +153,40 @@ def test_the_page_starts_the_checks_before_its_imports_and_ends_them_after(monke
     monkeypatch.setattr(ahead, "start_checks", start)
     torch_warmup._warm_media_page()
     assert order == ["start", "imports", "conv", "finish"]
+
+
+def test_chat_that_begins_meanwhile_ends_the_checks(radeon, monkeypatch):
+    from core.inference import diffusion_int8_gemm as gemm
+
+    busy = [""]
+    monkeypatch.setattr(page_read_ahead, "_busy", lambda: busy[0])
+    monkeypatch.setattr(ahead, "_WATCH_S", 0.01)
+    stopped = threading.Event()
+    builds = threading.Thread(target = stopped.wait, args = (10,), daemon = True)
+
+    def start(index, **kw):
+        builds.start()
+        gemm._EARLY_PREWARM[index] = builds
+        gemm._EARLY_STOP[index] = stopped
+        return True
+
+    monkeypatch.setattr(gemm, "_EARLY_PREWARM", {})
+    monkeypatch.setattr(gemm, "_EARLY_STOP", {})
+    monkeypatch.setattr(gemm, "start_early_probe_prewarm", start)
+    finish = ahead.start_checks()
+    time.sleep(0.05)
+    assert not stopped.is_set()
+    busy[0] = "chat needs the PC"
+    assert stopped.wait(5)
+    finish()
+    assert ("compile", 0) not in radeon
+
+
+def test_an_answering_chat_counts_as_busy(monkeypatch):
+    from state import active_generations
+
+    monkeypatch.setattr(page_read_ahead, "_training_needs_the_pc", lambda: False)
+    monkeypatch.setattr(active_generations, "count", lambda *a, **kw: 0)
+    before = ahead._busy()
+    monkeypatch.setattr(active_generations, "count", lambda *a, **kw: 1)
+    assert not before and ahead._busy()
