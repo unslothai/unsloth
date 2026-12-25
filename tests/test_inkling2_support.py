@@ -885,14 +885,15 @@ def test_expert_merge_in_blocks(tmp_path, monkeypatch):
 
     _tiny(True, 10).to(torch.bfloat16).save_pretrained(tmp_path / "base")
     base = AutoModelForImageTextToText.from_pretrained(tmp_path / "base", dtype = torch.float32)
+    inkling2 = _inkling2()
+    targets = inkling2.inkling2_lora_target_modules(base, ["q_proj"])
     stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
-    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj"], target_parameters = stacks)
+    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets, target_parameters = stacks)
     model = peft.get_peft_model(base, config)
     torch.manual_seed(6)
     for name, param in model.named_parameters():
         if "lora_" in name:
             param.data.normal_(0, 0.1)
-    inkling2 = _inkling2()
     deltas = {k: f for k, f in inkling2._inkling2_lora_deltas(model).items() if ".experts." in k}
     assert deltas
     whole, scratch = {k: f() for k, f in deltas.items()}, {}
