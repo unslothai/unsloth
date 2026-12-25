@@ -6649,6 +6649,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      const heldMarkers: ThreadScopedSettings = {};
       const opening = threadId === state.activeThreadId || threadId === UNSENT_TEMPORARY_CHAT;
       if (threadId !== null && threadScopedSettingsThreadId === null &&
           opening && state.codexFastMode && !settings?.codexFastMode) {
@@ -6658,8 +6659,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           opening && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
         heldFields.add("mcpChatServerIds");
         heldFields.add("mcpEnabledForChat");
+        if (state.deepResearchEnabled) heldMarkers.researchOverTools = true;
       }
-      const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
       if (threadId !== null && threadId === pendingPairingThreadId) {

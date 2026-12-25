@@ -437,6 +437,26 @@ test("one app ticked during Deep research turns on only that app", async () => {
   assert.deepEqual(apps(), [true, ["mail", "docs"]]);
 });
 
+test("Deep research picked over one app in New chat survives the first send", async () => {
+  threadRows.reset();
+  clearBrowser();
+  const state = await load("research-over-app-first-send");
+  state.setModel(MODEL_A);
+  state.open(null);
+  state().includeMcpServer("docs");
+  state().setDeepResearchEnabled(true);
+  threadRows.rows.set("chat-new", {});
+  state().setActiveThreadId("chat-new", { draftMaterialized: true });
+  state().applyThreadScopedSettings("chat-new", null);
+  assert.equal(state().deepResearchEnabled, true);
+  await settle();
+  state.open(null);
+  state.open("chat-new");
+  assert.equal(state().deepResearchEnabled, true, "also when reopened");
+  state().setDeepResearchEnabled(false);
+  assert.deepEqual([state().mcpEnabledForChat, state().mcpChatServerIds], [true, ["docs"]]);
+});
+
 for (const threadId of [null, "chat-a"]) {
   const where = threadId ? "a saved chat" : "New chat";
   for (const [way, leave, change] of WAYS_OUT) {
