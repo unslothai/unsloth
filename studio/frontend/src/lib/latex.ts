@@ -1249,6 +1249,13 @@ function convertLatexDelimiters(
   return { text: parts.join(""), mathRegions };
 }
 
+/** The `\[ \]` and `\( \)` spans of `content` that preprocessLaTeX turns into formulas. */
+export function latexDelimiterSpans(content: string): Array<[number, number]> {
+  const edits: TextEdit[] = [];
+  convertLatexDelimiters(content, edits);
+  return edits.flatMap(([start, end]): Array<[number, number]> => (end > start ? [[start, end]] : []));
+}
+
 /** converts bracketed LaTeX and protects currency or shell variables from single-dollar math. */
 export function preprocessLaTeX(
   content: string,

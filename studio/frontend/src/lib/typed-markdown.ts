@@ -5,7 +5,10 @@
 import type { Html, Nodes, Parent, PhrasingContent, Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
+import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
+import { math } from "micromark-extension-math";
+import { latexDelimiterSpans } from "./latex.ts";
 
 function brokenLines(value: string): PhrasingContent[] {
   return value.split(/\r?\n|\r/).flatMap((line, index): PhrasingContent[] => [
@@ -40,6 +43,21 @@ const decode = (held: string): string =>
 const release = (value: string): string =>
   value.replace(HELD_HTML, (_, inline?: string, flow?: string) => decode(inline ?? flow ?? ""));
 
+// Same length as the `<` it covers, so positions still fit the original text.
+const COVERED = "\uE000";
+
+/** Covers each `<` in a `\[ \]` or `\( \)` formula: read as HTML, `<p> = 0` would take the closing delimiter with it. */
+function coverFormulas(markdown: string): string {
+  const parts: string[] = [];
+  let last = 0;
+  for (const [start, end] of latexDelimiterSpans(markdown)) {
+    parts.push(markdown.slice(last, start), markdown.slice(start, end).replaceAll("<", COVERED));
+    last = end;
+  }
+  parts.push(markdown.slice(last));
+  return parts.join("");
+}
+
 /** The LaTeX pass writes Markdown escapes, which would show in HTML kept as text. This hides each piece of HTML from
  *  it in a stand-in that parses the same way: a tag inside a line, a comment for a block. `remarkLiteralHtml` undoes it. */
 export function holdTypedHtml(markdown: string): string {
@@ -52,14 +70,21 @@ export function holdTypedHtml(markdown: string): string {
       else visit(child);
     }
   };
-  visit(fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }));
+  // `$$` only: at this point a single `$` may still be a price.
+  const mathOptions = { singleDollarTextMath: false };
+  visit(
+    fromMarkdown(coverFormulas(markdown), {
+      extensions: [gfm(), math(mathOptions)],
+      mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
+    }),
+  );
   const parts: string[] = [];
   let last = 0;
   for (const { node, flow } of found) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
-    const held = encode(node.value);
+    const held = encode(node.value.replaceAll(COVERED, "<"));
     parts.push(markdown.slice(last, start), flow ? `<!--typed-html ${held}-->` : `<typed-html v="${held}">`);
     last = end;
   }

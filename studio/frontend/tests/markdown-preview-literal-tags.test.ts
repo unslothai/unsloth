@@ -225,6 +225,19 @@ test("HTML typed into a sent message stays readable", () => {
   assert.match(snippet, / {2}&lt;p&gt;hi&lt;\/p&gt;/);
 });
 
+test("a formula with a tag-like body still ends where it was closed once sent", () => {
+  for (const formula of ["$$\n<p> = 0\n$$", "\\[\n<p> = 0\n\\]", "> $$\n> <p> = 0\n> $$"]) {
+    const html = SURFACES.sentMessage(`${formula}\n\nExplain <b>this</b> for $5.`);
+    assert.match(html, /class="katex/, formula);
+    assert.doesNotMatch(html, /typed-html|katex-error/, formula);
+    const prose = html.slice(html.lastIndexOf("<p"));
+    assert.match(prose, /Explain &lt;b&gt;this&lt;\/b&gt; for \$5\./, formula);
+  }
+  // HTML around a formula is still kept as it was typed.
+  const block = SURFACES.sentMessage("<div>\n\\[ a < b \\]\n</div>");
+  assert.match(block.replace(/<[^>]*>/g, ""), /&lt;div&gt;\s*\\\[ a &lt; b \\\]\s*&lt;\/div&gt;/);
+});
+
 test("the LaTeX pass leaves HTML typed into a sent message as it was", () => {
   const text = (markdown: string) =>
     SURFACES.sentMessage(markdown).replace(/<br\/>/g, "\n").replace(/<[^>]*>/g, "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
