@@ -1640,8 +1640,14 @@ del _kind, _module
 @contextlib.contextmanager
 def _plain_cpu_device(args):
     """transformers 4.x loads the optimizer of a multi-process run to args.device, here "cpu:0", which torch cannot."""
-    device, cached = getattr(args, "device", None), "_setup_devices"
-    if getattr(device, "type", None) != "cpu" or device.index is None or cached not in vars(args):
+    device = getattr(args, "device", None)
+    if getattr(device, "type", None) != "cpu" or device.index is None:
+        yield
+        return
+    # The second name is the cache of transformers' own cached_property, used before 4.57.
+    names = ("_setup_devices", "__cached__setup_devices")
+    cached = next((name for name in names if name in vars(args)), None)
+    if cached is None:
         yield
         return
     vars(args)[cached] = torch.device("cpu")
