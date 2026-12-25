@@ -137,8 +137,6 @@ _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
-# A handed-off question of 2,000 characters as a turn of the context JSON.
-_MAX_HANDOFF_CHARS = 2_500
 _MAX_ATTACHMENT_CHARS = 12_000
 _MAX_STEP_RESULT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
@@ -393,16 +391,21 @@ def _research_question_context(
 
 
 def _in_own_words(run: dict, question: str, conversation_context: str) -> tuple[str, str] | None:
-    """The user's message as the question and the handed-off question as context; None for English."""
+    """The user's message as the question and any handed-off question as context; None for English."""
     # A small model ignores "answer in English" when it plans a request in another language.
     if names_english(str(run["config"].get("instructions") or "")):
         return None
     message = get_chat_message(run["threadId"], run["userMessageId"]) or {}
     typed = content_to_text(message.get("content")).strip() or _extract_text(message)
+    # A picture alone has no words of its own: the handed-off question is the request.
+    if not typed:
+        return None
     turns = json.loads(conversation_context)
     words = own_words(typed, question, turns)
     if not words:
         return None
+    if not str(run["config"].get("question") or "").strip():
+        return question, conversation_context
     if words != question:
         turns.append({"role": "assistant", "content": question})
     return words, json.dumps(turns, ensure_ascii = False)
@@ -3463,6 +3466,10 @@ class ResearchSupervisor:
             except (ValueError, json.JSONDecodeError):
                 continue
         in_own_words = await asyncio.to_thread(_in_own_words, run, question, conversation_context)
+        own_words_chars = len(_REPORT_LANGUAGE_PROMPT) if in_own_words else 0
+        if in_own_words and in_own_words[1] != conversation_context:
+            handoff_turn = {"role": "assistant", "content": question}
+            own_words_chars += len(json.dumps([handoff_turn], ensure_ascii = False))
         question, conversation_context = in_own_words or (question, conversation_context)
         report_scaffold_chars = (
             len(report_system)
@@ -3475,7 +3482,7 @@ class ResearchSupervisor:
         evidence_text, [synthesis_audit_json, synthesis_state_json] = _fit_synthesis_context(
             notes,
             [synthesis_audit, research_state],
-            report_scaffold_chars + (_MAX_HANDOFF_CHARS if in_own_words else 0),
+            report_scaffold_chars + own_words_chars,
             _run_inference_request(run),
         )
         synthesis_conversation_context = _fit_conversation_context(

@@ -27,19 +27,31 @@ def _prompts(
     context_length = 16_384,
     attachments = None,
     instructions = "",
+    earlier = None,
 ):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
     studio_db.upsert_chat_thread(
         {"id": "t", "title": "Research", "modelType": "base", "modelId": "m", "createdAt": 1}
     )
+    if earlier:
+        studio_db.upsert_chat_message(
+            {
+                "id": "e",
+                "threadId": "t",
+                "role": "user",
+                "parentId": None,
+                "content": [{"type": "text", "text": earlier}],
+                "createdAt": 5,
+            }
+        )
     studio_db.upsert_chat_message(
         {
             "id": "q",
             "threadId": "t",
             "role": "user",
-            "parentId": None,
-            "content": [{"type": "text", "text": message}],
+            "parentId": "e" if earlier else None,
+            "content": [{"type": "text", "text": message}] if message else [],
             "attachments": attachments,
             "createdAt": 10,
         }
@@ -174,6 +186,56 @@ def test_long_requests_stay_within_the_prompt_budget(tmp_path, monkeypatch, cont
         text = "".join(message["content"] for message in prompts[phase])
         assert GERMAN in text and HANDED_OVER in text
         assert len(text) <= (context_length - 4_096) * 3 + 600
+
+
+def test_a_picture_alone_keeps_the_handed_off_question(tmp_path, monkeypatch):
+    photo = {
+        "id": "p",
+        "type": "image",
+        "name": "house.png",
+        "content": [{"type": "image", "image": "data:image/png;base64,AAAA"}],
+    }
+    question = "Which building is shown in the photo, and who designed it?"
+    prompts = _prompts(tmp_path, monkeypatch, "", question, attachments = [photo], earlier = GERMAN)
+
+    assert prompts["planning"][-1]["content"].endswith(f"Latest research request:\n{question}")
+    assert (
+        f"<research_question>\n{question}\n</research_question>"
+        in (prompts["synthesis"][-1]["content"])
+    )
+
+
+def test_a_long_request_without_a_handoff_is_kept_whole(tmp_path, monkeypatch):
+    message = f"{GERMAN} " * 65 + "Vergleiche auch die Förderung in Hamburg."
+    prompts = _prompts(tmp_path, monkeypatch, message, "")
+
+    plan, report = prompts["planning"][-1]["content"], prompts["synthesis"][-1]["content"]
+    assert f"Latest research request:\n{message}\n\nWrite the title" in plan
+    assert f"<research_question>\n{message}\n</research_question>" in report
+
+
+def test_only_an_added_handoff_takes_room_from_the_evidence(tmp_path, monkeypatch):
+    def evidence(name, question, instructions):
+        (tmp_path / name).mkdir()
+        prompts = _prompts(
+            tmp_path / name,
+            monkeypatch,
+            GERMAN,
+            question,
+            context_length = 5_120,
+            instructions = instructions,
+        )
+        report = prompts["synthesis"][-1]["content"]
+        return len(report.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0])
+
+    # Naming English turns the swap off; both instructions are equally long.
+    plain = evidence("plain", GERMAN, "Always answer in English.")
+    assert plain > 1_000
+    same = evidence("same", GERMAN, "Always answer in Germany.")
+    assert plain - 200 < same < plain
+    assert evidence("none", "", "Always answer in Germany.") == same
+    handed_over = evidence("handed", HANDED_OVER, "Always answer in Germany.")
+    assert same - 200 < handed_over < same
 
 
 @pytest.mark.parametrize(
