@@ -867,6 +867,9 @@ def _last_token_of_every_layer(model, layers, **inputs):
 def packed_rows_keep_window(model) -> bool:
     """True when a document in a packed row sees exactly the model's sliding window, in every layer: the last token must
     follow the first tokens inside its window and not the ones just before."""
+    driver = sys.modules.get("unsloth.models.pp_driver")
+    if driver is not None and driver.driver_of(model) is not None:
+        return False  # the check breaks a forward off halfway, and the other pipeline stages wait in it
     config = getattr(model, "config", None)
     window = getattr(config, "sliding_window", None)
     if (

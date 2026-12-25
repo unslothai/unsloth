@@ -1045,7 +1045,8 @@ class PipelineDriver:
         mask = kwargs.get("attention_mask")
         if (
             self._decode_step() is None
-            or not given <= {"input_ids", "attention_mask", "position_ids"}
+            # Unsloth's generate always adds cache_position: the cache's length again.
+            or not given <= {"input_ids", "attention_mask", "position_ids", "cache_position"}
             or torch.is_grad_enabled()
             # A multimodal wrapper hands on masks it has built, one per kind of layer.
             or (mask is not None and not (isinstance(mask, torch.Tensor) and mask.dim() == 2))

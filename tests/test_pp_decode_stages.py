@@ -4,6 +4,7 @@
 """Unsloth's one-token decode step cut between pipeline stages: a stage before the last hands on the residual stream,
 the next one starts from it in place of an embedding. Same bits as the uncut step."""
 
+import contextlib
 import types
 
 import pytest
@@ -97,3 +98,49 @@ def test_a_decode_step_cut_between_stages_matches_the_whole_step(cut, dtype, mon
     assert len(cache) == LAYERS and all(
         torch.equal(a[0], b[0]) for a, b in zip(cache, whole.past_key_values)
     )
+
+
+def test_the_driver_takes_the_step_with_the_arguments_of_unsloths_generate():
+    """Unsloth's prepare_inputs_for_generation always passes cache_position: it kept the fast step from ever running."""
+    from unsloth.models import pp_driver
+
+    model = _model(torch.float32)
+    cache = pp_driver._pipeline_cache_class()(
+        types.SimpleNamespace(parts = types.SimpleNamespace(decoder = model.model), dropped_caches = []),
+        0,
+    )
+    cache.length = PAST
+    given = llama_module._fast_prepare_inputs_for_generation(
+        model,
+        torch.ones(ROWS, PAST + 1, dtype = torch.long),
+        attention_mask = torch.ones(ROWS, PAST + 1, dtype = torch.long),
+        past_key_values = cache,
+        use_cache = True,
+    )
+    assert given["cache_position"] is not None and given["input_ids"].shape == (ROWS, 1)
+    told = []
+    driver = types.SimpleNamespace(
+        _decode_step = lambda: object(),
+        numbers = iter([1]),
+        dropped_records = [],
+        dropped_caches = [],
+        _taken = lambda dropped: [],
+        _adapters = dict,
+        _autocast = lambda: (False, None),
+        _tell = told.append,
+        _drop = lambda dropped: None,
+        stats = dict.fromkeys(("forwards", "microbatches", "decode_steps", "fast_decode_steps"), 0),
+        _one_pass = contextlib.nullcontext,
+        _decode_stage = lambda message: torch.zeros(ROWS, 1, HIDDEN),
+    )
+    kwargs = {k: v for k, v in given.items() if k not in ("past_key_values", "cache", "use_cache")}
+    with torch.no_grad():
+        assert pp_driver.PipelineDriver._decode(driver, cache, kwargs) is not None
+        assert driver.stats["fast_decode_steps"] == 1 and cache.length == PAST + 1
+        # What the step does not know takes the whole forward.
+        assert (
+            pp_driver.PipelineDriver._decode(
+                driver, cache, {**kwargs, "token_type_ids": kwargs["input_ids"]}
+            )
+            is None
+        )
