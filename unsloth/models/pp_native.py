@@ -3072,11 +3072,7 @@ class PipelineParallel:
 
     @property
     def device(self):
-        # Weights may wait in host RAM (offloaded layers, what the int8 LoRA base was made from): the GPU's come first.
-        for p in self.module.parameters():
-            if p.device.type not in ("meta", "cpu"):
-                return p.device
-        return torch.device("cpu")
+        return _gpu_of(self.module)
 
     def parameters(self):
         """This stage's trainable parameters (disjoint across stages)."""
@@ -4031,6 +4027,15 @@ def _sync_trainable(
             dist.broadcast(buf, src = dist.get_global_rank(group, root), group = group)
 
 
+def _gpu_of(module):
+    """The device `module` computes on. Weights may wait in host RAM (an offloaded embedding or layer, what the int8
+    LoRA base was made from), so its first weight does not tell."""
+    for p in module.parameters():
+        if p.device.type not in ("meta", "cpu"):
+            return p.device
+    return torch.device("cpu")
+
+
 def _default_mesh(model):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
@@ -4039,8 +4044,7 @@ def _default_mesh(model):
         raise RuntimeError(
             "Unsloth: apply_pipeline_parallel needs an initialized process group (torchrun) or a pp_mesh."
         )
-    device = next(model.parameters()).device
-    return init_device_mesh(device.type, (dist.get_world_size(),), mesh_dim_names = ("pp",))
+    return init_device_mesh(_gpu_of(model).type, (dist.get_world_size(),), mesh_dim_names = ("pp",))
 
 
 def apply_pipeline_parallel(
