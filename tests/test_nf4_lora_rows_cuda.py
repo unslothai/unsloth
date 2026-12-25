@@ -163,3 +163,21 @@ def test_other_cards_and_the_switch_leave_it_off(monkeypatch):
 def test_an_x_on_the_cpu_is_left_alone():
     state = SimpleNamespace(quant_type = "nf4", shape = (64, 64))
     assert L.nf4_lora_linear(torch.zeros(1, 1, 64), None, state, None, None, 1.0) is None
+
+
+def test_one_and_two_rows_on_a_t4():
+    """Timed on a T4 (GPU time in a CUDA graph over today's path): the one launch kernel where it wins, two steps else."""
+    for M, N, K, one in (
+        (1, 2048, 1536, True),  # 0.69
+        (1, 10240, 2560, True),  # 0.56
+        (1, 1536, 6144, False),  # 1.23
+        (1, 4096, 4096, False),  # 1.34
+        (2, 1536, 6144, True),  # 0.95
+        (2, 2560, 10240, True),  # 0.81
+        (2, 4096, 4096, False),  # 1.00
+        (2, 3072, 8192, False),  # 1.04
+        (2, 4096, 14336, False),  # 1.10
+        (4, 4096, 14336, True),  # 0.76
+        (8, 14336, 4096, True),  # 0.48
+    ):
+        assert L._pays(M, N, K, 75) is one, (M, N, K)

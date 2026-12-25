@@ -121,7 +121,10 @@ def _with_lora(layer, x):
     A, B = K._fast_lora_weights(lora_A.weight, lora_B.weight, x.dtype)
     args = (x, weight, quant_state, A, B, layer.scaling[adapter], bias)
     out = K._nf4_lora_linear(*args) if one_launch else None
-    if out is None and least_rows <= rows and _elements(quant_state) >= least_elements:
+    # On a card with the one launch kernel, our kernel for few rows is what beats it there.
+    if out is None and (
+        one_launch or (least_rows <= rows and _elements(quant_state) >= least_elements)
+    ):
         out = K._nf4_onto_lora(*args)
     if out is not None:
         GENERIC_NF4_DECODE_STATS["lora"] += 1

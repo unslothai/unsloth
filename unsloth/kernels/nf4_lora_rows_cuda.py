@@ -26,6 +26,7 @@ _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where it was timed against base and LoRA one by one.
 _ROWS = {75: 8}
 _FAILED = []
+_TWO_STEPS = "faster in two steps"
 _KERNELS = {}
 _TAKES = {}
 
@@ -215,16 +216,31 @@ _FORCED = None  # (column tiles, splits of K, read ahead, X @ A in a launch befo
 def _config(N, K, capability):
     if _FORCED is not None:
         return _FORCED
-    # T4, CUDA graph replay, 1 to 8 rows, Gemma 4 E2B / E4B and Llama 8B shapes.
+    # T4, CUDA graph replays of all arms in turn, 1 to 8 rows, 19 shapes from Qwen3 0.6B to Llama 8B: at most 10% behind
+    # the fastest of 8 tiles.
     if N <= 512:
-        tiles, split, ahead = 1, 8, 1
-    elif K <= 4096 and N * K >= 1 << 24:
-        tiles, split, ahead = 4, 4, 0
+        tiles, split, ahead, before = 1, 8, 1, 0
+    elif N * K >= 1 << 25:
+        tiles, split, ahead, before = 2, 16, 0, 1
+    elif N <= 1536:
+        tiles, split, ahead, before = 2, 8, 1, 0
+    elif K == 8192:
+        tiles, split, ahead, before = 2, 8, 0, 0
+    elif N >= 3 * K and K <= 2048:
+        tiles, split, ahead, before = 4, 4, 0, 0
     else:
-        tiles, split, ahead = 4, 8, 0
+        tiles, split, ahead, before = 4, 8, 0, 0
     while split > 1 and K // 64 < 2 * split:
         split //= 2
-    return (tiles, split, ahead, 0)
+    return (tiles, split, ahead, before)
+
+
+def _pays(M, N, K, capability):
+    """T4: at 1 and 2 rows the kernel for few rows (nf4_gemv.py) is faster where its 2,048 wide tile divides K: up to
+    1.6 times at 1 row. Base and LoRA stay two steps there (utils._nf4_onto_lora)."""
+    if capability != 75 or _ENV == "all" or M > 2 or K % 2048:
+        return True
+    return M == 2 and not (N * K >= 1 << 24 and (K % 4096 == 0 or N * K >= 1 << 25))
 
 
 def _function(name, index, bf16, config, rank_tiles):
@@ -431,6 +447,8 @@ def _checked(X, W, quant_state, A, B, scale, bias):
         return None
     dtype, device = X.dtype, X.device
     N, K = (int(n) for n in quant_state.shape)
+    if not _pays(X.shape[0], N, K, C.arch(device.index)):
+        return _TWO_STEPS
     tensors = _tensors(quant_state)
     if (
         type(scale) not in (int, float)
@@ -504,6 +522,8 @@ def nf4_lora_linear(
             return None
         plan = kept[M] = (key, tensors, launch, *(int(n) for n in quant_state.shape))
     _, _, launch, N, K = plan
+    if launch is _TWO_STEPS:
+        return None
     if launch is None or not _rows(X, K) or (out is not None and not _writable(out, X, N)):
         STATS["refused"] += 1
         return None
