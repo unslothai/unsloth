@@ -366,7 +366,7 @@ def test_the_request_path_clamps_the_effort_the_same_way():
     # Any extra argument (#22271 added the model's own effort default) is fine as long as
     # both sites pass the same store fields; one site drifting is what this guards.
     calls = re.findall(
-        r"clampReasoningEffortToLevels\( (?:requestReasoningEffort\()?(reasoningEffort, reasoningEffortLevels,?\)?,?[^()]*)\)",
+        r"clampReasoningEffortToLevels\( requestReasoningEffort\((reasoningEffort, reasoningEffortLevels)(?:, sideChat)?\), ([^()]*)\)",
         src,
     )
     assert len(calls) == 2, (

@@ -53,7 +53,7 @@ test("the engine closes the stream only once the reply settled", () => {
   const run = engine.slice(engine.indexOf("    if (isThreadRunning) {\n"));
   const cancel = run.indexOf("cancelReplySettle();");
   assert.ok(run.indexOf("runFlickerRef.current = true;") < cancel);
-  assert.ok(cancel < run.indexOf("beginStreamRef.current()"));
+  assert.ok(cancel < run.indexOf("beginStreamRef.current("));
 });
 
 test("a continued reply speaks only what it adds", () => {

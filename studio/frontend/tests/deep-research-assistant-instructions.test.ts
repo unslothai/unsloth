@@ -32,6 +32,7 @@ const stubs = {
   resolveSystemPromptVariables: (prompt: string) => prompt,
   systemPromptClock: () => new Date(),
   tabCloseRunFields: () => ({}),
+  voiceShapesRun: () => false,
 };
 const settings = new Function(...Object.keys(stubs), `${outputText}; return deepResearchRunSettings;`)(...Object.values(stubs));
 const runtime = {

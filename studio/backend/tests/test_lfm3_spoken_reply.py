@@ -6,6 +6,7 @@ and reading text aloud through the chat model's TTS mode."""
 
 import asyncio
 import base64
+import contextlib
 import importlib
 import io
 import sys
@@ -648,12 +649,6 @@ def test_a_character_split_over_tokens_streams_whole_and_keeps_the_rest_of_the_r
 class _Lora:
     disabled = False
 
-    def disable_adapter_layers(self):
-        self.disabled = True
-
-    def enable_adapter_layers(self):
-        self.disabled = False
-
 
 class _LoraStreamingModel(_StreamingModel):
     def __init__(self):
@@ -661,6 +656,14 @@ class _LoraStreamingModel(_StreamingModel):
         self.base_model = _Lora()
         self.release.set()
         self.seen = []
+
+    @contextlib.contextmanager
+    def disable_adapter(self):
+        self.base_model.disabled = True
+        try:
+            yield
+        finally:
+            self.base_model.disabled = False
 
     def generate(self, **kwargs):
         self.seen.append(self.base_model.disabled)
