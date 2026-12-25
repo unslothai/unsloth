@@ -56,6 +56,8 @@ def _no_host_runtime(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("CUDA_PATH", raising = False)
     monkeypatch.setattr(ip, "detected_linux_runtime_lines", lambda: ([], {}))
     monkeypatch.setattr(ip, "windows_runtime_dirs", lambda: [])
+    # The arm64 tests describe an Ubuntu 24.04, whatever runs them.
+    monkeypatch.setattr(ip.os, "confstr", lambda name: "glibc 2.39", raising = False)
     return site
 
 
@@ -438,7 +440,7 @@ def arm64_cpu_install(tmp_path, monkeypatch):
 
     L = logic.INSTALL_LLAMA_PREBUILT
     resolve = L.resolve_simple_install_release_plans
-    install_dir, *_ = logic._backend_switch_harness(tmp_path, monkeypatch)
+    install_dir, *_, harness = logic._backend_switch_harness(tmp_path, monkeypatch)
     monkeypatch.setattr(L, "resolve_simple_install_release_plans", resolve)
     state = type("State", (), {})()
     state.runtime, state.pip, state.pip_works, state.torch_line = [], [], True, None
@@ -490,10 +492,21 @@ def arm64_cpu_install(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "iter_resolved_published_releases", releases)
     logic.write_metadata(install_dir, cpu, checksums, llama_tag = "b1")
     state.asset = lambda: L.load_prebuilt_metadata(install_dir)["asset"]
-    state.update = lambda tag = "latest": L.install_prebuilt(
-        install_dir, tag, "unslothai/llama.cpp", ""
+    state.update = lambda tag = "latest", release_tag = "": L.install_prebuilt(
+        install_dir, tag, "unslothai/llama.cpp", release_tag
     )
     state.names = cpu.name, cuda
+    state.downloads = harness["downloads"]
+
+    def offer_cpu(name):
+        bundle.artifacts = [
+            *release.bundle.artifacts,
+            L.PublishedLlamaArtifact(name, "linux-arm64", None, None, [], None, None, None, 10),
+        ]
+        bundle.assets[name] = f"https://example.com/{name}"
+        checksums.artifacts[name] = logic._artifact_hash(name, "e" * 64, logic.PREBUILT)
+
+    state.offer_cpu = offer_cpu
     return state
 
 
@@ -532,3 +545,105 @@ def test_a_pinned_llama_cpp_version_is_the_one_asked_for_a_bundle(arm64_cpu_inst
     arm64_cpu_install.update("b1")
     assert arm64_cpu_install.asset() == arm64_cpu_install.names[1]
     assert set(arm64_cpu_install.asked) == {"b1"}
+
+
+def test_an_arm64_system_too_old_for_the_cuda_bundle_downloads_no_runtime(monkeypatch):
+    monkeypatch.setattr(ip, "_is_tegra", lambda: False)
+    monkeypatch.setattr(
+        ip, "iter_resolved_published_releases", lambda *a: iter([_arm64_release("cuda13")])
+    )
+    host = _host(machine = "aarch64", caps = ("121",))
+    assert ip._linux_cuda_runtime_wheels_to_supply(host) == CUDA13
+    monkeypatch.setattr(ip.os, "confstr", lambda name: "glibc 2.35", raising = False)
+    assert ip._linux_cuda_runtime_wheels_to_supply(host) == ()
+
+
+@pytest.mark.parametrize(
+    "driver, caps, tegra, detected, glibc, failure, says",
+    [
+        ((13, 0), "121", False, [], "2.35", "", "use Ubuntu 24.04 or newer"),
+        # A newer Ubuntu or driver would not help these cards, so the sentence must not ask for one.
+        ((13, 0), "80", False, [], "2.35", "", "no CUDA build for this graphics card"),
+        ((12, 6), "87", True, [], "2.35", "", "no CUDA build for this graphics card"),
+        ((13, 0), "75", False, [], "2.39", "", "no CUDA build for this graphics card"),
+        ((12, 8), "90", False, [], "2.39", "", "supports CUDA 12.8: update the driver"),
+        ((13, 0), "121", False, [], "2.39", "", "libraries are not on this computer"),
+        ((13, 0), "121", False, ["cuda13"], "2.39", "x: missing=libgomp.so.1 y", "libgomp.so.1"),
+        ((13, 0), "121", False, ["cuda13"], "2.39", "libcuda.so.1: cannot open", "libcuda.so.1"),
+        (
+            (13, 0),
+            "121",
+            False,
+            ["cuda13"],
+            "2.39",
+            "x could not\nbe downloaded",
+            "not be downloaded",
+        ),
+    ],
+)
+def test_the_reason_there_is_no_cuda_prebuilt(
+    monkeypatch, driver, caps, tegra, detected, glibc, failure, says
+):
+    monkeypatch.setattr(ip, "_is_tegra", lambda: tegra)
+    monkeypatch.setattr(ip.os, "confstr", lambda name: f"glibc {glibc}", raising = False)
+    monkeypatch.setattr(ip, "detected_linux_runtime_lines", lambda: (detected, {}))
+    monkeypatch.setattr(
+        ip, "iter_resolved_published_releases", lambda *a: iter([_arm64_release("cuda13")])
+    )
+    host = _host(machine = "aarch64", driver = driver, caps = (caps,))
+    assert says in ip._no_cuda_prebuilt_reason(host, "latest", "", "", failure)
+    assert ip._no_cuda_prebuilt_reason(_host(), "latest", "", "", failure) is None
+
+
+@pytest.mark.parametrize(
+    "driver, caps, tegra, glibc, hint",
+    [
+        ((13, 5), "121", False, "2.39", None),
+        ((13, 5), "121", False, "2.35", "use Ubuntu 24.04 or newer"),
+        ((12, 6), "87", True, "2.39", "no CUDA build for this graphics card"),
+        ((11, 4), "90", False, "2.39", "supports CUDA 11.4: update the driver"),
+    ],
+)
+def test_settings_offers_cuda_on_arm64_only_where_it_starts_and_says_why_not(
+    arm64_cpu_install, monkeypatch, driver, caps, tegra, glibc, hint
+):
+    import test_install_llama_prebuilt_logic as logic
+
+    L = logic.INSTALL_LLAMA_PREBUILT
+    host = L.dataclasses_replace(L.detect_host(), driver_cuda_version = driver, compute_caps = [caps])
+    monkeypatch.setattr(L, "detect_host", lambda **kwargs: host)
+    monkeypatch.setattr(L, "_is_tegra", lambda: tegra)
+    monkeypatch.setattr(L.os, "confstr", lambda name: f"glibc {glibc}", raising = False)
+    arm64_cpu_install.runtime.append("cuda13")
+    args = L.argparse.Namespace(
+        published_repo = "unslothai/llama.cpp",
+        published_release_tag = "",
+        has_rocm = False,
+        rocm_gfx = None,
+    )
+    entries = L.resolve_backends_payload("latest", args = args)["backends"]
+    cuda = next(entry for entry in entries if entry["backend"] == "cuda")
+    assert cuda["available"] is (hint is None)
+    assert (hint or "") in (cuda.get("hint") or "")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason = "simulates a Linux install, which needs POSIX file modes"
+)
+@pytest.mark.parametrize("pin", [(), ("b1", ""), ("latest", "release-1")])
+def test_an_arm64_cpu_install_that_cannot_use_cuda_still_gets_the_newer_cpu_build(
+    arm64_cpu_install, capsys, pin
+):
+    arm64_cpu_install.pip_works = False
+    newer = "app-b1-linux-arm64-cpu-newer.tar.gz"
+    arm64_cpu_install.offer_cpu(newer)
+    # Returning is exit 0; a SystemExit fails the test.
+    arm64_cpu_install.update(*pin)
+    assert arm64_cpu_install.asset() == newer
+    arm64_cpu_install.update(*pin)
+    assert arm64_cpu_install.downloads == [newer]
+    out = "".join(capsys.readouterr())
+    assert (
+        out.count("no CUDA prebuilt for the NVIDIA card: NVIDIA's CUDA libraries are not on") == 2
+    )
+    assert out.count("already matches selected release") == 1

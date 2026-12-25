@@ -41,7 +41,7 @@ let count = 0;
 async function act(action: Record<string, unknown>, answers: ("allow" | "always" | "deny" | (() => void))[] = []) {
   sent = [];
   const asked: string[] = [];
-  let last = "";
+  let last: number | null = null;
   const timer = setInterval(() => {
     const question = agentChat("new").question;
     if (!question || question.id === last) return;

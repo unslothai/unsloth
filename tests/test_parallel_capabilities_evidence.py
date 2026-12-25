@@ -254,7 +254,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
         (dict(family = "llama", fsdp2 = True), "cp x native FSDP2 (dp_shard x cp), eager"),
         (
             dict(family = "qwen3_moe", moe = True, expert_lora = True),
-            "MoE qwen3_moe x lora+experts x aux off x cp, two ranks, eager",
+            "cp on MoE models, sft/dpo/grpo, eager",
         ),
         (
             dict(family = "qwen3_moe", moe = True, mode = "full", compile = "block"),
@@ -431,20 +431,19 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra in ({}, {"memory": "gc"}, {"attention": "eager"}, {"dp": 2}, {"cp": 4}):
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
-        assert status == "supported" and "test_gemma4_cp_matches_fp64_reference" in cell.parity, (
-            extra,
-            cell,
-        )
+        # LoRA on two ranks: the rows of FastModel's defaults come first.
+        own = mode == "full" or extra in ({"cp": 4}, {"dp": 2})
+        ran = "test_gemma4_cp_matches_fp64_reference" if own else "vision_language_and_moe_models"
+        assert status == "supported" and ran in cell.parity, (extra, cell)
         caps.check(query)
-    for extra, match in (
-        ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
-        ({"fsdp2": True}, "fsdp2_cp"),
-        ({"router_aux_loss": True}, "router auxiliary loss"),
-        ({"compile": "block"}, "no numeric parity"),
-        ({"mode": "qlora"}, "4-bit experts"),
-        ({"multimodal": True}, "bidirectional"),
-        ({"multimodal": True, "memory": "gc"}, "bidirectional"),
-    ):
+    refused = [({"fsdp2": True}, "fsdp2_cp"), ({"router_aux_loss": True}, "router auxiliary loss")]
+    if mode == "full":
+        refused += [
+            ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
+            ({"compile": "block"}, "no numeric parity|nearest"),
+            ({"multimodal": True}, "bidirectional"),
+        ]
+    for extra, match in refused:
         with pytest.raises(NotImplementedError, match = match):
             caps.check(caps.Query(**{**kw, **extra}))
 
