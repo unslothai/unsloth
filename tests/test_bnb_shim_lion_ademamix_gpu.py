@@ -640,3 +640,35 @@ def test_all_weights_in_one_launch_step_as_each_on_its_own():
         assert same and steps and shared, (name, same, steps, shared)
         # 13 weights less 2 or 3 without a gradient, against 3 dtypes x 2 state kinds x 2 slices of 4 param groups
         assert each >= 10 * per_launch and together < each, (name, each, together)
+
+
+TWO_DEVICES = """
+import json, torch
+import bitsandbytes as bnb
+out = {}
+for name, kw in (("RMSprop8bit", {}), ("LAMB8bit", {})):
+    ps = [torch.nn.Parameter(torch.randn(5000, device = d)) for d in ("cuda", "cpu") for _ in range(3)]
+    alone = [torch.nn.Parameter(p.detach().clone()) for p in ps]
+    opt = getattr(bnb.optim, name)(ps, **kw)
+    each = [getattr(bnb.optim, name)(alone[i : i + 3], **kw) for i in (0, 3)]
+    equal, calls = torch.equal, [0]
+    def counted(a, b):
+        calls[0] += 1
+        return equal(a, b)
+    for t in range(4):
+        for p, q in zip(ps, alone):
+            p.grad = torch.randn_like(p)
+            q.grad = p.grad.clone()
+        for o in each:
+            o.step()
+        calls[0], torch.equal = 0, counted
+        opt.step()
+        torch.equal = equal
+    out[name] = [calls[0], all(equal(p, q) for p, q in zip(ps, alone))]
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_weights_on_two_devices_do_not_compare_their_codes_every_step():
+    for name, (compared, same) in run(TWO_DEVICES).items():
+        assert compared == 0 and same, (name, compared, same)

@@ -98,18 +98,20 @@ def _launch(optimizer, plans, key, kernels, members, signature, scalars, max_uno
 
 
 def _share_codes(optimizer, state):
-    """A loaded checkpoint holds one copy of the codes per weight: use the optimizer's. False: they differ."""
+    """A loaded checkpoint holds one copy of the codes per weight: use one per device. False: they differ."""
+    shared = optimizer.__dict__.setdefault("_unsloth_codes", {})
     for key, name in (("qmap1", "dynamic"), ("qmap2", "udynamic")):
-        own = optimizer.name2qmap.get(name)
-        if key not in state or state[key] is own:
+        if key not in state:
             continue
-        if own is None or own.device != state[key].device:
-            if own is None:
+        at = (name, state[key].device)
+        if at not in shared:
+            if name not in optimizer.name2qmap:
                 optimizer.fill_qmap()
-            own = optimizer.name2qmap[name] = optimizer.name2qmap[name].to(state[key].device)
-        if not torch.equal(state[key], own):
-            return False
-        state[key] = own
+            shared[at] = optimizer.name2qmap[name].to(at[1])
+        if state[key] is not shared[at]:
+            if not torch.equal(state[key], shared[at]):
+                return False
+            state[key] = shared[at]
     return True
 
 
@@ -228,7 +230,7 @@ def step_one(optimizer, group, p, gindex, pindex, keys, on_torch):
     if kernels is not None:
         plans = optimizer.__dict__.setdefault("_unsloth_one_weight_plans", {})
         try:
-            key = (p.data_ptr(), state["state1"].dtype)
+            key = (p.data_ptr(), p.dtype, state["state1"].dtype)
             members = [(p, state, 0)]
             signature = kernels.StepPlan.sign(members)
             _launch(optimizer, plans, key, kernels, members, signature, [scalars], max_unorm)

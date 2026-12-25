@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bnb 8-bit (and 32-bit) Adam/AdamW, Lion and AdEMAMix on FSDP2: DTensor params stay in param_groups,
-only local shards go to bnb (all three updates are elementwise); 8-bit blocks per local shard, not bitwise
+"""bnb 8-bit (and 32-bit) Adam/AdamW, Lion, AdEMAMix, SGD, RMSprop and Adagrad on FSDP2: DTensor params stay in
+param_groups, only local shards go to bnb (their updates are elementwise); 8-bit blocks per local shard, not bitwise
 1-GPU; state_dict is world-size independent."""
 
 import contextlib
@@ -92,7 +92,7 @@ def supports_local_shards(optimizer_or_cls):
 
 
 def _plain_bnb_class(cls, base):
-    """Only plain bnb Adam/AdamW/PagedAdam, Lion and AdEMAMix classes; subclasses like QGaLoreAdamW8bit cannot
+    """Only bnb's own classes of the optimizers in _LOCAL_SHARD_NAMES; subclasses like QGaLoreAdamW8bit cannot
     step shards."""
 
     def unwrapped(fn):

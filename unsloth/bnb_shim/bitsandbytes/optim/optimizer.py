@@ -6,9 +6,9 @@
 Optimizer8bit / Optimizer1State / Optimizer2State follow bitsandbytes' own classes: the same constructor arguments,
 param-group config, GlobalOptimManager overrides, state layout and names (step, state1, state2,
 qmap1, qmap2, absmax1, absmax2), the same state_dict (8-bit tensors wrapped for FSDP), so an
-optimizer checkpoint moves between this and bitsandbytes both ways. Adam / AdamW, Lion and AdEMAMix run Unsloth's
-Triton kernels (bit-identical to bitsandbytes' CUDA kernels on NVIDIA) or torch on CPU tensors; 8-bit state is blockwise,
-about 1 to 3 bytes per
+optimizer checkpoint moves between this and bitsandbytes both ways. Every optimizer runs Unsloth's Triton kernels
+(on NVIDIA the same numbers as bitsandbytes' CUDA kernels; the differences: unsloth/kernels/one_state_lamb_8bit.py) or
+torch on CPU tensors; 8-bit state is blockwise, about 1 to 3 bytes per
 parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bits=32 overrides)
 keep 32-bit state, as in bitsandbytes.
 
@@ -1904,8 +1904,8 @@ def _refuse_unsupported(
     if _unsupported(config, optimizer, name, capturable):
         raise ValueError(
             "Unsloth: skip_zeros needs the bitsandbytes package; the stand-in supports "
-            "skip_zeros=False, and max_unorm / percentile_clipping only for Adam / AdamW without "
-            "capturable=True (also as a per-parameter override)."
+            "skip_zeros=False, percentile_clipping only for Adam / AdamW without capturable=True, and "
+            "max_unorm for those, LAMB and LARS (also as a per-parameter override)."
         )
 
 
