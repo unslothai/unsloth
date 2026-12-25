@@ -9799,6 +9799,7 @@ export const cs = {
       createDraftPr: "Vytvořit koncept PR",
       manualPr: "Vytvořit PR ručně",
       pullHint: "Odešle vaši větev do {remote} a vytvoří tam pull request.",
+      pullHintInto: "Odešle vaši větev do {remote} a vytvoří pull request v {into}.",
       pullHintManual: "Odešle vaši větev do {remote} a otevře GitHub, kde pull request dokončíte.",
       pullTitle: "Název",
       pullBody: "Popis",

@@ -9272,6 +9272,7 @@ export const ja = {
       createDraftPr: "下書き PR を作成",
       manualPr: "PR を手動で作成",
       pullHint: "ブランチを {remote} にプッシュし、そこでプルリクエストを作成します。",
+      pullHintInto: "ブランチを {remote} にプッシュし、{into} にプルリクエストを作成します。",
       pullHintManual: "ブランチを {remote} にプッシュし、GitHub を開いてプルリクエストを仕上げます。",
       pullTitle: "タイトル",
       pullBody: "説明",

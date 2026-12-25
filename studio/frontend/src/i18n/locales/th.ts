@@ -9480,6 +9480,7 @@ export const th = {
       createDraftPr: "สร้าง PR ฉบับร่าง",
       manualPr: "สร้าง PR ด้วยตนเอง",
       pullHint: "พุช branch ของคุณไปยัง {remote} แล้วสร้าง pull request ที่นั่น",
+      pullHintInto: "พุช branch ของคุณไปยัง {remote} แล้วสร้าง pull request ใน {into}",
       pullHintManual: "พุช branch ของคุณไปยัง {remote} แล้วเปิด GitHub เพื่อทำ pull request ให้เสร็จ",
       pullTitle: "ชื่อเรื่อง",
       pullBody: "คำอธิบาย",

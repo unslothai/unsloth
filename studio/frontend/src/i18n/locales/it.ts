@@ -9463,6 +9463,7 @@ export const it = {
       createDraftPr: "Crea PR in bozza",
       manualPr: "Crea PR manualmente",
       pullHint: "Invia il tuo branch a {remote} e crea lì la pull request.",
+      pullHintInto: "Invia il tuo branch a {remote} e crea la pull request in {into}.",
       pullHintManual: "Invia il tuo branch a {remote}, poi apre GitHub per completare la pull request.",
       pullTitle: "Titolo",
       pullBody: "Descrizione",

@@ -9774,6 +9774,7 @@ export const tr = {
       createDraftPr: "Taslak PR oluştur",
       manualPr: "PR'yi elle oluştur",
       pullHint: "Dalınızı {remote} deposuna gönderir ve pull request'i orada oluşturur.",
+      pullHintInto: "Dalınızı {remote} deposuna gönderir ve pull request'i {into} deposunda oluşturur.",
       pullHintManual: "Dalınızı {remote} deposuna gönderir, ardından pull request'i tamamlamak için GitHub'ı açar.",
       pullTitle: "Başlık",
       pullBody: "Açıklama",

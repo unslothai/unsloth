@@ -9625,6 +9625,7 @@ export const sv = {
       createDraftPr: "Skapa PR-utkast",
       manualPr: "Skapa PR manuellt",
       pullHint: "Pushar din gren till {remote} och skapar pull requesten där.",
+      pullHintInto: "Pushar din gren till {remote} och skapar pull requesten i {into}.",
       pullHintManual: "Pushar din gren till {remote} och öppnar sedan GitHub för att slutföra pull requesten.",
       pullTitle: "Titel",
       pullBody: "Beskrivning",

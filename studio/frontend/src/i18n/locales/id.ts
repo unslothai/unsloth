@@ -9785,6 +9785,7 @@ export const id = {
       createDraftPr: "Buat draf PR",
       manualPr: "Buat PR secara manual",
       pullHint: "Mendorong branch Anda ke {remote} dan membuat pull request di sana.",
+      pullHintInto: "Mendorong branch Anda ke {remote} dan membuat pull request di {into}.",
       pullHintManual: "Mendorong branch Anda ke {remote}, lalu membuka GitHub untuk menyelesaikan pull request.",
       pullTitle: "Judul",
       pullBody: "Deskripsi",

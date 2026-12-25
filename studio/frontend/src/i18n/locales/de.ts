@@ -9479,6 +9479,7 @@ export const de = {
       createDraftPr: "PR-Entwurf erstellen",
       manualPr: "PR manuell erstellen",
       pullHint: "Pusht deinen Branch nach {remote} und erstellt dort den Pull Request.",
+      pullHintInto: "Pusht deinen Branch nach {remote} und erstellt den Pull Request in {into}.",
       pullHintManual: "Pusht deinen Branch nach {remote} und öffnet GitHub, um den Pull Request abzuschließen.",
       pullTitle: "Titel",
       pullBody: "Beschreibung",

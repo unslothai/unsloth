@@ -45,10 +45,10 @@ test("off is for one chat, and on reaches every chat only when memory was off", 
   assert.equal(memory.account.off.size, 0);
 
   const off = memorySwitch(false);
-  const undo = await off.turnMemoryOn({ threadId: "a" }, { enabled: false, thread_enabled: true });
+  const undo = await off.turnMemoryOn({ threadId: "a" }, { enabled: false, thread_enabled: false });
   assert.equal(off.account.enabled, true);
   await undo?.();
-  assert.equal(off.account.enabled, false);
+  assert.deepEqual([off.account.enabled, ...off.account.off], [false, "a"]);
 });
 
 test("an unsent chat keeps its choice until it is created", async () => {

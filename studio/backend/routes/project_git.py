@@ -170,6 +170,14 @@ def get_pull_requests(project_id: str):
         return {"pulls": None}
 
 
+@router.get("/pulls/target")
+def get_pull_target(project_id: str):
+    _owner_only()
+    root = _root(project_id)
+    with _refusals():
+        return project_pulls.target(root)
+
+
 @router.post("/pulls")
 def create_pull_request(project_id: str, body: CreatePullRequest):
     _owner_only()

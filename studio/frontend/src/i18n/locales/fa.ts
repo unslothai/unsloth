@@ -9746,6 +9746,7 @@ export const fa = {
       createDraftPr: "ایجاد پیش‌نویس PR",
       manualPr: "ایجاد دستی PR",
       pullHint: "شاخهٔ شما را به {remote} می‌فرستد و درخواست ادغام را آنجا می‌سازد.",
+      pullHintInto: "شاخهٔ شما را به {remote} می‌فرستد و درخواست ادغام را در {into} می‌سازد.",
       pullHintManual: "شاخهٔ شما را به {remote} می‌فرستد و سپس GitHub را برای تکمیل درخواست ادغام باز می‌کند.",
       pullTitle: "عنوان",
       pullBody: "توضیحات",

@@ -19,11 +19,12 @@ import { type TranslationKey, useT } from "@/i18n";
 import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 import { useAuiState } from "@assistant-ui/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type GitState,
   createPullRequest,
   getGitState,
+  getPullTarget,
   gitCommit,
   gitPush,
   gitSwitch,
@@ -50,7 +51,8 @@ async function latest(projectId: string): Promise<GitState> {
 
 async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ url: string; made: boolean }> {
   let state = await latest(projectId);
-  if (state.mainBranch) await gitSwitch(projectId, { name: draft.branch, create: true });
+  const { defaultBranch } = await getPullTarget(projectId);
+  if (state.mainBranch || state.branch === defaultBranch) await gitSwitch(projectId, { name: draft.branch, create: true });
   if (draft.commit && state.changed > state.leftOut)
     await gitCommit(projectId, { message: draft.title, paths: null, head: state.head });
   state = await latest(projectId);
@@ -90,6 +92,17 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
   const [typedBranch, setBranch] = useState<string | null>(null);
   const [body, setBody] = useState("");
   const [commit, setCommit] = useState(true);
+  const [target, setTarget] = useState<Awaited<ReturnType<typeof getPullTarget>> | null>(null);
+  useEffect(() => {
+    let live = true;
+    getPullTarget(projectId).then((found) => live && setTarget(found), () => {});
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  const newBranch = state !== null && (state.mainBranch || state.branch === target?.defaultBranch);
+  const remote = (state && githubRepository(state)) ?? "GitHub";
+  const into = target?.repository ?? remote;
   const count = state ? state.changed - state.leftOut : 0;
   const title = typedTitle ?? (count > 0 || !state?.last ? (chat ?? "") : state.last.subject);
   const branch = typedBranch ?? branchNameFor(title);
@@ -99,7 +112,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
     state !== null &&
     !busy &&
     (!asksTitle || title.trim() !== "") &&
-    (!state.mainBranch || branch.trim() !== "") &&
+    (!newBranch || branch.trim() !== "") &&
     (!committing || state.identity);
   const submit = () =>
     act(async () => {
@@ -115,9 +128,11 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
       <DialogHeader>
         <DialogTitle className="text-ui-21">{t(PULL_KIND_LABEL[kind])}</DialogTitle>
         <DialogDescription>
-          {t(kind === "manual" ? "chatExtras.git.pullHintManual" : "chatExtras.git.pullHint", {
-            remote: state ? (githubRepository(state) ?? "GitHub") : "GitHub",
-          })}
+          {kind === "manual"
+            ? t("chatExtras.git.pullHintManual", { remote })
+            : into.toLowerCase() === remote.toLowerCase()
+              ? t("chatExtras.git.pullHint", { remote })
+              : t("chatExtras.git.pullHintInto", { remote, into })}
         </DialogDescription>
       </DialogHeader>
       {asksTitle ? (
@@ -130,7 +145,7 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
           <Textarea dir="auto" maxLength={65536} value={body} onChange={(event) => setBody(event.target.value)} className="scroll-rounded max-h-60 min-h-24" />
         </Field>
       )}
-      {state?.mainBranch ? (
+      {newBranch ? (
         <Field label={t("chatExtras.git.pullBranch")}>
           <Input dir="ltr" maxLength={200} value={branch} onChange={(event) => setBranch(event.target.value.replace(/\s+/g, "-"))} />
         </Field>

@@ -9412,6 +9412,7 @@ export const ru = {
       createDraftPr: "Создать черновик PR",
       manualPr: "Создать PR вручную",
       pullHint: "Отправляет вашу ветку в {remote} и создаёт там pull request.",
+      pullHintInto: "Отправляет вашу ветку в {remote} и создаёт pull request в {into}.",
       pullHintManual: "Отправляет вашу ветку в {remote} и открывает GitHub, чтобы завершить pull request.",
       pullTitle: "Заголовок",
       pullBody: "Описание",

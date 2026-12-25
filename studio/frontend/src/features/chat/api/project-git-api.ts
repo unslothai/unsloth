@@ -136,6 +136,12 @@ export const getPullRequests = (projectId: string, signal?: AbortSignal) =>
     ({ pulls }) => pulls,
   );
 
+export const getPullTarget = (projectId: string) =>
+  request<{ defaultBranch: string; repository: string | null }>(
+    projectId,
+    "/pulls/target",
+  );
+
 export const createPullRequest = (
   projectId: string,
   body: { title: string; body: string; draft: boolean; branch: string; head: string },

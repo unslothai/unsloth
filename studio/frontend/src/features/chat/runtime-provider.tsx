@@ -2068,7 +2068,7 @@ function scheduleGenerationRecovery(
 
 const temporaryThreadCreation = new Map<
   string,
-  { modelId: string; modelGgufVariant: string | null | undefined; createdAt: number }
+  { modelId: string; modelGgufVariant: string | null | undefined; createdAt: number; memoryOff?: boolean }
 >();
 
 export async function ensureThreadRecord({
@@ -2115,6 +2115,7 @@ export async function ensureThreadRecord({
     modelId: modelIdAtInit,
     modelGgufVariant: modelGgufVariantAtInit,
     createdAt: createdAtInit,
+    memoryOff,
   };
   if (incognitoAtInit && neverSent) {
     markThreadIncognito(threadId);
@@ -2198,6 +2199,7 @@ export async function persistTemporaryThread({
       ...(creation && {
         modelId: creation.modelId,
         modelGgufVariant: creation.modelGgufVariant,
+        memoryOff: creation.memoryOff,
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),

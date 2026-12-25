@@ -7,7 +7,7 @@ import os
 import pytest
 from fastapi import HTTPException
 
-from core import project_pulls
+from core import project_git, project_pulls
 from routes import project_git as routes
 from utils.account_context import OWNER, as_api_caller, run_as
 
@@ -57,11 +57,11 @@ def gh(tmp_path, monkeypatch):
 @posix_only
 def test_a_branch_lists_its_open_pull_requests_or_its_last_one(repo, gh, tmp_path):  # noqa: F811
     def numbers(own, parent = ()):
-        gh({"pullRequests": {"nodes": own}, "parent": {"pullRequests": {"nodes": parent}}})
+        gh({"nameWithOwner": "Ada/new", "pullRequests": {"nodes": own}, "parent": {"pullRequests": {"nodes": parent}}})
         return [found["number"] for found in project_pulls.pull_requests(repo.path)]
 
     assert numbers([pull(1)]) == []
-    repo.git("checkout -q -b topic", "remote add origin git@github.com:ada/work.git")
+    repo.git("checkout -q -b topic", "remote add origin git@github.com:old/work.git")
     assert numbers([pull(4, "MERGED"), pull(3), pull(2, "CLOSED")]) == [3]
     assert os.path.realpath(gh.asked()[0]) == os.path.realpath(tmp_path)
     assert numbers([pull(4, "MERGED"), pull(2, "CLOSED")]) == [4]
@@ -74,7 +74,7 @@ def test_a_branch_lists_its_open_pull_requests_or_its_last_one(repo, gh, tmp_pat
 
 
 @posix_only
-def test_a_pull_request_goes_to_the_repository_a_fork_came_from(repo, gh):  # noqa: F811
+def test_a_pull_request_goes_to_the_repository_a_fork_came_from(repo, gh, monkeypatch):  # noqa: F811
     repo.git("checkout -q -b topic", "remote add origin https://github.com/ada/work")
     parent = {"nameWithOwner": "org/work", "defaultBranchRef": {"name": "trunk"}}
     fork = {"nameWithOwner": "ada/work", "defaultBranchRef": {"name": "main"}, "parent": parent}
@@ -83,6 +83,8 @@ def test_a_pull_request_goes_to_the_repository_a_fork_came_from(repo, gh):  # no
         return project_pulls.create(repo.path, "@title", "Why", True, "topic", head or repo.head)
 
     gh(fork, {"number": 7, "html_url": "url"})
+    monkeypatch.setattr(project_pulls, "_default_branch", lambda *_: "main")
+    assert project_pulls.target(repo.path) == {"defaultBranch": "main", "repository": "org/work"}
     assert create() == {"number": 7, "url": "url"}
     _, path, sent = gh.asked()
     assert path == "repos/org/work/pulls"
@@ -103,7 +105,7 @@ def test_a_pull_request_goes_to_the_repository_a_fork_came_from(repo, gh):  # no
 @posix_only
 def test_only_the_owner_in_the_app_reaches_github(env, project, gh):  # noqa: F811
     project.git("checkout -q -b topic", "remote add origin https://github.com/ada/work")
-    gh({"pullRequests": {"nodes": [pull(1)]}})
+    gh({"nameWithOwner": "ada/work", "pullRequests": {"nodes": [pull(1)]}})
     assert routes.get_pull_requests("p1")["pulls"][0]["number"] == 1
     api = as_api_caller(OWNER)
     assert run_as(api, lambda: routes.get_pull_requests("p1")) == {"pulls": None}
@@ -111,3 +113,11 @@ def test_only_the_owner_in_the_app_reaches_github(env, project, gh):  # noqa: F8
     with pytest.raises(HTTPException) as caught:
         run_as(api, lambda: routes.create_pull_request("p1", body))
     assert caught.value.status_code == 403
+
+
+@posix_only
+def test_the_default_branch_is_asked_for_when_the_repository_was_not_cloned(repo, tmp_path):  # noqa: F811
+    repo.git(f"init -q --bare -b develop {tmp_path / 'hub'}", f"remote add hub {tmp_path / 'hub'}")
+    repo.git("checkout -q -b develop", "push -q hub develop")
+    opened = project_git.open_repo(repo.path)
+    assert project_pulls._default_branch(opened, "hub") == "develop"

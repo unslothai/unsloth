@@ -163,7 +163,7 @@ export function ActivityBridge() {
   const shown = useChatActive();
   const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   useChatTasksPoll(
-    shown && calls.length > 0 ? (threadId ?? null) : null,
+    shown ? (threadId ?? null) : null,
     calls.flatMap(({ task }) => task ?? []).join(),
   );
   useEffect(() => {

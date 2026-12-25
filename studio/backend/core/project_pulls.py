@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from typing import Optional
@@ -23,7 +24,7 @@ _FOLDERS = (
 )
 _QUERY = """
 query($owner: String!, $name: String!, $branch: String!) {
-  repository(owner: $owner, name: $name) { ...pulls parent { ...pulls } }
+  repository(owner: $owner, name: $name) { nameWithOwner ...pulls parent { ...pulls } }
 }
 fragment pulls on Repository {
   pullRequests(headRefName: $branch, first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
@@ -90,6 +91,21 @@ def _ask(gh: str, query: str, **variables: str) -> Optional[dict]:
     return (answer.get("data") or {}).get("repository") if done else None
 
 
+def _owner(repository: dict) -> str:
+    # Not the remote's: GitHub still answers to the old one after a rename or transfer.
+    return repository["nameWithOwner"].partition("/")[0]
+
+
+def _default_branch(repo: Repo, remote: str) -> str:
+    # Asked, because refs/remotes/<remote>/HEAD is missing in a repository that was not cloned.
+    project_git._network(repo)
+    told = project_git._run(
+        repo, "ls-remote", "--symref", remote, "HEAD", timeout = SECONDS, network = True
+    ).text
+    found = re.match(r"ref: refs/heads/(\S+)\t", told)
+    return found[1] if found else ""
+
+
 def _checks(rollup: Optional[dict]) -> Optional[dict]:
     if not rollup:
         return None
@@ -132,6 +148,7 @@ def pull_requests(root: str) -> Optional[list[dict]]:
     repository = _ask(gh, _QUERY, owner = owner, name = name, branch = branch)
     if repository is None:
         return None
+    owner = _owner(repository)
     pulls = [
         pull
         for source in (repository, repository.get("parent") or {})
@@ -141,6 +158,19 @@ def pull_requests(root: str) -> Optional[list[dict]]:
     ]
     shown = [pull for pull in pulls if pull["state"] == "OPEN"][:SHOWN] or pulls[:1]
     return [_public(pull) for pull in shown]
+
+
+def target(root: str) -> dict:
+    repo = project_git.open_repo(root)
+    found = _head(repo)
+    if not found:
+        raise GitRefused("changed")
+    owner, name, branch = found
+    default = _default_branch(repo, project_git._push_remote(repo, branch))
+    gh = _gh()
+    source = _ask(gh, _TARGET, owner = owner, name = name) if gh else None
+    into = (source.get("parent") or source)["nameWithOwner"] if source else None
+    return {"defaultBranch": default, "repository": into}
 
 
 def create(root: str, title: str, body: str, draft: bool, branch: str, head: str) -> dict:
@@ -157,14 +187,20 @@ def create(root: str, title: str, body: str, draft: bool, branch: str, head: str
     source = _ask(gh, _TARGET, owner = owner, name = name) if gh else None
     if not source:
         raise GitRefused("gh")
-    target = source.get("parent") or source
-    base = (target.get("defaultBranchRef") or {}).get("name")
+    into = source.get("parent") or source
+    base = (into.get("defaultBranchRef") or {}).get("name")
     if not base:
         raise GitRefused("gh")
     done, answer = _api(
         gh,
-        f"repos/{target['nameWithOwner']}/pulls",
-        {"title": title, "body": body, "draft": draft, "base": base, "head": f"{owner}:{branch}"},
+        f"repos/{into['nameWithOwner']}/pulls",
+        {
+            "title": title,
+            "body": body,
+            "draft": draft,
+            "base": base,
+            "head": f"{_owner(source)}:{branch}",
+        },
     )
     if not done or "html_url" not in answer:
         errors = [

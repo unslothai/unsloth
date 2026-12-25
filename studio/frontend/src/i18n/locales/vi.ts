@@ -9778,6 +9778,7 @@ export const vi = {
       createDraftPr: "Tạo PR nháp",
       manualPr: "Tạo PR thủ công",
       pullHint: "Đẩy nhánh của bạn lên {remote} và tạo pull request tại đó.",
+      pullHintInto: "Đẩy nhánh của bạn lên {remote} và tạo pull request trong {into}.",
       pullHintManual: "Đẩy nhánh của bạn lên {remote}, rồi mở GitHub để hoàn tất pull request.",
       pullTitle: "Tiêu đề",
       pullBody: "Mô tả",

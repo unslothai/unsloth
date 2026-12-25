@@ -9853,6 +9853,7 @@ export const nl = {
       createDraftPr: "Concept-PR maken",
       manualPr: "PR handmatig maken",
       pullHint: "Pusht je branch naar {remote} en maakt daar het pull request.",
+      pullHintInto: "Pusht je branch naar {remote} en maakt het pull request in {into}.",
       pullHintManual: "Pusht je branch naar {remote} en opent GitHub om het pull request af te maken.",
       pullTitle: "Titel",
       pullBody: "Beschrijving",

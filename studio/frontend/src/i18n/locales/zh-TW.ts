@@ -9381,6 +9381,7 @@ export const zhTW = {
       createDraftPr: "建立草稿 PR",
       manualPr: "手動建立 PR",
       pullHint: "將你的分支推送到 {remote} 並在那裡建立拉取請求。",
+      pullHintInto: "將你的分支推送到 {remote} 並在 {into} 建立拉取請求。",
       pullHintManual: "將你的分支推送到 {remote}，然後開啟 GitHub 完成拉取請求。",
       pullTitle: "標題",
       pullBody: "描述",

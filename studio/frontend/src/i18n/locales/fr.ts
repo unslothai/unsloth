@@ -9488,6 +9488,7 @@ export const fr = {
       createDraftPr: "Créer une PR en brouillon",
       manualPr: "Créer la PR manuellement",
       pullHint: "Pousse votre branche vers {remote} et y crée la pull request.",
+      pullHintInto: "Pousse votre branche vers {remote} et crée la pull request dans {into}.",
       pullHintManual: "Pousse votre branche vers {remote}, puis ouvre GitHub pour terminer la pull request.",
       pullTitle: "Titre",
       pullBody: "Description",

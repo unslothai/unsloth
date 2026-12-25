@@ -72,6 +72,8 @@ export async function turnMemoryOn(
   if (before.enabled) return null;
   return async () => {
     await requestLearnedMemory("", { enabled: false });
+    const sent = !chat.threadId && !chat.pairId && useChatRuntimeStore.getState().activeThreadId;
+    if (!before.thread_enabled && !sent) await setChatMemory(chat, false);
     recount();
   };
 }

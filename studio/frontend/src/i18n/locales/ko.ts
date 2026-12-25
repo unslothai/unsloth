@@ -9310,6 +9310,7 @@ export const ko = {
       createDraftPr: "초안 PR 만들기",
       manualPr: "PR 직접 만들기",
       pullHint: "브랜치를 {remote}에 푸시하고 그곳에 풀 리퀘스트를 만듭니다.",
+      pullHintInto: "브랜치를 {remote}에 푸시하고 {into}에 풀 리퀘스트를 만듭니다.",
       pullHintManual: "브랜치를 {remote}에 푸시한 다음 GitHub를 열어 풀 리퀘스트를 마무리합니다.",
       pullTitle: "제목",
       pullBody: "설명",

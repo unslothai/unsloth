@@ -68,10 +68,10 @@ export function useChatTasksPoll(threadId: string | null, labels: string) {
       if (found)
         useTasksStore.setState(({ tasks }) => ({ tasks: kept(tasks, found) }));
       const { tasks } = useTasksStore.getState();
-      if (tasks.some((task) => task.state === "running"))
+      if (!found || tasks.some((task) => task.state === "running"))
         timer = window.setTimeout(
           () => void read(),
-          document.hidden ? HIDDEN_POLL_MS : RUNNING_POLL_MS,
+          !found || document.hidden ? HIDDEN_POLL_MS : RUNNING_POLL_MS,
         );
     };
     void read();

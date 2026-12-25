@@ -9881,6 +9881,7 @@ export const es419 = {
       createDraftPr: "Crear PR en borrador",
       manualPr: "Crear PR manualmente",
       pullHint: "Sube tu rama a {remote} y crea allí el pull request.",
+      pullHintInto: "Sube tu rama a {remote} y crea el pull request en {into}.",
       pullHintManual: "Sube tu rama a {remote} y abre GitHub para terminar el pull request.",
       pullTitle: "Título",
       pullBody: "Descripción",

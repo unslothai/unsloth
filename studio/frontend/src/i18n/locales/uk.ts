@@ -9825,6 +9825,7 @@ export const uk = {
       createDraftPr: "Створити чернетку PR",
       manualPr: "Створити PR вручну",
       pullHint: "Надсилає вашу гілку до {remote} і створює там pull request.",
+      pullHintInto: "Надсилає вашу гілку до {remote} і створює pull request у {into}.",
       pullHintManual: "Надсилає вашу гілку до {remote} і відкриває GitHub, щоб завершити pull request.",
       pullTitle: "Заголовок",
       pullBody: "Опис",

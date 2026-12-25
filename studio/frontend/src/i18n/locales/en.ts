@@ -9030,6 +9030,7 @@ export const en = {
       createDraftPr: "Create draft PR",
       manualPr: "Manually create PR",
       pullHint: "Pushes your branch to {remote} and creates the pull request there.",
+      pullHintInto: "Pushes your branch to {remote} and creates the pull request in {into}.",
       pullHintManual: "Pushes your branch to {remote}, then opens GitHub to finish the pull request.",
       pullTitle: "Title",
       pullBody: "Description",

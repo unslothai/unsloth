@@ -9837,6 +9837,7 @@ export const pl = {
       createDraftPr: "Utwórz szkic PR",
       manualPr: "Utwórz PR ręcznie",
       pullHint: "Wypycha Twoją gałąź do {remote} i tworzy tam pull request.",
+      pullHintInto: "Wypycha Twoją gałąź do {remote} i tworzy pull request w {into}.",
       pullHintManual: "Wypycha Twoją gałąź do {remote}, a potem otwiera GitHub, aby dokończyć pull request.",
       pullTitle: "Tytuł",
       pullBody: "Opis",

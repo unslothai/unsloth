@@ -9364,6 +9364,7 @@ export const ar = {
       createDraftPr: "إنشاء مسودة PR",
       manualPr: "إنشاء PR يدويًا",
       pullHint: "يدفع فرعك إلى {remote} وينشئ طلب السحب هناك.",
+      pullHintInto: "يدفع فرعك إلى {remote} وينشئ طلب السحب في {into}.",
       pullHintManual: "يدفع فرعك إلى {remote}، ثم يفتح GitHub لإكمال طلب السحب.",
       pullTitle: "العنوان",
       pullBody: "الوصف",

@@ -9447,6 +9447,7 @@ export const he = {
       createDraftPr: "יצירת טיוטת PR",
       manualPr: "יצירת PR ידנית",
       pullHint: "דוחף את הענף שלך אל {remote} ויוצר שם את בקשת המשיכה.",
+      pullHintInto: "דוחף את הענף שלך אל {remote} ויוצר את בקשת המשיכה ב-{into}.",
       pullHintManual: "דוחף את הענף שלך אל {remote} ופותח את GitHub להשלמת בקשת המשיכה.",
       pullTitle: "כותרת",
       pullBody: "תיאור",

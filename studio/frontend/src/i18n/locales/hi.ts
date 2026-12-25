@@ -9387,6 +9387,7 @@ export const hi = {
       createDraftPr: "ड्राफ़्ट PR बनाएँ",
       manualPr: "PR खुद बनाएँ",
       pullHint: "आपकी ब्रांच को {remote} पर पुश करके वहीं पुल रिक्वेस्ट बनाता है।",
+      pullHintInto: "आपकी ब्रांच को {remote} पर पुश करके {into} में पुल रिक्वेस्ट बनाता है।",
       pullHintManual: "आपकी ब्रांच को {remote} पर पुश करके पुल रिक्वेस्ट पूरी करने के लिए GitHub खोलता है।",
       pullTitle: "शीर्षक",
       pullBody: "विवरण",
