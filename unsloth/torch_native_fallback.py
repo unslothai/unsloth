@@ -95,7 +95,7 @@ def _driver_ready():
                 to_install = None if _BLOCKED in str(exc) else _what_to_install()
                 if to_install:
                     _DRIVER["log"].warning(
-                        "Unsloth: Training is 2 to 5 times slower: %s: %s, then start again.",
+                        "Unsloth: Training is up to 5 times slower:%s: %s, then start again.",
                         *to_install,
                     )
                 else:
