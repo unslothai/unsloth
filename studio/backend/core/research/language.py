@@ -12,8 +12,9 @@ import unicodedata
 _MAX_OWN_WORDS_CHARS = 600
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_]+")
-# Letters of another script; a lone Greek one is a symbol.
-_OTHER_SCRIPT = re.compile(r"[^\W\d_\u0000-\u024f\u0370-\u03ff\u1e00-\u1eff]|[\u0370-\u03ff]{3}")
+# Words of another script; a lone Greek letter is a symbol.
+_OTHER_SCRIPT = re.compile(r"[^\W\d_\u0000-\u024f\u0370-\u03ff\u1e00-\u1eff]+|[\u0370-\u03ff]{3,}")
+_LATIN_WORD = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+")
 _SENTENCE_END = re.compile(r"[.!?\n\"]+")
 _ONLY_ENGLISH_WORDS = frozenset(
     "could does have how it please should that the their these they this those what where which why "
@@ -34,7 +35,7 @@ _FOREIGN_WORDS = frozenset(
     "fais par peut plus pour pourquoi qu quel quelle quelles quels qui sont sur un une como con "
     "compara cual cuales cuando cuanto cuesta dame donde entre es este estudiar hay investiga mejor "
     "mejores para por porque que se sin sobre son tiene una ao com custa dos em mais melhor melhores "
-    "na nos o os pesquise quais qual quanto um uma vale al che chi come confronta conviene costa "
+    "na nos o os pesquise quais qual quanto um uma vale al che chi come confronta conviene "
     "cosa dal della delle fai gli ha il migliori nel nella per perche piu quali si sono sulla een "
     "het hoe kost naar niet onderzoek op te vergelijk voor waarom wat werkt zijn czy dlaczego ile "
     "jaka jakie jest kosztuje porownaj w z av det er hur hva hvad hvorfor koster kostar och og vad "
@@ -43,7 +44,7 @@ _FOREIGN_WORDS = frozenset(
 )
 # Parts of names: together they count once, for "Rio de la Plata".
 _NAME_WORDS = frozenset(
-    "da das de del dem den der des di do du el la las le les los van von".split()
+    "costa da das de del dem den der des di do du el la las le les los van von".split()
 )
 # "English" as Studio's page languages write it.
 _NAMES_ENGLISH = re.compile(
@@ -95,18 +96,31 @@ def _is_english(message: str, question: str) -> bool:
     known = _known_words(question)
     message = _URL.sub(" ", message)
     # One English sentence is enough: the rest may be a quote.
-    for sentence in map(_words, _SENTENCE_END.split(message)):
+    sentences = [_WORD.findall(sentence) for sentence in _SENTENCE_END.split(message)]
+    for sentence in ([word.lower() for word in sentence] for sentence in sentences):
         share = _english_share(sentence, known)
         if len(sentence) > 1 and share >= 0.5 and not _ONLY_ENGLISH_WORDS.isdisjoint(sentence):
             return True
         if len(sentence) > 3 and share >= 0.4 and _english_share(sentence, set()) >= 0.25:
             return True
     words = _words(message)
-    if len(_OTHER_SCRIPT.findall(" ".join(set(words) - known))) > 1:
+    other_script = _OTHER_SCRIPT.findall(" ".join(set(words) - known))
+    lower_latin = sum(word[0].islower() for word in _LATIN_WORD.findall(message))
+    # "Investigate 東京 office rents" is English, "Сравни iPhone и Samsung Galaxy" is not.
+    if len(other_script) >= max(1, lower_latin):
         return False
     share = _english_share(words, known)
     # Terse English scores low too, so something must show the other language.
-    return share >= 0.4 or not _is_foreign(words, known)
+    if share >= 0.4:
+        return True
+    # A capital inside a sentence marks a name: "El Niño", "Málaga Cádiz Córdoba".
+    unnamed = [
+        word.lower()
+        for sentence in sentences
+        for i, word in enumerate(sentence)
+        if i == 0 or not word[0].isupper()
+    ]
+    return not _is_foreign(unnamed, known)
 
 
 def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
