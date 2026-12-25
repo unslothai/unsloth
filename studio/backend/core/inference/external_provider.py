@@ -2169,10 +2169,11 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
-        # ``ask_ahead``: requests already sent, by URL, and the questions it could not connect for, whose
-        # answer the turn takes once instead of dialling again.
+        # ``ask_ahead``: requests already sent, by URL, what ends as each is answered, and the questions it
+        # could not connect for, whose answer the turn takes once instead of dialling again.
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
+        self._answers_ahead: list[asyncio.Future] = []
         self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # The remote-Unsloth relay's peer heartbeats its own wait, so it keeps the plain stall bound.
@@ -8245,6 +8246,9 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and self._sent_ahead:
+            # A second read reuses the kept connection: on a server with one thread a new one waits behind it.
+            await asyncio.wait(self._sent_ahead.values(), timeout = _SERVED_WINDOW_TIMEOUT_S / 2)
         if window is None and entry.get("owned_by") == "organization_owner":
             return await self._read_lmstudio_loaded_window(model)
         if window is not None:
@@ -8300,8 +8304,7 @@ class ExternalProviderClient:
     async def ask_ahead(self, model: str, *, ollama: bool, window: bool, engine: bool) -> None:
         """Send a custom server this turn's questions at once, then take the answers in the usual order.
 
-        Each step keeps the full time limit it has when asking by itself, so a slow server's window is
-        not missed. Name only what the turn asks anyway: a cached window or engine changes the chat body.
+        Name only what the turn asks anyway: a cached window or engine changes the chat body.
         """
         now = time.monotonic()
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
@@ -8316,15 +8319,38 @@ class ExternalProviderClient:
         )
         if ollama + window + engine < 2:
             return
-        sends = [(_append_provider_path(self.base_url, "/models"), None)] if window else []
-        sends += self._engine_questions(model) if engine else []
+        sends = [(_native_server_path(self.base_url, "/api/version"), None)] if ollama else []
+        sends += [(_append_provider_path(self.base_url, "/models"), None)] if window else []
+        *sends, (kept_url, kept_params) = sends + (self._engine_questions(model) if engine else [])
         self._asking_ahead, self._refused_ahead = True, set()
-        # Only the last connection stays open, for the chat: an idle one blocks a server with few threads.
-        self._sent_ahead = {
-            url: asyncio.create_task(self._get(url, params, None, close = url != sends[-1][0]))
+        ahead = self._sent_ahead = {
+            url: asyncio.create_task(self._get(url, params, None, close = True))
             for url, params in sends
         }
-        sent = list(self._sent_ahead.values())
+        others = list(ahead.values())
+        kept_answered = asyncio.get_running_loop().create_future()
+        self._answers_ahead = [*others, kept_answered]
+
+        async def kept() -> httpx.Response:
+            # Its connection stays open for the chat. Idle, it blocks a server with one thread, so it goes
+            # last, and is given up when the others still wait after its answer.
+            await asyncio.wait(others, timeout = 0.025)
+            http = _client()
+            request = http.build_request(
+                "GET", kept_url, params = kept_params, headers = self._auth_headers(), timeout = None
+            )
+            response = await http.send(request, stream = True)
+            kept_answered.set_result(None)
+            try:
+                _, waiting = await asyncio.wait(others, timeout = _SERVED_WINDOW_TIMEOUT_S / 2)
+                if not waiting:
+                    await response.aread()
+                    return response
+            finally:
+                await response.aclose()
+            return await self._get(kept_url, kept_params, None, close = True)
+
+        ahead[kept_url] = asyncio.create_task(kept())
         try:
             for wanted, step in (
                 (ollama, self.serves_ollama),
@@ -8336,12 +8362,18 @@ class ExternalProviderClient:
                     if wanted:
                         await step()
         finally:
-            self._asking_ahead, self._sent_ahead = False, {}
-            for request in sent:
+            self._asking_ahead, self._sent_ahead, self._answers_ahead = False, {}, []
+            for request in ahead.values():
                 request.cancel()
-            await asyncio.gather(*sent, return_exceptions = True)
+            await asyncio.gather(*ahead.values(), return_exceptions = True)
 
-    async def _get(self, url: str, params: Any, timeout: Any, *, close: bool) -> httpx.Response:
+    async def _get(
+        self,
+        url: str,
+        params: Any,
+        timeout: Any,
+        close: bool = False,
+    ) -> httpx.Response:
         headers = self._auth_headers()
         if close:
             headers = {**headers, "Connection": "close"}
@@ -8354,14 +8386,32 @@ class ExternalProviderClient:
         timeout: Any = None,
     ) -> httpx.Response:
         """GET an answer about the server, or wait for the request ``ask_ahead`` already sent."""
-        timeout = timeout or _SERVED_WINDOW_TIMEOUT_S
-        sent = self._sent_ahead.pop(url, None)
+        sent = self._sent_ahead.get(url)
         if sent is None:
-            return await self._get(url, params, timeout, close = bool(self._sent_ahead))
+            return await self._get(url, params, timeout or _SERVED_WINDOW_TIMEOUT_S)
         try:
-            return await asyncio.wait_for(sent, timeout)
+            return await self._in_time(sent)
         except asyncio.TimeoutError as exc:
-            raise httpx.ReadTimeout(f"No answer within {timeout} s") from exc
+            raise httpx.ReadTimeout("The server did not answer in time") from exc
+
+    async def _in_time(self, read: Any) -> Any:
+        """Await ``read`` within the usual limit, counted again from every answer to another question:
+        a server that takes one request at a time may answer those first."""
+        read = asyncio.ensure_future(read)
+        try:
+            while not read.done():
+                others = {answer for answer in self._answers_ahead if not answer.done()}
+                answered, _ = await asyncio.wait(
+                    {read, *others},
+                    timeout = _SERVED_WINDOW_TIMEOUT_S,
+                    return_when = asyncio.FIRST_COMPLETED,
+                )
+                if not answered:
+                    raise asyncio.TimeoutError
+            return read.result()
+        finally:
+            read.cancel()
+            await asyncio.gather(read, return_exceptions = True)
 
     def _note_refused(self, question: str) -> None:
         if self._asking_ahead:
@@ -8409,14 +8459,9 @@ class ExternalProviderClient:
         if self._was_refused_ahead("window"):
             return _ollama_last_windows.get(key)
         window, failed = None, False
-        # A server answering one request at a time gets to a second read only after the engine questions.
-        behind_engine = len(self._sent_ahead) > 1
         try:
             # both reads share one deadline because the first token waits for them.
-            window = await asyncio.wait_for(
-                self._read_served_window(model),
-                timeout = _SERVED_WINDOW_TIMEOUT_S * (2 if behind_engine else 1),
-            )
+            window = await self._in_time(self._read_served_window(model))
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
             logger.info("No served context window from %s: %s", self.provider_type, exc)

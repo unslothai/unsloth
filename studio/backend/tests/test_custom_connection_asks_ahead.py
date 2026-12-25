@@ -297,12 +297,27 @@ def test_one_failed_question_leaves_the_others_alone(monkeypatch, path, error):
     assert ahead.bodies == asyncio.run(go()).bodies
 
 
-def test_a_server_with_one_thread_is_not_blocked_by_an_idle_connection():
+class _KeptFirst(httpx.AsyncHTTPTransport):
+    """The connection that stays open reaches the server before every other one."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/props":
+            await asyncio.sleep(0.1)
+        return await super().handle_async_request(request)
+
+
+@pytest.mark.parametrize("transport", [httpx.AsyncHTTPTransport, _KeptFirst])
+@pytest.mark.parametrize("meta", [{"n_ctx": 16384}, {}], ids = ["llama-server", "before b9500"])
+def test_a_server_with_one_thread_is_not_blocked_by_an_idle_connection(meta, transport):
+    models = {"data": [{"id": "m", "owned_by": "llamacpp", "meta": meta}]}
+    answers = {**_LLAMA_SERVER, "/v1/models": models}
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"  # keeps a connection, and with it the only thread
 
         def do_GET(self):
-            body = json.dumps(_LLAMA_SERVER.get(self.path.split("?")[0], {})).encode()
+            time.sleep(0.03)
+            body = json.dumps(answers.get(self.path.split("?")[0], {})).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -312,10 +327,11 @@ def test_a_server_with_one_thread_is_not_blocked_by_an_idle_connection():
             pass
 
     async def go() -> None:
-        async with httpx.AsyncClient(trust_env = False) as http:
+        async with httpx.AsyncClient(transport = transport()) as http:
             ep_mod._http_client, previous = http, ep_mod._http_client
             try:
-                url = f"http://127.0.0.1:{server.server_port}/v1"
+                # A name is looked up in threads, so the questions arrive in any order.
+                url = f"http://localhost:{server.server_port}/v1"
                 client = ep_mod.ExternalProviderClient("custom", url, "")
                 await client.ask_ahead("m", ollama = True, window = True, engine = True)
             finally:
