@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -60,6 +61,7 @@ class _Server:
     ):
         self.answers, self.at_once, self.refuses = answers or {}, at_once, refuses
         self.asked, self.bodies, self.open, self.most_open, self.cancelled = [], [], 0, 0, 0
+        self.together = asyncio.Event()
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
@@ -71,10 +73,10 @@ class _Server:
         self.open += 1
         self.most_open = max(self.most_open, self.open)
         try:
-            for _ in range(50):
-                if self.most_open >= self.at_once:
-                    break
-                await asyncio.sleep(0.01)
+            if self.most_open >= self.at_once:
+                self.together.set()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.together.wait(), 0.5)
         except asyncio.CancelledError:
             self.cancelled += 1
             raise
