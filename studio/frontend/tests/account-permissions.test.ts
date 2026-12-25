@@ -4,6 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
+import { readSrc } from "./helpers/kit.ts";
+import { openingTag } from "./helpers/tsx-ast.ts";
+import ts from "./helpers/typescript.mjs";
 import {
   loadWithStubs,
   stubJsxRuntime,
@@ -305,6 +308,37 @@ for (const [name, project, off] of [
     assert.equal(picker.active, "high"); // the setting itself does not change
   });
 }
+
+test("the permission menus outside the chat runtime get the chat's project too", () => {
+  const path = "features/chat/chat-page.tsx";
+  const page = ts.createSourceFile(path, readSrc(path), ts.ScriptTarget.Latest, true);
+  const tagName = (node: ts.Node) => openingTag(node)?.tagName.getText(page);
+  const attribute = (node: ts.Node, name: string) =>
+    openingTag(node)
+      ?.attributes.properties.find((entry) => entry.name?.getText(page) === name)
+      ?.getText(page);
+  const scopeOf = (node: ts.Node): string | undefined => {
+    for (let at = node.parent; at; at = at.parent) {
+      if (tagName(at) === "ChatProjectScopeContext.Provider") return attribute(at, "value");
+    }
+  };
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (tagName(node) === "ChatSettingsPanel") found.push(`run settings ${scopeOf(node)}`);
+    if (ts.isJsxExpression(node) && node.expression?.getText(page) === "composer") {
+      found.push(`compare composer ${scopeOf(node)}`);
+    }
+    if (tagName(node) === "CompareShell") found.push(`compare ${attribute(node, "projectId")}`);
+    ts.forEachChild(node, visit);
+  };
+  visit(page);
+  assert.deepEqual(found, [
+    "compare composer value={projectId ?? null}",
+    "compare projectId={projectId}",
+    "compare projectId={projectId}",
+    "run settings value={view.projectId ?? null}",
+  ]);
+});
 
 test("under Full access, Disabled is ticked and picking it or a locked level changes nothing", async () => {
   const ui = permissionUi(true, "full", "single", OS_SANDBOX, "high");
