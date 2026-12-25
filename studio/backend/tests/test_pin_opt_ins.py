@@ -971,7 +971,6 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
         monkeypatch.setenv(switch, "0")
         assert _run(binary, plan, **card) == ([], {}), switch
         monkeypatch.delenv(switch)
-    # Linux: only with the experts loaded into RAM, on x86-64
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: True)
     pinned = [*plan, "--load-mode", "none"]

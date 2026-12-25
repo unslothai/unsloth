@@ -16549,7 +16549,6 @@ def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_measured_host(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """On Linux only with the experts loaded into RAM: the mapped plan (64 GB of RAM) is unmeasured."""
     return sys.platform == "win32" or (_x86_64_linux() and _argv_loads_pinned(cmd, env))
 
 
@@ -16558,7 +16557,6 @@ def _nemochonk_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool
 
 
 def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
     return (
         _nemochonk_measured_host(cmd, env)
         and _moe_cache_on_mtp(cmd, env)
@@ -17299,7 +17297,6 @@ _PIN_OPT_INS = (
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
     # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
-    # per 8192 tokens at the same micro-batches. RTX 5090, lowest free: Windows 575 MiB, Linux (reserve 978, not 2048) 289.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
         "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
