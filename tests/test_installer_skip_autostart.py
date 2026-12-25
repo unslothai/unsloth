@@ -109,6 +109,31 @@ def test_windows_skip_autostart_value_parsing_with_no_torch(value: str, expected
     assert result.stdout.strip() == f"True {expected}"
 
 
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
+@pytest.mark.parametrize(
+    "flags", [["--skip-autostart"], ["--local", "--skip-autostart"], ["--local"]]
+)
+def test_windows_reads_the_flag_its_header_names(flags):
+    source = INSTALL_PS1.read_text(encoding = "utf-8")
+    loop = _extract(
+        r"for \(\$i = 0; \$i -lt \$argList\.Count; \$i\+\+\) \{.*?\n    \}\r?\n", source
+    )
+    given = ", ".join(f"'{flag}'" for flag in flags)
+    result = run_pwsh(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f'$SkipAutostart = $false; $argList = @({given}); {loop}; "$SkipAutostart"',
+        ],
+        check = True,
+        capture_output = True,
+        text = True,
+    )
+    assert result.stdout.strip() == str("--skip-autostart" in flags)
+
+
 def test_windows_skip_autostart_bypasses_only_the_interactive_prompt():
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     gate = (
