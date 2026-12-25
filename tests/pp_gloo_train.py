@@ -83,6 +83,8 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
+if gc and not gpu:  # as a GPU load records it: Unsloth's trainers, forced here, read it over TRL's default
+    model._unsloth_gradient_checkpointing = gc["use_gradient_checkpointing"]
 if cfg.get("fast"):
     L.mark_unsloth_fast_path(model)
     decoder = next(m for m in model.modules() if hasattr(m, "embed_tokens"))
@@ -359,6 +361,7 @@ def train(
         "UNSLOTH_DISABLE_CPU_FALLBACK",
         "UNSLOTH_FSDP2",
         "UNSLOTH_COMPILE_DISABLE",  # an earlier test's import of unsloth on a CPU leaves it at 1
+        "ACCELERATE_MIXED_PRECISION",  # a trainer config built earlier in this process leaves bf16 there
     )
     full = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("UNSLOTH_P")}
     full.update(
