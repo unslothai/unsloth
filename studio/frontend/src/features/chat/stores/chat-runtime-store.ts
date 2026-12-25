@@ -3295,7 +3295,6 @@ type ChatRuntimeStore = {
   residentCheckpoint: string | null | undefined;
   loadedModels: LoadedModelSummary[];
   activeModelIsLocal: boolean;
-  /** The loaded model's recommendation, whichever preset is on. */
   loadedSampling: SavedSampling | null;
   loadedContextLength: number | null;
   maxContextLength: number | null;

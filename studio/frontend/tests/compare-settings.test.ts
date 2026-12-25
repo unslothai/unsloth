@@ -67,7 +67,6 @@ const saved = () => {
 };
 
 async function start(scenario: string) {
-  // The last test's page may still be saving.
   await settle();
   settingsHttp.settings = { inferenceParams: { systemPrompt: "house rules" } };
   settingsHttp.puts.length = 0;
@@ -112,7 +111,6 @@ async function open(scenario: string) {
     chat.useChatRuntimeStore.setState(loadedModelState(response as never) as never);
     follow();
   };
-  // What chat-settings-sheet's set(), applyPreset(), savePresetWithName(), deletePreset() and the footer's Reset call.
   const slide = <K extends keyof Params>(key: K, value: Params[K]) => {
     const next = { ...panel().params, [key]: value };
     const back = isSamePresetConfig(baseline, next);

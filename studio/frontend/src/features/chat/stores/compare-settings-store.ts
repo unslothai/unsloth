@@ -41,7 +41,6 @@ import { type ComparePaneKey, withComparePaneReasoning } from "./compare-reasoni
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
 type Values = Partial<PresetOwnedParams>;
 
-/** Settings, and the ones that follow the running model's recommendation instead. */
 interface Settings {
   values: Values;
   recommended: readonly RecommendedSamplingKey[];
@@ -53,10 +52,8 @@ interface NewChat extends Settings {
   byModel: Record<string, Values>;
 }
 
-/** One changed Compare; an unchanged one runs with New chat's settings. */
 interface CompareSettings extends Settings {
   preset: string;
-  /** What was not changed here, as each model last ran with it. */
   models: Record<string, Settings>;
   newChat?: NewChat;
 }
@@ -65,19 +62,15 @@ interface Change {
   preset?: string;
   set?: Values;
   recommend?: readonly RecommendedSamplingKey[];
-  /** Back to each model's own. */
   undo?: readonly RecommendedSamplingKey[];
-  /** Everything else goes: a preset was picked. */
   pick?: boolean;
 }
 
-/** Changes made while the saved Compare is still being read. */
 interface Waiting {
   newChat?: NewChat;
   changes: readonly Change[];
 }
 
-/** A pane's row holds what its model last ran with, as a chat's row does, and which of it is the Compare's. */
 interface CompareRow extends ThreadScopedSettings {
   maxTokens?: number | null;
   compare?: { preset: string; changed?: string[]; recommended?: string[]; model?: string } | null;
@@ -85,11 +78,9 @@ interface CompareRow extends ThreadScopedSettings {
 
 interface CompareSettingsState {
   openId: string | null;
-  /** The pane that ran last, whose model is the loaded one. */
   pane?: ComparePaneKey;
   byPair: Record<string, CompareSettings | undefined>;
   waiting: Record<string, Waiting | undefined>;
-  /** Max Tokens is every chat's, except in a chat forked from a Compare that changed it. */
   maxTokensByChat: Record<string, number | undefined>;
 }
 
@@ -127,7 +118,6 @@ function thinkingSampling(state: ChatRuntime) {
   return resolveQwenThinkingParams(state.params.checkpoint, thinking, state.activeGgufVariant);
 }
 
-/** A Compare can open while the chat left for it still shows its own settings. */
 function newChatParams(state: ChatRuntime): InferenceParams {
   const defaults = THREAD_SCOPED_PARAM_KEYS.map((key) => [key, threadScopedDefault(key)]);
   return { ...state.params, ...Object.fromEntries(defaults.filter(([, value]) => value !== undefined)) };
@@ -151,7 +141,6 @@ function newChatNow(state: ChatRuntime): NewChat {
   };
 }
 
-/** For a model this Compare has not run: New chat's settings, unless New chat went to another preset. */
 function settingsForNewModel(state: ChatRuntime, own: CompareSettings): NewChat {
   if (own.newChat) return own.newChat;
   const now = newChatNow(state);
@@ -217,7 +206,6 @@ export function withChatMaxTokens<T extends ChatRuntime>(state: T, threadId: str
   return { ...state, params: capParamsToLoadedContext(state, { ...state.params, maxTokens }) };
 }
 
-/** Runs with its Compare's settings, also after that was left for another page. */
 export function withCompareSettings<T extends ChatRuntime>(
   run: T,
   pairId: string | undefined,
@@ -263,9 +251,7 @@ const UNSAVED_KEY = "chat-draft-compare-settings";
 const rows = new Map<string, Map<string, string | undefined>>();
 const recommendedByRow = new Map<string, Values>();
 const savedRows = new Map<string, string>();
-/** Not acknowledged yet, so sent again when the page goes. */
 const sending = new Map<string, CompareRow>();
-/** Per Compare, the latest read that was applied. */
 const appliedReads = new Map<string, number>();
 let reads = 0;
 const unsaved = new Set<string>();
@@ -324,7 +310,6 @@ function fromRows(saved: readonly (ThreadScopedSettings | null | undefined)[]): 
   return own;
 }
 
-/** What a saved row's model recommended when it ran, for a save made before it runs again. */
 function recallRecommended(rowId: string, model: string | undefined, settings: ThreadScopedSettings | null | undefined): void {
   const compare = (settings as CompareRow | null | undefined)?.compare;
   if (!compare?.model || compare.model !== model) return;
@@ -352,7 +337,6 @@ function writeSlot(slot: Slot): void {
     if (slot.own || slot.waiting) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(slot));
     else if (readSlot(slot.pairId)) sessionStorage.removeItem(UNSAVED_KEY);
   } catch {
-    // Storage is full or off: the settings last until the page goes.
   }
 }
 
@@ -395,7 +379,6 @@ function put(pairId: string, own: CompareSettings): void {
   useCompareSettingsStore.setState(({ byPair }) => ({ byPair: { ...byPair, [pairId]: own } }));
 }
 
-/** On its rows, or in this tab until its first question makes them. */
 function keep(pairId: string): void {
   const unasked = modelByRow(pairId).size === 0;
   if (unasked || readSlot(pairId)) writeSlot({ pairId, own: useCompareSettingsStore.getState().byPair[pairId] });
@@ -426,7 +409,6 @@ export function adoptCompareSettings(
   settleCompareSettings(pairId);
 }
 
-/** Lays what was changed while the Compare was loading over what it had saved. */
 export function settleCompareSettings(pairId: string): void {
   const state = useChatRuntimeStore.getState();
   const { byPair, waiting } = useCompareSettingsStore.getState();
@@ -439,19 +421,16 @@ export function settleCompareSettings(pairId: string): void {
   keep(pairId);
 }
 
-/** For a row made by its first question. */
 export function compareSettingsForRow(pairId: string, rowId: string): ThreadScopedSettings | undefined {
   adoptCompareSettings(pairId, [{ id: rowId }]);
   const own = useCompareSettingsStore.getState().byPair[pairId];
   return own && toRow(own);
 }
 
-/** The row is saved, which ends the copy in this tab. */
 export function compareRowSaved(pairId: string): void {
   writeSlot({ pairId });
 }
 
-/** It may have been changed in another tab. */
 export async function refreshCompareSettings(pairId: string): Promise<void> {
   saveNow();
   const ids = [...modelByRow(pairId).keys()];
@@ -468,7 +447,6 @@ export async function refreshCompareSettings(pairId: string): Promise<void> {
   appliedReads.set(pairId, turn);
   ids.forEach((id, index) => {
     savedRows.delete(id);
-    // Otherwise it ran during the read, which is newer.
     if (recommendedByRow.get(id) === noted[index]) {
       const settings = read[index]?.settings;
       const models = modelByRow(pairId);
@@ -489,7 +467,6 @@ export function closeCompareSettings(): void {
   useCompareSettingsStore.setState({ openId: null });
 }
 
-/** A copy of a pane's row needs its last changes too. */
 export async function settleThreadScopedSettingsForCopy(threadId: string): Promise<void> {
   saveNow();
   await settleChatSettingsForCopy(threadId);
@@ -531,14 +508,13 @@ function change(next: Change): void {
   keep(openId);
 }
 
-/** Its rows then keep what their models had when it was changed, asked again or not. */
 function withRowModels(state: ChatRuntime, pairId: string, own: CompareSettings): CompareSettings {
   const models = { ...own.models };
   for (const checkpoint of modelByRow(pairId).values()) {
     if (!checkpoint || checkpoint in models) continue;
     const loaded = checkpoint === state.params.checkpoint;
     models[checkpoint] = modelSettings(
-      // Whether another model thinks is not known here, only that its table would then decide.
+      // Not known for another model: assume it reasons, and let its table decide.
       loaded ? state : { ...state, supportsReasoning: true, params: { ...state.params, checkpoint } },
       own,
     );
@@ -580,7 +556,6 @@ const setActivePreset: ChatRuntime["setActivePreset"] = (preset) => change({ pre
 
 const setActivePresetSource: ChatRuntime["setActivePresetSource"] = (source) => {
   const { openId, byPair, waiting } = useCompareSettingsStore.getState();
-  // Its sliders are back where they were, so each model has its own again.
   if (source === "builtin-default" && openId !== null && (byPair[openId] || waiting[openId])) {
     change({ undo: RECOMMENDED_SAMPLING_KEYS });
   }
@@ -595,7 +570,6 @@ const setCustomPresets: ChatRuntime["setCustomPresets"] = (presets) => {
   const before = state.customPresets.find(({ name }) => name === state.activePreset);
   if (!before) return;
   const after = presets.find(({ name }) => name === before.name);
-  // New chat is on the preset that was saved over or deleted here.
   if (!after) pickInNewChat(BUILTIN_PRESETS[0]);
   else if (after !== before && state.activePresetSource === "custom") pickInNewChat(after);
 };
@@ -619,7 +593,6 @@ function saveReleasedMaxTokens(threadId: string): void {
   void mergeThreadScopedSettingsIntoRow(threadId, { maxTokens: null } as CompareRow).catch(() => undefined);
 }
 
-/** The row of the chat being opened was read. */
 export function adoptChatMaxTokens(threadId: string, settings: ThreadScopedSettings | null | undefined): void {
   const row = settings as CompareRow | null | undefined;
   const own = row?.compare?.changed?.includes("maxTokens") ? (row.maxTokens ?? undefined) : undefined;
@@ -637,7 +610,6 @@ function putChatMaxTokens(threadId: string, maxTokens: number | undefined): void
   }));
 }
 
-/** Changed in the chat, Max Tokens is every chat's again, as in any other. */
 const setChatParams: ChatRuntime["setParams"] = (params, options) => {
   const state = useChatRuntimeStore.getState();
   const threadId = state.activeThreadId;
@@ -688,7 +660,6 @@ function shownCompare(state: ChatRuntime, { byPair, waiting, pane }: CompareSett
   };
 }
 
-/** The chat store as Run settings shows it: an open Compare's own values are read and changed. */
 export function useRunSettingsStore<T>(selector: (state: ChatRuntime) => T): T {
   useCompareSettingsStore();
   return useChatRuntimeStore((state) => selector(shownState(state)));

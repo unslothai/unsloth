@@ -156,8 +156,6 @@ class ChatRagKnowledgeBaseSource(BaseModel):
 
 
 class ChatCompareSettings(BaseModel):
-    """Which of a pane's settings its Compare set for both models, and which follow its model."""
-
     model_config = ConfigDict(extra = "forbid")
 
     preset: str
@@ -220,7 +218,6 @@ class ChatThreadSettings(BaseModel):
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
     systemVariables: Optional[str] = None
-    # Only a Compare's rows carry these two, and a chat forked from one.
     maxTokens: Optional[int] = Field(default = None, ge = 1)
     compare: Optional[ChatCompareSettings] = None
 
