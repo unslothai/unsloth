@@ -453,6 +453,7 @@ def _account_name(subject: str) -> str:
 
 def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[str]) -> ChatPrompt:
     from storage import characters_db
+    from utils.device_sync_settings import get_client_preferences
 
     thread = _target_chat(task)
     spoken = _spoken(branch)
@@ -472,6 +473,7 @@ def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[st
     if len(scene["cast"]) > 1 or character is None:
         return plain_prompt(turns, "")
     persona = characters_db.get_persona(scene["personaId"]) if scene["personaId"] else None
+    preferences = get_client_preferences().get("characters") or {}
     persona = persona or {"name": _account_name(task["ownerSubject"]), "description": ""}
     return character_prompt(
         character,
@@ -484,6 +486,7 @@ def _chat_prompt(task: dict, branch: list[dict], now_ms: int, model: Optional[st
         now = _local_time(task, now_ms),
         model = re.split(r"[\\/]", _without_quant(model or "").rstrip("\\/"))[-1],
         language = task.get("language") or "",
+        with_examples = preferences.get("exampleDialogue") != "never",
     )
 
 
@@ -491,10 +494,12 @@ def _chat_history(branch: list[dict], prompt: ChatPrompt) -> tuple[list[dict], O
     """Text turns, alternating and opening on the user as chat templates expect, and the branch's leaf id."""
     turns: list[dict] = []
     pieces: list[tuple[str, str]] = []
-    for message, typed, sent in zip(_spoken(branch), prompt.texts, prompt.sent):
+    starts: list[int] = []
+    for index, message in enumerate(_spoken(branch)):
+        typed = prompt.text(index)
         attached = _message_text(with_attachments({**message, "content": None}))
         text = "\n".join(part for part in (typed, attached) if part)
-        if not sent or not text:
+        if not prompt.sent[index] or not text:
             continue
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
@@ -506,6 +511,7 @@ def _chat_history(branch: list[dict], prompt: ChatPrompt) -> tuple[list[dict], O
         else:
             turns.append({"role": message["role"], "content": text})
             pieces.append((typed, attached))
+            starts.append(index)
     kept: list[dict] = []
     total = 0
     recent = list(zip(turns, pieces))[-_HISTORY_TURNS:]
@@ -523,6 +529,14 @@ def _chat_history(branch: list[dict], prompt: ChatPrompt) -> tuple[list[dict], O
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
+    # A note placed on a turn that did not fit moves to the oldest user turn still sent.
+    last = len(prompt.texts) - 1
+    first = starts[-len(kept)] if kept else last
+    lost = [note for at in sorted(prompt.notes) if at < first for note in prompt.notes[at]]
+    if lost and kept:
+        kept[0]["content"] = "\n\n".join([kept[0]["content"], *lost])
+    elif lost:
+        prompt.notes[last] = lost + prompt.notes.get(last, [])
     return kept, (branch[-1]["id"] if branch else None)
 
 
@@ -1480,7 +1494,7 @@ async def generate_answer(
                     "messages": [
                         {"role": "system", "content": instructions},
                         *history,
-                        {"role": "user", "content": prompt.texts[-1]},
+                        {"role": "user", "content": prompt.text(len(prompt.texts) - 1)},
                     ],
                     **({"stop": prompt.stop} if prompt.stop else {}),
                     "stream": True,

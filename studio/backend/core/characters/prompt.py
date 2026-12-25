@@ -42,6 +42,10 @@ class ChatPrompt:
     # None: the chat keeps its own System prompt.
     system: Optional[str] = None
     stop: list[str] = field(default_factory = list)
+    notes: dict[int, list[str]] = field(default_factory = dict)
+
+    def text(self, index: int) -> str:
+        return "\n\n".join(part for part in (self.texts[index], *self.notes.get(index, [])) if part)
 
 
 def plain_prompt(turns: list[ChatTurn], system: Optional[str] = None) -> ChatPrompt:
@@ -195,6 +199,7 @@ def character_prompt(
     now: datetime,
     model: str,
     language: str,
+    with_examples: bool = True,
 ) -> ChatPrompt:
     name = character["name"]
     assistant = assistant_config(character["extensions"])
@@ -230,7 +235,7 @@ def character_prompt(
         f"{name}'s personality: {personality}" if personality else "",
     ]
     scenario = (scene.get("scenario") or "").strip()
-    examples = fill(character["mesExample"]).replace("\r\n", "\n")
+    examples = fill(character["mesExample"] if with_examples else "").replace("\r\n", "\n")
     examples = [block.strip() for block in re.split("(?i)<START>", examples) if block.strip()]
     sections = [
         (name, "\n\n".join(part for part in about if part)),
@@ -250,7 +255,7 @@ def character_prompt(
     prompt = plain_prompt(turns, "\n\n".join(system))
     if options.get("contextMessages"):
         _limit_context(turns, prompt.sent, options["contextMessages"])
-    notes: dict[int, list[str]] = {}
+    notes = prompt.notes
     note, card_note = scene.get("authorsNote") or {}, character["depthPrompt"] or {}
     if (note.get("text") or "").strip():
         depth = note.get("depth")
@@ -273,8 +278,7 @@ def character_prompt(
                 lambda match: name if (match[1] or match[2]).lower() in ("char", "bot") else user,
                 turn.text,
             ).strip()
-        parts = [text, *notes.get(index, [])]
-        prompt.texts[index] = "\n\n".join(part for part in parts if part)
+        prompt.texts[index] = text
     if assistant is None:
         prompt.stop = [f"\n{shown_user}:"]
     return prompt

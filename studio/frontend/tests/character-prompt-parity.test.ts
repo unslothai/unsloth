@@ -18,6 +18,7 @@ type Case = {
   now: number;
   model: string;
   language: string;
+  examples?: "always" | "never";
   sent?: { system: string; turns: (string | null)[]; stop: string[] };
 };
 
@@ -35,7 +36,7 @@ for (const method of ["toLocaleDateString", "toLocaleTimeString"] as const) {
 
 test("a chat with one character sends the texts scheduled tasks build for it", () => {
   const { cases } = JSON.parse(readFileSync(FIXTURE, "utf8")) as { cases: Case[] };
-  const built = cases.map(({ character, persona, scene, turns, seed, startedAt, now, model, language }) => {
+  const built = cases.map(({ character, persona, scene, turns, seed, startedAt, now, model, language, examples }) => {
     Object.defineProperty(globalThis, "navigator", { value: { language }, configurable: true });
     const assistant = character.extensions.unsloth_assistant;
     const prompt = buildCharacterPrompt({
@@ -52,6 +53,7 @@ test("a chat with one character sends the texts scheduled tasks build for it", (
       startedAt: new Date(startedAt),
       now: new Date(now),
       model,
+      options: { examples },
     });
     return {
       system: prompt.system,

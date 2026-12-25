@@ -8,6 +8,11 @@ import { useMaterialStore } from "@/features/chat-background/material";
 // eslint-disable-next-line no-restricted-imports
 import { startChatBackgroundSync } from "@/features/chat-background/sync";
 // eslint-disable-next-line no-restricted-imports
+import {
+  CHARACTER_PREFERENCE_DEFAULTS,
+  useCharacterPreferences,
+} from "@/features/characters/preferences-store";
+// eslint-disable-next-line no-restricted-imports
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports
 import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
@@ -77,6 +82,10 @@ const LOCAL_BROWSER_PREFS = new Set(["chatSide", "dockWidth"]);
 const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "filesPanelCollapsed"]);
 // Whether native vibrancy worked and whether this route is in scope belong to this window.
 const LOCAL_MATERIAL = new Set(["nativeFailed", "here"]);
+// Only what a scheduled run reads on the server.
+const LOCAL_CHARACTER_PREFS = new Set(
+  Object.keys(CHARACTER_PREFERENCE_DEFAULTS).filter((key) => key !== "exampleDialogue"),
+);
 
 type Section = {
   field: keyof ClientPreferencesChanges;
@@ -158,6 +167,7 @@ function sections(): Record<keyof Pending, Section> {
       "globalSystemPrompt",
       useGlobalSystemPromptStore,
     ),
+    characters: storeSection("characters", useCharacterPreferences, LOCAL_CHARACTER_PREFS),
   };
 }
 

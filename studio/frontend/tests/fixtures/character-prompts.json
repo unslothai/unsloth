@@ -344,6 +344,49 @@
           "\nPat:"
         ]
       }
+    },
+    {
+      "name": "a character whose example dialogue is turned off in Settings",
+      "character": {
+        "name": "Pat",
+        "description": "A patient guide.",
+        "personality": "",
+        "scenario": "",
+        "mesExample": "<START>\n{{user}}: Hi\n{{char}}: Hello!",
+        "systemPrompt": "",
+        "postHistoryInstructions": "",
+        "depthPrompt": null,
+        "extensions": {
+          "unsloth_assistant": {
+            "emoji": "",
+            "starters": []
+          }
+        }
+      },
+      "persona": {
+        "name": "pat",
+        "description": "{{user}} likes tea with {{char}}."
+      },
+      "scene": {},
+      "turns": [
+        {
+          "role": "user",
+          "text": "Hello {{char}}, I am {{ User }}. Vec<char> is not <USER>."
+        }
+      ],
+      "seed": "thread-1",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Pat, an AI assistant helping pat (you). Follow the role and instructions below. Be helpful, accurate and honest: say so when you are unsure, and ask a short question when a request is unclear. Use Markdown where it makes an answer easier to read.\n\n## Pat\nA patient guide.\n\n## pat (you)\npat (you) likes tea with Pat.",
+        "turns": [
+          "Hello Pat, I am pat. Vec<char> is not pat."
+        ],
+        "stop": []
+      },
+      "examples": "never"
     }
   ]
 }

@@ -4688,6 +4688,10 @@ def _chat_with(thread_id, messages):
     studio_db.upsert_chat_thread(
         {"id": thread_id, "title": "Chat", "modelType": "base", "modelId": "m", "createdAt": 1}
     )
+    _add_messages(thread_id, messages)
+
+
+def _add_messages(thread_id, messages):
     studio_db.sync_chat_messages(
         thread_id,
         [
@@ -4777,6 +4781,36 @@ def test_a_run_in_leos_chat_sends_everything_his_card_adds(monkeypatch):
         "Write a haiku about mornings.\n\n[Leo: teach the language Unsloth chose"
     )
     assert payload.stop == ["\nUnsloth:"]
+
+
+def test_a_run_leaves_out_example_dialogue_turned_off_in_settings(monkeypatch):
+    from utils.device_sync_settings import update_client_preferences
+
+    update_client_preferences({"characters": {"exampleDialogue": "never"}})
+    guide = _add_character("Guide", "A patient guide.", mesExample = "<START>\nGuide: Hello!")
+
+    system = _sent_by_a_run(monkeypatch, _character_chat(guide)).messages[0].content
+
+    assert "A patient guide." in system and "Example dialogue" not in system
+
+
+@pytest.mark.parametrize("long", [False, True])
+def test_a_note_on_a_turn_too_old_to_send_moves_to_the_oldest_one_sent(monkeypatch, long):
+    depth = 4 if long else 50
+    note = {"prompt": "Stay upbeat.", "depth": depth, "role": "system"}
+    chat = _character_chat(_add_character("Guide", depthPrompt = note))
+    parent, rows = None, []
+    for index in range(1, 61):
+        role = "user" if index % 2 else "assistant"
+        text = "x" * 30_000 if long else f"Turn {index}"
+        rows.append((f"m{index}", parent, role, text, index))
+        parent = f"m{index}"
+    _add_messages(chat, rows)
+
+    turns = [turn.content for turn in _sent_by_a_run(monkeypatch, chat).messages[1:]]
+
+    assert ["[Stay upbeat.]" in turn for turn in turns] == [True] + [False] * (len(turns) - 1)
+    assert turns[-1].startswith("Write a haiku about mornings.")
 
 
 def test_a_run_in_a_group_does_not_send_another_chats_system_prompt(monkeypatch):

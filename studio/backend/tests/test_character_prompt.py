@@ -35,7 +35,8 @@ def test_a_character_prompt_is_the_one_chat_builds(case):
         now = _utc(case["now"]),
         model = case["model"],
         language = case["language"],
+        with_examples = case.get("examples") != "never",
     )
 
-    turns = [text if sent else None for text, sent in zip(prompt.texts, prompt.sent)]
+    turns = [prompt.text(index) if sent else None for index, sent in enumerate(prompt.sent)]
     assert {"system": prompt.system, "turns": turns, "stop": prompt.stop} == case["sent"]
