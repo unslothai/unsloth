@@ -5,22 +5,30 @@
 
 from __future__ import annotations
 
+import glob
 import os
+import re
 from typing import Optional
 
 CGROUP_ROOT = "/sys/fs/cgroup"
 PROC_SELF_CGROUP = "/proc/self/cgroup"
+PROC_SELF_MOUNTINFO = "/proc/self/mountinfo"
 _MIB = 1024 * 1024
 # cgroup v1 spells "unlimited" as a near-2^63 sentinel.
 _UNLIMITED_FLOOR = 1 << 60
 
 
-def _first_line(path: str) -> Optional[str]:
+def _text(path: str) -> Optional[str]:
     try:
         with open(path, "r", encoding = "utf-8") as f:
-            return f.readline().strip()
+            return f.read()
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _first_line(path: str) -> Optional[str]:
+    text = _text(path)
+    return None if text is None else text.partition("\n")[0].strip()
 
 
 def _integer(raw: Optional[str], *, limit: bool = False) -> Optional[int]:
@@ -78,10 +86,37 @@ def _reclaimable_file_bytes(
     return inactive + max(active - mapped - dirty - writeback, 0)
 
 
+def cgroup_path_in_mount(root: str, relative: str) -> str:
+    """``relative``, a path from /proc/self/cgroup, as the mount at ``root`` shows it. They differ when the mount starts
+    inside the tree (a group bound over /sys/fs/cgroup) or above this cgroup namespace (docker run -v
+    /sys/fs/cgroup:/sys/fs/cgroup); ``relative`` itself when they agree or nothing better is known."""
+    base = "/"
+    try:
+        point = os.path.realpath(root)
+        with open(PROC_SELF_MOUNTINFO, encoding = "utf-8", errors = "surrogateescape") as f:
+            for line in f:
+                fields = line.split(" ")
+                if fields[4] == point:  # the last mount at a path hides the ones before it
+                    base = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[3])
+    except (OSError, IndexError):
+        return relative
+    if relative == base or relative.startswith(base.rstrip("/") + "/"):
+        return relative[len(base.rstrip("/")) :] or "/"
+    if base.strip("/.") == "":
+        # "/../..": our group is two levels below the mount under a name the namespace hides, so find the one we are in.
+        pid = str(os.getpid())
+        for directory in glob.iglob(glob.escape(root) + "/*" * base.count("..")):
+            path = os.path.normpath(directory + relative)
+            if pid in (_text(os.path.join(path, "cgroup.procs")) or "").split():
+                return path[len(root) :]
+    return relative
+
+
 def _directories(root: str, relative: Optional[str]) -> list[str]:
     """The process's cgroup directory under ``root`` and every ancestor up to ``root``."""
     root = os.path.abspath(root)
-    current = os.path.normpath(os.path.join(root, (relative or "/").lstrip("/")))
+    relative = cgroup_path_in_mount(root, relative or "/")
+    current = os.path.normpath(os.path.join(root, relative.lstrip("/")))
     try:
         if os.path.commonpath((root, current)) != root:
             return [root]
