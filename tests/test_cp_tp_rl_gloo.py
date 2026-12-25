@@ -14,8 +14,6 @@ import sys
 import pytest
 import torch
 
-from unsloth.utils.compile_counters import not_above
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
 LAYERS = 2
@@ -62,8 +60,6 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
 
 def _more_compiling(used, alone):
     """A break and a recompile each make one more graph: count what is compiled in all."""
-    if not not_above(used, alone):
-        return False
     pieces = [x["graph_breaks"] + x["recompiles"] for x in (used, alone)]
     return pieces[0] > pieces[1] or used["unique_graphs"] > alone["unique_graphs"]
 
