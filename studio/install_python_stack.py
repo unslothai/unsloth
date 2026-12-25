@@ -1300,6 +1300,7 @@ def _launcher_python(scripts: Path) -> str:
 def _starting_launcher(prefix: Path, launchers: "list[bytes]") -> bytes:
     """The first of *launchers* that starts here, else nothing."""
     for launcher in filter(None, launchers):
+        code = None
         try:
             with tempfile.TemporaryDirectory(prefix = "launcher-", dir = prefix) as folder:
                 probe = Path(folder, "probe.exe")
@@ -1308,17 +1309,19 @@ def _starting_launcher(prefix: Path, launchers: "list[bytes]") -> bytes:
                     f"#!{_launcher_python(prefix / 'Scripts')}\nraise SystemExit(7)\n",
                     encoding = "utf-8",
                 )
-                started = subprocess.run(
+                # No pipes: after a timeout, Windows would wait for the Python that holds them.
+                code = subprocess.run(
                     [str(probe)],
                     stdin = subprocess.DEVNULL,
-                    capture_output = True,
+                    stdout = subprocess.DEVNULL,
+                    stderr = subprocess.DEVNULL,
                     timeout = 120,
                     **_windows_hidden_subprocess_kwargs(),
-                )
-            if started.returncode == 7:
-                return launcher
-        except (OSError, subprocess.SubprocessError):
-            continue
+                ).returncode
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # refused, or it ran and Windows still holds the file
+        if code == 7:
+            return launcher
     return b""
 
 
@@ -13238,7 +13241,7 @@ def install_python_stack() -> int:
     if _smart_app_control_state():
         try:
             _use_known_launchers(Path(sys.prefix))
-        except (OSError, ValueError, SystemExit):
+        except (Exception, SystemExit):  # noqa: BLE001 - pip and hf work through python -m
             pass
 
     # 15. Record success, written last so an earlier kill leaves none.
