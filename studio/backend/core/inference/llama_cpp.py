@@ -42913,6 +42913,7 @@ class LlamaCppBackend:
                 child_gpu_physical_ids is not None and not child_gpu_physical_ids
             )
 
+        @functools.cache  # _pin_hip_arch asks once per row
         def _pin_backend() -> str:
             if cpu_only:
                 return "cpu"
