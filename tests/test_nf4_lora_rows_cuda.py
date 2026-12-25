@@ -600,7 +600,7 @@ def test_a_trainable_bias_keeps_fast_linear_forward_off_the_kernel(monkeypatch, 
     monkeypatch.setattr(U, "_nf4_lora_takes", lambda *args: True)
     monkeypatch.setattr(U._dequant_cache, "_is_bnb_nf4", lambda state: True)
     monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: (w, state, A, B, 0.5, bias))
-    monkeypatch.setattr(U, "_lora_first_decode", lambda device: False)
+    monkeypatch.setattr(U, "_lora_first_decode", lambda device, rows: False)
 
     def call():
         try:
