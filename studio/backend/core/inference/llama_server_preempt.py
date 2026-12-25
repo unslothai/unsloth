@@ -496,10 +496,12 @@ def preempt_ram_mib(
     expert_host_bytes: int = 0,
     unsized_mib: int = 8192,
     draft_kv_bytes: Optional[int] = None,
+    every_slot: bool = False,
 ) -> int:
     """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
     park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
-    in host RAM. 0 turns parking off, as does a budget under one full state (target + draft KV): one request at a time."""
+    in host RAM. The server runs budget / full state (target + draft KV) + 1 requests at once, however short: 0 (parking
+    off) unless that is every slot (``every_slot``) or two. Unreadable RAM gets ``unsized_mib``."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0
@@ -508,15 +510,16 @@ def preempt_ram_mib(
     need = (pool_mib + PREEMPT_RAM_SLOT_MARGIN_MIB) * slots
     draft_kv = draft if draft_kv_bytes is None else min(draft, max(0, int(draft_kv_bytes)))
     state = -(-(target + draft_kv) // (1 << 20)) + PREEMPT_RAM_SLOT_MARGIN_MIB
+    least = state * (slots - 1 if every_slot else 1)
     if not available_mib or available_mib <= 0:
         if not pool_mib:
             return unsized_mib
-        return min(need, unsized_mib) if unsized_mib >= state else 0
+        return min(need, unsized_mib) if unsized_mib >= least else 0
     avail = int(available_mib) - -(-max(0, int(expert_host_bytes or 0)) // (1 << 20))
     total = int(total_mib or available_mib)
     reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
     bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
-    if bound <= 0 or (pool_mib and bound < state):
+    if bound <= 0 or (pool_mib and bound < least):
         return 0
     return int(min(need, bound)) if pool_mib else int(bound)
 

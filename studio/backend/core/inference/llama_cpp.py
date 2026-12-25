@@ -34832,6 +34832,7 @@ class LlamaCppBackend:
         flash_attn: bool = True,
         draft_bytes: Optional[int] = None,
         draft_kv_bytes: Optional[int] = None,
+        every_slot: bool = False,
     ) -> int:
         """``--preempt-ram`` MiB: target + draft pool per slot, bounded by host RAM left after offloaded experts and the
         prompt cache (--cache-ram; None = unbounded, priced at one full-context state). The MoE-cache peak already holds
@@ -34878,6 +34879,7 @@ class LlamaCppBackend:
             total_mib = self._host_memory_capacity_mib(),
             expert_host_bytes = expert_host,
             draft_kv_bytes = draft_kv_bytes,
+            every_slot = every_slot,
         )
 
     def _parking_measured(self, binary: Optional[str]) -> bool:
@@ -57096,6 +57098,7 @@ class LlamaCppBackend:
                     spec_flags = _ink_ngram
                     logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
+                # A CUDA build without a usable card, or --device none, runs on the CPU: not measured.
                 _parking_planned = _parking_planned and (
                     _preempt.parking_asked(extra_args)
                     or (
@@ -57127,6 +57130,7 @@ class LlamaCppBackend:
                             flash_attn = planned_flash_attn,
                             draft_bytes = _preempt_draft_bytes(ctx),
                             draft_kv_bytes = _preempt_draft_kv_bytes(ctx),
+                            every_slot = not _preempt.preempt_switch_forced(),
                         )
 
                     def _preempt_draft_kv_bytes(ctx: int) -> Optional[int]:
@@ -57248,8 +57252,8 @@ class LlamaCppBackend:
                         self._kv_resident_plan = None
                         self._kv_resident_seqs_planned = 0
                         logger.info(
-                            "Server-side parking off: host RAM has no room to park one full context; "
-                            "%d slots share it.",
+                            "Server-side parking off: host RAM cannot park enough full contexts for "
+                            "%d chats at once.",
                             n_parallel,
                         )
                 # Spec block start, so a drafter-load failure retries with flags swapped out.

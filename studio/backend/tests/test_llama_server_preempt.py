@@ -810,6 +810,27 @@ class TestPreemptRamSizing:
         assert budget(one - 1) == 0
         assert budget(1536) == 0
 
+    @pytest.mark.parametrize("readable", [True, False])
+    def test_a_budget_for_fewer_chats_than_slots_turns_parking_off(self, readable):
+        """Four slots need three full caches in host RAM, or a short chat waits until another one ends."""
+        one = 2048 + preempt.PREEMPT_RAM_SLOT_MARGIN_MIB
+
+        def budget(bound, **kw):
+            ram = dict(available_mib = 4 * bound, total_mib = 32 * 1024)
+            return preempt.preempt_ram_mib(
+                target_pool_bytes = 2 * GIB,
+                draft_pool_bytes = 0,
+                slots = 4,
+                **(
+                    ram if readable else dict(available_mib = None, total_mib = None, unsized_mib = bound)
+                ),
+                **kw,
+            )
+
+        assert budget(3 * one, every_slot = True) == 3 * one
+        assert budget(3 * one - 1, every_slot = True) == 0
+        assert budget(3 * one - 1) == 3 * one - 1
+
     def test_a_drafters_weights_are_no_part_of_a_full_cache(self):
         kw = dict(target_pool_bytes = 3 * GIB, draft_pool_bytes = 2 * GIB, slots = 2)
         host = dict(available_mib = 4 * 4096, total_mib = 32 * 1024)

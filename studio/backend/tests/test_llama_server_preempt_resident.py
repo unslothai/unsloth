@@ -885,6 +885,22 @@ def test_windows_parks_only_when_asked(plans):
     assert _p(plans, g, "kvpre_r15", "cuda-win", 16)["argv"] == today
 
 
+def test_parking_never_lets_fewer_chats_run(tmp_path):
+    """The server runs budget / full cache + 1 requests at once: with 32 GB of RAM two of these four."""
+    asked = {**H.PROFILES["kvpre_r15"], "env": {preempt.PREEMPT_ENV: "1"}}
+    ids = {
+        (ram, p): _cid("gemma4_e4b_q4kxl", p, f"cuda-linux@{ram}")
+        for ram in ("r32", "r64")
+        for p in ("auto", "kvpre_r15", "asked")
+    }
+    [plans] = H.plan_variants(tmp_path, [(list(ids.values()), {})], {"asked": asked})
+    argv = {key: plans[cid][2] for key, cid in ids.items()}
+    assert {H.flag(a, "--parallel", "-np") for a in argv.values()} == {"4"}
+    assert argv["r32", "kvpre_r15"] == argv["r32", "auto"]
+    parked = {key for key, a in argv.items() if "--preempt-ram" in a}
+    assert parked == {("r32", "asked"), ("r64", "kvpre_r15"), ("r64", "asked")}
+
+
 def test_a_launch_on_the_cpu_parks_only_when_asked(tmp_path):
     build = {"preempt_lib": True, "kvres_lib": True}
     cpu = ["--device", "none"]
