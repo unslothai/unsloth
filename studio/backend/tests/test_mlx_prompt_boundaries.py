@@ -561,6 +561,55 @@ def test_a_long_chat_leaves_no_copy_of_its_rows_per_turn(kind, turn, monkeypatch
     assert max(held) <= share + 1.2 * one_chat
 
 
+@pytest.mark.parametrize("kind", STUCK)
+def test_keeping_the_cache_neither_delays_the_reply_nor_counts_as_writing(kind, monkeypatch):
+    monkeypatch.setattr(
+        MLXInferenceBackend, "_generation_scopes", lambda *_a, **_k: mlx_inference.nullcontext()
+    )
+    backend = _backend(kind)
+    history, order = backend._prompt_cache_history, []
+    insert, copied = history.insert, []
+
+    def slow(*args, **kwargs):
+        order.append("kept")
+        time.sleep(0.5)
+        insert(*args, **kwargs)
+
+    monkeypatch.setattr(history, "insert", slow)
+    publish = mlx_inference.publish_skeletons
+
+    def published(
+        banked,
+        final,
+        owned = False,
+    ):
+        rows = [entry.keys for entry in final if type(entry) is mlx_cache.KVCache]
+        kept = publish(banked, final, owned)
+        whole = max(kept, key = lambda item: item[0])[1]
+        copied.append(
+            [e.keys.shape for e in whole if type(e) is mlx_cache.KVCache] == [r.shape for r in rows]
+        )
+        return kept
+
+    monkeypatch.setattr(mlx_inference, "publish_skeletons", published)
+    prompt = _ids(300, 1)
+    session, stats = _TextBatchSession(backend, width = 2, owns_model = True), None
+    try:
+        session.admit({"prompt_ids": prompt, "temperature": 0.0, "max_new_tokens": 6}, "row")
+        while session.rows_in_flight:
+            for _handle, snapshot in session.step():
+                if snapshot is None:
+                    order.append("told")
+                    stats = session.take_stats("row")["timings"]
+    finally:
+        session._held.close()
+    assert order == ["told", "kept"] and copied == [True]
+    assert stats["predicted_ms"] < 500
+    follow_up = prompt + _ids(9, 2)
+    reply, cached = _batched(backend, follow_up)
+    assert cached == len(prompt) - 1 and reply == _alone(_backend(kind), follow_up)[0]
+
+
 def test_a_saved_chat_restores_its_turn_and_a_prompt_boundary(tmp_path):
     from core.inference.mlx_inference import load_resume_cache, save_resume_cache
     for kind in STUCK:

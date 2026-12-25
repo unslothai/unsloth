@@ -766,8 +766,13 @@ def _moved(entry):
     return getattr(entry, "keys", 0) is None and getattr(entry, "offset", 0) > 0
 
 
-def publish_skeletons(banked, final):
-    """``banked`` filled from one exact copy per ``final`` layer; drops what ``final`` lost."""
+def publish_skeletons(
+    banked,
+    final,
+    owned = False,
+):
+    """``banked`` filled from one exact copy per ``final`` layer; drops what ``final`` lost.
+    ``owned``: ``final`` was itself just copied out of a batch, so its whole layers serve as they are."""
     import mlx.core as mx
 
     moved = {i for _n, entries, _r in banked for i, e in enumerate(entries) if _moved(e)}
@@ -795,8 +800,11 @@ def publish_skeletons(banked, final):
     copies = {}
     for i, n in need.items():
         layer = final[i]
-        # Always a copy: even an n-row layer may be a view (a turn that never wrote its served rows).
-        pair = (layer.keys[..., :n, :] * 1, layer.values[..., :n, :] * 1)
+        # Else always a copy: even an n-row layer may be a view (a turn that never wrote its served rows).
+        if owned and n == layer.keys.shape[2] and type(layer) in _kv_classes()[0]:
+            pair = (layer.keys, layer.values)
+        else:
+            pair = (layer.keys[..., :n, :] * 1, layer.values[..., :n, :] * 1)
         mx.eval(*pair)
         layer.keys = layer.values = None
         copies[i] = pair
@@ -4935,7 +4943,7 @@ class _MLXPromptCacheHistory:
             chat for chat in self._chats if any(item in store._entries for item in chat.ranks())
         ]
 
-    def _insert_snapshots(self, key, tokens, cache, banked, prompt_n):
+    def _insert_snapshots(self, key, tokens, cache, banked, prompt_n, owned):
         compact_sliding_windows(cache)
         covered = self.coverage(cache)
         classes = _kv_classes()
@@ -4979,7 +4987,7 @@ class _MLXPromptCacheHistory:
         prompt_n = prompt_n or max(
             (n for n, entries, _ in banked if entries is not final), default = 0
         )
-        banked = publish_skeletons(banked, cache)
+        banked = publish_skeletons(banked, cache, owned)
         if not banked:
             return
         self._newest = (key, tokens[: max(item[0] for item in banked)], prompt_n)
@@ -5136,6 +5144,7 @@ class _MLXPromptCacheHistory:
         tokens,
         cache,
         boundaries = None,
+        owned = False,
     ):
         banked = boundaries.take() if boundaries is not None else []
         covered = self.coverage(cache)
@@ -5143,7 +5152,7 @@ class _MLXPromptCacheHistory:
         # holds, and its copies of one chat share no rows.
         if covered is not None and self._stuck(cache, covered):
             prompt_n = boundaries.prompt_n if boundaries is not None else 0
-            self._insert_snapshots(key, list(tokens), cache, banked, prompt_n)
+            self._insert_snapshots(key, list(tokens), cache, banked, prompt_n, owned)
             return
         sizes = [_kv_entry_nbytes(entry) for entry in cache]
         if any(size is None for size in sizes):
@@ -6562,15 +6571,19 @@ class _TextBatchSession:
             [row.uid],
             return_prompt_caches = event.finish_reason is None,
         )
-        self.backend._bank_row_cache(
-            row.cache_key,
-            event,
-            banked.get(row.uid),
-            row.all_tokens,
-            stream,
-            row.boundaries,
-        )
-        yield from self._retire(row, cancelled = False)
+        try:
+            # The reply is whole: keeping its cache copies its rows, which must not hold it back
+            # or count as writing time.
+            yield from self._retire(row, cancelled = False)
+        finally:
+            self.backend._bank_row_cache(
+                row.cache_key,
+                event,
+                banked.get(row.uid),
+                row.all_tokens,
+                stream,
+                row.boundaries,
+            )
 
     def withdraw(self, handles):
         rows = [self._rows[handle] for handle in handles if handle in self._rows]
@@ -11604,7 +11617,8 @@ class MLXInferenceBackend:
         if not tokens:
             tokens = prompt_tokens + stream.token_ids
         try:
-            history.insert(cache_key, list(tokens), cache, boundaries)
+            # mlx-lm hands a row over as its own copy, never as a view of the batch.
+            history.insert(cache_key, list(tokens), cache, boundaries, owned = True)
         except Exception as exc:
             logger.debug("MLX prompt cache insert failed: %s", exc)
 
