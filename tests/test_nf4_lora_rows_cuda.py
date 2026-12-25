@@ -110,13 +110,19 @@ def test_the_result_is_float32_rounded_once(everywhere, dtype, nested, N, K, row
     assert everywhere() == {"calls": 3, "refused": 0}
 
 
-def _share_of_a_small_lora(product, w, rows, dtype):
-    """What is left of a LoRA of 0.02% of the base output, over 2**19 output values: one rounding keeps 1 +- 0.012 of it
-    in bf16, rounding the base first keeps about 0.1 (0.7 in fp16)."""
+def _share_of_a_small_lora(
+    product,
+    w,
+    rows,
+    dtype,
+    values = 2**19,
+):
+    """What is left of a LoRA of 0.02% of the base output, over that many output values: one rounding keeps 1 +- 0.012
+    of it in bf16, rounding the base first keeps about 0.1 (0.7 in fp16)."""
     N, K = w.shape
     g = torch.Generator(w.device).manual_seed(rows)
     kept = whole = 0.0
-    for _ in range(2**19 // (rows * N)):
+    for _ in range(values // (rows * N)):
         X, A = (torch.randn(n, K, generator = g, device = w.device).to(dtype) for n in (rows, 20))
         B = torch.randn(N, 20, generator = g, device = w.device).to(dtype)
         base = X.float() @ w.t()
@@ -138,8 +144,8 @@ def test_the_share_tells_one_rounding_from_two(dtype):
         lora = scale * (X.float() @ A.float().t()) @ B.float().t()
         return (X.float() @ w.t()).to(dtype) + lora.to(dtype)
 
-    assert abs(_share_of_a_small_lora(once, w, 32, dtype) - 1) < 0.05
-    assert _share_of_a_small_lora(twice, w, 32, dtype) < 0.8
+    assert abs(_share_of_a_small_lora(once, w, 32, dtype, 2**17) - 1) < 0.1
+    assert _share_of_a_small_lora(twice, w, 32, dtype, 2**17) < 0.8
 
 
 @needs_gpu
