@@ -20,6 +20,7 @@ import {
   moveChatItemToProject,
 } from "../hooks/use-chat-projects";
 import { sameFolder } from "../lib/folder-path";
+import { useInDetachedChat } from "../runtime-provider";
 import { useActiveChatMenuStore } from "../stores/active-chat-menu-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
@@ -137,33 +138,49 @@ function keepDraftForProject(id: string): void {
   carryDraftToProject(id);
 }
 
+// Moves of one chat run in turn, and only the latest pick opens its project.
+const unsentMoves = new Map<string, Promise<string | null>>();
+
 /** Moves the chat on screen when it was saved unsent, so its documents and question go with it. */
 function useMoveUnsentChat(): (projectId: string) => Promise<boolean> {
   const navigate = useNavigate();
+  const detached = useInDetachedChat();
   return async (projectId) => {
     const threadId = savedUnsentChatId();
     const runtime = useChatRuntimeStore.getState();
-    if (!threadId || runtime.incognito) return false;
+    if (!threadId || detached || runtime.incognito) return false;
     const here = new URLSearchParams(window.location.search);
     const onProjectPage = here.has("project") && !here.has("new") && !here.has("thread");
-    await chatUploadsSettled(threadId, onProjectPage);
-    if (savedUnsentChatId() !== threadId) return true;
-    try {
-      await moveChatItemToProject({ type: "single", id: threadId }, projectId);
-    } catch (error) {
-      toast.error(translate("chatPage.project.moveChatFailed"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
-      return true;
-    }
-    if (savedUnsentChatId() !== threadId) return true;
-    runtime.setActiveProjectId(projectId);
+    const earlier = unsentMoves.get(threadId);
+    const latest = () => unsentMoves.get(threadId) === move;
+    const move = (async () => {
+      await chatUploadsSettled(threadId, onProjectPage);
+      const movedTo = (await earlier) ?? null;
+      if (!latest() || savedUnsentChatId() !== threadId) return movedTo;
+      try {
+        await moveChatItemToProject({ type: "single", id: threadId }, projectId);
+        return projectId;
+      } catch (error) {
+        if (latest()) {
+          toast.error(translate("chatPage.project.moveChatFailed"), {
+            description: error instanceof Error ? error.message : undefined,
+          });
+        }
+        return movedTo;
+      }
+    })();
+    unsentMoves.set(threadId, move);
+    const movedTo = await move;
+    if (!latest()) return true;
+    unsentMoves.delete(threadId);
+    if (!movedTo || savedUnsentChatId() !== threadId) return true;
+    runtime.setActiveProjectId(movedTo);
     const draft = here.get("new");
     // Elsewhere the page follows the chat's project, and the message box stays mounted.
     if (draft || onProjectPage) {
       await navigate({
         to: "/chat",
-        search: { ...(draft ? { new: draft } : { thread: threadId }), project: projectId },
+        search: { ...(draft ? { new: draft } : { thread: threadId }), project: movedTo },
         replace: true,
       });
     }

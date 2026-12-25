@@ -18,12 +18,13 @@ const switchSource = provider.slice(from, provider.indexOf("\n}\n", from) + 2);
 
 type Search = { new?: string; project?: string; thread?: string };
 
-function chat(search: Search) {
+function chat(search: Search, detached = false) {
   let files = 2;
   let hasMessages = false;
   let savedId: string | null = null;
   let landings = 0;
   const projects: string[] = [];
+  let request = async (_to: string) => {};
   let chooseFolder: (selection: object) => Promise<void>;
   const run = (effect: () => void) => effect();
   const store = Object.assign(() => undefined, {
@@ -89,16 +90,21 @@ function chat(search: Search) {
     ChooseFolder: (props: { onChosen: () => void }) => unknown;
   }>(new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url), {
     ...Object.fromEntries(
-      `@/components/ui/button @/i18n/en/surfaces @/lib/folder-icons @/lib/toast @hugeicons/react
+      `@/components/ui/button @/i18n/en/surfaces @/lib/folder-icons @hugeicons/react
       ../api/chat-api ../lib/folder-path`.split(/\s+/).map((name) => [name, {}]),
     ),
-    "@/i18n": { useT: () => String },
+    "@/i18n": { useT: () => String, translate: String },
+    "@/lib/toast": { toast: { error() {} } },
     "@/lib/navigation-nonce": { createNavigationNonce: () => "minted" },
     "react/jsx-runtime": stubJsxRuntime(),
     "../hooks/use-chat-projects": {
       createChatProject: async () => ({ id: "folder" }),
-      moveChatItemToProject: async ({ id }: { id: string }, to: string) => void projects.push(`${id}>${to}`),
+      moveChatItemToProject: async ({ id }: { id: string }, to: string) => {
+        await request(to);
+        projects.push(`${id}>${to}`);
+      },
     },
+    "../runtime-provider": { useInDetachedChat: () => detached },
     "../stores/active-chat-menu-store": {
       useActiveChatMenuStore: Object.assign(() => false, { getState: () => ({ menu: null }) }),
     },
@@ -144,6 +150,7 @@ function chat(search: Search) {
     attach: () => void (files = 2),
     addDocument: () => void (savedId = "saved"),
     projects,
+    onMove: (next: typeof request) => void (request = next),
     send: () => void (hasMessages = true),
   };
 }
@@ -255,4 +262,38 @@ test("a pick waits for the files it would drop", async () => {
   assert.deepEqual(await pick({ new: "draft" }, "uploading"), ["saved>p1"]);
   assert.deepEqual(await pick({ new: "draft" }, "queued"), []);
   assert.deepEqual(await pick({ project: "p0" }, "uploading"), []);
+});
+
+test("a project picked in a side chat leaves the main chat's documents where they are", async () => {
+  const c = chat({ thread: "saved" }, true);
+  c.addDocument();
+  await c.pick("p1");
+  assert.deepEqual(c.projects, []);
+  assert.deepEqual(c.search(), { project: "p1" });
+});
+
+test("the last of two quick picks wins, whichever answers first", async () => {
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  for (const [unsent, refused, opened] of [
+    [{ new: "draft" }, null, { new: "draft", project: "p2" }],
+    [{ project: "p0" }, null, { thread: "saved", project: "p2" }],
+    [{ new: "draft" }, "p1", { new: "draft", project: "p2" }],
+    [{ new: "draft" }, "p2", { new: "draft", project: "p1" }],
+  ] satisfies [Search, string | null, Search][]) {
+    const c = chat(unsent);
+    c.addDocument();
+    let answerFirst = () => {};
+    c.onMove(async (to) => {
+      if (to === "p1") await new Promise<void>((resolve) => (answerFirst = resolve));
+      if (to === refused) throw new Error("refused");
+    });
+    const first = c.pick("p1");
+    await tick();
+    const second = c.pick("p2");
+    await tick();
+    answerFirst();
+    await Promise.all([first, second]);
+    assert.deepEqual(c.search(), opened, `${JSON.stringify(unsent)} refused ${refused}`);
+    assert.deepEqual(c.projects, ["saved>p1", "saved>p2"].filter((move) => move !== `saved>${refused}`));
+  }
 });
