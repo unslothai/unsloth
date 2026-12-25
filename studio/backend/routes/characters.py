@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import uuid
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
@@ -28,6 +30,8 @@ chats_router = APIRouter(dependencies = [Depends(get_current_subject)])
 _NOT_FOUND = "Character not found"
 _PERSONA_NOT_FOUND = "Persona not found"
 _TOO_LARGE = "The file is too large."
+# In the library's ETag: an update restarts Studio and may list characters differently.
+_PROCESS_ID = uuid.uuid4().hex
 
 
 Name = Annotated[str, Field(max_length = cards.MAX_SHORT_CHARS), NotBlank]
@@ -292,10 +296,35 @@ def _checked_avatar(data: bytes) -> tuple[bytes, str]:
     return checked
 
 
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii = False, allow_nan = False, separators = (",", ":"))
+
+
+def _character_json(character: dict) -> bytes:
+    text = _dumps(character)
+    if '"_sa' in text:
+        # FastAPI's encoder, which the other routes use, leaves out keys that start with _sa.
+        text = _dumps(jsonable_encoder(character))
+    return text.encode("utf-8")
+
+
 @router.get("")
-def list_characters():
+def list_characters(request: Request):
     starters.seed_starters()
-    return {"characters": [_without_card(c) for c in db.list_characters()]}
+    # Read before the characters, so an edit in between only means the next check sends them again.
+    etag = f'"{_PROCESS_ID}-{db.library_version()}"'
+    # no-store keeps the characters out of the browser's disk cache; the store sends the tag itself.
+    headers = {"Cache-Control": "no-store", "ETag": etag}
+    asked = request.headers.get("if-none-match", "")
+    if etag in (tag.strip().removeprefix("W/") for tag in asked.split(",")):
+        return Response(status_code = 304, headers = headers)
+    # FastAPI would encode the whole library on the event loop, which stalled every stream.
+    body = b",".join([_character_json(_without_card(c)) for c in db.list_characters()])
+    return Response(
+        content = b'{"characters":[' + body + b"]}",
+        media_type = "application/json",
+        headers = headers,
+    )
 
 
 @router.post("", status_code = 201)

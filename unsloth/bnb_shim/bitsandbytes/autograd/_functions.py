@@ -203,20 +203,30 @@ def _nf4_matmul_backward_fake(
 
 # Rows up to which reading the packed weight in one pass beats keeping the decoded one for the backward.
 _ONE_PASS_ROWS = 256
+# Decoded weights stay until the backward, as they always did, unless they leave less than this share of the GPU free:
+# activations, gradients and fragmentation need about that much, so there a step was about to run out of memory.
+_MIN_FREE = 0.15
 _ROOM = {}
 
 
+def _free_above_limit(device):
+    free, total = torch.cuda.mem_get_info(device)
+    free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return free - int(total * _MIN_FREE)
+
+
 def _room_to_keep(W):
-    """Whether this decoded weight may stay until the backward: only while more than half of the GPU is free, asked
-    every half second and counted down in between."""
+    """Whether this decoded weight may stay until the backward, asked every half second and counted down in between."""
     now, (until, left) = time.monotonic(), _ROOM.get(W.device, (0.0, 0))
     if now >= until:
-        free, total = torch.cuda.mem_get_info(W.device)
-        free += torch.cuda.memory_reserved(W.device) - torch.cuda.memory_allocated(W.device)
-        until, left = now + 0.5, free - total // 2
+        until, left = now + 0.5, _free_above_limit(W.device)
     size = W.numel() * W.element_size()
     _ROOM[W.device] = (until, left - size if left >= size else left)
     return left >= size
+
+
+LAYERS = weakref.WeakSet()  # every Linear4bit
+_ROUTES = {}
 
 
 @torch._dynamo.assume_constant_result
@@ -226,11 +236,14 @@ def _compiled_route(index):
     kernels = _radeon_kernels() if torch.version.hip is not None else None
     if kernels is not None and kernels.most_rows(index) > 0:
         return "one step"
-    free, total = torch.cuda.mem_get_info(index)
-    held = torch.cuda.memory_allocated(index)
-    free += torch.cuda.memory_reserved(index) - held
-    # A model holds about 4 times its packed size in 16 bit.
-    return "keep" if free - 4 * held > total // 2 else "twice"
+    # 16 bit takes 4 times the packed bytes. Asked once per model: a later trace already finds some of them decoded.
+    weights = [layer.weight for layer in list(LAYERS)]
+    decoded = 4 * sum(
+        w.numel() * w.element_size() for w in weights if w.is_cuda and w.device.index == index
+    )
+    if (index, decoded) not in _ROUTES:
+        _ROUTES[index, decoded] = "keep" if _free_above_limit(index) >= decoded else "twice"
+    return _ROUTES[index, decoded]
 
 
 def _one_step(A, quant_state):

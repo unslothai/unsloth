@@ -14,7 +14,7 @@ import torch
 from torch import nn
 
 from .. import functional as F
-from ..autograd._functions import MatmulLtState, matmul, matmul_4bit
+from ..autograd._functions import LAYERS, MatmulLtState, matmul, matmul_4bit
 from ..functional import QuantState
 
 __all__ = [
@@ -265,6 +265,7 @@ class Linear4bit(nn.Linear):
         self.quant_state = None
         self.quant_storage = quant_storage
         self.support_avx512bf16_for_cpu = False
+        LAYERS.add(self)
 
     def set_compute_type(self, x):
         if x.dtype in (torch.float32, torch.bfloat16):
