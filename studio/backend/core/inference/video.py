@@ -16470,6 +16470,22 @@ class VideoBackend:
                 logger = logger,
             ):
                 speed_optims += (diffusion_gguf_w8a8.SPEED_OPTIM,)
+                from .diffusion_attention import _auto_request
+                from .diffusion_int8_attention import BACKEND as INT8_ATTENTION
+                from .diffusion_int8_attention_dispatch import install_ltx2_gguf
+
+                if (
+                    attention_engaged != INT8_ATTENTION
+                    and _auto_request(attention_backend)
+                    and install_ltx2_gguf(
+                        pipe,
+                        types.SimpleNamespace(device = target.device, dtype = dtype),
+                        logger = logger,
+                        speed_active = effective_speed != SPEED_OFF,
+                        policy = int8_policy,
+                    )
+                ):
+                    attention_engaged = INT8_ATTENTION
         if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
             # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
             # workers as fit beside the mapped host weights its first onloads will pin.
