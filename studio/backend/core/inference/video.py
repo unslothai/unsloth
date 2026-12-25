@@ -205,6 +205,7 @@ from .diffusion_memory import (
     apu_pool_offload_fits,
     apu_pool_replans,
     apu_pool_takes,
+    mac_memory_at_best,
     replans_on_linux_apu_pool,
     shared_pool_memory,
     unified_capacity_memory,
@@ -370,7 +371,7 @@ from .video_families import (
     ltx_family_by_name,
     local_cosmos3_pipeline_family,
     local_ltx_pipeline_family,
-    pipeline_available_video_families,
+    video_family_capabilities as _video_family_capabilities,
     COSMOS3_CONTINUATION_FRAMES,
     DEFAULT_VIDEO_CONTINUATION_KEEP,
     VideoFamily,
@@ -796,6 +797,34 @@ def refuse_video_cpu_host_ram(
     raise RuntimeError(shortfall)
 
 
+def _h3_refuse_host_short_load(fam: Any, gpu_ordinal: Optional[int], **request: Any) -> None:
+    """The generate-time host-RAM floor never reads the resolution: a host below it would load, then refuse every
+    render. Refuse before the eviction and the pull instead, on the devices that check runs on."""
+    if getattr(fam, "name", None) != "minimax-h3" or request["model_kind"] not in (
+        "pipeline",
+        "single_file",
+    ):
+        return
+    with diffusion_device_scope(gpu_ordinal):
+        target = (
+            resolve_diffusion_device_target()
+            if gpu_ordinal is None
+            else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+        )
+        shortfall = _h3_preload_host_shortfall(target)
+        if shortfall is not None:
+            if _h3_unified_pool_holds_whole_set(fam, target, **request):
+                shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
+            elif released_gb := _h3_load_released_gb(fam, target, **request):
+                from .gpu_residency import outgoing_server_host_bytes
+                shortfall = _h3_preload_host_shortfall(
+                    target, released_gb = released_gb, outgoing_bytes = outgoing_server_host_bytes()
+                )
+    if shortfall is not None:
+        logger.error("video.h3_host_ram: refusing load: %s", shortfall)
+        raise RuntimeError(shortfall)
+
+
 def assert_video_precision_available(
     fam: Any,
     *,
@@ -840,37 +869,18 @@ def assert_video_precision_available(
             )
         if shortfall is not None:
             raise RuntimeError(shortfall)
-    if getattr(fam, "name", None) == "minimax-h3" and model_kind in ("pipeline", "single_file"):
-        # The generate-time host-RAM floor never reads the resolution: a host below it would load, then refuse
-        # every render. Refuse before the eviction and the pull instead, on the devices that check runs on.
-        with diffusion_device_scope(gpu_ordinal):
-            target = (
-                resolve_diffusion_device_target()
-                if gpu_ordinal is None
-                else resolve_diffusion_device_target(ordinal = gpu_ordinal)
-            )
-            shortfall = _h3_preload_host_shortfall(target)
-            if shortfall is not None:
-                request = dict(
-                    transformer_quant = transformer_quant,
-                    text_encoder_quant = text_encoder_quant,
-                    speed_mode = speed_mode,
-                    loras_active = loras_active,
-                    model_kind = model_kind,
-                    checkpoint_filename = checkpoint_filename,
-                    checkpoint_repo = checkpoint_repo,
-                    base_repo = base_repo,
-                )
-                if _h3_unified_pool_holds_whole_set(fam, target, **request):
-                    shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
-                elif released_gb := _h3_load_released_gb(fam, target, **request):
-                    from .gpu_residency import outgoing_server_host_bytes
-                    shortfall = _h3_preload_host_shortfall(
-                        target, released_gb = released_gb, outgoing_bytes = outgoing_server_host_bytes()
-                    )
-        if shortfall is not None:
-            logger.error("video.h3_host_ram: refusing load: %s", shortfall)
-            raise RuntimeError(shortfall)
+    _h3_refuse_host_short_load(
+        fam,
+        gpu_ordinal,
+        transformer_quant = transformer_quant,
+        text_encoder_quant = text_encoder_quant,
+        speed_mode = speed_mode,
+        loras_active = loras_active,
+        model_kind = model_kind,
+        checkpoint_filename = checkpoint_filename,
+        checkpoint_repo = checkpoint_repo,
+        base_repo = base_repo,
+    )
     if getattr(fam, "name", None) == "ltx-2.5" and model_kind == "pipeline":
         # Refuse before eviction / pull / worker start: a host short of RAM is OOM-killed mid-load.
         with diffusion_device_scope(gpu_ordinal):
@@ -1563,8 +1573,10 @@ def _h3_load_schemes(
     else:
         base = resolve_video_base_repo(fam, base_repo, checkpoint_repo)
     te_scheme = VideoBackend._h3_te_quant_scheme(fam, text_encoder_quant, base, target)
-    if loras_active or _h3_precision_pinned_dense(transformer_quant):
-        scheme = None  # LoRAs merge into the bf16 denoiser
+    # A LoRA runs beside the hosted denoiser, unless the side branch is off and it merges into the bf16 one.
+    merged = loras_active and not video_lora.side_branch_enabled(fam)
+    if merged or _h3_precision_pinned_dense(transformer_quant):
+        scheme = None
     elif model_kind != "pipeline":
         name = os.path.basename(str(checkpoint_filename or "")).lower()
         quantised = any(t in name for t in ("int8", "fp8", "w6a8", "w4a8"))
@@ -1700,8 +1712,14 @@ def _h3_refuse_parked_unified_load(
     raise RuntimeError(message)
 
 
-def _h3_refuse_unreleased_load(target: Any, quantised: bool, free: Optional[int]) -> None:
-    """The gate read the card's total; another process holding part of it or a bf16 fallback leaves fewer copies released."""
+def _h3_refuse_unreleased_load(
+    target: Any,
+    quantised: bool,
+    free: Optional[int],
+    adapter_bytes: int = 0,
+) -> None:
+    """The gate read the card's total; another process holding part of it or a bf16 fallback leaves fewer copies released.
+    ``adapter_bytes``: the attached LoRAs, which come on top of the denoiser the floor was measured with."""
     if free is None or not _h3_released_floor_applies():
         return
     from .diffusion_memory import cuda_reusable_cache_bytes
@@ -1713,7 +1731,11 @@ def _h3_refuse_unreleased_load(target: Any, quantised: bool, free: Optional[int]
 
     free_gb = (free + cuda_reusable_cache_bytes(target.device)) / 1e9
     released_gb = (
-        h3_predicted_released_gb(free_gb + H3_RELEASED_CARD_OTHER_GB) if quantised else 0.0
+        max(
+            0.0, h3_predicted_released_gb(free_gb + H3_RELEASED_CARD_OTHER_GB) - adapter_bytes / 1e9
+        )
+        if quantised
+        else 0.0
     )
     if _h3_preload_host_shortfall(target, released_gb = released_gb) is None:
         return
@@ -9057,20 +9079,6 @@ def _probe_target(request_shape: dict[str, Any]) -> Any:
     return types.SimpleNamespace(device = request_shape.get("device"), dtype = dtype)
 
 
-@functools.cache
-def _video_family_capabilities(
-    *, detect_device: bool = True
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    # Cache provisional and measured catalogs separately: idle status must not import torch,
-    # and on Metal the actual device probe allocates and syncs, so later polls reuse its answer.
-    device = resolve_diffusion_device_target().device if detect_device else None
-    available = pipeline_available_video_families(device = device)
-    return (
-        tuple(fam.name for fam in available),
-        tuple(fam.name for fam in available if fam.modular_workflow),
-    )
-
-
 def _return_direct_loaded_modules(
     pipe: Any,
     plan: Any,
@@ -9916,14 +9924,28 @@ class VideoBackend:
                 )
                 # An H3 side-branch LoRA on the modulation / time embedder needs the released denoiser: decided
                 # here, from the resolved adapters, so the plan and skip_transformer_weights stage its shards.
+                asked_quant = kwargs["transformer_quant"]
                 kwargs["transformer_quant"] = video_lora.planned_side_branch_quant(
                     fam,
-                    kwargs.get("transformer_quant"),
+                    asked_quant,
                     kwargs.get("loras"),
                     hf_token = kwargs.get("hf_token"),
                     local_files_only = local_files_only,
                     cancel_event = cancel_event,
                 )
+                if kwargs["transformer_quant"] != asked_quant:
+                    # The checks before this one took the hosted denoiser for granted.
+                    _h3_refuse_host_short_load(
+                        fam,
+                        kwargs.get("gpu_ordinal"),
+                        transformer_quant = kwargs["transformer_quant"],
+                        text_encoder_quant = kwargs.get("text_encoder_quant"),
+                        speed_mode = kwargs.get("speed_mode"),
+                        model_kind = kind,
+                        checkpoint_filename = kwargs.get("gguf_filename"),
+                        checkpoint_repo = kwargs["repo_id"],
+                        base_repo = kwargs.get("base_repo"),
+                    )
             else:
                 kwargs.pop("loras", None)
                 kwargs.pop("_lora_request", None)
@@ -12956,6 +12978,7 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         loras = load_kwargs.pop("loras", None)
         baking_loras = video_lora.has_active(loras)
+        host_refusal: Optional[str] = None
         if baking_loras:
             # Planned as the load runs: the dense denoiser the adapters merge into, never a hosted quantized one.
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, loras)
@@ -12964,9 +12987,30 @@ class VideoBackend:
             video_lora.refuse_other_model(fam, loras, hf_token)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             # From the adapters' headers on the Hub: a plan downloads nothing.
+            asked_quant = transformer_quant
             transformer_quant = video_lora.planned_side_branch_quant(
                 fam, transformer_quant, loras, hf_token = hf_token
             )
+            if (
+                transformer_quant != asked_quant
+                and allow_device_probe
+                and load_kwargs.get("memory_verdict", True)
+            ):
+                # The page downloads this plan before the load, whose own check would come 66 GB too late.
+                try:
+                    _h3_refuse_host_short_load(
+                        fam,
+                        load_kwargs.get("gpu_ordinal"),
+                        transformer_quant = transformer_quant,
+                        text_encoder_quant = text_encoder_quant,
+                        speed_mode = load_kwargs.get("speed_mode"),
+                        model_kind = kind,
+                        checkpoint_filename = gguf_filename,
+                        checkpoint_repo = repo_id,
+                        base_repo = base_repo,
+                    )
+                except RuntimeError as exc:
+                    host_refusal = str(exc)
         from .video_minimax_h3 import is_h3_native
 
         if is_h3_native(fam, kind):
@@ -13369,6 +13413,7 @@ class VideoBackend:
             "total_bytes": sum(entry["bytes"] for entry in entries.values()),
             "required_bytes": total,
             "checkpoint_bytes": int(checkpoint_bytes),
+            **({"incompatible_reason": host_refusal} if host_refusal else {}),
         }
         if allow_device_probe and load_kwargs.get("memory_verdict", True):
             shortfall = self._shortfall_before_download(
@@ -13411,7 +13456,7 @@ class VideoBackend:
         before_eviction: bool = False,
     ) -> Optional[str]:
         """The unified-memory refusal the load would end with, before its files are fetched: the load's own price,
-        against all the memory the device has. Never stricter than the load: a size it cannot know is no refusal."""
+        against all the memory the device can give it. Never stricter than the load: a size it cannot know is no refusal."""
         if fam is None or getattr(fam, "modular_workflow", None):
             return None
         # Unlisted (offline, a local folder): the stored denoiser may be smaller than the family's bf16 one.
@@ -13452,7 +13497,11 @@ class VideoBackend:
                         encoder_from_file = getattr(target, "device", None) == "mps",
                     )
 
-                capacity = unified_capacity_memory(now)
+                # A Mac: with the least macOS and Studio hold, as image models are judged. An empty one does not exist.
+                at_best = (
+                    mac_memory_at_best(target) if getattr(target, "device", None) == "mps" else None
+                )
+                capacity = at_best or unified_capacity_memory(now)
                 plan = _plan(capacity)
                 if plan is None or unified_memory_shortfall_message(plan) is None:
                     return None
@@ -16663,6 +16712,22 @@ class VideoBackend:
                 logger = logger,
             ):
                 speed_optims += (diffusion_gguf_w8a8.SPEED_OPTIM,)
+                from .diffusion_attention import _auto_request
+                from .diffusion_int8_attention import BACKEND as INT8_ATTENTION
+                from .diffusion_int8_attention_dispatch import install_ltx2_gguf
+
+                if (
+                    attention_engaged != INT8_ATTENTION
+                    and _auto_request(attention_backend)
+                    and install_ltx2_gguf(
+                        pipe,
+                        types.SimpleNamespace(device = target.device, dtype = dtype),
+                        logger = logger,
+                        speed_active = effective_speed != SPEED_OFF,
+                        policy = int8_policy,
+                    )
+                ):
+                    attention_engaged = INT8_ATTENTION
         if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
             # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
             # workers as fit beside the mapped host weights its first onloads will pin.
@@ -17360,7 +17425,7 @@ class VideoBackend:
         return bool(from_file)
 
     def _keeps_loras(self, loras: Any) -> bool:
-        """A load without a LoRA above 0 is a plain one, unless it sets the resident build's to 0."""
+        """A load without a LoRA above 0 is a plain one, unless it switches off those the resident build holds."""
         return video_lora.has_active(loras) or video_lora.names_side_branch(
             getattr(self._state, "pipe", None), loras
         )
@@ -17372,7 +17437,8 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes LoRA strengths to the resident MiniMax-H3 build. False: load as usual."""
+        """Apply a load that only changes LoRA strengths, or leaves LoRAs out, to the resident MiniMax-H3 build.
+        False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):
@@ -17405,11 +17471,15 @@ class VideoBackend:
                         return False
                 start = time.monotonic()
                 try:
+                    denoiser = getattr(state.pipe, h3_denoiser_component(state.h3_task))
                     layers = video_lora.rescale_side_branch_(
-                        getattr(state.pipe, h3_denoiser_component(state.h3_task)),
-                        files,
-                        family = state.family.name,
+                        denoiser, files, family = state.family.name
                     )
+                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                        denoiser, off = not any(w for _path, w in files)
+                    ):
+                        from .diffusion_cuda_graph import reset_all
+                        reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
                     logger.warning("video.lora_strength: loading the model instead: %s", exc)
                     return False
@@ -18138,6 +18208,7 @@ class VideoBackend:
                         umem_target,
                         bool(transformer_quant_engaged and text_encoder_quant_engaged),
                         free_before_placement,
+                        video_lora.side_branch_bytes(denoiser),
                     )
                 manager.enable_auto_cpu_offload(
                     # Measured H3 activations exceed the official 12 GB example; 40 GB keeps big GPUs from OOMing.
@@ -23378,6 +23449,7 @@ class VideoBackend:
                 "transformer_quant": None,
                 "baked_loras": [],
                 "baked_lora_specs": [],
+                "switchable_loras": [],
                 "lora_refusal": None,
                 "transformer_quant_backend": None,
                 "transformer_quant_backend_reason": None,
@@ -23474,6 +23546,7 @@ class VideoBackend:
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
+            "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),

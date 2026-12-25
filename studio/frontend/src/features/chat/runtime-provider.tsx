@@ -98,7 +98,6 @@ import {
   extractOfficeAttachmentText,
   extractPdfAttachmentText,
   getDocumentAttachmentSizeError,
-  getDocxAttachmentError,
   getPdfAttachmentTextError,
 } from "./attachment-content";
 import {
@@ -113,8 +112,9 @@ import { failedAttachment, isLockedOfficeFile } from "./attachment-failure";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
 import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
 import { noteAttachmentLength } from "./attachment-length";
+import type { MessageWithFiles } from "./named-lines";
 import { readableText } from "./readable-text";
-import { type Readings, addWhileReading } from "./add-while-reading";
+import { type Readings, addWhileReading, dropReading } from "./add-while-reading";
 import { toolOnlyPlaceholder } from "./sandbox-attachments";
 import { DraftScopedAttachmentAdapter } from "./draft-attachment-adapter";
 import {
@@ -237,6 +237,11 @@ import {
   reconcileOrdinarySavedMessagesInView,
   subscribeThreadSwitchRecovery,
 } from "./utils/saved-history-reconciliation";
+import {
+  TRAILING_PUBLISH,
+  createStreamPublishGate,
+  withTrailingPublish,
+} from "./utils/stream-pacing";
 import { watchRemoteHistory } from "./utils/remote-history-watch";
 import { createGenerationToolRecovery } from "./utils/generation-tool-recovery";
 import { providerCompactionConnectionKey } from "./utils/provider-compaction";
@@ -675,11 +680,12 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
   accept = "application/pdf";
   private readonly texts: Readings<PdfText> = new Map();
 
-  private async read(file: File): Promise<PdfText> {
+  private async read(file: File, signal?: AbortSignal): Promise<PdfText> {
     let unread: string | undefined;
     try {
       const text = await extractPdfAttachmentText(file, {
         password: await pdfPassword(file),
+        signal,
         onUnread: (reason) => {
           unread = reason;
         },
@@ -704,7 +710,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
-    yield* addWhileReading(file, this.texts, () => this.read(file), ({ text, unread }) => {
+    yield* addWhileReading(file, this.texts, (signal) => this.read(file, signal), ({ text, unread }) => {
       const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
       return {
         text,
@@ -724,7 +730,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
   }
 
   remove(attachment: Attachment): Promise<void> {
-    this.texts.delete(attachment.id);
+    dropReading(this.texts, attachment.id);
     return Promise.resolve();
   }
 }
@@ -863,12 +869,10 @@ class DocxAttachmentAdapter extends ReadDocumentAdapter {
   protected label = () => "DOCX";
 
   protected async read(file: File): Promise<string> {
-    const refusal = await getDocxAttachmentError(file);
-    if (refusal) throw new Error(await officeFileError(file, refusal));
     try {
       return await extractDocxAttachmentText(file);
-    } catch {
-      throw new Error(await officeFileError(file, `DOCX file could not be read: ${file.name}`));
+    } catch (cause) {
+      throw new Error(await officeFileError(file, (cause as Error).message));
     }
   }
 }
@@ -1544,7 +1548,11 @@ function scheduleGenerationRecovery(
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
     let pendingHandoff = false;
+    const canPublish = createStreamPublishGate();
+    let heldRun: ChatGenerationRun | null = null;
     const publish = async (run: ChatGenerationRun) => {
+      heldRun = null;
+      canPublish.published();
       const status = run.status;
       const runModel = useChatRuntimeStore
         .getState()
@@ -1611,9 +1619,14 @@ function scheduleGenerationRecovery(
       // Catch the follower's no-progress deadline throw here, or the message stays running forever.
       let followStalled = false;
       try {
-        for await (const update of followChatGenerationRun(runId, {
-          replayFrom: toolRecovery.replayFrom,
-        })) {
+        for await (const update of withTrailingPublish(
+          followChatGenerationRun(runId, { replayFrom: toolRecovery.replayFrom }),
+          canPublish,
+        )) {
+          if (update === TRAILING_PUBLISH) {
+            if (heldRun && canPublish(raw.length)) await publish(heldRun);
+            continue;
+          }
           if (!identityValidated) {
             if (
               update.run.id !== runId ||
@@ -1843,7 +1856,20 @@ function scheduleGenerationRecovery(
                 cursor,
                 update.run.lastEventSeq,
               ));
-          if (shouldPublish) {
+          const toolEvent = (
+            update.event?.payload as { _toolEvent?: { type?: unknown } } | undefined
+          )?._toolEvent?.type;
+          // A tool card, a status change and the end publish at once, held text included.
+          if (
+            shouldPublish &&
+            toolEvent !== "tool_start" &&
+            toolEvent !== "tool_end" &&
+            update.run.status === lastPublishedStatus &&
+            !isTerminalChatGenerationRun(update.run) &&
+            !canPublish(raw.length)
+          ) {
+            heldRun = update.run;
+          } else if (shouldPublish) {
             lastPublishedStatus = update.run.status;
             await publish(update.run);
           }
@@ -1853,6 +1879,7 @@ function scheduleGenerationRecovery(
           }
         }
       } catch (error) {
+        if (heldRun) await publish(heldRun);
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
       }
@@ -3282,7 +3309,7 @@ function useStudioRuntimeAdapters(
           text,
           new HtmlAttachmentAdapter(),
           largeFallback(new PDFAttachmentAdapter()),
-          largeFallback(new DocxAttachmentAdapter()),
+          new DocxAttachmentAdapter(),
           largeFallback(new OfficeAttachmentAdapter()),
           new ToolOnlyAttachmentAdapter(detached),
         ]),
@@ -4743,6 +4770,7 @@ const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
   context: () => { role: "user" | "assistant"; content: string }[];
+  messages: () => readonly MessageWithFiles[];
   chat: () => string;
 };
 
