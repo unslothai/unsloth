@@ -772,6 +772,7 @@ def fts_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, li
 def delete_vectorless_document(
     conn: sqlite3.Connection, document_id: str, fts_rowids: list[int] | None
 ) -> None:
+    """``fts_rowids`` may be stale; current ones spare a scan of every scope's rows."""
     chunks = conn.execute(
         "SELECT count(*) FROM chunks WHERE document_id=?", (document_id,)
     ).fetchone()[0]
