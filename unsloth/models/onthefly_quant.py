@@ -1452,7 +1452,7 @@ _PACKED_KEYS = ("weight_packed", "weight_scale", "weight_global_scale")
 def _is_packed_stack(p):
     return (
         isinstance(p, torch.Tensor)
-        and type(p) is not torch.nn.Parameter
+        and type(p) not in (torch.Tensor, torch.nn.Parameter)
         and hasattr(p, "dequantize")
     )
 
@@ -1535,9 +1535,7 @@ def _dense_state_dict(
                 value = out.get(prefix + stack)
                 if _is_packed_stack(value):
                     with torch.no_grad():
-                        # An already decoded stack is a plain tensor, whose dequantize() takes no dtype.
-                        dense = value.dequantize(dtype = dtype) if dtype else value.dequantize()
-                        out[prefix + stack] = dense.to("cpu")
+                        out[prefix + stack] = value.dequantize(dtype = dtype).to("cpu")
     return out
 
 
