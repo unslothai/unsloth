@@ -66,28 +66,35 @@ def test_xpu_needs_torchao_0_18(monkeypatch, load_in_fp8, torchao_version, refus
 
 
 @pytest.mark.parametrize(
-    "capability, torchao_version, refused",
+    "capability, fast_inference, torchao_version, refused",
     [
-        ((8, 9), "0.18.0", True),
-        ((9, 0), "0.14.0", True),
-        ((9, 0), "0.15.0", False),
+        ((8, 9), False, "0.18.0", None),
+        ((8, 9), True, "0.18.0", "fast_inference = False"),
+        ((8, 6), False, "0.18.0", "cannot multiply in FP8"),
+        ((7, 5), True, "0.18.0", "cannot multiply in FP8"),
+        ((8, 9), False, "0.14.0", "requires torchao 0.15.0"),
+        ((9, 0), False, "0.14.0", "requires torchao 0.15.0"),
+        ((9, 0), False, "0.15.0", None),
+        ((9, 0), True, "0.15.0", None),
+        ((12, 0), True, "0.18.0", None),
     ],
 )
-def test_cuda_rules_are_unchanged(monkeypatch, capability, torchao_version, refused):
+def test_cuda_rules(monkeypatch, capability, fast_inference, torchao_version, refused):
     _spoof(monkeypatch, "cuda", torchao_version, capability)
     for load_in_fp8 in (True, "block"):
-        for fast_inference in (False, True):
-            if refused:
-                with pytest.raises(ValueError):
-                    loader_utils._get_fp8_mode_and_check_settings(load_in_fp8, fast_inference)
-            else:
+        if refused is None:
+            loader_utils._get_fp8_mode_and_check_settings(load_in_fp8, fast_inference)
+        else:
+            with pytest.raises(ValueError, match = refused) as error:
                 loader_utils._get_fp8_mode_and_check_settings(load_in_fp8, fast_inference)
+            # The message says what works here, never which card to buy.
+            assert "H100" not in str(error.value) and "RTX" not in str(error.value)
 
 
 @pytest.mark.parametrize("device_type", ["mps", "npu", "cpu"])
 def test_other_devices_are_still_refused(monkeypatch, device_type):
     _spoof(monkeypatch, device_type)
-    with pytest.raises(ValueError, match = "requires H100 GPUs or after"):
+    with pytest.raises(ValueError, match = "cannot multiply in FP8.*load_in_4bit = True"):
         loader_utils._get_fp8_mode_and_check_settings(True, fast_inference = False)
 
 
