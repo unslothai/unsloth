@@ -3024,14 +3024,12 @@ def _private_fp8_cache_dir():
 
 
 def _fp8_block_skips(auto_model, config, trust_remote_code):
-    """Modules to leave in 16 bit under load_in_fp8 = "block", or None: torchao scales blocks of 128 x 128 and refuses a
-    weight of another width (the vision MLPs of Qwen VL models, Qwen3.8-Flash-Next's hyper connections). A list replaces
-    Transformers' own skips (lm_head), so it holds them too."""
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None; includes Transformers' skips."""
     from ._meta_init import init_empty_weights_no_alloc
 
     try:
         from transformers.quantizers.base import get_keys_to_not_convert
-    except ImportError:  # Transformers 4
+    except ImportError:
         from transformers.integrations import get_keys_to_not_convert
 
     with init_empty_weights_no_alloc():
@@ -5836,8 +5834,7 @@ _ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 @contextlib.contextmanager
 def sync_load_when_quantizing(quantization_config, model_config):
     """Sync-load on-the-fly quantization: transformers 5.0-5.3 worker threads put full-precision
-    tensors on the card faster than they are quantized (5.4+ already loads these synchronously). Also keeps the
-    torch.compile settings, which torchao changes while it quantizes."""
+    tensors on the card faster than they are quantized."""
     if getattr(quantization_config, "_unsloth_gguf_packed", False):
         # `gguf_packed = True`: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernels.
         from .gguf_packed import gguf_packed_load
@@ -5861,9 +5858,7 @@ def sync_load_when_quantizing(quantization_config, model_config):
 
 @contextlib.contextmanager
 def keep_compile_settings():
-    """torchao's converters switch torch.compile's kernel tuner on for the whole process
-    (recommended_inductor_config_setter). Left on, the first training step after load_in_fp8 compiles and times every
-    kernel many times over: minutes instead of seconds."""
+    """Restore torch.compile settings torchao changes process-wide; left on, the first training step takes minutes."""
     try:
         from torch._inductor import config
     except ImportError:

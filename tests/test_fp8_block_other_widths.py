@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 = "block" on a model with widths that are no multiple of 128: those layers stay 16-bit. CPU only."""
-
 import pytest
 import torch
 
@@ -38,9 +36,7 @@ def test_only_widths_that_fit_the_blocks_become_fp8(
     import torchao.float8.inference as hardware
     import transformers
 
-    monkeypatch.setattr(
-        hardware, "is_sm_at_least_89", lambda: True
-    )  # quantizing itself runs on the CPU
+    monkeypatch.setattr(hardware, "is_sm_at_least_89", lambda: True)
     source = tmp_path / "source"
     _save(source, intermediate)
     monkeypatch.setattr(loader_utils, "_private_fp8_cache_dir", lambda: str(tmp_path))

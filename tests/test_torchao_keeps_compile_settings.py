@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao's converters switch torch.compile's kernel tuner on for the whole process: loading with load_in_fp8 and saving
-torchao checkpoints must leave the settings as they were, or the next first step takes minutes. No GPU needed."""
-
 import pytest
 import torch
 
@@ -24,7 +21,6 @@ def _tuner_off():
 
 
 def test_torchao_turns_the_tuner_on():
-    # If this fails, torchao no longer does it and keep_compile_settings can go.
     quantize_(torch.nn.Sequential(torch.nn.Linear(8, 8)), Int8WeightOnlyConfig())
     assert inductor.coordinate_descent_tuning
 
@@ -43,7 +39,6 @@ def test_settings_come_back_also_after_an_error():
 
 
 def test_float32_matmuls_stay_as_exact_as_before():
-    # Older torchao versions (0.16) also set the precision of float32 matmuls to "high" for the whole process.
     before = torch.get_float32_matmul_precision()
     try:
         torch.set_float32_matmul_precision("highest")
@@ -55,8 +50,6 @@ def test_float32_matmuls_stay_as_exact_as_before():
 
 
 def test_every_quantizing_load_keeps_them_also_when_it_fails():
-    # The one context manager around the from_pretrained calls that quantize: load_in_fp8, a TorchAoConfig from the
-    # user, and the reloads of both torchao exports.
     from types import SimpleNamespace
     with pytest.raises(RuntimeError):
         with loader_utils.sync_load_when_quantizing(object(), SimpleNamespace()):
@@ -104,7 +97,7 @@ def test_load_in_fp8_leaves_the_tuner_off(tmp_path, monkeypatch, mode):
     import transformers
     from unsloth_zoo.vllm_utils import _get_torchao_fp8_config
 
-    for gate in ("is_sm_at_least_89", "is_MI300"):  # quantizing itself runs on the CPU
+    for gate in ("is_sm_at_least_89", "is_MI300"):
         monkeypatch.setattr(hardware, gate, lambda: True, raising = False)
     _save(tmp_path / "source")
     monkeypatch.setattr(loader_utils, "_private_fp8_cache_dir", lambda: str(tmp_path))
