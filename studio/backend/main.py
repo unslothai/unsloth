@@ -63,6 +63,15 @@ try:
 except Exception:
     pass
 
+# Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
+try:
+    from utils.rocm_pal_env import (
+        apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
+    )
+    _apply_linux_shared_ram_copy_default()
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 

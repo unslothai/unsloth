@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Linux on Ryzen AI and other AMD chips whose GPU shares the RAM: copies must not pin ordinary memory in place.
+
+To copy a tensor between RAM and GPU memory, AMD's HIP runtime pins the tensor's own pages when it is larger than
+1 MiB (ROCm 7.x) or 64 KiB (10.0, 10.1). When the PC is short of memory, the kernel moves or swaps such pages, and
+whole 4 KiB pages of the copy can then hold other data, without any error. From ROCm 10.2 on, HIP no longer pins on
+chips that share the RAM (ROCm/rocm-systems#10962). ``GPU_PINNED_MIN_XFER_SIZE`` (in MiB) gives older releases the
+same behaviour: copies go through HIP's own buffer.
+
+HIP reads it once, at its first call, so this runs before torch loads. Child processes inherit it. A value set by the
+user wins; ``UNSLOTH_ROCM_PIN_COPIES=1`` keeps HIP's default. Machines that also have a Radeon card are left alone,
+since the setting covers every GPU of the process. Standard library only: Studio loads this file by its path."""
+
+import os
+import re
+import sys
+
+ENV = "GPU_PINNED_MIN_XFER_SIZE"
+KEEP_ENV = "UNSLOTH_ROCM_PIN_COPIES"
+NEVER = "4194304"  # MiB
+FIXED_IN = (10, 2)
+KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"
+# gfx1103, gfx1150, gfx1151, gfx1152, gfx1153 as the kernel writes them
+SHARED_RAM_CHIPS = frozenset({110003, 110500, 110501, 110502, 110503})
+
+
+def _only_shared_ram_gpus(nodes):
+    """Whether the kernel lists at least one GPU and every one of them shares the RAM."""
+    found = False
+    for entry in os.listdir(nodes):
+        with open(os.path.join(nodes, entry, "properties"), encoding = "utf-8") as f:
+            version = re.search(r"\bgfx_target_version\s+(\d+)\b", f.read())
+        chip = int(version.group(1)) if version else 0
+        if chip and chip not in SHARED_RAM_CHIPS:
+            return False
+        found = found or bool(chip)
+    return found
+
+
+def _torch_version():
+    from importlib.metadata import version
+    return version("torch")
+
+
+def install(
+    environ = None,
+    platform = None,
+    nodes = KFD_NODES,
+    torch_version = _torch_version,
+):
+    """Sets the variable where it is needed; returns whether it did. Never raises."""
+    environ = os.environ if environ is None else environ
+    try:
+        if not (platform or sys.platform).startswith("linux") or ENV in environ:
+            return False
+        if environ.get(KEEP_ENV, "").strip().lower() in ("1", "on", "true", "yes"):
+            return False
+        if not _only_shared_ram_gpus(nodes):
+            return False
+        rocm = re.search(r"rocm(\d+)\.(\d+)", torch_version())
+        if rocm is None or tuple(map(int, rocm.groups())) >= FIXED_IN:
+            return False
+        environ[ENV] = NEVER
+        return True
+    except Exception:  # noqa: BLE001 - a default must never stop an import
+        return False
