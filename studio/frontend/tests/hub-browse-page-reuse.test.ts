@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The model picker starts its browse list anew after every pick. Within five minutes that must not
-// ask the Hub again, except for another token or endpoint, or after a failure.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import { listModels, modelInfo } from "@huggingface/hub";
@@ -94,7 +91,6 @@ function setup() {
     stubs,
     { relativePassthrough: true },
   );
-  /** The picker's own options; names of the first `count` rows. */
   const browse = async (count = 60, query = "", options: Options = {}, refresh = false) => {
     const { retry } = mod.useHubModelSearch(query, {
       ownerScope: query ? "all" : "unsloth",

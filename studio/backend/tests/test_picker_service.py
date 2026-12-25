@@ -315,7 +315,6 @@ def _template_hub(
     *,
     failures = 0,
 ):
-    """A Hub holding *files*; the lookups it got, and the files fetched from it."""
     import huggingface_hub
 
     cache = tmp_path / "hub"

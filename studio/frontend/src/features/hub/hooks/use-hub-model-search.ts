@@ -804,8 +804,7 @@ async function* providerUnslothFirstIterator(
 const RECENT_PAGE_TTL_MS = 5 * 60 * 1000;
 const recentPages = new LruMap<string, { at: number; body: string; link: string | null }>(4);
 
-/** Reuses a listing's first page for the same URL (endpoint, sort, filters) and token. After a failure the
- * Hub is asked: only its answer ends the offline state. */
+/** Reuses a listing's first page per URL and token, but never while the Hub is unavailable: only its answer ends that. */
 function reuseRecentPage(accessToken?: string): typeof fetchWithTimeout {
   return async (input, init, timeoutMs) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -1490,7 +1489,6 @@ export function useHubModelSearch(
 
   const search = useHubPaginatedSearch(createIter, mapModel, { enabled });
   const { retry: restart } = search;
-  // Refresh and Retry must reach the Hub, not a kept page.
   const retry = useCallback(() => {
     recentPages.clear();
     restart();
