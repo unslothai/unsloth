@@ -58,16 +58,15 @@ def _bnb_weights(model):
     row scale of an 8-bit weight, which its first forward moves from the weight to the module's state; None in 4-bit."""
     if _method(_quantization_config(model)) != "bitsandbytes":
         return
-    seen = set()
-    for prefix, module in model.named_modules():
-        for name, param in module.named_parameters(recurse = False):
-            if param.is_floating_point() or id(param) in seen:
+    # Every alias: the state dict being saved names each of them.
+    for prefix, module in model.named_modules(remove_duplicate = False):
+        for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
+            if param.is_floating_point():
                 continue
             scale = getattr(param, "SCB", None)
             if scale is None and param.dtype == torch.int8:
                 scale = getattr(getattr(module, "state", None), "SCB", None)
             if scale is not None or getattr(param, "quant_state", None) is not None:
-                seen.add(id(param))
                 yield f"{prefix}.{name}" if prefix else name, param, scale
 
 
@@ -85,7 +84,12 @@ def _dense_bnb_state_dict(model, dtype):
         "save_pretrained_gguf on the LoRA model, without merge_and_unload()."
     )
     out = model.state_dict()
-    for name, param, scale in _bnb_weights(model):
+    weights = {name: (param, scale) for name, param, scale in _bnb_weights(model) if name in out}
+    for key in list(out):
+        # weight.absmax, weight.quant_state.bitsandbytes__nf4
+        if key.rpartition(".")[0] in weights or key.rsplit(".", 2)[0] in weights:
+            del out[key]
+    for name, (param, scale) in weights.items():
         base, _, _ = name.rpartition(".")
         if scale is None:
             dense = bnb_F.dequantize_4bit(param.data, param.quant_state)
@@ -93,8 +97,6 @@ def _dense_bnb_state_dict(model, dtype):
             dense = dense.reshape(getattr(param, "_original_shape", None) or dense.shape)
         else:
             dense = param.data.float() * (scale.to(param.device).view(-1, 1) / 127.0)
-        for key in [k for k in out if k.startswith(name + ".")]:
-            del out[key]
         out.pop(f"{base}.SCB", None)
         out.pop(f"{base}.weight_format", None)
         out[name] = dense.to(device = "cpu", dtype = dtype)
@@ -228,9 +230,7 @@ def write_base_checkpoint_16bit(
     from .loader_utils import checkpoint_folder_quant_method
 
     if checkpoint_folder_quant_method(folder) == "bitsandbytes":
-        return (
-            False  # a 16-bit checkpoint quantized while loading is copied, a 4-bit one is decoded
-        )
+        return False  # already 4-bit or 8-bit on disk: decoded from the loaded weights instead
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
 

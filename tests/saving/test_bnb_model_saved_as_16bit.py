@@ -145,3 +145,14 @@ def test_a_4bit_checkpoint_is_decoded_for_the_gguf_converter(loaded, tmp_path):
     assert save._gguf_reused_checkpoint_dir(model) is None
     save.unsloth_generic_save(model, None, str(tmp_path / "out"), save_method = "merged_16bit")
     _check(str(tmp_path / "out"), want)
+
+
+def test_a_layer_shared_under_two_names_is_decoded_under_both(loaded):
+    from unsloth.models.quantized_base_export import dense_state_dict
+
+    model, want = loaded
+    model.alias = model.model.layers[0].self_attn.q_proj
+    dense = dense_state_dict(model)
+    assert set(dense) == set(want) | {"alias.weight"}
+    assert dense["alias.weight"].dtype == torch.bfloat16
+    assert torch.equal(dense["alias.weight"], dense[Q_PROJ])
