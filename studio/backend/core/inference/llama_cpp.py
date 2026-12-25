@@ -15141,7 +15141,9 @@ _HIP_LISTED_ARCH_BY_NAME = {
     "AMD Radeon RX 9070 GRE": "gfx1201",
     "AMD Radeon RX 9060 XT": "gfx1200",
 }
-_HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!\w)", re.IGNORECASE)
+_HIP_LISTED_GFX1151_RE = re.compile(
+    r"(?<![\w-])radeon(?:\(tm\))?\s+80(?:[456]0|65)s(?!\w)", re.IGNORECASE
+)
 
 
 def _hip_listed_arch(listed, sole_discrete: Optional[dict] = None) -> Optional[str]:
@@ -16432,6 +16434,10 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _planned_without_fit(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return not fit_is_effectively_on(cmd, env) and not _device_selection_is_cpu(cmd, env)
+
+
 def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
         return _argv_moe_cache_enabled(cmd)
@@ -16725,11 +16731,15 @@ def _argv_gguf_ints_match(
 # Models that cannot step back in a chat read a prompt in up to three passes to save checkpoints. 64 leaves out a pass whose
 # checkpoint saves a later request at most 64 tokens; the cost is a slower refresh of a reply to a short message.
 _CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
+_CKPT_MIN_SPAN_ARCHS = {
+    "linux": _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
+    "win32": _INKLING2_ARCHS | frozenset({"qwen35"}),
+}
 
 
-def _hip_ckpt_min_span_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured on Linux only, with the whole model on the GPU."""
-    return sys.platform.startswith("linux") and _argv_fully_gpu_resident(cmd, env)
+def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with the whole model on the GPU."""
+    return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
 
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
@@ -17573,16 +17583,19 @@ _PIN_OPT_INS = (
         for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
         for name in (_HIP_PROMPT_GFX11_ENV, *names)
     ),
-    _PinOptIn(
-        _CKPT_MIN_SPAN_ENV,
-        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
-        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
-        _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
-        backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _hip_ckpt_min_span_ok,
-        value = "64",
-        gpu_only = True,
-        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    *(
+        _PinOptIn(
+            _CKPT_MIN_SPAN_ENV,
+            "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+            ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+            archs,
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            when = functools.partial(_hip_ckpt_min_span_ok, system),
+            value = "64",
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
     ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
@@ -17741,6 +17754,17 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         gpu_only = True,
         free_mib = (13 * 1024, 1 << 20),
+    ),
+    # On ROCm every context takes 70 to 80 MiB for hipBLAS at the start, used or not; 0 waits for the first use. Not with
+    # --fit on, which must see that memory.
+    _PinOptIn(
+        "GGML_CUDA_BLAS_PREINIT",
+        "UNSLOTH_INKLING_ROCM_BLAS_PREINIT",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _INKLING2_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _planned_without_fit,
+        value = "0",
     ),
 )
 
@@ -36357,7 +36381,7 @@ class LlamaCppBackend:
             mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
-    def _at_inkling2_mask_price(self, price: Callable[..., int], *args) -> int:
+    def _at_inkling2_mask_price(self, price: Callable[..., Any], *args) -> Any:
         saved, self._inkling2_dense_margins = self._inkling2_dense_margins, None
         try:
             return price(*args)
@@ -47192,13 +47216,22 @@ class LlamaCppBackend:
                                     for s in range(least, n_parallel + 1)
                                 )
 
-                            def _mm_ctx_cost(proj: int) -> Optional[tuple]:
+                            def _mm_ctx_beside(proj: int) -> tuple:
                                 # The plan may still drop the drafter for a longer context.
                                 _on = max(_mm_plan_ctx(proj), _mm_max_ctx(proj, False, n_parallel))
-                                if _on >= _MMPROJ_MIN_CTX:
-                                    return None
-                                _off = _mm_plan_ctx(0)
-                                return (_on, _off) if _off >= max(1, _on) * 2 else None
+                                return (_on, 0 if _on >= _MMPROJ_MIN_CTX else _mm_plan_ctx(0))
+
+                            def _mm_ctx_cost(proj: int) -> Optional[tuple]:
+                                costs = lambda pair: pair[1] >= max(1, pair[0]) * 2
+                                _pair = _mm_ctx_beside(proj)
+                                # The dense graph on ROCm shortens both contexts; that alone must not move the
+                                # projector to the card.
+                                if costs(_pair) or (
+                                    self._architecture in _INKLING2_ARCHS
+                                    and costs(self._at_inkling2_mask_price(_mm_ctx_beside, proj))
+                                ):
+                                    return _pair
+                                return None
 
                             def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
                                 if not (
