@@ -3,8 +3,10 @@
 
 """Pictures beyond a share of the free RAM are decoded when a vision row is read, with the same pixels."""
 
+import ast
 import io
 import pickle
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -187,9 +189,23 @@ def test_a_missing_file_names_the_reason(tmp_path, share):
 
 
 def test_marking_the_models_of_a_trainer_reads_no_row(tmp_path, share, monkeypatch):
-    utils = pytest.importorskip("unsloth.models._utils")
+    torch = pytest.importorskip("torch")
+    # From its source: this job has no unsloth_zoo, which the import of the module needs.
+    source = (Path(__file__).resolve().parents[3] / "unsloth/models/_utils.py").read_text(
+        encoding = "utf-8"
+    )
+    mark = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "_mark_trainer_models"
+    )
+    marked = []
+    scope = {"torch": torch, "_mark_unsloth_model": marked.append}
+    exec(compile(ast.Module(body = [mark], type_ignores = []), "_utils.py", "exec"), scope)
     convert, kwargs = _flat(tmp_path)
     share(0)
     rows = convert(**kwargs)
     monkeypatch.setattr(vision_rows, "_decoded", None)
-    utils._mark_trainer_models(SimpleNamespace(train_dataset = rows, model = None))
+    model = torch.nn.Linear(1, 1)
+    scope["_mark_trainer_models"](SimpleNamespace(train_dataset = rows, model = model, models = [model]))
+    assert marked == [model]
