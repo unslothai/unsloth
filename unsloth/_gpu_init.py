@@ -651,7 +651,6 @@ fix_cudnn_sdpa_known_bad_shapes()
 fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers).
 fix_rocm_wide_head_sdpa()
-# Radeon on Linux: one open file per compiled kernel, and 1024 is the usual limit.
 raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
 from .torch_native_fallback import fix_torch_native_triton_fallback

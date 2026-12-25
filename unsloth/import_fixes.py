@@ -10308,9 +10308,7 @@ def _torch_is_rocm():
 
 
 def raise_open_file_limit(want = 65536):
-    """Radeon on Linux: PyTorch keeps the file of every kernel torch.compile built open for as long as the program runs,
-    and most shells allow 1024 open files. Past that, the next compile, checkpoint or dataset read fails with "Too many
-    open files". Raises the soft limit as far as the system lets any program do. UNSLOTH_RAISE_FILE_LIMIT=0: leave it."""
+    """ROCm torch keeps every compiled kernel's file open, so long runs pass the usual soft limit of 1024."""
     if (
         sys.platform != "linux"
         or os.environ.get("UNSLOTH_RAISE_FILE_LIMIT", "1") == "0"

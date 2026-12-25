@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Radeon on Linux: `import unsloth` raises the soft limit on open files (import_fixes.raise_open_file_limit)."""
+"""import_fixes.raise_open_file_limit: Radeon on Linux only."""
 
+import os
 import subprocess
 import sys
 
@@ -16,7 +17,6 @@ resource = pytest.importorskip("resource")
 
 @pytest.fixture
 def limits(monkeypatch):
-    """(soft, hard) as the system would keep them."""
     now = {"limit": (1024, 4096), "set": []}
 
     def setrlimit(kind, value):
@@ -68,7 +68,9 @@ def test_a_refusal_is_no_error(limits, monkeypatch):
     F.raise_open_file_limit()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux")
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "the limit is only raised on Linux"
+)
 def test_more_files_can_be_open_afterwards():
     code = (
         "import resource as r, tempfile\n"
@@ -81,5 +83,8 @@ def test_more_files_can_be_open_afterwards():
         "kept = [tempfile.TemporaryFile() for _ in range(400)] if hard < 0 or hard > 800 else []\n"
         "print('OPEN', len(kept))\n"
     )
-    out = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True)
+    # conftest makes `import unsloth` refuse on a machine without a GPU.
+    drop = ("UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_RAISE_FILE_LIMIT")
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    out = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, env = env)
     assert "OPEN" in out.stdout, out.stderr[-2000:]
