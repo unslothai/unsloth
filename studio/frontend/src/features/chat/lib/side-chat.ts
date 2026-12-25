@@ -145,6 +145,21 @@ export function repoWhileRunning<T>(given: T, partial = false): T {
   } as T;
 }
 
+/** A repo read back from storage has its dates as text, which the thread cannot show. */
+export function repoWithDates<T>(given: unknown): T {
+  const repo = given as Repo;
+  return {
+    ...repo,
+    messages: repo.messages.map((item) => ({
+      ...item,
+      message: {
+        ...item.message,
+        createdAt: new Date(item.message.createdAt as string | Date),
+      },
+    })),
+  } as T;
+}
+
 export function sideChatFileSessions(given: unknown): string[] {
   const found = new Set<string>();
   for (const { message } of (given as Repo | null)?.messages ?? []) {

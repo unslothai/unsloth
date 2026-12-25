@@ -230,10 +230,54 @@ def group_turns(messages: list[dict]) -> list[list[dict]]:
     return groups
 
 
+def goes_on_from_notes(message: dict) -> bool:
+    """The user turn Studio writes behind the notes of a cut thought."""
+    from core.inference.tool_call_parser import continue_after_length_message
+    return (
+        message.get("role") == "user" and message.get("content") == continue_after_length_message()
+    )
+
+
+def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
+    for at in range(len(groups) - 1, -1, -1):
+        if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):
+            return at
+    return None
+
+
+def window_groups(messages: list[dict]) -> list[list[dict]]:
+    """``group_turns``, with the notes of a cut thought beside the turn that goes on from them."""
+    groups: list[list[dict]] = []
+    for group in group_turns(messages):
+        if goes_on_from_notes(group[0]) and groups:
+            notes = groups[-1][-1]
+            if notes.get("role") == "assistant" and not notes.get("tool_calls"):
+                group.insert(0, groups[-1].pop())
+                if not groups[-1]:
+                    groups.pop()
+        groups.append(group)
+    return groups
+
+
+class Shortened(dict):
+    """A shorter copy. What tracks messages by identity must not take its ``source`` for dropped."""
+
+    def __init__(self, message: dict, **shown):
+        super().__init__(message, **shown)
+        self.source = source_of(message)
+
+    def __reduce__(self):
+        return dict, (dict(self),)
+
+
+def source_of(message: dict) -> dict:
+    return message.source if isinstance(message, Shortened) else message
+
+
 def evicted_messages(before: list[dict], after: list[dict]) -> list[dict]:
     """Messages in ``before`` but not ``after``, by identity: two turns can be byte-identical."""
-    kept = {id(message) for message in after}
-    return [message for message in before if id(message) not in kept]
+    kept = {id(source_of(message)) for message in after}
+    return [message for message in before if id(source_of(message)) not in kept]
 
 
 def truncate_oldest_messages(
@@ -249,7 +293,7 @@ def truncate_oldest_messages(
     if not messages or (keep_ratio >= 1.0 and min_dropped <= 0):
         return messages, 0
 
-    groups = group_turns(messages)
+    groups = window_groups(messages)
 
     if len(groups) <= 1:
         return messages, 0
@@ -259,19 +303,21 @@ def truncate_oldest_messages(
     target_estimate = int(current_estimate * max(0.0, keep_ratio))
     dropped = 0
     protected_ids = protected_message_ids or set()
-    latest_user_group = next(
+    latest_user_group = newest_users_group(groups)
+    # The newest notes are the only copy of a cut thought: each set is made from the ones before.
+    newest_notes = max(
         (
             index
-            for index in range(len(groups) - 1, -1, -1)
-            if any(message.get("role") == "user" for message in groups[index])
+            for index in range(1 + (latest_user_group or 0), len(groups))
+            if any(map(goes_on_from_notes, groups[index]))
         ),
-        None,
+        default = None,
     )
     protected_groups = {
         index
         for index, group in enumerate(groups)
         if index == len(groups) - 1
-        or index == latest_user_group
+        or index in (latest_user_group, newest_notes)
         or any(message.get("role") in ("system", "developer") for message in group)
         or any(id(message) in protected_ids for message in group)
     }
@@ -600,7 +646,11 @@ def compaction_receipt_field(
 _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceback")
 
 # `_fit_result_to_room` swaps even an `Error: ...` for a stub without the markers above.
-_INCONCLUSIVE_REPLY_MARKERS = ("no context room left", "chars for the model;")
+_INCONCLUSIVE_REPLY_MARKERS = (
+    "no context room left",
+    "chars for the model;",
+    "edit(s) of this call were not made",
+)
 
 
 def _reply_proves_a_write(name: str, content: object) -> bool:
@@ -623,6 +673,23 @@ def _completed_phrase_for(name: str, reply: object = None) -> str:
 def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[dict]:
     """Compacts arguments of one just-run call even if protected; None, not the receipt: it is per tool."""
     return _compact_one_call(messages, call_id, None)
+
+
+_THOUGHT_END_CHARS = 600
+
+
+def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
+    """The call that just ran in short, and of a long thought before it only the end."""
+    shortened = compact_executed_call_arguments(messages, call_id)
+    at = _last_index_with_call(shortened, call_id) if call_id else -1
+    thought = shortened[at].get("reasoning_content") if at >= 0 else None
+    if not isinstance(thought, str) or len(thought) <= 2 * _THOUGHT_END_CHARS:
+        return shortened
+    end = thought[-_THOUGHT_END_CHARS:]
+    end = end.partition(" ")[2] or end
+    # Its own list of calls: later calls of the batch join the copy and its source.
+    cut = Shortened(shortened[at], reasoning_content = end, tool_calls = [*shortened[at]["tool_calls"]])
+    return [*shortened[:at], cut, *shortened[at + 1 :]]
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
@@ -688,7 +755,7 @@ def _compact_one_call(
                 continue
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
             changed = True
-        out.append({**message, "tool_calls": new_calls} if changed else message)
+        out.append(Shortened(message, tool_calls = new_calls) if changed else message)
     return out
 
 
@@ -699,6 +766,7 @@ _DID_NOT_RUN_MARKERS = (
     "nothing ran",
     "nothing was run",
     "nothing was written",
+    "this call did not run",
 )
 
 
@@ -791,7 +859,7 @@ def _with_receipts(
                 continue
             function = call["function"]
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
-        out.append({**message, "tool_calls": new_calls})
+        out.append(Shortened(message, tool_calls = new_calls))
     return out, len(replacements)
 
 

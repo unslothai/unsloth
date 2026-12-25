@@ -12,16 +12,18 @@ import logging
 import os
 import queue
 import re
+import sys
 import threading
 import weakref
 from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from functools import lru_cache
+from functools import lru_cache, wraps
 from typing import Any, Callable
 
 from utils.cpu_threads import fit_threads_to_affinity, runtime_capped_openblas_loaded
 from utils.hardware.hardware import DeviceType, get_device
+from utils.process_lifetime import forks_wait, let_waiting_forks_in
 from utils.transformers_dtype import dtype_kwargs
 from utils.utils import hf_env_offline
 
@@ -185,6 +187,19 @@ class EmbeddingModelDownloadRequiredError(RuntimeError):
 
 # Shared by the raise sites and is_download_required_error: a document job keeps only the error text.
 DOWNLOAD_REQUIRED_HINT = "Finish its Settings download before indexing documents."
+
+
+class EmbedderTimeoutError(RuntimeError):
+    """The embed server left a request unanswered twice; ``stopped`` means it was hung, not just slow."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        stopped: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.stopped = stopped
 
 
 def download_required_message(name: str) -> str:
@@ -577,18 +592,21 @@ def _gate_st_custom_modules() -> None:
 
 
 def _route_linears_through_onednn(model) -> int:
-    """Run a CPU model's fp32 Linear layers in oneDNN when torch's BLAS is Windows ROCm's OpenBLAS.
+    """Run a CPU model's fp32 Linear layers in oneDNN when torch's BLAS is the OpenBLAS of AMD's ROCm wheels.
 
-    That DLL does ~4 GFLOPS per core against MKL's ~130, so bge-small indexed ~7x slower on all cores
-    (#14313). oneDNN ships in the same wheel; the vectors match to ~2e-7, so the index stays valid.
-    Probed on the model's own first layer; any doubt keeps the stock path. Returns layers rerouted.
+    The Windows DLL does ~4 GFLOPS per core against MKL's ~130, so bge-small indexed ~7x slower on all
+    cores (#14313); the Linux library is slow too. oneDNN ships in the same wheel; the vectors match to
+    ~3e-7, so the index stays valid. Probed on the model's own first layer; any doubt keeps the stock
+    path. Returns layers rerouted.
     """
-    if not runtime_capped_openblas_loaded():
-        return 0
     try:
         import torch
 
         if not getattr(torch.version, "hip", None) or not torch.backends.mkldnn.is_available():
+            return 0
+        # On Linux only repo.amd.com's ROCm wheels lack MKL; PyTorch's and repo.radeon.com's bring it.
+        on_linux = sys.platform.startswith("linux") and not torch.backends.mkl.is_available()
+        if not on_linux and not runtime_capped_openblas_loaded():
             return 0
         linears = [
             m
@@ -620,6 +638,24 @@ def _route_linears_through_onednn(model) -> int:
         len(linears),
     )
     return len(linears)
+
+
+def _let_forks_wait(model) -> None:
+    """A fork waits for a layer, not the batch: forward is one product; each layer lets waiting forks in."""
+    forward = getattr(model, "forward", None)
+    if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
+        return
+
+    @wraps(forward)
+    def gated(*args, **kwargs):
+        with forks_wait():
+            return forward(*args, **kwargs)
+
+    model.forward = gated
+    for module in model.modules() if hasattr(model, "modules") else ():
+        if type(module).__name__ == "ModuleList":
+            for layer in module:
+                layer.register_forward_pre_hook(lambda *_: let_waiting_forks_in())
 
 
 def _get(model_name: str | None = None):
@@ -718,6 +754,7 @@ def _load(name: str):
                 finally:
                     _emit_load_reports(report)
             _route_linears_through_onednn(_model)
+            _let_forks_wait(_model)
             _name = name
             if download_pending:
                 # Retire only once the model is constructed: retiring earlier let a failed construction fall through
