@@ -7175,6 +7175,22 @@ def _computer_use_tool(
     return computer_tool(mode)
 
 
+def _browser_points_on_grid(
+    payload, encoder: "Optional[str | Callable[[], str]]", sees: bool
+) -> bool:
+    """Whether this chat's model points on the 0-1000 grid, noted for the browser calls it makes."""
+    from core.inference.computer_use import policy
+    from state.browser_actions import set_point_grid
+    from utils.account_context import current_account_id
+
+    if sees and callable(encoder):
+        encoder = encoder()
+    grid = sees and policy.coordinate_mode(getattr(payload, "model", None), encoder) == "grid"
+    session = getattr(payload, "thread_id", None) or getattr(payload, "session_id", None)
+    set_point_grid(current_account_id(), session, grid)
+    return grid
+
+
 _ASK_USER_STREAK_LIMIT = 2
 
 
@@ -7262,10 +7278,16 @@ async def _select_request_tools(
         # Never in the default catalog: only a chat tab with the browser panel can run them, and it
         # asks by name. Without UI frames the action never reaches a tab, so the tool would only
         # wait out its timeout.
-        from core.inference.browser_agent import BROWSER_SCREENSHOT, BROWSER_TOOLS
+        from core.inference.browser_agent import BROWSER_SCREENSHOT, browser_tools, is_browser_tool
+
+        grid = False
+        if any(is_browser_tool(name) for name in payload.enabled_tools):
+            # Without a screenshot, x and y are page pixels for every model.
+            sees = supports_vision and BROWSER_SCREENSHOT in payload.enabled_tools
+            grid = await asyncio.to_thread(_browser_points_on_grid, payload, encoder, sees)
         tools += [
             tool
-            for tool in BROWSER_TOOLS
+            for tool in browser_tools(grid)
             if tool["function"]["name"] in payload.enabled_tools
             and (supports_vision or tool["function"]["name"] != BROWSER_SCREENSHOT)
         ]
@@ -30743,12 +30765,16 @@ def _audio_cpp_runtime_status() -> dict:
 
 @studio_router.get("/audio/stt/status")
 async def stt_status(
-    model: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    model: Optional[str] = None,
+    check_transformers: bool = True,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
 
     ``model`` extends the Transformers ``downloaded_models`` check to a
     custom Hugging Face repository beyond the curated defaults.
+    ``check_transformers = false`` leaves out the check that imports PyTorch and
+    Transformers: Transformers ``available`` is then null, for not checked.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -30778,7 +30804,9 @@ async def stt_status(
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
-    transformers_available = await asyncio.to_thread(is_available, model)
+    transformers_available = (
+        await asyncio.to_thread(is_available, model) if check_transformers else None
+    )
 
     def downloaded_ids() -> tuple[list[str], list[str], list[str]]:
         transformers = [
