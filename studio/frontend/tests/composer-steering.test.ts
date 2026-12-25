@@ -630,6 +630,7 @@ for (const researched of [true, false]) {
       useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
       useResearchRunStore: { getState: () => ({ claimedThreadIds: { chat: researched } }) },
       compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+      withChatMaxTokens: (chat: unknown) => chat,
       snapshotQueuedChatRunSettings: () => settings,
       chatOwnedSamplingKeys: () => [],
       persistChatModelSelection: { intent: () => 1 },
