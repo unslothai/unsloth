@@ -1,17 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Build Unsloth's version of a TRL trainer when its class is first asked for.
-
-`import unsloth` used to rewrite, compile and run every trainer TRL has (14 on TRL 1.20), about two seconds of each
-start, while a script trains with one of them. Here the modules that hold a trainer's class and its config (`trl`,
-`trl.trainer`, `trl.trainer.dpo_trainer`, ...) watch for those names: `from trl import DPOTrainer`, `trl.DPOConfig`
-or unpickling a config builds that trainer first and hands out the same class as before. TRL's own code reads its
-module globals directly, so it never triggers a build.
-
-Built at import as before: SFT (unsloth.trainer subclasses it), every trainer in a multi-process launch (the ranks
-agree on the generated files, so all of them must build the same one at the same time), a trainer whose
-TRL module was loaded before Unsloth, and all of them with UNSLOTH_LAZY_TRAINERS=0."""
+"""Build a TRL trainer when its class or config is first read. At import instead for SFT (unsloth.trainer subclasses
+it), multi-rank runs (ranks must generate the same files) and UNSLOTH_LAZY_TRAINERS=0."""
 
 import contextlib
 import importlib
@@ -23,9 +14,9 @@ import types
 __all__ = ["build_all", "build_trainer", "lazy_trainers_enabled", "watch_trainer", "when_built"]
 
 _LOCK = threading.RLock()
-_PENDING = {}  # trainer file ("dpo_trainer") -> _Pending
-_WATCHED = "_unsloth_pending_trainers"  # in a watched module's __dict__: {class name: _Pending}
-_CLASSES = {}  # module class -> its watching subclass
+_PENDING = {}
+_WATCHED = "_unsloth_pending_trainers"
+_CLASSES = {}
 
 
 def lazy_trainers_enabled():
@@ -45,8 +36,7 @@ def _trainer_methods():
 
 @contextlib.contextmanager
 def _trainer_as_before(methods):
-    """The builds wrap methods they find on transformers' Trainer (`evaluate`, `train`) and keep them on the subclass.
-    Unsloth's import and model loads wrap the same methods later: show the build the ones it saw at import."""
+    """Show a build the Trainer methods it would have seen at import, not those Unsloth wrapped later."""
     trainer, now = _trainer_methods()
     changed = {
         name: now[name]
@@ -153,9 +143,6 @@ def watch_trainer(
     build,
     owners = (),
 ):
-    """Leave `build()` until a class of trainer `file` is asked for. False: build it now.
-
-    `module` holds the trainer; `owners` are the other modules its class and config are read from."""
     prefix = file.split("_")[0]
     names = [
         name
@@ -175,7 +162,7 @@ def watch_trainer(
         try:
             for owner in modules:
                 _watch(owner, pending)
-        except TypeError:  # a module object whose class cannot be changed
+        except TypeError:
             for owner in modules:
                 _unwatch(owner, pending)
             return False
@@ -184,7 +171,6 @@ def watch_trainer(
 
 
 def when_built(module, name, step):
-    """Run `step()` once the trainer that `module.<name>` waits for is built; False when nothing is pending."""
     with _LOCK:
         pending = (vars(module).get(_WATCHED) or {}).get(name)
         if pending is None or pending.building:
@@ -194,7 +180,6 @@ def when_built(module, name, step):
 
 
 def build_trainer(file):
-    """Build trainer `file` now if it is still pending."""
     pending = _PENDING.get(file)
     if pending is not None:
         pending.run()
@@ -206,6 +191,5 @@ def build_all():
 
 
 def config_module_of(module, file):
-    """The module TRL keeps the trainer's config in (`dpo_config` beside `dpo_trainer`), if it is loaded."""
     package = module.__name__.rpartition(".")[0]
     return sys.modules.get(f"{package}.{file.replace('_trainer', '_config')}")

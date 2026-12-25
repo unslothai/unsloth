@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The names transformers finds by reading every model file at import are kept between starts, and read again when any
-of those files changed. In fresh processes, on a small stand-in package and on the installed transformers."""
-
 import json
 import os
 import subprocess
@@ -70,7 +67,6 @@ def define_import_structure(module_path, prefix = None):
 
 @pytest.fixture
 def package(tmp_path):
-    """A small `transformers` whose scan returns what the real one does."""
     site = tmp_path / "site"
     models = site / "transformers" / "models"
     (site / "transformers" / "utils").mkdir(parents = True)
@@ -131,7 +127,6 @@ def test_the_list_is_kept_and_a_changed_file_is_seen(package, tmp_path):
         _run(site, tmp_path)["names"] == _run(site, tmp_path, "without")["names"] != scan["names"]
     )
 
-    # Same size, only the modification time tells.
     before = changed.stat()
     changed.write_text('__all__ = ["twoModel", "twoOthex"]\n')
     os.utime(changed, ns = (before.st_atime_ns, before.st_mtime_ns + 1_000_000))
@@ -155,7 +150,6 @@ def test_a_bad_or_unwritable_store_and_the_switch_fall_back_to_the_scan(package,
     assert _run(site, tmp_path)["read"] == 0
     off = _run(site, tmp_path, UNSLOTH_IMPORT_INDEX = "0")
     assert off["read"] == 8 and off["finders"] == 0 and off["names"] == scan["names"]
-    # The folder cannot be made: its parent is a file.
     (tmp_path / "file").write_text("")
     blocked = _run(site, tmp_path, cache = tmp_path / "file")
     assert blocked["names"] == scan["names"] and blocked["read"] == 8

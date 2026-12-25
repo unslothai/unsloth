@@ -5920,7 +5920,6 @@ def _build_trl_trainer_when_asked(
     experimental_name = None,
     module = None,
 ):
-    """Build this trainer the first time its class or config is read (_lazy_trainers.py). False: build it now."""
     import trl
     import trl.trainer
     from ._lazy_trainers import config_module_of, watch_trainer
@@ -5955,7 +5954,6 @@ def _build_trl_trainer_when_asked(
 
 @_compile_versions_scope
 def patch_trl_rl_trainers(when_asked = False):
-    """Build Unsloth's version of every TRL trainer: now, or with `when_asked` each one when its class is first read."""
     import trl.trainer
 
     all_trainers = dir(trl.trainer)
@@ -5976,7 +5974,7 @@ def patch_trl_rl_trainers(when_asked = False):
 
     lazy = when_asked and lazy_trainers_enabled()
     if not lazy:
-        build_all()  # those the import left waiting
+        build_all()
     for trainer in all_trainers:
         try:
             if lazy and trainer != "sft_trainer" and _build_trl_trainer_when_asked(trainer):

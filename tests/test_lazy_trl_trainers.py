@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`import unsloth` leaves the TRL trainers it patches unbuilt until their class is asked for, and then hands out the
-same classes, whatever is asked first and through whichever module. CPU only, in fresh processes."""
-
 import json
 import os
 import subprocess
@@ -220,7 +217,6 @@ print("RESULT " + json.dumps(dict(
 @pytest.mark.parametrize("trl_first", [False, True])
 @pytest.mark.parametrize("which", ["sft", "dpo"])
 def test_a_subclass_and_its_config_are_as_before(tmp_path, which, trl_first):
-    """Also with `from trl import ...` above `import unsloth`: the script then holds the class TRL gave it."""
     names = "SFTConfig, SFTTrainer" if which == "sft" else "DPOConfig, DPOTrainer"
     script = (f"from trl import {names}\n" if trl_first else "") + _HEAD + _SUBCLASS
     eager = _run(script, tmp_path / "e", which, UNSLOTH_LAZY_TRAINERS = "0")

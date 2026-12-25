@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Remember which transformers file defines which name.
-
-`import transformers` opens and reads every file under transformers/models (about 3,600) to list the public names, at
-every start: about a second. The list only depends on those files, so it is kept in ~/.cache/unsloth/import_index and
-used again while every file there still has the same name, size and modification time. Anything unexpected takes
-transformers' own scan. UNSLOTH_IMPORT_INDEX=0 turns it off. Stdlib only."""
+"""Keeps transformers' model-file scan between starts, until the scan or a model file changes. Stdlib only."""
 
 import functools
 import hashlib
@@ -19,7 +14,7 @@ __all__ = ["install"]
 
 _TARGET = "transformers.utils.import_utils"
 _FORMAT = 1
-_KEEP = 8  # one file per environment
+_KEEP = 8
 
 
 def _cache_dir():
@@ -28,7 +23,6 @@ def _cache_dir():
 
 
 def _signature(models, import_utils):
-    """Name, size and modification time of everything the scan reads, and of the scan itself."""
     digest = hashlib.sha256(f"{_FORMAT}\0{models}".encode("utf-8", "surrogatepass"))
     stat = os.stat(import_utils)
     digest.update(f"{stat.st_size} {stat.st_mtime_ns}".encode())
@@ -134,7 +128,7 @@ def _remembering(module):
                 index.put(prefix, found)
             except Exception:
                 pass
-        state[prefix] = found  # the scan is an lru_cache: the same object again
+        state[prefix] = found
         return found
 
     def cache_clear():
@@ -149,8 +143,6 @@ def _remembering(module):
 
 
 class _Finder:
-    """Finds transformers.utils.import_utils as usual and wraps its scan once it is loaded."""
-
     def find_spec(
         self,
         name,
