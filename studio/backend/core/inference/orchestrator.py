@@ -8,6 +8,7 @@ Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the 
 Pattern follows core/training/training.py."""
 
 from core.inference.chat_template_helpers import joined_to_partial
+from core.inference.decode_rate import summed_decode_rate
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
 import contextvars
@@ -416,15 +417,11 @@ def _summed_tool_loop_stats(total, turn):
     prior = total.get("timings") or {}
     # Folded unconditionally as in llama.cpp, so a turn with no timings keeps the running totals.
     if timings or prior:
+        rate = summed_decode_rate((prior, timings))
         for field in ("predicted_ms", "predicted_n"):
             timings[field] = (timings.get(field) or 0) + (prior.get(field) or 0)
-        # Rates come from the summed totals, not the last turn, which would contradict the counts.
-        predicted_ms = timings.get("predicted_ms") or 0
-        predicted_n = timings.get("predicted_n") or 0
-        timings["predicted_per_token_ms"] = (predicted_ms / predicted_n) if predicted_n else 0.0
-        timings["predicted_per_second"] = (
-            (predicted_n / (predicted_ms / 1000.0)) if predicted_ms else 0.0
-        )
+        timings["predicted_per_token_ms"] = (1000.0 / rate) if rate else 0.0
+        timings["predicted_per_second"] = rate
         summed["timings"] = timings
     return summed
 

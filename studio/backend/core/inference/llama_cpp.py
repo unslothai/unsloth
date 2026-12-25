@@ -35,6 +35,7 @@ import re
 import struct
 from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
+from core.inference.decode_rate import summed_decode_rate
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
@@ -18686,7 +18687,7 @@ def _hybrid_keep_budget(
     return (need, left) if left >= _HYBRID_KEEP_MIN_CHECKPOINTS else None
 
 
-# Windows, an NVIDIA card that holds the whole model: keep the host-RAM prompt cache, sized as everywhere else; "off" is
+# Windows, model whole on the card: the host-RAM prompt cache is sized as everywhere else; "off" is
 # --cache-ram 0. #5749 turned the cache off together with the checkpoints for a CPU load that its thread limits fixed.
 # RTX 5090, Windows: back to a 29K chat 3.76 -> 0.25 s, less CPU time, the cache commits what it holds and nothing more.
 _WIN_FULL_PROMPT_CACHE_ENV = "UNSLOTH_WINDOWS_PROMPT_CACHE"
@@ -45202,6 +45203,7 @@ class LlamaCppBackend:
                 _one_chat_bytes = 0
                 _size_win_full_cache = False
                 _win_full_cache_ram: Optional[int] = None
+                _win_radeon_parks = False
                 # Set by the except arm below: the placement threw, so nothing was priced.
                 _placement_unpriced = False
                 _managed_lazy_flags: Optional[list[str]] = None
@@ -55316,6 +55318,16 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
+                    # ROCm reads every chat's cells: idle chats go to RAM. R9700, Gemma 4 with 8K/40K idle: 1.27x/1.47x faster.
+                    _win_radeon_parks = (
+                        sys.platform == "win32"
+                        and not is_vulkan_backend
+                        and gpu_indices is not None
+                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                        and not self._sysmem_fallback_risk()  # a CUDA build beside a ROCm torch
+                        and self._llama_server_runs_on_rocm(binary)
+                        and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
+                    )
                     # Windows full offload (never use_fit) states its cache with the Windows cache flags below.
                     _size_win_full_cache = (
                         sys.platform == "win32"
@@ -55323,8 +55335,8 @@ class LlamaCppBackend:
                         and gpu_indices is not None
                         and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and _moe_switch(_WIN_FULL_PROMPT_CACHE_ENV) != "off"
-                        # NVIDIA only: the copy to RAM was never measured on a Windows Radeon or with Vulkan.
-                        and self._sysmem_fallback_risk()
+                        # Never measured: a Radeon with one slot, and Vulkan.
+                        and (self._sysmem_fallback_risk() or _win_radeon_parks)
                         and not is_vulkan_backend
                         # An RTX Spark charges GPU memory and this cache to the same Windows commit: keep 0 there.
                         and not (
@@ -55464,6 +55476,15 @@ class LlamaCppBackend:
                                 _planned_cache_ram,
                                 max(0, _moe_expert_bytes - _moe_host_expert_bytes),
                             )
+                        # The server drops a parked chat its cache cannot take: short of RAM, idle chats stay on the card.
+                        if (
+                            _win_radeon_parks
+                            and _size_win_full_cache
+                            and _planned_cache_ram is not None
+                            and _planned_cache_ram * 1024**2
+                            < min(_saved_state, _LLAMA_CACHE_RAM_DEFAULT_MIB * 1024**2)
+                        ):
+                            _planned_cache_ram = 0
                         if (
                             _planned_cache_ram is not None
                             and _planned_cache_ram < _LLAMA_CACHE_RAM_DEFAULT_MIB
@@ -55543,6 +55564,7 @@ class LlamaCppBackend:
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
                     _win_full_cache_ram = None
+                    _win_radeon_parks = False
                     _placement_unpriced = True
                     _gemma_resident_draft_ub = None
                     kv_cache_bytes = None
@@ -57591,7 +57613,11 @@ class LlamaCppBackend:
                             self._sized_cache_ram_flags = list(_cache_flags_emitted)
                             # Idle chats stay on the card, as with 0: only a displaced one is copied to RAM.
                             _slots = _extra_args_n_parallel(extra_args, {}) or n_parallel
-                            if _slots > 1 and server_caps.get("supports_cache_idle_slots"):
+                            if (
+                                _slots > 1
+                                and not _win_radeon_parks
+                                and server_caps.get("supports_cache_idle_slots")
+                            ):
                                 _idle_slot_flags = ["--no-cache-idle-slots"]
                     else:
                         unsupported_cache_flags.append("--cache-ram")
@@ -70110,8 +70136,7 @@ class LlamaCppBackend:
 
         _accumulated_completion_tokens = 0
         _loop_reasoning: list[str] = []
-        _accumulated_predicted_ms = 0.0
-        _accumulated_predicted_n = 0
+        _prior_passes: list[dict] = []
         _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None
@@ -70271,13 +70296,14 @@ class LlamaCppBackend:
             if not (usage or timings or _accumulated_completion_tokens or finish_reason):
                 return None
             _mt = dict(timings) if timings else {}
-            if _accumulated_predicted_ms or _accumulated_predicted_n:
-                _mt["predicted_ms"] = _mt.get("predicted_ms", 0) + _accumulated_predicted_ms
-                _mt["predicted_n"] = _mt.get("predicted_n", 0) + _accumulated_predicted_n
+            if any(p.get("predicted_ms") or p.get("predicted_n") for p in _prior_passes):
+                _passes = [*_prior_passes, _mt]
+                _rate = summed_decode_rate(_passes)
+                for _field in ("predicted_ms", "predicted_n"):
+                    _mt[_field] = sum(p.get(_field) or 0 for p in _passes)
                 if _mt["predicted_ms"] > 0:
-                    _mt["predicted_per_second"] = _mt["predicted_n"] / (
-                        _mt["predicted_ms"] / 1000.0
-                    )
+                    _mt["predicted_per_second"] = _rate
+                    _mt["predicted_per_token_ms"] = 1000.0 / _rate if _rate else 0.0
             _usage = {
                 "prompt_tokens": _fp,
                 "completion_tokens": _tc,
@@ -71518,8 +71544,7 @@ class LlamaCppBackend:
                                 if chunk_data.get("type") == _CALLS_TAKEN_BACK:
                                     _accumulated_completion_tokens += chunk_data["spent"]
                                     _it_b = _iter_timings or {}
-                                    _accumulated_predicted_ms += _it_b.get("predicted_ms", 0)
-                                    _accumulated_predicted_n += _it_b.get("predicted_n", 0)
+                                    _prior_passes.append(_it_b)
                                     _iter_timings = _iter_usage = None
                                     if has_structured_tc or detect_state != _S_DRAINING:
                                         # What follows may be a call, told as at the start of a reply.
@@ -72278,8 +72303,7 @@ class LlamaCppBackend:
                                     )
                                     _cut_reply_tokens += _spent_c
                                     _it_c = _iter_timings or {}
-                                    _accumulated_predicted_ms += _it_c.get("predicted_ms", 0)
-                                    _accumulated_predicted_n += _it_c.get("predicted_n", 0)
+                                    _prior_passes.append(_it_c)
                                     _continuation_credits += 1
                                     yield {"type": "status", "text": ""}
                                     yield {
@@ -72396,8 +72420,7 @@ class LlamaCppBackend:
                                     _continuation_max_tokens = _cap_left_l
                                 _accumulated_completion_tokens += _fu_l.get("completion_tokens", 0)
                                 _it_l = _iter_timings or {}
-                                _accumulated_predicted_ms += _it_l.get("predicted_ms", 0)
-                                _accumulated_predicted_n += _it_l.get("predicted_n", 0)
+                                _prior_passes.append(_it_l)
                                 # Blank status first so the route resets its text cursor.
                                 _continuation_credits += 1
                                 yield {"type": "status", "text": ""}
@@ -72514,8 +72537,7 @@ class LlamaCppBackend:
                             _fu_r = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
                             _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
                             _it_r = _iter_timings or {}
-                            _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
-                            _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                            _prior_passes.append(_it_r)
                             # Blank first (the route resets its cursor only on empty status).
                             yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
@@ -72857,8 +72879,7 @@ class LlamaCppBackend:
                             _continuation_credits += 1
                             _accumulated_completion_tokens += spent
                             timings = _iter_timings or {}
-                            _accumulated_predicted_ms += timings.get("predicted_ms", 0)
-                            _accumulated_predicted_n += timings.get("predicted_n", 0)
+                            _prior_passes.append(timings)
                             if opened:
                                 yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": status}
@@ -73003,8 +73024,7 @@ class LlamaCppBackend:
                 _reply_room.replied(_replied_tokens)
                 _accumulated_completion_tokens += _replied_tokens
                 _it = _iter_timings or {}
-                _accumulated_predicted_ms += _it.get("predicted_ms", 0)
-                _accumulated_predicted_n += _it.get("predicted_n", 0)
+                _prior_passes.append(_it)
                 # Reuses llama-server's reported usage (no recount); sent after the first tool starts.
                 _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
 
@@ -75102,8 +75122,7 @@ class LlamaCppBackend:
                             )
                             _accumulated_completion_tokens += _fu_f.get("completion_tokens", 0)
                             _it_f = _metadata_timings or {}
-                            _accumulated_predicted_ms += _it_f.get("predicted_ms", 0)
-                            _accumulated_predicted_n += _it_f.get("predicted_n", 0)
+                            _prior_passes.append(_it_f)
                             _stream_done = False
                             _metadata_finish_reason = None
                             # Reset per attempt so the next one is not charged twice.
@@ -75209,8 +75228,7 @@ class LlamaCppBackend:
                                 )
                                 _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
                                 _it_r = _metadata_timings or {}
-                                _accumulated_predicted_ms += _it_r.get("predicted_ms", 0)
-                                _accumulated_predicted_n += _it_r.get("predicted_n", 0)
+                                _prior_passes.append(_it_r)
                                 _stream_done = False
                                 _metadata_finish_reason = None
                                 # Reset per attempt so the next one is not charged twice.
@@ -75320,8 +75338,7 @@ class LlamaCppBackend:
                         )
                         _accumulated_completion_tokens += _fu_t.get("completion_tokens", 0)
                         _it_t = _metadata_timings or {}
-                        _accumulated_predicted_ms += _it_t.get("predicted_ms", 0)
-                        _accumulated_predicted_n += _it_t.get("predicted_n", 0)
+                        _prior_passes.append(_it_t)
                         _stream_done = False
                         _metadata_finish_reason = None
                         _metadata_usage = None
