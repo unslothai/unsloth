@@ -61,8 +61,7 @@ def _normalize(path, pathmod):
 
 
 def system_dirs(windir, pathmod = _os.path):
-    # SysWOW64 too: a 32-bit elevated shell opens there, same unwritable folder.
-    return [_normalize(pathmod.join(windir, name), pathmod) for name in ("System32", "SysWOW64")]
+    return [_normalize(windir, pathmod)]
 
 
 def is_system_dir(
@@ -81,7 +80,7 @@ def is_system_dir(
     roots = [windir] if isinstance(windir, str) else list(windir)
     normalized = _normalize(cwd, pathmod)
     return any(
-        normalized == directory or normalized.startswith(directory + sep)
+        normalized == directory or normalized.startswith(directory.rstrip(sep) + sep)
         for root in roots
         for directory in system_dirs(root, pathmod)
     )
