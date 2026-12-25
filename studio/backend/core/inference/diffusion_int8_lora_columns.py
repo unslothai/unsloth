@@ -304,7 +304,7 @@ def quantize(
     s = max(abs(float(strength)), 1e-6)
     norm = a.norm(dim = 1).clamp_min(1e-30) * s
     # alpha splits a product's 14 bits between p (room up to ``hi``) and q
-    # p = 127 for a row of codes at 60 degrees to a. The closest row of six public FLUX.3 klein LoRAs gave p = 93.
+    # p = 127 for a row of codes at 60 degrees to a. The closest row of 11 public FLUX.3 klein LoRAs gave p = 105.
     hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
     need = float((lo / hi).max())
