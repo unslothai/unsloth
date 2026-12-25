@@ -3356,6 +3356,17 @@ def _quantised_streaming() -> bool:
     return bool(_quantised_streaming_capability)
 
 
+# Set where a probe could not run at all, so that a broken install still gets a verdict.
+_media_probe_failed = False
+
+
+def _media_capabilities_pending() -> bool:
+    """The dense quant and streaming entries still hold their defaults, so the picker gives no verdict from them."""
+    return not _media_probe_failed and (
+        _dense_quant_capability is None or _quantised_streaming_capability is None
+    )
+
+
 def _nvidia_backend() -> bool:
     """CUDA, not ROCm. Torch-free once the hardware is detected."""
     try:
@@ -3520,6 +3531,7 @@ def get_system_info(
     fingerprint a host, which matters in -H 0.0.0.0 / Colab / Tauri-relayed
     setups where remote callers can reach /api/system.
     """
+    global _media_probe_failed
     import platform
     import psutil
     import os
@@ -3551,7 +3563,9 @@ def get_system_info(
                     logger.debug("dense quant capability unavailable: %s", exc)
                 try:
                     _refresh_quantised_streaming_capability()
+                    _media_probe_failed = False
                 except Exception as exc:
+                    _media_probe_failed = True
                     logger.debug("quantised streaming capability unavailable: %s", exc)
 
     gpu_info, inference_gpu_info = _get_cached_system_gpu_info(
@@ -3676,6 +3690,8 @@ def get_system_info(
         "slow_media_rows": dict(_slow_media_rows),
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
+        # Until then the entries above say "no" for "not known yet". Additive key.
+        "media_capabilities_pending": _media_capabilities_pending(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.

@@ -29,6 +29,29 @@ def test_the_bit_defaults_to_unknown_until_resolved():
     assert "_quantised_streaming_capability: Optional[bool] = None" in _MAIN
 
 
+@pytest.mark.parametrize(
+    "dense, streaming, failed, pending",
+    [
+        (None, None, False, True),
+        (True, None, False, True),
+        (None, True, False, True),
+        (False, False, False, False),
+        (True, True, False, False),
+        (False, None, True, False),
+    ],
+)
+def test_a_default_is_marked_until_the_probe_has_answered(dense, streaming, failed, pending):
+    """The picker read "not looked yet" as "no" and called a model that runs on the card too large."""
+    assert '"media_capabilities_pending": _media_capabilities_pending()' in _src("get_system_info")
+    namespace: dict = {
+        "_dense_quant_capability": dense,
+        "_quantised_streaming_capability": streaming,
+        "_media_probe_failed": failed,
+    }
+    exec(_src("_media_capabilities_pending"), namespace)  # noqa: S102
+    assert namespace["_media_capabilities_pending"]() is pending
+
+
 @pytest.mark.parametrize("cached, expected", [(None, False), (False, False), (True, True)])
 def test_the_polled_reader_answers_from_the_cache_without_importing(monkeypatch, cached, expected):
     """A poll never imports diffusers: with every import poisoned it still answers the cached bit."""

@@ -226,6 +226,30 @@ def test_media_capabilities_are_probed_only_for_the_picker(cold, monkeypatch, pr
     )
 
 
+def test_a_probe_that_cannot_run_is_an_answer_for_the_picker(cold, monkeypatch):
+    class HardwareSnapshotReached(Exception):
+        pass
+
+    def snapshot(*args, **kwargs):
+        raise HardwareSnapshotReached
+
+    def broken():
+        raise ImportError("diffusers")
+
+    monkeypatch.setattr(cold, "_get_cached_system_gpu_info", snapshot)
+    monkeypatch.setattr(cold, "background_media_import", lambda: nullcontext(True))
+    monkeypatch.setattr(cold, "gate_torch_stack_import", lambda *args: None)
+    monkeypatch.setattr(cold, "_refresh_dense_quant_capability", lambda: None)
+    monkeypatch.setattr(cold, "_dense_quant_capability", None)
+    monkeypatch.setattr(cold, "_quantised_streaming_capability", None)
+    monkeypatch.setattr(cold, "_media_probe_failed", False)
+    assert cold._media_capabilities_pending() is True
+    monkeypatch.setattr(cold, "_refresh_quantised_streaming_capability", broken)
+    with pytest.raises(HardwareSnapshotReached):
+        cold.get_system_info(current_subject = "owner", probe_media = True)
+    assert cold._media_capabilities_pending() is False
+
+
 @pytest.mark.parametrize("mask", range(32))
 def test_post_warm_respects_every_feature_combination(maintenance, monkeypatch, mask):
     from utils.ml_warmup_settings import effective_ml_warmup_features

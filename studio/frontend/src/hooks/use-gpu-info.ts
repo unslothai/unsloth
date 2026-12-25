@@ -62,6 +62,8 @@ export interface GpuInfo {
   checkpointQuantDequantOnly?: readonly string[];
   /** Group offload can stream torchao weights. Absent or false until resolved and on older backends. */
   quantisedStreaming?: boolean;
+  /** The dense quant and streaming fields are defaults: the backend has not looked yet. */
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: Readonly<
     Record<string, readonly ReportedOffloadFitTier[]>
   >;
@@ -218,6 +220,7 @@ function toGpuInfo(
       data?.checkpoint_quant_dequant_only,
     ),
     quantisedStreaming: data?.quantised_streaming === true,
+    mediaCapabilitiesPending: data?.media_capabilities_pending === true,
     extraOffloadFitTiers: normalizeReportedOffloadFitTiers(
       data?.diffusers_offload_tiers,
     ),
