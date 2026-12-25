@@ -16925,10 +16925,11 @@ def fix_compressed_tensors_model_setup():
         for module in self.__dict__.pop("_unsloth_packed_embeddings", ()):
             module.__dict__.pop("weight", None)
         result = after(self, model, *args, **kwargs)
-        # For every format: a compiled layer (the Qwen3 MoE router) cannot trace what the first forward leaves behind.
-        from .models.mxfp4_compressed_linear import _unwrap_offload_after_lazy_decompress
-
-        _unwrap_offload_after_lazy_decompress(model)
+        # Compiled layers cannot trace what the first forward leaves behind. The CPU backend compiles none and must
+        # not import the GPU model package.
+        if not getattr(sys.modules.get(__package__), "_IS_CPU_BACKEND", False):
+            from .models.mxfp4_compressed_linear import _unwrap_offload_after_lazy_decompress
+            _unwrap_offload_after_lazy_decompress(model)
         return result
 
     CompressedTensorsHfQuantizer._process_model_after_weight_loading = (
