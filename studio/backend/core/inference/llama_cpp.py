@@ -14026,6 +14026,27 @@ def _tensor_split_share_buffers_env(cmd: Sequence[str], env: Mapping[str, str]) 
     return {**env, _SHARE_COMPUTE_BUFFERS_ENV: "0"}
 
 
+_LOGITS_PRESERVE_ENV = "LLAMA_SHARED_LOGITS_PRESERVE"
+
+
+def _kv_lend_logits_env(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[dict]:
+    """``env`` for a build that frees the last reply's logits before saving them when the KV is resized, else None.
+    Only shared compute buffers need the save: without sharing it is left out, with sharing KEEP is."""
+    try:
+        keeps = all(int(env.get(name) or 0) > 0 for name in ("LLAMA_KV_LEND", _KV_LEND_KEEP_ENV))
+    except ValueError:
+        return None
+    if not cmd or not keeps or _LOGITS_PRESERVE_ENV in env:
+        return None
+    if _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0])):
+        return None
+    if env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0":
+        return {**env, _LOGITS_PRESERVE_ENV: "0"}
+    if _KV_LEND_KEEP_ENV in os.environ:
+        return None
+    return {k: v for k, v in env.items() if k != _KV_LEND_KEEP_ENV}
+
+
 def _moe_layer_major_batch_env(
     env: Mapping[str, str],
     cmd: Sequence[str],
@@ -16517,6 +16538,8 @@ _QWEN4_ARCHS = frozenset({"qwen4exp"})
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
 _KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
 _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
+# First public in b13656-mix-4a00bd3, the first build that saves the logits before it frees them (unslothai/llama.cpp#929).
+_KV_LEND_SAMPLED_MARKER = b"LLAMA_KV_LEND_DRAFT"
 _KV_LEND_KEEP_CELLS = 8192
 _KV_LEND_KEEP_SETS = (
     (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
@@ -16525,6 +16548,10 @@ _KV_LEND_KEEP_SETS = (
     ("LLAMA_KV_LEND_SHRINK_FIRST", "1"),  # shrink at the first short request
     ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
 )
+
+
+def _kv_lend_saves_logits_first(lib_dir: Optional[Path]) -> bool:
+    return _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_SAMPLED_MARKER)
 
 
 # Prompt kernels of the ROCm library with fp16 matrix instructions. One R9700 (gfx1201), Qwen4-35B-A3B UD-Q4_K_XL whole on
@@ -42948,6 +42975,7 @@ class LlamaCppBackend:
         _tsb_env = _tensor_split_share_buffers_env(cmd, env)
         if _tsb_env is not None:
             env = _tsb_env
+        env = _kv_lend_logits_env(cmd, env) or env
         self._follow_swapped_cache_ram(cmd)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
@@ -60225,6 +60253,9 @@ class LlamaCppBackend:
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
+                        _attempt_env = (
+                            _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
+                        )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -75332,6 +75363,7 @@ _binary_scan.register(
 _binary_scan.register(
     _LLAMA_LIB_GLOBS,
     _HOST_FORCED_TABLE_MARKER,
+    re.compile(re.escape(_KV_LEND_SAMPLED_MARKER)),
     *(
         _env_marker(name)
         for name in (
