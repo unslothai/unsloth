@@ -7175,6 +7175,22 @@ def _computer_use_tool(
     return computer_tool(mode)
 
 
+def _browser_points_on_grid(
+    payload, encoder: "Optional[str | Callable[[], str]]", sees: bool
+) -> bool:
+    """Whether this chat's model points on the 0-1000 grid, noted for the browser calls it makes."""
+    from core.inference.computer_use import policy
+    from state.browser_actions import set_point_grid
+    from utils.account_context import current_account_id
+
+    if sees and callable(encoder):
+        encoder = encoder()
+    grid = sees and policy.coordinate_mode(getattr(payload, "model", None), encoder) == "grid"
+    session = getattr(payload, "thread_id", None) or getattr(payload, "session_id", None)
+    set_point_grid(current_account_id(), session, grid)
+    return grid
+
+
 _ASK_USER_STREAK_LIMIT = 2
 
 
@@ -7262,10 +7278,16 @@ async def _select_request_tools(
         # Never in the default catalog: only a chat tab with the browser panel can run them, and it
         # asks by name. Without UI frames the action never reaches a tab, so the tool would only
         # wait out its timeout.
-        from core.inference.browser_agent import BROWSER_SCREENSHOT, BROWSER_TOOLS
+        from core.inference.browser_agent import BROWSER_SCREENSHOT, browser_tools, is_browser_tool
+
+        grid = False
+        if any(is_browser_tool(name) for name in payload.enabled_tools):
+            # Without a screenshot, x and y are page pixels for every model.
+            sees = supports_vision and BROWSER_SCREENSHOT in payload.enabled_tools
+            grid = await asyncio.to_thread(_browser_points_on_grid, payload, encoder, sees)
         tools += [
             tool
-            for tool in BROWSER_TOOLS
+            for tool in browser_tools(grid)
             if tool["function"]["name"] in payload.enabled_tools
             and (supports_vision or tool["function"]["name"] != BROWSER_SCREENSHOT)
         ]
@@ -22802,6 +22824,28 @@ def _require_resolved_base_access(config) -> None:
             account_access.require_model_access(meta_base)
 
 
+def _refuse_missing_adapter_base(config) -> None:
+    from utils.models.model_config import local_model_label
+    from utils.paths import local_path_is_missing
+
+    base = getattr(config, "base_model", None)
+    if not getattr(config, "is_lora", False) or not isinstance(base, str):
+        return
+    base = base.strip()
+    if not base or not local_path_is_missing(base):
+        return
+    # An Apple host may load an MLX repo in place of the base it names.
+    if _mlx_base_for_config(config):
+        return
+    raise HTTPException(
+        status_code = 400,
+        detail = (
+            f"This adapter needs its base model '{local_model_label(base)}', which was not found. "
+            "It may have been moved or deleted, or its drive may not be connected."
+        ),
+    )
+
+
 def _export_metadata_base(folder) -> Optional[str]:
     if not folder:
         return None
@@ -23663,6 +23707,7 @@ async def _load_model_impl(
                 detail = f"Invalid model identifier: {model_log_label}",
             )
         await asyncio.to_thread(_require_resolved_base_access, config)
+        await asyncio.to_thread(_refuse_missing_adapter_base, config)
 
         # Resolve inherited extras once before command-dependent preflights.
         extra_llama_args = _resolve_inherited_extra_args(
@@ -23799,8 +23844,8 @@ async def _load_model_impl(
 
         # Effective quantization (LoRA can flip 4-bit -> 16-bit); guard + load reuse it.
         preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
-        effective_load_in_4bit = _effective_load_in_4bit(
-            config, request.load_in_4bit and not preserve_mlx_dtype
+        effective_load_in_4bit = await asyncio.to_thread(
+            _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
         if not preserve_mlx_dtype and effective_load_in_4bit != request.load_in_4bit:
             logger.info(
@@ -24846,6 +24891,7 @@ async def validate_model(
         LlamaServerNotFoundError,
         _hf_offline_if_unreachable_for,
     )
+    from utils.models.model_config import LocalModelMissingError
 
     native_grant_backed = False
     model_log_label = request.model_path
@@ -24897,6 +24943,9 @@ async def validate_model(
                 status_code = 400,
                 detail = f"Invalid model identifier: {model_log_label}",
             )
+        # Access first, as in /load: a managed account must not learn which paths exist.
+        await asyncio.to_thread(_require_resolved_base_access, config)
+        await asyncio.to_thread(_refuse_missing_adapter_base, config)
         if request.engine != "auto":
             # The picker unloads the resident once this passes, so /load's engine checks run here too.
             _reject_unsupported_managed_kind(request, config)
@@ -25001,16 +25050,19 @@ async def validate_model(
                 ):
                     raise HTTPException(status_code = 400, detail = str(exc)) from exc
         preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
-        effective_load_in_4bit = _effective_load_in_4bit(
-            config, request.load_in_4bit and not preserve_mlx_dtype
+        effective_load_in_4bit = await asyncio.to_thread(
+            _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
         placement = await _preflight_native_audio_placement(config, request, placement)
 
         # Cover [adapter, base]: either repo can ship auto_map code or a poisoned pickle.
         from core.inference.native_audio import native_audio_security_targets
 
-        security_targets = native_audio_security_targets(
-            config.identifier, getattr(config, "audio_type", None), request.hf_token
+        security_targets = await asyncio.to_thread(
+            native_audio_security_targets,
+            config.identifier,
+            getattr(config, "audio_type", None),
+            request.hf_token,
         )
         try:
             from utils.models.model_config import get_base_model_from_lora_identifier
@@ -25217,6 +25269,9 @@ async def validate_model(
     except HTTPException as http_error:
         # The `model_log_label` in the detail is the RESOLVED path.
         raise _handle_restored_http_exception(http_error) from http_error
+    except LocalModelMissingError as e:
+        logger.warning("Refused a missing local model: %s", e)
+        raise HTTPException(status_code = 400, detail = str(e))
     except LlamaServerNotFoundError as e:
         # Missing GGUF runtime: 400 with the install message, not a generic "Invalid model".
         logger.warning("GGUF runtime missing while validating '%s': %s", request.model_path, e)
@@ -30743,12 +30798,16 @@ def _audio_cpp_runtime_status() -> dict:
 
 @studio_router.get("/audio/stt/status")
 async def stt_status(
-    model: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    model: Optional[str] = None,
+    check_transformers: bool = True,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
 
     ``model`` extends the Transformers ``downloaded_models`` check to a
     custom Hugging Face repository beyond the curated defaults.
+    ``check_transformers = false`` leaves out the check that imports PyTorch and
+    Transformers: Transformers ``available`` is then null, for not checked.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -30778,7 +30837,9 @@ async def stt_status(
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
-    transformers_available = await asyncio.to_thread(is_available, model)
+    transformers_available = (
+        await asyncio.to_thread(is_available, model) if check_transformers else None
+    )
 
     def downloaded_ids() -> tuple[list[str], list[str], list[str]]:
         transformers = [
@@ -36316,12 +36377,44 @@ async def _proxy_to_external_provider(
             )
     _served_template = None
     _date_provider_type = None if _external_nudge else provider_type
-    if (
+    _date_asks_server = (
         _date_provider_type in ("llama_cpp", "custom")
         and not _date_gate_blocks(request, run_studio_tool_loop)
-        and current_date_prompt_line(request = request)
+        and bool(current_date_prompt_line(request = request))
         and not any(m.get("role") in ("system", "developer") for m in chat_messages)
-    ):
+    )
+    if provider_type == "custom" and api_type == "chat_completions" and managed is None:
+        # As stream_chat_completion and the tool healing below decide it.
+        _asks_engine = (
+            run_studio_tool_loop
+            or bool(_upstream_heal_names(payload, provider_type))
+            or _continue_final_message(payload)
+            or any(
+                value is not None
+                for value in (
+                    _top_k_explicit,
+                    _min_p_explicit,
+                    _repetition_penalty_explicit,
+                    payload.enable_thinking,
+                    payload.reasoning_effort,
+                    payload.preserve_thinking,
+                )
+            )
+        )
+        # Each of these is a round trip to a remote server before the chat request can leave.
+        await client.ask_ahead(
+            model,
+            ollama = _date_asks_server,
+            # Where a step before the request body asks it: a window known earlier adds include_usage.
+            window = _effective_max_tokens(payload) is None
+            or (
+                payload.context_overflow == "truncate_oldest"
+                and not payload.context_window
+                and (not payload.compaction_threshold or (_ui_events and payload.stream))
+            ),
+            engine = _asks_engine,
+        )
+    if _date_asks_server:
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
             payload._served_template = _served_template
