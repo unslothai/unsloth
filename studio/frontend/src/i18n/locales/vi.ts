@@ -2753,6 +2753,16 @@ export const vi = {
         sttLoaded: "Đã nạp",
         sttUnavailable:
           "Chưa được cài đặt trên máy chủ này. Chạy `unsloth studio update` để bật đọc chính tả cục bộ.",
+        sttWhisperCppPending:
+          "whisper.cpp chưa được cài đặt nên đọc chính tả dùng Transformers. Studio sẽ cài đặt trong nền ngay khi có phiên bản phù hợp.",
+        sttWhisperCppMissing:
+          "whisper.cpp không được cài đặt nên đọc chính tả dùng Transformers.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp bị thiếu tệp nên đọc chính tả dùng Transformers.",
+        sttWhisperCppRepair:
+          "Chạy `unsloth studio update` để sửa.",
+        sttWhisperCppFailed:
+          "whisper.cpp gặp lỗi nên đọc chính tả dùng Transformers cho đến khi Studio khởi động lại.",
         sttRetry: "Thử lại",
         sttDownloadChecking: "Đang kiểm tra trạng thái tải xuống…",
         sttNotDownloaded: "Chưa tải xuống",
