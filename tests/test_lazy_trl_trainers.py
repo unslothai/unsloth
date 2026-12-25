@@ -176,3 +176,41 @@ print("RESULT " + json.dumps(Hasher.hash(names["rows"])))
 def test_a_function_that_uses_trl_keeps_its_dataset_cache(tmp_path):
     eager = _run(_DATASET_HASH, tmp_path / "e", UNSLOTH_LAZY_TRAINERS = "0")
     assert _run(_DATASET_HASH, tmp_path / "l") == eager
+
+
+_SUBCLASS = r"""
+if sys.argv[1] == "sft":
+    from trl import SFTConfig as Config, SFTTrainer as Base
+else:
+    from trl import DPOConfig as Config, DPOTrainer as Base
+
+class Mine(Base):
+    def log(self, *args, **kwargs):
+        return super().log(*args, **kwargs)
+
+@__import__("dataclasses").dataclass
+class MyConfig(Config):
+    extra: int = 3
+
+config = MyConfig(output_dir = "out", extra = 5)
+assert pickle.loads(pickle.dumps(config)).extra == 5
+plain = pickle.loads(pickle.dumps(Config(output_dir = "out", learning_rate = 1e-3)))
+assert plain.learning_rate == 1e-3
+print("RESULT " + json.dumps(dict(
+    trainer = [f"{c.__module__}.{c.__qualname__}" for c in Mine.__mro__],
+    config = [f"{c.__module__}.{c.__qualname__}" for c in MyConfig.__mro__],
+    plain = f"{type(plain).__module__}.{type(plain).__qualname__}",
+    same = [Base is getattr(trl, Base.__name__.replace("Unsloth", "")), isinstance(plain, Config)])))
+"""
+
+
+@pytest.mark.parametrize("trl_first", [False, True])
+@pytest.mark.parametrize("which", ["sft", "dpo"])
+def test_a_subclass_and_its_config_are_as_before(tmp_path, which, trl_first):
+    """Also with `from trl import ...` above `import unsloth`: the script then holds the class TRL gave it."""
+    names = "SFTConfig, SFTTrainer" if which == "sft" else "DPOConfig, DPOTrainer"
+    script = (f"from trl import {names}\n" if trl_first else "") + _HEAD + _SUBCLASS
+    eager = _run(script, tmp_path / "e", which, UNSLOTH_LAZY_TRAINERS = "0")
+    assert _run(script, tmp_path / "l", which) == eager
+    if not trl_first:
+        assert any("Unsloth" in name for name in eager["trainer"][1:3])
