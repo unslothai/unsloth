@@ -2282,6 +2282,7 @@ def studio_default(
         run_server(**run_kwargs)
 
     _graceful_shutdown_on_sigterm()
+    getattr(run_mod, "_forget_running_models_on_hangup", lambda: None)()
     try:
         if run_mod._shutdown_event is not None:
             # Event.wait() with no timeout blocks at C level on Linux and swallows SIGINT.
@@ -3136,6 +3137,8 @@ def run(
         getattr(run_mod, "_wait_for_server_shutdown", lambda: None)()
         raise
 
+    if result.get("memory_warning"):
+        typer.echo(f"Warning: {result['memory_warning']}", err = True)
     loaded_model = result.get("model", model)
     display_variant = f" ({gguf_variant})" if gguf_variant else ""
     context_length_line = _format_context_length_line(result)
@@ -3227,6 +3230,7 @@ def run(
         typer.secho(_tool_notice, fg = _tool_notice_fg, bold = True)
 
     _graceful_shutdown_on_sigterm()
+    getattr(run_mod, "_forget_running_models_on_hangup", lambda: None)()
     try:
         if run_mod._shutdown_event is not None:
             while not run_mod._shutdown_event.is_set():
@@ -4523,6 +4527,33 @@ def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
     raise typer.Exit(code = 1)
 
 
+_DOCKER_IMAGE_FILE = Path("/etc/unsloth-studio-image")
+_DOCKER_UPDATER = Path("/usr/local/bin/unsloth-studio-update")
+
+
+def _update_docker_image_install() -> None:
+    """Instead of setup.sh, which would run npm in the notebooks' environment and uv over shared CUDA folders."""
+    if not _DOCKER_UPDATER.is_file():
+        image = _DOCKER_IMAGE_FILE.read_text(encoding = "utf-8").strip()
+        typer.echo(
+            "This Docker image is updated from the host, not inside the container:", err = True
+        )
+        typer.echo(f"  docker pull {image}", err = True)
+        typer.echo("Then start a new container from it.", err = True)
+        raise typer.Exit(code = 1)
+    if os.geteuid() != 0:
+        typer.echo(
+            "Updating Unsloth Studio in this container needs root. On the host, run:", err = True
+        )
+        typer.echo("  docker exec -u root <container> unsloth-studio-update", err = True)
+        raise typer.Exit(code = 1)
+    typer.echo("Docker image: updating with unsloth-studio-update.")
+    if os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY") or os.environ.get("UNSLOTH_TORCH_INDEX_URL"):
+        typer.echo("The image has its own CUDA version, so UNSLOTH_TORCH_INDEX_* is ignored here.")
+    # Not subprocess.run: it kills the updater right after Ctrl-C, while that puts the previous install back.
+    os.execv(_DOCKER_UPDATER, [str(_DOCKER_UPDATER)])
+
+
 @studio_app.command()
 def update(
     local: bool = typer.Option(False, "--local", help = "Install from local repo instead of PyPI"),
@@ -4555,6 +4586,8 @@ def update(
         _refuse_staged_update()
         return
     staging = _studio_stage.is_staging()
+    if not (local or staging or package != "unsloth") and _DOCKER_IMAGE_FILE.is_file():
+        _update_docker_image_install()
     # Do not inherit SKIP_STUDIO_BASE from a parent install.ps1 session.
     os.environ.pop("SKIP_STUDIO_BASE", None)
     os.environ["STUDIO_PACKAGE_NAME"] = package

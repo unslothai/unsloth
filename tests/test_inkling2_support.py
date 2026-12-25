@@ -27,7 +27,7 @@ def _inkling2():
     return mod
 
 
-def _tiny(loop = True):
+def _tiny(loop = True, experts = 4):
     from transformers import AutoModelForImageTextToText
     from transformers.models.inkling2.configuration_inkling2 import Inkling2Config
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
@@ -46,7 +46,7 @@ def _tiny(loop = True):
         d_rel = 4,
         rel_extent = 8,
         sliding_window_size = 4,
-        n_routed_experts = 4,
+        n_routed_experts = experts,
         num_experts_per_tok = 2,
         moe_intermediate_size = 32,
     )
@@ -878,6 +878,57 @@ def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
         assert torch.allclose(got, expected), name
 
 
+def test_expert_merge_in_blocks(tmp_path, monkeypatch):
+    # Ten experts: the merge goes eight at a time, so the second block is shorter than the first.
+    import peft
+    from transformers import AutoModelForImageTextToText
+
+    _tiny(True, 10).to(torch.bfloat16).save_pretrained(tmp_path / "base")
+    base = AutoModelForImageTextToText.from_pretrained(tmp_path / "base", dtype = torch.float32)
+    inkling2 = _inkling2()
+    targets = inkling2.inkling2_lora_target_modules(base, ["q_proj"])
+    stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets, target_parameters = stacks)
+    model = peft.get_peft_model(base, config)
+    torch.manual_seed(6)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data.normal_(0, 0.1)
+    deltas = {k: f for k, f in inkling2._inkling2_lora_deltas(model).items() if ".experts." in k}
+    assert deltas
+    whole, scratch = {k: f() for k, f in deltas.items()}, {}
+    copied, cpu = [], torch.Tensor.cpu
+    monkeypatch.setattr(torch.Tensor, "cpu", lambda t: (copied.append(t.shape), cpu(t))[1])
+    for key, delta in deltas.items():
+        for block in (slice(0, 8), slice(8, 16)):
+            copied.clear()
+            assert torch.equal(delta(block, scratch = scratch), whole[key][block]), key
+            # Only the factors of the asked experts leave the GPU.
+            assert [shape[0] for shape in copied] == [len(range(10)[block])] * 2
+        assert len(scratch) == 1
+    monkeypatch.undo()
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        for key, delta in deltas.items():
+            assert torch.equal(delta(slice(0, 8), scratch = {}), whole[key][:8]), key
+    finally:
+        torch.set_default_dtype(default)
+
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
+    load = AutoModelForImageTextToText.from_pretrained
+    before = load(tmp_path / "base", dtype = torch.float32).state_dict()
+    after = load(tmp_path / "merged", dtype = torch.float32).state_dict()
+    checked = 0
+    for key, value in after.items():
+        delta = next((d for k, d in whole.items() if k.endswith(key) or key.endswith(k)), None)
+        if delta is not None:
+            checked += 1
+            assert delta.abs().max() > 0.01
+            assert torch.equal(value, (before[key] + delta).to(torch.bfloat16).float()), key
+    assert checked == len(whole)
+
+
 def test_expert_delta_relative_to_residual_snapshot(tmp_path):
     # Experts subtract the snapshot themselves: exactly zero while the factors equal it, s B A - s0 B0 A0 after.
     from peft.tuners.lora.layer import ParamWrapper
@@ -1468,3 +1519,37 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
         "model.safetensors",
         "pytorch_model.bin",
     ]
+
+
+def test_a_failed_push_leaves_no_merge_beside_a_temp_folder_in_ram(tmp_path, monkeypatch):
+    import gc
+    import os
+    import types
+    import unittest.mock
+
+    import huggingface_hub
+
+    import unsloth.save
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    monkeypatch.setattr(unsloth.save, "_temporary_merge_parent", lambda: str(disk))
+    seen = []
+
+    def upload(folder_path, **kwargs):
+        seen.append(folder_path)
+        assert os.path.isfile(os.path.join(folder_path, "config.json"))
+        raise OSError("upload failed")
+
+    api = unittest.mock.MagicMock()
+    api.create_repo.return_value = types.SimpleNamespace(repo_id = "someone/inkling-merged")
+    api.upload_folder = upload
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: api)
+    with pytest.raises(OSError, match = "upload failed"):
+        _inkling2().save_inkling2_merged_16bit(
+            model, None, "inkling-merged", push_to_hub = True, token = "hf_x"
+        )
+    gc.collect()
+    assert os.path.dirname(seen[0]) == str(disk)
+    assert os.listdir(disk) == []
