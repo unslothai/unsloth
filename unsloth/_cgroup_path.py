@@ -11,6 +11,7 @@ import re
 PROC_SELF_MOUNTINFO = "/proc/self/mountinfo"
 
 
+# Safe to cache: a process moved to another group gets another ``relative``.
 @functools.lru_cache(maxsize = 64)
 def cgroup_path_in_mount(root: str, relative: str) -> str:
     """``relative`` as the mount at ``root`` shows it; the mount may start inside the tree or above this cgroup namespace."""
