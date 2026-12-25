@@ -663,7 +663,8 @@ def test_a_render_with_part_of_the_store_on_the_card_has_the_same_bits(fast_forw
     assert True in kept and False in kept and store.used
 
 
-def test_out_of_memory_gives_the_kept_part_up_once(on_card, monkeypatch):
+@pytest.mark.parametrize("stored", [True, False])
+def test_out_of_memory_gives_the_kept_part_up_once(on_card, monkeypatch, stored):
     from core.inference import diffusion_q21_host_prefix as hp
 
     backend, keeps = on_card(CARDS["12 GB"]), []
@@ -684,11 +685,19 @@ def test_out_of_memory_gives_the_kept_part_up_once(on_card, monkeypatch):
         callback_on_step_end = None,
         output_resolution = 1024,
     ):
-        keeps.append(self.transformer.__dict__[hp._ACTIVE_ATTR].keep_bytes)
+        store = self.transformer.__dict__[hp._ACTIVE_ATTR]
+        keeps.append(store.keep_bytes)
         if keeps[-1]:
+            if stored:
+                assert any([store.keeps(_Entry(1)) for _ in range(32)])
             raise torch.OutOfMemoryError("CUDA out of memory")
         return call(self, prompt = prompt, image = image, height = height, width = width)
 
     monkeypatch.setattr(type(pipe), "__call__", full_once)
+    if not stored:  # nothing of the store was on the card: the same edit would fail again
+        with pytest.raises(torch.OutOfMemoryError):
+            _edit(backend, 2)
+        assert len(keeps) == 1
+        return
     assert len(_edit(backend, 2)["images"]) == 1
     assert keeps[0] > 0 and keeps[1:] == [0]

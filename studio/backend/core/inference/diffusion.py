@@ -22966,8 +22966,7 @@ class DiffusionBackend:
                             if less_kept or (
                                 oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
                             ):
-                                # Once more at the same size, with less of the pictures' data on the card or on the
-                                # whole card; then as before.
+                                # Once more at the same size; then as before.
                                 from .image_request_batching import _drop_tracebacks
 
                                 _drop_tracebacks(exc)

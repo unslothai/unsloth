@@ -59,6 +59,7 @@ class Store:
         self.keep_bytes = keep_bytes
         self.entries = entries
         self.stored = 0
+        self.kept = False
         self.ahead = Ahead()
 
     def keeps(self, entry: Any) -> bool:
@@ -68,10 +69,12 @@ class Store:
             return False
         size = sum(t.numel() * t.element_size() for t in (entry.k, entry.v))
         kept = min(self.keep_bytes // size, self.entries)
-        return (index + 1) * kept // self.entries > index * kept // self.entries
+        keep = (index + 1) * kept // self.entries > index * kept // self.entries
+        self.kept = self.kept or keep
+        return keep
 
     def end_render(self) -> None:
-        self.stored = 0
+        self.stored, self.kept = 0, False
         self.ahead.close()
 
     def copy(self, tensor: Any) -> Any:
@@ -97,13 +100,13 @@ class Store:
 
 
 class _Slot:
-    """Card memory for one entry: ``k`` and ``v`` in a buffer each, at offset 0 as a plain copy has them."""
+    """Card memory for one entry; compiled blocks guard on ``k`` and ``v`` at offset 0."""
 
     def __init__(self, sizes: list, device: Any) -> None:
         import torch
 
         self.buffers = [torch.empty(size, dtype = torch.uint8, device = device) for size in sizes]
-        self.entry: Any = lambda: None  # weak reference to the entry it holds
+        self.entry: Any = lambda: None
         self.ready: Any = None  # event of a copy no block has read yet
 
     def fill(self, entry: Any) -> None:
@@ -122,9 +125,8 @@ class _Slot:
 
 
 class Ahead:
-    """Two places on the card: a block reads one while the next block's entry is copied into the other on a stream of
-    its own. Events order the copies and the blocks; the host waits for nothing. The order of the entries is the one
-    they were stored in until a step shows another (guidance may run both branches block by block)."""
+    """Two places on the card: a block reads one while the next entry is copied into the other on its own stream. The
+    order is the stored one until a step shows another (guidance may run both branches block by block)."""
 
     def __init__(self) -> None:
         self.sizes = [0, 0]
@@ -289,10 +291,10 @@ def end_render(pipe: Any) -> None:
 
 
 def give_up_room(pipe: Any) -> bool:
-    """After an out-of-memory error: True once if part of the store was on the card; from now on all of it goes to
-    system memory."""
+    """After an out-of-memory error: True if part of the store is on the card; from now on all of it goes to system
+    memory."""
     store = getattr(getattr(pipe, "transformer", None), "__dict__", {}).get(_ACTIVE_ATTR)
-    if store is None or store.keep_bytes <= 0:
+    if store is None or not store.kept:
         return False
     store.keep_bytes = 0
     store.end_render()
@@ -412,8 +414,6 @@ def admit(
             f"{verdict.message} It would also run with {(need.host + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
             f"memory ({free_host / 1024:.1f} GB is free now): closing other applications helps there too."
         )
-    # Each share kept on the card is one copy per step less. ``room`` already leaves free what an edit with all of the
-    # store on the card must leave.
     keep = max(0, room - need.card)
     logger.info(
         "diffusion.host_prefix: the input pictures' keys and values (~%d MiB) stay in system memory for this edit, up "
