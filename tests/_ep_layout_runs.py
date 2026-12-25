@@ -84,6 +84,10 @@ stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     kept = ep_native.EP_KEPT_STATS, experts = seen, frozen = frozen, stages = getattr(stage, "num_stages", 1), aux = bool(getattr(trainer, "aux_loss_enabled", False)),
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
+if torch.distributed.is_initialized():
+    # Else a gloo thread may still run while Python exits: "terminate called without an active exception", code -6.
+    torch.distributed.barrier()
+    torch.distributed.destroy_process_group()
 """
 
 
