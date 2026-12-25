@@ -140,7 +140,7 @@ async function postSandbox(sessionId: string, action: "open" | "reveal", file: s
 
 async function sandboxAbsolutePath(sessionId: string, file: string): Promise<string> {
   const { prefix, query } = sandboxRoutePrefix(sessionId);
-  const response = await authFetch(`${prefix}${query}`);
+  const response = await authFetch(`${prefix}?file=${encodeURIComponent(file)}${query.replace("?", "&")}`);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { path } = (await response.json()) as { path?: unknown };
   if (typeof path !== "string" || !path) throw new Error("No folder");

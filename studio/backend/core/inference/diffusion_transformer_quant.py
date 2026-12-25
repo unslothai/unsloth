@@ -3153,6 +3153,9 @@ def _quantize_native(
             require_bf16 = compute_dtype is None,
             require_dtype = compute_dtype,
         )
+        if act_int8:
+            from .diffusion_int8_text_input import without_float_inputs
+            filter_fn = without_float_inputs(filter_fn, scheme, family)
         if not apply_native_weight_quant(
             transformer,
             scheme,

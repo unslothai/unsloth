@@ -894,6 +894,11 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
         return {"model": model}, None, False
     # Loading replaces Chat's model, so only with the user's yes; otherwise RunFailed asks for it.
     if may_load or get_openai_auto_switch_enabled():
+        from core.inference import pc_restart_guard
+
+        interrupted = pc_restart_guard.interrupted_load([model])
+        if interrupted is not None:
+            raise RunFailed(None, pc_restart_guard.blocked_message(interrupted))
         return {"model": model}, None, True
     raise RunFailed("model_not_loaded")
 
@@ -1456,8 +1461,11 @@ async def generate_answer(
         holder.pending = None
         await _restore_after_swap(carried, app)
         carried = None
-    model_fields, provider, allow_switch = _model_fields(
-        task.get("model"), bool(task.get("allowModelLoad") or run.get("allowModelLoad"))
+    # Off the loop: after a PC restart this can read the Windows event log.
+    model_fields, provider, allow_switch = await asyncio.to_thread(
+        _model_fields,
+        task.get("model"),
+        bool(task.get("allowModelLoad") or run.get("allowModelLoad")),
     )
     unattended = run.get("source") == "schedule" and not run.get("allowModelLoad")
     swap = await _plan_swap(task, task["model"], unattended, carried) if allow_switch else None
@@ -2036,6 +2044,34 @@ class ScheduledTaskScheduler:
         ):
             await asyncio.sleep(_YIELD_POLL_SECONDS)
 
+    async def _wait_out_start(self, task: dict, cancel_event: threading.Event) -> None:
+        from core.inference.llama_keepwarm import (
+            STARTED_AT,
+            attended_stamp,
+            idle_for,
+            inference_in_flight,
+        )
+
+        def fresh() -> bool:
+            return (
+                attended_stamp() == STARTED_AT
+                and not idle_for(_AWAY_SECONDS)
+                and not inference_in_flight()
+                and not cancel_event.is_set()
+                and not self._stopping
+            )
+
+        if not fresh():
+            return
+        try:
+            _, _, loads = await asyncio.to_thread(
+                _model_fields, task.get("model"), bool(task.get("allowModelLoad"))
+            )
+        except RunFailed:
+            return
+        while loads and fresh():
+            await asyncio.sleep(_YIELD_POLL_SECONDS)
+
     def _accounts(self) -> list[AccountContext]:
         accounts = job_accounts()
         for index, account in enumerate(accounts):
@@ -2093,6 +2129,8 @@ class ScheduledTaskScheduler:
                 return
             if run.get("source") == "schedule":
                 await self._yield_to_inference(cancel_event)
+                if not run.get("allowModelLoad"):
+                    await self._wait_out_start(task, cancel_event)
                 if cancel_event.is_set():
                     raise RunFailed("cancelled")
             answer = await generate_answer(self.app, task, run, cancel_event, self._swap)
