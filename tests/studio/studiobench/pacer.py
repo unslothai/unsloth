@@ -298,7 +298,7 @@ class _Handler(BaseHTTPRequestHandler):
                 for _ in range(deficit):
                     kind, piece = chunks[sent]
                     if kind == "reasoning":
-                        # Empty content as _gguf_chat_delta_line emits; without it the app takes another branch.
+                        # Empty content as _chat_reasoning_chunk emits; without it the app takes another branch.
                         delta = {"reasoning_content": piece, "content": ""}
                         stats.reasoning_chars_sent += len(piece)
                     else:
@@ -578,7 +578,7 @@ def _selftest() -> int:
         for f in reasoning_frames:
             assert (
                 f["choices"][0]["delta"].get("content") == ""
-            ), "reasoning_content must carry content:'' alongside, as _gguf_chat_delta_line does"
+            ), "reasoning_content must carry content:'' alongside, as _chat_reasoning_chunk does"
         got_reasoning = "".join(
             f["choices"][0]["delta"]["reasoning_content"] for f in reasoning_frames
         )

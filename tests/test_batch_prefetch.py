@@ -3,10 +3,8 @@
 
 import importlib.util
 import inspect
-import os
 import pathlib
 import random
-import subprocess
 import sys
 import threading
 import time
@@ -346,37 +344,6 @@ def test_evaluate_and_predict_give_the_same_result(make, data, batch):
         assert not [n for n in names if "Prefetch" in n]
     for before, after in zip(*results.values()):
         assert (before == after).all() if hasattr(before, "shape") else before == after
-
-
-def test_the_trainers_of_unsloth_evaluate_with_it():
-    """On a GPU each generated trainer keeps the loop it found while Unsloth was imported."""
-    pytest.importorskip("trl")
-    code = """
-import _zoo_aggressive_cuda_spoof as spoof
-spoof.apply()
-import inspect
-import unsloth, trl
-for name in ("SFTTrainer", "DPOTrainer", "GRPOTrainer"):
-    trainer = getattr(trl, name)
-    assert trainer.__name__ == "Unsloth" + name, trainer
-    files, loop = [], trainer.evaluation_loop
-    while loop is not None:
-        files.append(loop.__code__.co_filename.replace(chr(92), "/").split("/")[-1])
-        loop = getattr(loop, "__wrapped__", None)
-    # Older TRL gives DPO a loop of its own, which calls the one of Trainer.
-    own = files[-1] == trainer.__name__ + ".py" and "super().evaluation_loop(" in inspect.getsource(
-        inspect.unwrap(trainer.evaluation_loop)
-    )
-    assert own or files.count("_batch_prefetch.py") == 1, (name, files)
-print("ALL REACHED")
-"""
-    tests = pathlib.Path(__file__).resolve().parent
-    env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_ALLOW_CPU"}
-    env["PYTHONPATH"] = os.pathsep.join([str(tests.parent), str(tests), env.get("PYTHONPATH", "")])
-    run = subprocess.run(
-        [sys.executable, "-c", code], env = env, capture_output = True, text = True, timeout = 600
-    )
-    assert "ALL REACHED" in run.stdout, run.stderr[-3000:]
 
 
 def test_evaluation_during_training_changes_nothing(make):

@@ -453,19 +453,6 @@ def _evaluation_with_prefetch(evaluation_loop):
     return evaluation_loop_with_prefetch
 
 
-def install_evaluation(Trainer = None):
-    """Before Unsloth builds its trainers: each of them wraps the loop it finds, and keeps it."""
-    import transformers.trainer as module
-
-    Trainer = Trainer or module.Trainer
-    loop = Trainer.evaluation_loop
-    while loop is not None:
-        if getattr(loop, "_unsloth_batch_prefetch", False):
-            return
-        loop = getattr(loop, "__wrapped__", None)
-    Trainer.evaluation_loop = _evaluation_with_prefetch(Trainer.evaluation_loop)
-
-
 def install(Trainer = None):
     import transformers.trainer as module
 
@@ -497,7 +484,7 @@ def install(Trainer = None):
                 callbacks.remove(callback)
 
     Trainer.train = train_with_prefetch
-    install_evaluation(Trainer)
+    Trainer.evaluation_loop = _evaluation_with_prefetch(Trainer.evaluation_loop)
     Trainer._unsloth_batch_prefetch = True
 
     skip = getattr(module, "skip_first_batches", None)

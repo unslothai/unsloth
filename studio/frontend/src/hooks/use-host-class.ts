@@ -6,6 +6,7 @@ import {
   type HostClass,
   classifyHost,
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
+import { type SlowMediaRows, normalizeSlowMediaRows } from "@/lib/slow-media-rows";
 import { useMemo } from "react";
 import { useGpuInfo } from "./use-gpu-info";
 
@@ -37,4 +38,8 @@ export function useNvfp4DiffusionKnown(): boolean {
 
 export function useDenseQuantSchemes(): readonly string[] {
   return useGpuInfo().denseQuantSchemes;
+}
+
+export function useSlowMediaRows(): SlowMediaRows {
+  return normalizeSlowMediaRows(useGpuInfo().slowMediaRows);
 }
