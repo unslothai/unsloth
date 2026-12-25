@@ -27,7 +27,6 @@ export function ContextMemorySection({
   load: () => Promise<ContextMemorySnapshot>;
   onManage?: () => void;
   refreshKey?: string | number | boolean;
-  /** Sits beside the summary: a control inside one would also open it. */
   control?: ReactNode;
 }) {
   const t = useT();

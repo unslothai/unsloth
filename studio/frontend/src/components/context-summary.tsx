@@ -92,7 +92,6 @@ export function ContextSummary({
   className?: string;
   exactCounts?: boolean;
   technicalDetails?: ReactNode;
-  /** Where to put the technical details, when not last in here. */
   technicalHost?: HTMLElement | null;
   beforeDetails?: ReactNode;
   ref?: Ref<HTMLElement>;
