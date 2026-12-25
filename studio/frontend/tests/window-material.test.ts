@@ -354,6 +354,8 @@ test("glass tints the user's bubble and thread code blocks like the composer, wi
 	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
 	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
 	for (const block of [bubble, code]) assert.doesNotMatch(block, /backdrop-filter/);
+	for (const block of [bubble, code])
+		assert.match(block, /\* var\(--glass-opacity, 1\) \* var\(--glass-on, 1\)\)\), transparent\)/);
 });
 
 test("the narrow window's Run settings sheet takes the docked panel's glass", () => {
