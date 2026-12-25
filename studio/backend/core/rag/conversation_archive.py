@@ -465,8 +465,9 @@ def _cached_vectors(identity: Optional[str], texts: list[str]) -> list:
 
 
 def _remember_vectors(identity: str, texts: list[str], vectors) -> None:
-    global _rest_s
+    global _rest_s, _UNREACHABLE
     _rest_s = 0.0
+    _UNREACHABLE = False
     with _vector_cache_lock:
         for text, vector in zip(texts, vectors):
             key = _chunk_key(identity, text)
@@ -1436,6 +1437,7 @@ def _log_embedder_pending(model, exc: Exception) -> None:
 
 # Set when an archive write fails, cleared by the next success. Process-wide: the embedder or store fails, not one thread.
 _INGEST_FAILED = False
+_UNREACHABLE = False
 
 
 def degraded() -> bool:
@@ -1443,9 +1445,20 @@ def degraded() -> bool:
     return _INGEST_FAILED
 
 
+def known_degraded() -> bool:
+    """As far as is known: a new probe can take seconds, since it loads the embedder."""
+    return _INGEST_FAILED or _UNREACHABLE or _resting()
+
+
 # Short enough to notice a returning store within a turn or two; long enough to share one probe.
 def reachable() -> bool:
     """Probes with a real encode of x, never empty (empty input upsets llama); never memoised across requests, callers memoise per fit."""
+    global _UNREACHABLE
+    _UNREACHABLE = not _can_encode_and_store()
+    return not _UNREACHABLE
+
+
+def _can_encode_and_store() -> bool:
     if not enabled() or _resting():
         return False
     conn = None

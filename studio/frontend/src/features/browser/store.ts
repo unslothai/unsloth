@@ -228,7 +228,7 @@ export const sentPosts = new WeakSet<BrowserEntry>();
 let nextId = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 
-function isBlankTab(tab: BrowserTab): boolean {
+export function isBlankTab(tab: BrowserTab): boolean {
   return tab.history.length === 1 && tab.history[0].kind === "newtab" && !tab.customTitle && !tab.pinnedId;
 }
 
@@ -557,6 +557,13 @@ export function chatTabs(state: Pick<BrowserState, "tabs" | "chat">): BrowserTab
   return state.tabs.filter((tab) => tab.chat === state.chat);
 }
 
+async function releaseUnsavedChat(chat: string): Promise<void> {
+  if (!(await chatIsUnsaved(chat))) return;
+  const { tabs, chat: shown, updateTab } = useBrowserStore.getState();
+  if (chat === shown) return;
+  for (const tab of tabs) if (tab.chat === chat) updateTab(tab.id, { typedAt: undefined });
+}
+
 export const useBrowserStore = create<BrowserState>((set, get) => {
   const session = loadTabSession();
   const { [NEW_CHAT]: shown, ...restoredChats } = session.chats;
@@ -622,6 +629,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (chat === state.chat) return;
       const chats = { ...state.chats };
       const left = state.tabs.filter((tab) => tab.chat === state.chat);
+      if (left.some((tab) => tab.typedAt !== undefined)) void releaseUnsavedChat(state.chat);
       // Remade on return (`fresh` below), which a closed panel doesn't do: it would lose its closed state.
       const blank = state.open && left.length === 1 && isBlankTab(left[0]) && !isWebStart(left[0].history[0]) ? left[0] : null;
       const tabs = blank ? state.tabs.filter((tab) => tab !== blank) : state.tabs;
