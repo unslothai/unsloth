@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from core.research_runs import ModelFirstOutputTimeout
 from storage import research_runs_db as research_db
 from storage import studio_db
 
@@ -373,6 +374,7 @@ def test_attachments_take_room_from_evidence_not_past_the_budget(tmp_path, monke
         ("synthesis_audit", RuntimeError("context exceeded")),
         ("synthesis_audit", httpx.ReadTimeout("too slow")),
         ("synthesis", RuntimeError("context exceeded")),
+        ("synthesis", ModelFirstOutputTimeout("too slow")),
     ],
 )
 def test_a_refused_long_attachment_is_retried_shorter(research_home, monkeypatch, refused, error):

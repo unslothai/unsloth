@@ -3654,10 +3654,13 @@ class ResearchSupervisor:
                     on_partial = _keep_partial,
                 )
                 break
-            except (RunCancelled, LeaseLost, httpx.ReadTimeout):
+            except (RunCancelled, LeaseLost):
                 raise
-            except Exception:
-                if synthesis_max_tokens > _SYNTHESIS_MAX_TOKENS:
+            except Exception as exc:
+                timed_out = isinstance(exc, httpx.ReadTimeout)
+                if timed_out and not isinstance(exc, ModelFirstOutputTimeout):
+                    raise
+                if synthesis_max_tokens > _SYNTHESIS_MAX_TOKENS and not timed_out:
                     # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
                     logger.warning(
                         "research.synthesis_budget_refused run_id=%s budget=%s",
