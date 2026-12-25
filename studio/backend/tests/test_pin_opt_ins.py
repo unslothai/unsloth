@@ -981,7 +981,7 @@ def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypa
         free = (11278,),
         **kw,
     ):
-        args = ["-m", model, "--ubatch-size", ub, *CACHE, *draft, *extra]
+        args = ["-m", model, "--ubatch-size", ub, "--parallel", "1", *CACHE, *draft, *extra]
         got = _run(binary, args, env = dict(env), arch = "gemma4", gpu_free_mib = free, **kw)[1]
         return got.get(STRIDE), got.get(LM_BATCH), got.get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB")
 
@@ -989,6 +989,7 @@ def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypa
     none = (None, None, None)
     assert groups(ub = "2048") == groups(extra = ["-b", "3072"]) == none
     assert groups(ub = "1120", free = (11100,)) == none
+    assert groups(extra = ["--parallel", "4"]) == groups(extra = ["--fit", "off"]) == none
     assert groups(env = {}) == groups(env = {**lent, "LLAMA_KV_LEND_KEEP": "0"}) == none
     assert groups(model = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf") == none
     assert groups(free = (9680,)) == groups(free = (15900,)) == groups(free = None) == none

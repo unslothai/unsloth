@@ -7,9 +7,10 @@ diffusers' adapter calls."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 
@@ -201,18 +202,48 @@ def _write_with_header(path: str, out: str, header: dict) -> None:
         shutil.copyfileobj(src, dst, 16 << 20)
 
 
+@contextlib.contextmanager
+def _native_layers_as_linears(root: Any) -> Iterator[None]:
+    """PEFT wraps an ``nn.Linear`` only, so Studio's own int8 layers (the hosted file on a Radeon) stand aside for one
+    while it looks: same sizes, dtype and device, one element of memory. Then each goes back, inside its wrapper."""
+    import torch
+    from .diffusion_native_quant import is_native_linear
+
+    held: dict = {}
+    for name, module in list(root.named_modules()) if isinstance(root, torch.nn.Module) else ():
+        if not is_native_linear(module):
+            continue
+        stand_in = torch.nn.Linear(1, 1, bias = False)
+        stand_in.in_features, stand_in.out_features = module.in_features, module.out_features
+        one = torch.zeros(1, 1, dtype = module.compute_dtype, device = module.weight_q.device)
+        stand_in.weight = torch.nn.Parameter(
+            one.expand(module.out_features, module.in_features), requires_grad = False
+        )
+        stand_in.bias = module.bias
+        parent = root.get_submodule(name.rpartition(".")[0])
+        setattr(parent, name.rpartition(".")[2], stand_in)
+        held[stand_in] = module
+    try:
+        yield
+    finally:
+        for parent in list(root.modules()) if held else ():
+            for attr, child in list(parent.named_children()):
+                if child in held:
+                    setattr(parent, attr, held[child])
+
+
 def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
     """``pipe.load_lora_weights``, through a copy whose adapter metadata this PEFT can instantiate when needed."""
     header = compatible_lora_header(source) if isinstance(source, (str, os.PathLike)) else None
-    if header is None:
-        pipe.load_lora_weights(source, adapter_name = name)
-        return
-    import tempfile
-
-    with tempfile.TemporaryDirectory(prefix = "unsloth_lora_") as tmp:
-        copy = os.path.join(tmp, os.path.basename(str(source)))
-        _write_with_header(str(source), copy, header)
-        pipe.load_lora_weights(copy, adapter_name = name)
+    with _native_layers_as_linears(getattr(pipe, "transformer", None)):
+        if header is None:
+            pipe.load_lora_weights(source, adapter_name = name)
+            return
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix = "unsloth_lora_") as tmp:
+            copy = os.path.join(tmp, os.path.basename(str(source)))
+            _write_with_header(str(source), copy, header)
+            pipe.load_lora_weights(copy, adapter_name = name)
 
 
 def _pattern_value(patterns: Any, stem: str, default: Any) -> Any:

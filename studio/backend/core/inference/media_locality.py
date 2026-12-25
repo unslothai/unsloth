@@ -182,13 +182,22 @@ def planners_for(owner: str, pick: MediaModelPick) -> list:
         native_binary_installed,
         predict_engine,
     )
+    from core.inference.mac_native_route import gguf_outgrows_mac
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
     fam = detected_image_family(pick)
     if fam is None:
         return [backend_for(owner)]
     kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
-    predicted = predict_engine(fam, model_kind = kind, gguf_filename = pick.gguf_filename)
+    outgrows_mac = gguf_outgrows_mac(
+        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False
+    )
+    predicted = predict_engine(
+        fam,
+        model_kind = kind,
+        gguf_filename = pick.gguf_filename,
+        **({"outgrows_mac": True} if outgrows_mac else {}),
+    )
     names = [predicted]
     if predicted == ENGINE_SD_CPP and not native_binary_installed():
         names.append(ENGINE_DIFFUSERS)
