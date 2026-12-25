@@ -5981,16 +5981,26 @@ def test_a_sandbox_lookup_lists_the_root_once(tmp_path, monkeypatch):
     assert len([s for s in scans if s == str(root)]) == 1, scans
 
 
-def test_a_chat_without_a_folder_is_not_looked_for_under_33_names(tmp_path, monkeypatch):
-    """The Library asks for every chat: 33 names tried for each made its list take a second per 2,000 chats."""
+@pytest.mark.parametrize("has_root", [True, False])
+def test_a_chat_without_a_folder_is_not_looked_for_under_33_names(tmp_path, monkeypatch, has_root):
+    """The Library asks for every chat, so each of these lookups is paid once per chat."""
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
-    for n in range(3):
-        tools.get_sandbox_workdir(f"chat-other-{n}")
+    if has_root:
+        tools.get_sandbox_workdir("chat-other-1")
+    else:
+        root = tmp_path / "no-tool-has-run"
     tried = []
     real_isdir = os.path.isdir
     monkeypatch.setattr(tools.os.path, "isdir", lambda p: tried.append(p) or real_isdir(p))
     assert tools._marked_sandbox_in(str(root), "chat-none-1") is None
     assert tried == []
+
+
+def test_a_folder_the_volume_lists_in_another_case_is_found(tmp_path, monkeypatch):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    folder = Path(tools.get_sandbox_workdir("Chat-Case-1"))
+    monkeypatch.setattr(tools.os, "listdir", lambda path: ["chat-case-1"])
+    assert Path(tools._marked_sandbox_in(str(root), "Chat-Case-1")) == folder
 
 
 @pytest.mark.parametrize(
