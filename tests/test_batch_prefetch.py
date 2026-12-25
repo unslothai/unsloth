@@ -313,6 +313,14 @@ def test_a_first_random_draw_on_the_thread_ends_the_prefetch(make):
     assert calls[2:10] == [False] * 8 and all(calls[13:]) and len(calls) == 40
 
 
+def test_arrays_and_images_count_towards_the_ram_limit():
+    np = pytest.importorskip("numpy")
+    image = pytest.importorskip("PIL.Image").new("RGB", (20, 10))
+    rows = [{"image": image, "audio": np.zeros(50, np.float32), "raw": b"12345", "text": "ab"}]
+    assert prefetch._host_bytes(rows) == 20 * 10 * 3 + 200 + 5 + 2
+    assert prefetch._host_bytes({"x": torch.zeros(3, 4), "n": 1, "none": None}) == 48
+
+
 def test_batches_that_grow_shorten_the_queue(monkeypatch):
     psutil = pytest.importorskip("psutil")
     memory = type("M", (), {"available": 16000 * 10})

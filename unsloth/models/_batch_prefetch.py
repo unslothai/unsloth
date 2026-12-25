@@ -53,7 +53,11 @@ def _host_bytes(batch):
         return sum(_host_bytes(v) for v in batch.values())
     if isinstance(batch, (list, tuple)):
         return sum(_host_bytes(v) for v in batch)
-    return 0
+    if isinstance(batch, (bytes, str)):
+        return len(batch)
+    if hasattr(batch, "getbands"):  # a PIL image
+        return batch.width * batch.height * len(batch.getbands())
+    return int(getattr(batch, "nbytes", 0))
 
 
 _TOKENIZER_LOCK = threading.RLock()
