@@ -122,6 +122,11 @@ class NemoChonkConfig(PretrainedConfig):
     def blocks(self):
         return pattern_blocks(self.layer_pattern)
 
+    @property
+    def layer_types(self):
+        """What a StaticCache holds per block."""
+        return ["linear_attention" if b[0] == "M" else "full_attention" for b in self.blocks]
+
 
 def config_from_params(params, **overrides):
     moe, gdp, dsa = params["moe"], params["gdp"], params["dsa"]

@@ -690,3 +690,85 @@ def test_the_download_options_reach_the_hub(monkeypatch):
     monkeypatch.setattr(convert, "_released_folder", lambda name, files, **hub: seen.update(hub))
     assert resolve_nemochonk("a/NemoChonk", "t", "r", "/big", None) == "a/NemoChonk"
     assert seen == dict(token = "t", revision = "r", cache_dir = "/big", local_files_only = False)
+
+
+def _static(
+    model,
+    slots,
+    growable = False,
+):
+    from transformers import StaticCache
+
+    cache = StaticCache(config = model.config, max_cache_len = slots)
+    if growable:
+        from unsloth.models import _kv_cache as KV
+        KV.make_growable(cache)
+    return cache
+
+
+@pytest.mark.parametrize("growable", [False, True])
+@pytest.mark.parametrize("slots", [TOKENS, 64, 2048])
+def test_a_cache_of_fixed_size_gives_the_reference_logits(checkpoint, slots, growable):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    _, converted, ids, expected = checkpoint
+    model = load(converted)
+    cache = _static(model, slots, growable)
+    with torch.no_grad():
+        for _ in range(2):  # a kept cache is reset and filled again
+            parts, at = [], 0
+            for size in (15, 1, 1, 4, 1, *[1] * (TOKENS - 22)):
+                step = ids[:, at : at + size]
+                parts.append(model(step, past_key_values = cache, use_cache = True).logits)
+                at += size
+                if at == 15:
+                    places = [
+                        t.data_ptr()
+                        for l in cache.layers
+                        for t in (
+                            [l.conv_states[0], l.recurrent_states[0]]
+                            if hasattr(l, "conv_states")
+                            else [l.keys, l.values]
+                        )
+                    ]
+            assert at == TOKENS and int(cache.get_seq_length()) == TOKENS
+            assert (torch.cat(parts, 1)[0].double() - expected).abs().max() < 1e-12
+            assert places[0] == cache.layers[0].conv_states[0].data_ptr()
+            cache.reset()
+
+
+def test_generate_over_a_fixed_cache_with_padded_rows(checkpoint):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    _, converted, ids, _ = checkpoint
+    model = load(converted)
+    rows = torch.zeros(3, 30, dtype = torch.long)
+    mask = torch.zeros_like(rows)
+    for row, size in enumerate((30, 9, 14)):
+        rows[row, 30 - size :], mask[row, 30 - size :] = ids[0, row : row + size], 1
+    seen = []
+    forward = model.model.forward
+
+    def watched(*args, **kwargs):
+        seen.append({k: tuple(v.shape) for k, v in kwargs.items() if isinstance(v, torch.Tensor)})
+        return forward(*args, **kwargs)
+
+    kwargs = dict(max_new_tokens = 12, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    with torch.no_grad():
+        for batch, hides in ((rows, mask), (ids[:, :20], None)):
+            hides = torch.ones_like(batch) if hides is None else hides
+            want = model.generate(batch, attention_mask = hides, **kwargs)
+            model.model.forward = watched
+            got = model.generate(
+                batch, attention_mask = hides, cache_implementation = "static", **kwargs
+            )
+            del model.model.forward
+            assert torch.equal(got, want)
+            # One shape for every step after the prompt, or no step could be recorded.
+            assert len(seen) == 12 and len({tuple(s.items()) for s in seen[1:]}) == 1
+            assert ("attention_mask" in seen[1]) == (not hides.all())
+            seen.clear()

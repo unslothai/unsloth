@@ -30,6 +30,7 @@ from ..deepseek_v41.modeling import fp32_linear, sequence_segments
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .configuration import NemoChonkConfig
 from .frozen_experts import frozen_experts
+from .static_cache import StaticStep, fresh, full_width, is_static, static_supported
 
 __all__ = [
     "NemoChonkCache",
@@ -146,6 +147,7 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
+    visible = None
 
     def __init__(self, num_layers):
         self.layers_state = [None] * num_layers
@@ -173,7 +175,7 @@ _CACHE_NAME = (
 
 def _own_cache(past_key_values, kwargs):
     cache = pop_cache_kwarg(kwargs, past_key_values)
-    return cache if isinstance(cache, NemoChonkCache) else None
+    return cache if isinstance(cache, NemoChonkCache) or is_static(cache) else None
 
 
 def _delta_backend(q):
@@ -300,6 +302,10 @@ class NemoChonkIndexer(nn.Module):
     def keys(self, x):
         return self.k_norm(self.index_k_proj(x))
 
+    def queries(self, x):
+        q = self.q_b_proj(self.q_input_norm(x)).view(*x.shape[:2], self.heads, self.dim)
+        return q, self.weights_proj(x) * (self.heads * self.dim) ** -0.5
+
     def select(
         self,
         x,
@@ -308,8 +314,7 @@ class NemoChonkIndexer(nn.Module):
     ):
         b, t, _ = x.shape
         n = keys.shape[1]
-        q = self.q_b_proj(self.q_input_norm(x)).view(b, t, self.heads, self.dim)
-        weights = self.weights_proj(x) * (self.heads * self.dim) ** -0.5
+        q, weights = self.queries(x)
         k, offset, picked = min(self.topk, n), n - t, []
         for start, end in indexer_row_ranges(t, b * n, 1 << 27):
             score = indexer_score(q[:, start:end], keys, weights[:, start:end], 1, offset + start)
@@ -346,6 +351,9 @@ class NemoChonkSparseAttention(nn.Module):
         if cache is not None:
             with torch.no_grad():
                 index_keys = self.indexer.keys(x)
+            if cache.visible is not None:
+                out = self._slots(x, q, cache, k, v, index_keys)
+                return self.o_proj(out.reshape(b, t, self.heads * self.head_dim))
             saved = cache.layers_state[self.layer_idx]
             if saved is not None:
                 k, v, index_keys = (
@@ -365,6 +373,38 @@ class NemoChonkSparseAttention(nn.Module):
             _count("dense_attention")
             out = self._dense(q, k, v, key_mask)
         return self.o_proj(out.reshape(b, t, self.heads * self.head_dim))
+
+    def _slots(self, x, q, cache, k, v, index_keys):
+        """New tokens over a cache of fixed size. No value is read on the host, so a CUDA graph can hold the step."""
+        k, v, index_keys = cache.append(self.layer_idx, k, v, index_keys)
+        b, t, h, d = q.shape
+        n, count, out = k.shape[1], self.indexer.topk, []
+        if n <= count:
+            _count("dense_attention")
+            return self._attend(q, k.unsqueeze(1), v.unsqueeze(1), cache.visible[:, None])
+        _count("sparse_topk")
+        row = torch.arange(b, device = x.device).view(b, 1, 1)
+        for start, end in indexer_row_ranges(t, b * max(n, count * d), 1 << 27):
+            with torch.no_grad():
+                query, weights = self.indexer.queries(x[:, start:end])
+                # Offset n takes the causal mask off: `visible` hides the later slots.
+                score = indexer_score(query, index_keys, weights, 1, n)
+                score = score.masked_fill(~cache.visible[:, start:end], float("-inf"))
+                # The lowest index among equal scores, as lowest_index_topk, which reads the ties on the host.
+                score, picked = score.sort(dim = -1, descending = True, stable = True)
+                picked, seen = picked[..., :count], score[..., :count] > float("-inf")
+            rows = q[:, start:end].reshape(b * (end - start), 1, h, d)
+            keys, values = (y[row, picked].flatten(0, 1).unsqueeze(1) for y in (k, v))
+            part = self._attend(rows, keys, values, seen.flatten(0, 1)[:, None, None])
+            out.append(part.view(b, end - start, h, d))
+        return torch.cat(out, dim = 1)
+
+    def _attend(self, q, k, v, mask):
+        size = (-1, q.shape[2], -1, -1)
+        out = F.scaled_dot_product_attention(
+            q.transpose(1, 2), k.expand(size), v.expand(size), attn_mask = mask
+        )
+        return out.transpose(1, 2)
 
     def _sparse(self, q, k, v, picked):
         from unsloth_zoo.sparse_attention import sparse_gqa_attn
@@ -610,7 +650,7 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
     _supports_attention_backend = False
     _can_compile_fullgraph = False
     _supports_cache_class = False
-    _supports_static_cache = False
+    _supports_static_cache = static_supported()
     _keep_in_fp32_modules = ["e_score_correction_bias", "decay_log", "decay_bias"]
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "decay_log", "decay_bias"]
 
@@ -686,7 +726,13 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
 
     @classmethod
     def _supports_default_dynamic_cache(cls):
-        return False
+        return static_supported()
+
+    def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
+        given = model_kwargs.get("cache", model_kwargs.get("past_key_values"))
+        if given is None and generation_config.cache_implementation != "static":
+            return  # the forward makes its own growing cache
+        super()._prepare_cache_for_generation(generation_config, model_kwargs, *args, **kwargs)
 
     def _init_weights(self, module):
         std = self.config.initializer_range
@@ -765,18 +811,23 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
             cache = NemoChonkCache(len(self.layers))
         if attention_mask is not None and attention_mask.dim() != 2:
             raise ValueError("Unsloth: NemoChonk takes a 2-D attention mask.")
-        if attention_mask is not None and bool((attention_mask != 0).all()):
+        step = StaticStep(cache, b, t, inputs_embeds.device) if is_static(cache) else None
+        if step is not None and not step.fresh:
+            attention_mask = step.look(attention_mask)
+        elif attention_mask is not None and bool((attention_mask != 0).all()):
             attention_mask = None
+        if step is not None and step.fresh:
+            cache._unsloth_prompt_padded = attention_mask is not None
         streams = inputs_embeds.unsqueeze(2).expand(-1, -1, self.config.num_residual_streams, -1)
         states = [] if output_hidden_states else None
         for layer in self.layers:
             if states is not None:
                 states.append(self.streams_read(streams))
-            streams = layer(streams, attention_mask, cache)
+            streams = layer(streams, attention_mask, cache if step is None else step)
         hidden = self.norm(self.streams_read(streams))
         if states is not None:
             states.append(hidden)
-        if cache is not None:
+        if cache is not None and step is None:
             cache.seen += t
         return BaseModelOutputWithPast(
             last_hidden_state = hidden,
@@ -910,7 +961,15 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         **kwargs,
     ):
         cache = _own_cache(cache if past_key_values is None else past_key_values, kwargs)
-        seen = cache.get_seq_length() if cache is not None else 0
+        if is_static(cache):
+            seen = 0
+            if not fresh(cache):
+                # Its own count is on the card; generate says how many tokens are new.
+                new = kwargs.get("next_sequence_length")
+                seen = int(cache.get_seq_length()) if new is None else input_ids.shape[1] - new
+                attention_mask = full_width(cache, attention_mask)
+        else:
+            seen = cache.get_seq_length() if cache is not None else 0
         # After an inputs_embeds prompt, input_ids holds only the generated tokens.
         inputs = {"input_ids": input_ids[:, seen if input_ids.shape[1] > seen else -1 :]}
         if inputs_embeds is not None and seen == 0:
