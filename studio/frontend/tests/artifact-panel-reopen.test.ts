@@ -138,7 +138,8 @@ test("a desktop research run opens as a side panel tab beside the chat's pages, 
 test("Request edits stays in overlays, staging the prompt for the visible composer", () => {
   const panel = read("../src/features/browser/browser-panel.tsx");
   assert.doesNotMatch(panel, /\{requestEdits \|\| canAnnotate \? \(/);
-  assert.equal(panel.match(/\(requestEdits \?\? stageEditsPrompt\)\(/g)?.length, 2);
+  assert.equal(panel.match(/\(requestEdits \?\? stageEditsPrompt\)\(/g)?.length, 1);
+  assert.equal(panel.match(/<RequestEditsButton\n/g)?.length, 2, "one button for both file toolbars");
   assert.match(read("../src/features/browser/file-view.tsx"), /onFixWithModel=\{requestEdits \?\? stageEditsPrompt\}/);
   const stage = read("../src/features/browser/stage-edits.ts");
   assert.match(stage, /stageFixPrompt\(prompt\);\s*if \(!browserPanelAvailable\(\)\) useBrowserStore\.getState\(\)\.closePanel\(\);/);
