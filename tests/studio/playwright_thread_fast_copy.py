@@ -271,7 +271,9 @@ def check_formulas(engine: str, page, candidate: str) -> list[str]:
     page.evaluate(DRAW_FORMULAS)
     state = "() => [document.getElementById('v').outerHTML, getSelection().toString()]"
     for name, (ends, expected) in FORMULA_COPIES.items():
-        restore = f"const p = document.getElementById('f'); getSelection().setBaseAndExtent({ends});"
+        restore = (
+            f"const p = document.getElementById('f'); getSelection().setBaseAndExtent({ends});"
+        )
         page.evaluate(f"() => {{ {restore} }}")
         before = page.evaluate(state)
         page.evaluate("() => document.execCommand('copy')")
