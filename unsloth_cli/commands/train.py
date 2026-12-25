@@ -305,6 +305,25 @@ def _default_output_dir(model_name: str) -> str:
     return store.get(key).decode()
 
 
+def _check_output_dir(output_dir) -> None:
+    """Refuse an --output-dir the trainer would reject, before the model load: the trainer checks it only once training starts."""
+    ensure_studio_backend_path()
+    from utils.paths import resolve_output_dir
+
+    try:
+        resolve_output_dir(str(output_dir))
+    except ValueError as e:
+        # The MLX trainer writes an external --output-dir where it points.
+        if _should_use_mlx_backend_for_cli():
+            return
+        typer.echo(
+            f"Error: --output-dir: {e}. Use a path inside Unsloth's outputs folder "
+            "(a relative path is resolved there), or set UNSLOTH_STUDIO_HOME.",
+            err = True,
+        )
+        raise typer.Exit(code = 2)
+
+
 @add_options_from_config(Config)
 def train(
     config: Optional[Path] = typer.Option(
@@ -391,6 +410,9 @@ def train(
             err = True,
         )
         raise typer.Exit(code = 2)
+
+    if "output_dir" in cfg.training.model_fields_set:
+        _check_output_dir(cfg.training.output_dir)
 
     trainer = _create_cli_trainer(cfg.model, hf_token)
     is_dataset_image, is_dataset_audio = _dataset_modalities(
