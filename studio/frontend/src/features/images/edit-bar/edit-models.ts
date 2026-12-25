@@ -15,12 +15,16 @@ import { useImageConnections } from "../connected-models-api";
 import { matchSizeOmitted, resolveEditSize, seedMatchResolution } from "../edit-conditioning";
 import { sizeLimitsFrom } from "../image-size";
 import { type ConnectedImageModel, connectedConditioning, connectedModelId } from "../lib/connected-models";
+import { type EditDownload, useEditDownload } from "./edit-download";
 
 export type EditModel = { id: string; label: string; detail: string | null } & (
   | { kind: "loaded"; status: DiffusionStatus }
   | { kind: "downloaded"; source: ChatImageModel }
   | { kind: "connected"; source: ConnectedImageModel }
+  | { kind: "arriving"; ready: Promise<LoadedEditModel> }
 );
+export type LoadedEditModel = Extract<EditModel, { kind: "loaded" }>;
+export type ReadyEditModel = Extract<EditModel, { kind: "loaded" | "connected" }>;
 
 const PICK_KEY = "unsloth_image_edit_model";
 const EDIT_TIER = 1024;
@@ -70,6 +74,8 @@ export function editModels(
   ];
 }
 
+export const arrivingModel = ({ offer: { id, label, detail }, ready }: EditDownload): EditModel => ({ kind: "arriving", id, label, detail, ready });
+
 function readPick(): string | null {
   try {
     return localStorage.getItem(PICK_KEY);
@@ -84,6 +90,7 @@ export function useEditModels(busy: boolean) {
   const [known, setKnown] = useState(false);
   const [picked, setPicked] = useState(readPick);
   const { models: connected } = useImageConnections();
+  const arriving = useEditDownload((state) => state.now);
   const refresh = useCallback(async () => {
     const [now, onDisk] = await Promise.allSettled([getDiffusionStatus(), listChatImageModels(true)]);
     if (now.status === "fulfilled") setStatus(now.value);
@@ -91,9 +98,12 @@ export function useEditModels(busy: boolean) {
     setKnown(true);
   }, []);
   useEffect(() => {
-    if (!busy) void refresh();
-  }, [busy, refresh]);
-  const models = useMemo(() => editModels(status, downloaded, connected), [status, downloaded, connected]);
+    if (!busy && !arriving) void refresh();
+  }, [busy, arriving, refresh]);
+  const models = useMemo(
+    () => [...(arriving ? [arrivingModel(arriving)] : []), ...editModels(status, downloaded, connected)],
+    [arriving, status, downloaded, connected],
+  );
   const model = models.find((option) => option.id === picked) ?? models[0] ?? null;
   const pick = (id: string) => {
     setPicked(id);
@@ -112,7 +122,7 @@ function conditioningOf(model: EditModel): DiffusionConditioning | null {
 
 export function maxReferences(model: EditModel | null): number {
   if (!model) return 0;
-  if (model.kind === "downloaded") return 3;
+  if (model.kind === "downloaded" || model.kind === "arriving") return 3;
   const conditioning = conditioningOf(model);
   const workflow = model.kind === "loaded" ? editWorkflow(model.status.workflows) : "edit";
   if (!conditioning || !(workflow === "reference" || conditioning.unified_edit || conditioning.multi_image_edit)) return 0;
@@ -120,7 +130,7 @@ export function maxReferences(model: EditModel | null): number {
 }
 
 export function editRequest(
-  model: Exclude<EditModel, { kind: "downloaded" }>,
+  model: ReadyEditModel,
   ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; exact?: boolean; galleryId?: string },
 ): DiffusionGenerateRequest {
   const conditioning = conditioningOf(model);

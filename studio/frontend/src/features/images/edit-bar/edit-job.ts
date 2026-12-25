@@ -10,6 +10,7 @@ import { toast } from "@/lib/toast";
 import {
   type DiffusionGenerateProgress,
   type DiffusionGenerateRequest,
+  type DiffusionLoadRequest,
   type GalleryImage,
   type ImageQueueJob,
   cancelDiffusionQueueJob,
@@ -25,8 +26,9 @@ import {
   parseJson,
 } from "../api";
 import { cancelConnectionImageGeneration } from "../connection-cancel";
+import { type EditModelOffer, patchEditDownload, useEditDownload } from "./edit-download";
 import type { Box } from "./edit-geometry";
-import { type EditModel, editWorkflow } from "./edit-models";
+import { type EditModel, type LoadedEditModel, type ReadyEditModel, arrivingModel, editWorkflow } from "./edit-models";
 
 export type EditTool = "describe" | "cutout" | "erase" | "extend";
 
@@ -92,9 +94,11 @@ class Stopped extends Error {}
 const POLL_MS = 700;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function load(source: Extract<EditModel, { kind: "downloaded" }>, stopped: () => boolean) {
-  const { model_path, model_kind, gguf_filename } = source.source;
-  await loadDiffusionModel({ model_path, model_kind, gguf_filename: gguf_filename ?? undefined });
+async function load(
+  source: { id: string; label: string; detail: string | null; body: DiffusionLoadRequest },
+  stopped: () => boolean,
+): Promise<LoadedEditModel> {
+  await loadDiffusionModel(source.body);
   // The load starts in the background, so null can come first.
   for (let quiet = 0; quiet < 6; ) {
     if (stopped()) throw new Stopped();
@@ -107,7 +111,46 @@ async function load(source: Extract<EditModel, { kind: "downloaded" }>, stopped:
   const status = await getDiffusionStatus();
   if (!status.loaded) throw new Error(translate("imageEdit.loadFailed", { model: source.label }));
   if (!editWorkflow(status.workflows)) throw new Error(translate("imageEdit.cannotEdit", { model: source.label }));
-  return { kind: "loaded", id: source.id, label: source.label, detail: source.detail, status } as const;
+  return { kind: "loaded", id: source.id, label: source.label, detail: source.detail, status };
+}
+
+const loadDownloaded = (model: Extract<EditModel, { kind: "downloaded" }>, stopped: () => boolean) => {
+  const { model_path, model_kind, gguf_filename } = model.source;
+  return load({ ...model, body: { model_path, model_kind, gguf_filename: gguf_filename ?? undefined } }, stopped);
+};
+
+/** Downloads the offered model, then loads it. An edit sent meanwhile waits on `ready`. */
+export function fetchEditModel(offer: EditModelOffer): EditModel {
+  let stopped = false;
+  let onDisk = () => {};
+  let stop = () => {};
+  const ready = new Promise<void>((resolve, reject) => {
+    onDisk = resolve;
+    stop = () => {
+      stopped = true;
+      reject(new Stopped());
+    };
+  }).then(() => {
+    patchEditDownload({ phase: "loading" });
+    return load({ ...offer, body: { ...offer.body, local_files_only: true } }, () => stopped);
+  });
+  const now = { offer, phase: "downloading", progress: null, onDisk, stop, ready } as const;
+  useEditDownload.setState({ now });
+  if (offer.entries.length === 0) onDisk();
+  void ready
+    .then(
+      () => {
+        if (!useEditJob.getState().job) toast.success(translate("imageEdit.modelReady", { model: offer.label }));
+      },
+      (error) => {
+        if (error instanceof Stopped) return;
+        toast.error(translate("imageEdit.failedModel", { model: offer.label }), {
+          description: error instanceof Error ? error.message : undefined,
+        });
+      },
+    )
+    .finally(() => useEditDownload.setState({ now: null }));
+  return arrivingModel(now);
 }
 
 async function recordOf(id: string): Promise<GalleryImage> {
@@ -172,6 +215,7 @@ let stopRequest: { asked: boolean } | null = null;
 
 export function stopEdit(): void {
   if (stopRequest) stopRequest.asked = true;
+  if (useEditJob.getState().job?.phase === "loading") useEditDownload.getState().now?.stop();
   patch({ stopping: true });
 }
 
@@ -180,7 +224,7 @@ export async function startEdit(ask: {
   tool: EditTool;
   model: EditModel;
   canvas?: EditJob["canvas"];
-  request: (model: Exclude<EditModel, { kind: "downloaded" }>) => DiffusionGenerateRequest;
+  request: (model: ReadyEditModel) => DiffusionGenerateRequest;
   finish?: (made: GalleryImage) => Promise<GalleryImage>;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
@@ -191,14 +235,22 @@ export async function startEdit(ask: {
     job: {
       key: ask.key,
       tool: ask.tool,
-      phase: ask.model.kind === "downloaded" ? "loading" : "waiting",
+      phase: ask.model.kind === "downloaded" || ask.model.kind === "arriving" ? "loading" : "waiting",
       progress: null,
       canvas: ask.canvas ?? null,
       stopping: false,
     },
   });
   try {
-    const model = ask.model.kind === "downloaded" ? await load(ask.model, () => stop.asked) : ask.model;
+    const model =
+      ask.model.kind === "downloaded"
+        ? await loadDownloaded(ask.model, () => stop.asked)
+        : ask.model.kind === "arriving"
+          ? await ask.model.ready.catch(() => {
+              // fetchEditModel already said why.
+              throw new Stopped();
+            })
+          : ask.model;
     if (stop.asked) throw new Stopped();
     const body = ask.request(model);
     const made = await (model.kind === "connected" ? runThere(body, stop) : runHere(body, stop));

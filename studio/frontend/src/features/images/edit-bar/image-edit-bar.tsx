@@ -2,22 +2,23 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  AiMagicIcon,
-  ArrowUp02Icon,
-  AspectRatioIcon,
   Cancel01Icon,
-  CommentAdd01Icon,
+  CloudIcon,
+  Comment01Icon,
+  ComputerIcon,
   DragDropVerticalIcon,
   EraserIcon,
+  ImageCropIcon,
+  ImageIcon,
   PlusSignIcon,
-  SignatureIcon,
   StopIcon,
   TransparencyIcon,
   Undo03Icon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ArrowUpIcon } from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { FLOATING, type ViewerEditor } from "@/components/media-viewer";
 import { Button } from "@/components/ui/button";
@@ -31,11 +32,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Progress } from "@/components/ui/progress";
 import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
+import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
+import { formatDownloadBytes } from "@/features/hub/download-manager";
 import { type TranslationKey, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
@@ -67,8 +72,10 @@ import {
   keyColorFor,
   shapeRatio,
 } from "./edit-geometry";
-import { type EditJob, keepCopy, saveCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
+import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
+import { type EditJob, fetchEditModel, keepCopy, saveCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
 import { type EditModel, editRequest, maxReferences, useEditModels } from "./edit-models";
+import { EditModelOfferCard } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
 
 const REFERENCE_SIDE = 2048;
@@ -131,11 +138,11 @@ function BrushSize() {
 }
 
 const TOOLS: ReadonlyArray<{ id: EditMode | "cutout"; label: TranslationKey; icon: IconSvgElement }> = [
-  { id: "markup", label: "imageEdit.markup", icon: SignatureIcon },
-  { id: "comment", label: "imageEdit.comment", icon: CommentAdd01Icon },
+  { id: "markup", label: "imageEdit.markup", icon: PaintbrushIcon },
+  { id: "comment", label: "imageEdit.comment", icon: Comment01Icon },
   { id: "cutout", label: "imageEdit.removeBackground", icon: TransparencyIcon },
   { id: "erase", label: "imageEdit.erase", icon: EraserIcon },
-  { id: "resize", label: "imageEdit.resize", icon: AspectRatioIcon },
+  { id: "resize", label: "imageEdit.resize", icon: ImageCropIcon },
 ];
 
 const BRUSH: Partial<Record<EditMode, number>> = { markup: 0.012, erase: 0.07 };
@@ -147,14 +154,52 @@ const TOOL_RUNNING: Record<EditJob["tool"], TranslationKey> = {
   extend: "imageEdit.runningExtend",
 };
 
+const percentOf = ({ progress }: EditDownload) =>
+  progress && progress.totalBytes > 0 ? Math.min(100, (100 * progress.downloadedBytes) / progress.totalBytes) : null;
+
+function DownloadStatus({ download }: { download: EditDownload }) {
+  const t = useT();
+  const { offer, phase, progress } = download;
+  const percent = percentOf(download);
+  return (
+    <div className="relative flex items-center gap-3 overflow-hidden rounded-t-[1.625rem] border-b border-border/60 py-1 pr-2 pl-4">
+      <Spinner className="size-4 shrink-0" />
+      <p role="status" className="min-w-0 flex-1 truncate text-sm">
+        {phase === "loading" ? t("imageEdit.loadingModel") : t("imageEdit.downloading", { model: offer.label })}
+        {phase === "downloading" && progress && percent !== null && (
+          <span className="text-muted-foreground tabular-nums">
+            {" · "}
+            {t("imageEdit.downloadedOf", {
+              percent: Math.floor(percent),
+              total: formatDownloadBytes(progress.totalBytes),
+            })}
+          </span>
+        )}
+      </p>
+      <Button size="sm" variant="ghost" onClick={download.stop}>
+        <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+        {t("imageEdit.stop")}
+      </Button>
+      {phase === "downloading" && percent !== null && (
+        <Progress value={percent} className="absolute inset-x-0 bottom-0 h-0.5 rounded-none" />
+      )}
+    </div>
+  );
+}
+
 function JobStatus({ job, elsewhere }: { job: EditJob; elsewhere: boolean }) {
   const t = useT();
   const { progress } = job;
   const steps = progress && progress.total_steps > 0 ? progress : null;
   const seconds = steps?.eta_seconds;
+  const download = useEditDownload((state) => state.now);
+  const arriving = job.phase === "loading" && download?.phase === "downloading" ? download : null;
+  const percent = steps ? Math.min(1, steps.fraction) * 100 : arriving && percentOf(arriving);
   const detail = job.stopping
     ? t("imageEdit.stopping")
-    : job.phase === "loading"
+    : arriving
+      ? `${t("imageEdit.downloading", { model: arriving.offer.label })}${percent === null ? "" : ` · ${Math.floor(percent)}%`}`
+      : job.phase === "loading"
       ? t("imageEdit.loadingModel")
       : job.phase === "waiting"
         ? t("imageEdit.waiting")
@@ -171,16 +216,10 @@ function JobStatus({ job, elsewhere }: { job: EditJob; elsewhere: boolean }) {
         {detail && <span className="text-muted-foreground"> · {detail}</span>}
       </p>
       <Button size="sm" variant="ghost" disabled={job.stopping} onClick={stopEdit}>
-        <HugeiconsIcon icon={StopIcon} strokeWidth={1.75} />
+        <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
         {t("imageEdit.stop")}
       </Button>
-      {steps && (
-        <span
-          aria-hidden="true"
-          className="absolute inset-x-0 bottom-0 h-0.5 origin-left bg-foreground transition-transform duration-500"
-          style={{ transform: `scaleX(${Math.min(1, steps.fraction)})` }}
-        />
-      )}
+      {percent !== null && <Progress value={percent} className="absolute inset-x-0 bottom-0 h-0.5 rounded-none" />}
     </div>
   );
 }
@@ -189,6 +228,8 @@ function ModelMenu({
   models,
   model,
   known,
+  needs,
+  onGet,
   onPick,
   onOpenEditor,
   open,
@@ -197,16 +238,30 @@ function ModelMenu({
   models: readonly EditModel[];
   model: EditModel | null;
   known: boolean;
+  needs: string | null;
+  onGet: (offer: EditModelOffer) => void;
   onPick: (id: string) => void;
   onOpenEditor?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useT();
+  const openedAt = useRef(0);
+  useEffect(() => {
+    if (open) openedAt.current = performance.now();
+  }, [open]);
   const groups = [
-    { label: t("imageEdit.thisComputer"), rows: models.filter((option) => option.kind !== "connected") },
-    { label: t("imageEdit.connected"), rows: models.filter((option) => option.kind === "connected") },
+    { label: t("imageEdit.thisComputer"), icon: ComputerIcon, rows: models.filter((option) => option.kind !== "connected") },
+    { label: t("imageEdit.connected"), icon: CloudIcon, rows: models.filter((option) => option.kind === "connected") },
   ].filter((group) => group.rows.length > 0);
+  // The offer opens under the pointer: a double click or a held Enter must not start a download.
+  const ignoreEarly = (event: KeyboardEvent | MouseEvent) => {
+    if (groups.length > 0) return;
+    const held = "repeat" in event && event.repeat && event.key === "Enter";
+    if (!held && (event.type !== "click" || performance.now() - openedAt.current > 500)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild={true}>
@@ -220,13 +275,19 @@ function ModelMenu({
           <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" sideOffset={8} className="unsloth-plus-menu sidebar-row-menu w-72">
+      <DropdownMenuContent align="end" side="top" sideOffset={8} className="unsloth-plus-menu sidebar-row-menu w-72" onKeyDownCapture={ignoreEarly} onClickCapture={ignoreEarly}>
         <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={onPick}>
           {groups.map((group) => (
             <div key={group.label}>
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{group.label}</DropdownMenuLabel>
+              <DropdownMenuLabel className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+                <HugeiconsIcon icon={group.icon} strokeWidth={1.75} className="size-3.5 shrink-0" />
+                {group.label}
+              </DropdownMenuLabel>
               {group.rows.map((option) => (
                 <DropdownMenuRadioItem key={option.id} value={option.id}>
+                  {option.kind === "connected" && (
+                    <ApiProviderLogo providerType={option.source.provider_type} providerId={option.source.provider_id} className="size-3.5 shrink-0" />
+                  )}
                   <span className="min-w-0 flex-1 truncate">{option.label}</span>
                   {option.detail && <span className="shrink-0 text-xs text-muted-foreground">{option.detail}</span>}
                 </DropdownMenuRadioItem>
@@ -235,13 +296,16 @@ function ModelMenu({
           ))}
         </DropdownMenuRadioGroup>
         {groups.length === 0 && (
-          <p className="px-3 py-2 text-sm text-muted-foreground">{t("imageEdit.noModels")}</p>
+          <>
+            <p className="px-3 py-2 text-sm text-muted-foreground">{needs ?? t("imageEdit.noModels")}</p>
+            {known && <EditModelOfferCard onGet={onGet} />}
+          </>
         )}
         {onOpenEditor && (
           <>
-            {groups.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onOpenEditor}>
-              <HugeiconsIcon icon={AiMagicIcon} strokeWidth={1.75} className="size-icon" />
+              <HugeiconsIcon icon={ImageIcon} strokeWidth={1.75} className="size-icon" />
               {t("imageEdit.moreModels")}
             </DropdownMenuItem>
           </>
@@ -306,7 +370,25 @@ export default function ImageEditBar({
   const { models, model, known, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
+  const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
+  const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
+  const withModel = (needs: string, run: (model: EditModel) => void) => {
+    if (model) {
+      run(model);
+      return;
+    }
+    setWaiting({ needs, run });
+    setModelsOpen(true);
+  };
+  const openModels = (open: boolean) => {
+    if (open) setWaiting(null);
+    setModelsOpen(open);
+  };
+  const getModel = (offer: EditModelOffer) => {
+    const arriving = fetchEditModel(offer);
+    waiting?.run(arriving);
+  };
   const [preparing, setPreparing] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -362,10 +444,9 @@ export default function ImageEditBar({
       field.current?.focus();
       return;
     }
-    if (!model) {
-      setModelsOpen(true);
-      return;
-    }
+    withModel(t("imageEdit.runsWhenReady"), sendWith);
+  };
+  const sendWith = (model: EditModel) => {
     void attempt(async () => {
       const picture = onWhite(await read());
       const drawn = marks.length > 0;
@@ -396,10 +477,9 @@ export default function ImageEditBar({
 
   const erase = () => {
     if (busy || erased.length === 0) return;
-    if (!model) {
-      setModelsOpen(true);
-      return;
-    }
+    withModel(t("imageEdit.runsWhenReady"), eraseWith);
+  };
+  const eraseWith = (model: EditModel) => {
     void attempt(async () => {
       const picture = onWhite(await read());
       const key = keyColorFor(pixelsOf(picture));
@@ -424,6 +504,8 @@ export default function ImageEditBar({
     });
   };
 
+  const cutCopy = (canvas: HTMLCanvasElement) =>
+    ({ image: toDataUrl(canvas), workflow: "cutout", prompt: name, galleryId }) as const;
   const cutout = () => {
     if (busy) return;
     void attempt(async () => {
@@ -432,17 +514,16 @@ export default function ImageEditBar({
         toast.info(t("imageEdit.alreadyClear"));
         return;
       }
-      const copy = (canvas: HTMLCanvasElement) =>
-        ({ image: toDataUrl(canvas), workflow: "cutout", prompt: name, galleryId }) as const;
       const flat = cutFlatBackground(picture);
       if (flat) {
-        await keepCopy(itemKey, copy(flat));
+        await keepCopy(itemKey, cutCopy(flat));
         return;
       }
-      if (!model) {
-        setModelsOpen(true);
-        return;
-      }
+      withModel(t("imageEdit.toolNeedsModel", { tool: t("imageEdit.removeBackground") }), (model) => void cutWith(model, picture));
+    });
+  };
+  const cutWith = (model: EditModel, picture: HTMLCanvasElement) =>
+    attempt(async () => {
       const key = keyColorFor(pixelsOf(picture));
       const image = toDataUrl(picture);
       setPreparing(false);
@@ -455,18 +536,17 @@ export default function ImageEditBar({
         finish: async (made) => {
           const cut = cutKeyBackground(picture, await openPicture(await fetchGalleryBlob(made.url)), key);
           if (!cut) throw new Error(t("imageEdit.cutoutFailed"));
-          return swapFor(made, () => copy(cut));
+          return swapFor(made, () => cutCopy(cut));
         },
       });
     });
-  };
 
   const reshape = () => {
     if (busy) return;
-    if (extend && !model) {
-      setModelsOpen(true);
-      return;
-    }
+    if (extend) withModel(t("imageEdit.runsWhenReady"), reshapeWith);
+    else reshapeWith(null);
+  };
+  const reshapeWith = (model: EditModel | null) => {
     void attempt(async () => {
       const picture = await read();
       const ratio = shapeRatio(shape);
@@ -474,12 +554,11 @@ export default function ImageEditBar({
         toast.info(t("imageEdit.alreadyShape", { shape }));
         return;
       }
-      if (!extend) {
+      if (!model) {
         const box = cropBox(picture.width, picture.height, ratio, useEditSession.getState().center);
         await keepCopy(itemKey, { image: toDataUrl(cropped(picture, box)), workflow: "resize", prompt: name, galleryId });
         return;
       }
-      if (!model) return;
       const box = grownBox(picture.width, picture.height, ratio);
       const larger = grown(onWhite(picture), box);
       const image = toDataUrl(larger);
@@ -530,7 +609,9 @@ export default function ImageEditBar({
       cutout();
       return;
     }
-    set({ mode: id, openPin: null, ...(BRUSH[id] ? { thickness: BRUSH[id] } : {}) });
+    const open = () => set({ mode: id, openPin: null, ...(BRUSH[id] ? { thickness: BRUSH[id] } : {}) });
+    if (id === "erase" || id === "comment") withModel(t("imageEdit.toolNeedsModel", { tool: t(`imageEdit.${id}`) }), open);
+    else open();
   };
   const leaveTool = () => set({ mode: null, openPin: null, erased: [], pins: written.map((pin, at) => ({ ...pin, id: at + 1 })) });
 
@@ -578,7 +659,9 @@ export default function ImageEditBar({
                 role="radio"
                 aria-checked={extend === grow}
                 title={t(grow ? "imageEdit.extendHint" : "imageEdit.cropHint")}
-                onClick={() => set({ extend: grow })}
+                onClick={() =>
+                  grow ? withModel(t("imageEdit.toolNeedsModel", { tool: t("imageEdit.extend") }), () => set({ extend: true })) : set({ extend: false })
+                }
                 className="h-8 cursor-pointer rounded-[0.6rem] px-2.5 text-sm text-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-wash-12 aria-checked:text-foreground"
               >
                 {t(grow ? "imageEdit.extend" : "imageEdit.crop")}
@@ -705,6 +788,7 @@ export default function ImageEditBar({
           }}
           className={cn("pointer-events-auto flex w-full flex-col rounded-[1.625rem]", SURFACE)}
         >
+          {download && <DownloadStatus download={download} />}
           {references.length > 0 && (
             <div className="flex gap-2 overflow-x-auto px-4 pt-3">
               {references.map((reference, at) => (
@@ -741,9 +825,9 @@ export default function ImageEditBar({
               title={t(roomForReferences || !model ? "imageEdit.addReference" : "imageEdit.noReferences")}
               disabled={!roomForReferences}
               onClick={() => files.current?.click()}
-              className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-colors hover:bg-wash-8 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
+              className="unsloth-composer-plus outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-5" />
+              <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
             </button>
             <textarea
               ref={field}
@@ -770,20 +854,23 @@ export default function ImageEditBar({
               models={models}
               model={model}
               known={known}
+              needs={waiting?.needs ?? null}
+              onGet={getModel}
               onPick={pick}
               onOpenEditor={onOpenEditor}
               open={modelsOpen}
-              onOpenChange={setModelsOpen}
+              onOpenChange={openModels}
             />
             <Button
               type="submit"
-              variant="dark"
+              variant="primary"
               size="icon"
+              className="size-9 rounded-full"
               aria-label={t("imageEdit.send")}
               title={model?.kind === "downloaded" ? t("imageEdit.sendLoads", { model: model.label }) : t("imageEdit.send")}
               disabled={busy || !ready}
             >
-              {preparing ? <Spinner className="size-4" /> : <HugeiconsIcon icon={ArrowUp02Icon} strokeWidth={2} className="size-4.5" />}
+              {preparing ? <Spinner className="size-4" /> : <ArrowUpIcon className="unsloth-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />}
             </Button>
           </div>
         </form>

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as zustand from "zustand";
 import * as conditioning from "../src/features/images/edit-conditioning.ts";
 import * as edit from "../src/features/images/edit-bar/edit-geometry.ts";
 import * as sizes from "../src/features/images/image-size.ts";
@@ -75,6 +76,7 @@ const { editModels, editRequest } = loadWithStubs<{
   "../edit-conditioning": conditioning,
   "../image-size": sizes,
   "../lib/connected-models": connected,
+  "./edit-download": {},
 });
 const status = { loaded: true, repo_id: "u/klein", gguf_filename: "q4.gguf", family: "flux.3-klein", workflows: ["txt2img", "edit"] };
 const onDisk = { name: "u/klein", model_path: "u/klein", gguf_filename: "q4.gguf", loaded: true };
@@ -96,4 +98,45 @@ test("an edit goes to the picked model at the picture's size, saved under the us
   assert.equal(send(editModels({ ...status, workflows: ["reference"] }, [], [])[0])[0], "reference");
   const remote = { workflows: ["edit"], defaults: { steps: 4, guidance: 1 }, conditioning: {} };
   assert.deepEqual(send(editModels(null, [], [{ ...hosted, remote }])[0]).slice(3), ["add a hat", "p1", 4]);
+});
+
+test("an edit sent while its model downloads runs once it loads, and stopping never loads it", async () => {
+  const calls: unknown[][] = [];
+  const downloads = loadWithStubs<{ useEditDownload: zustand.StoreApi<{ now: { onDisk: () => void } | null }> }>(
+    new URL("../src/features/images/edit-bar/edit-download.ts", import.meta.url),
+    { zustand },
+  );
+  const job = loadWithStubs<{
+    fetchEditModel: (offer: object) => Model;
+    startEdit: (ask: object) => Promise<boolean>;
+    stopEdit: () => void;
+  }>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
+    zustand,
+    "@/components/image-viewer": {},
+    "@/features/auth": { getAuthSessionEpoch: () => 1 },
+    "@/i18n": { translate: (key: string) => key },
+    "@/lib/toast": { toast: { success: () => {}, error: (...said: unknown[]) => calls.push(["error", ...said]) } },
+    "../api": {
+      loadDiffusionModel: async (body: { local_files_only?: boolean }) => calls.push(["load", body.local_files_only]),
+      getDiffusionLoadProgress: async () => ({ phase: "ready" }),
+      getDiffusionStatus: async () => status,
+      enqueueDiffusionImage: async (body: object) => (calls.push(["edit", body]), { status: "cancelled" }),
+    },
+    "../connection-cancel": {},
+    "./edit-download": downloads,
+    "./edit-models": { arrivingModel: (now: object) => ({ kind: "arriving", ...now }), editWorkflow: () => "edit" },
+  });
+  const send = () => {
+    const model = job.fetchEditModel({ id: "a", label: "A", detail: null, body: {}, entries: [{}] });
+    return job.startEdit({ key: "k", tool: "describe", model, request: (target: Model) => target.kind });
+  };
+  const stopped = send();
+  job.stopEdit();
+  assert.equal(await stopped, false);
+  assert.deepEqual(calls, []);
+  const edit = send();
+  downloads.useEditDownload.getState().now?.onDisk();
+  await edit;
+  assert.deepEqual(calls, [["load", true], ["edit", "loaded"]]);
+  assert.equal(downloads.useEditDownload.getState().now, null);
 });
