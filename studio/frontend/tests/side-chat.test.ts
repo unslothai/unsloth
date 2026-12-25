@@ -73,6 +73,16 @@ test("a side chat reads only its own chat, once, and is never saved or published
   assert.match(provider, /const incognito = this\.alwaysTemporary \|\|/);
 });
 
+test("side chat uses its own composer model picker context so it does not share open state with the main chat", () => {
+  const panel = readSrc("features/chat/components/side-chat.tsx");
+  const picker = readSrc(
+    "features/chat/components/side-chat-composer-model-picker.tsx",
+  );
+  assert.match(panel, /<SideChatComposerModelPickerProvider>/);
+  assert.match(picker, /ComposerModelPickerContext\.Provider value=\{pickerSource\}/);
+  assert.match(picker, /lorasFromChatStore: true,/);
+});
+
 test("a side chat reply joins its own chat's next message as a quote, never another chat's", () => {
   let shown = "a";
   setMainChat({ chat: () => shown, composerKey: () => "item-a" });

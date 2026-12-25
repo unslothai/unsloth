@@ -41,6 +41,7 @@ import { forgetChatPermissions, shareLevelWithSideChat, useChatRuntimeStore } fr
 import { trackThreadScroll } from "../thread-scroll-flag";
 import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
+import { SideChatComposerModelPickerProvider } from "./side-chat-composer-model-picker";
 import {
   type SideChatSession,
   adoptSideChats,
@@ -495,9 +496,11 @@ function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string;
         data-side-chat=""
         className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background [&_.aui-thread-viewport]:px-4"
       >
-        <SideChatEmpty tabId={tabId} chat={chat} />
-        <SideChatBar tabId={tabId} chat={chat} />
-        <Thread hideWelcome={true} />
+        <SideChatComposerModelPickerProvider>
+          <SideChatEmpty tabId={tabId} chat={chat} />
+          <SideChatBar tabId={tabId} chat={chat} />
+          <Thread hideWelcome={true} />
+        </SideChatComposerModelPickerProvider>
       </div>
     </ChatActiveContext.Provider>
   );

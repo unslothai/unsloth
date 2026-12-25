@@ -248,6 +248,7 @@ test("every host that lists the chat store's fine-tunes passes its mark on", () 
     ["features/api-monitor/components/api-model-load-controls.tsx", 1],
     ["features/scheduled-tasks/task-model-picker.tsx", 1],
     ["features/translate/translate-page.tsx", 1],
+    ["features/chat/components/side-chat-composer-model-picker.tsx", 1],
   ] as const) {
     const source = readSrc(file);
     assert.equal(source.match(/useMemo<ComposerModelPickerSource>\(/g)?.length, hosts, file);
