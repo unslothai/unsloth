@@ -443,3 +443,49 @@ def test_a_failed_export_leaves_the_model_as_it_was(kind, fails_in, tmp_path, mo
     assert state() == before
     save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
     assert set(_written(out)[0]) == set(decoded) and state() == before
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4", "mixed", "gguf"])
+def test_a_torchao_config_quantizes_the_16bit_weights(kind, tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    if kind == "gguf":
+        pytest.importorskip("gguf")
+        from tests.test_gguf_packed_lora import _new_gguf_path, _write_llama_gguf
+        from unsloth.models import gguf_packed
+
+        _new_gguf_path()
+        source.mkdir()
+        _write_llama_gguf(source / "tiny.gguf")
+        model = transformers.AutoModelForCausalLM.from_pretrained(
+            source, gguf_file = "tiny.gguf", dtype = torch.bfloat16
+        )
+        gguf_packed._remember_gguf_load(model, "tiny.gguf")
+        decoded = {key: value.clone() for key, value in model.state_dict().items()}
+    else:
+        model, decoded = _model_on_checkpoint(str(source), kind)
+    staged = []
+
+    class Tokenizer:
+        padding_side = "left"
+
+        def save_pretrained(self, *args, **kwargs):
+            pass
+
+    def reload(cls, folder, **kwargs):
+        _assert_dense(folder, decoded)
+        staged.append(folder)
+        raise KeyboardInterrupt
+
+    class TorchAoConfig:
+        pass
+
+    monkeypatch.setattr(transformers, "TorchAoConfig", TorchAoConfig)
+    monkeypatch.setattr(
+        transformers.AutoTokenizer, "from_pretrained", lambda *args, **kwargs: Tokenizer()
+    )
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", classmethod(reload))
+    with pytest.raises(KeyboardInterrupt):
+        save.unsloth_save_pretrained_torchao(
+            model, str(tmp_path / "out"), Tokenizer(), torchao_config = TorchAoConfig()
+        )
+    assert staged

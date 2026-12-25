@@ -89,6 +89,7 @@ export interface SystemInfoResponse {
   repair_recommendation?: RepairRecommendation | null;
   /** Whether group offload can stream torchao weights. Absent on older backends. */
   quantised_streaming?: boolean;
+  media_capabilities_pending?: boolean;
   /** GiB VRAM / GiB available RAM per lower-cased repo id. Absent on older backends. */
   diffusers_offload_tiers?: Record<
     string,
@@ -329,6 +330,22 @@ export async function fetchSystemInfo({
   })();
 
   return systemFetchPromise;
+}
+
+/** Retries until answered: the first probe's torch and diffusers import can outlast its request, so most retries only read the probe still in flight. */
+export async function probeMediaCapabilities(
+  signal: AbortSignal,
+  retryMs = 1000,
+): Promise<void> {
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    const info = await fetchSystemInfo(
+      attempt % 4 === 0 ? { probeMedia: true } : { force: true },
+    );
+    if (info && info.media_capabilities_pending !== true) return;
+    await new Promise((resolve) =>
+      setTimeout(resolve, retryMs * 2 ** Math.min(attempt, 2)),
+    );
+  }
 }
 
 interface UseSystemInfoOptions {

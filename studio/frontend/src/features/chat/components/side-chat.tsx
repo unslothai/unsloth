@@ -26,7 +26,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { repoWhileRunning, repoWithDates, sideChatHistory } from "../lib/side-chat";
+import { repoWhileRunning, repoWithDates, sameRepo, sideChatHistory } from "../lib/side-chat";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
@@ -198,6 +198,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     };
     name();
     let last = "";
+    let checked: { repo: unknown; customTitle: string | null } | null = null;
     let askedSaved = false;
     let titled: string | null = null;
     // A closed tab leaves the store before the last save.
@@ -214,7 +215,10 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       const repo = repoWhileRunning(aui.thread().export(), leaving);
       if (repo.messages.length === 0) return;
       const customTitle = tabTitle();
+      // Runs on every key press, and writing out a side chat with photos takes tens of milliseconds.
+      if (!leaving && checked?.customTitle === customTitle && sameRepo(repo, checked.repo)) return;
       const key = JSON.stringify([repo, customTitle]);
+      checked = { repo, customTitle };
       if (key === last) return;
       last = key;
       let sessionId = useSideChatHistory.getState().open[tabId];
@@ -241,6 +245,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       if (temporary || !state.incognito || !shown() || mainThreadMessages().length > 0) return;
       temporary = true;
       last = "";
+      checked = null;
       name();
       save();
     });
@@ -523,10 +528,14 @@ function SideChatInstance({ tabId, chat, projectId, active }: { tabId: string; c
         : [],
     [],
   );
+  const readMessages = useCallback(
+    () => (useBrowserStore.getState().chat === chatRef.current ? mainThreadMessages() : []),
+    [],
+  );
   const origin = useCallback(() => chatRef.current, []);
   const side = useMemo(
-    () => ({ context: readContext, chat: origin }),
-    [readContext, origin],
+    () => ({ context: readContext, messages: readMessages, chat: origin }),
+    [readContext, readMessages, origin],
   );
   return (
     <ChatRuntimeProvider

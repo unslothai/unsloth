@@ -9,6 +9,7 @@ import os
 import platform
 import sys
 import threading
+import types
 import weakref
 
 import pytest
@@ -64,6 +65,75 @@ def test_a_32_gb_pc_with_a_24_or_32_gb_card_may_load(host, card, total_mib):
     _gate()
 
 
+def test_a_lora_loads_where_the_model_does(host, card):
+    host(total_gb = 33.4, available_gb = 29.0)
+    card(24576)
+    _gate(loras_active = True)
+
+
+@pytest.mark.parametrize("ram_gb, planned", [(33.4, False), (67.4, True)])
+def test_a_lora_on_the_modulation_is_refused_before_the_download(
+    host, card, monkeypatch, ram_gb, planned
+):
+    """It runs on the released bf16 denoiser, which only its file says: the load looks again once it has read it."""
+    host(total_gb = ram_gb, available_gb = ram_gb - 4)
+    card(24576)
+    plans = []
+
+    def plan(self, *_a, **_k):
+        plans.append(True)
+        raise RuntimeError("planned")
+
+    monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(v.VideoBackend, "_te_prequant_sources", plan)
+    monkeypatch.setattr(v.video_lora, "refuse_other_model", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "resolve", lambda *a, **k: (("one", "one.safetensors", 1.0),))
+    monkeypatch.setattr(
+        v.video_lora,
+        "h3_curve_replaced_target",
+        lambda paths: "norm_out.linear" if [*paths] else None,
+    )
+    backend = v.VideoBackend()
+    backend._loading = loading = types.SimpleNamespace(error = None, repo_id = H3.base_repo)
+    backend._run_load(
+        repo_id = H3.base_repo,
+        model_kind = "pipeline",
+        loras = [{"id": "one", "weight": 1.0}],
+        _load_token = backend._load_token,
+    )
+    assert bool(plans) is planned
+    assert ("planned" if planned else "about 40 GB of system RAM") in str(loading.error)
+
+
+@pytest.mark.parametrize(
+    "ram_gb, target, kwargs, refused",
+    [
+        (33.4, "norm_out.linear", {}, True),
+        (67.4, "norm_out.linear", {}, False),
+        (33.4, None, {}, False),
+        (33.4, "norm_out.linear", {"allow_device_probe": False}, False),
+        (33.4, "norm_out.linear", {"memory_verdict": False}, False),
+    ],
+)
+def test_the_plan_the_page_downloads_first_says_so_too(
+    host, card, monkeypatch, tmp_path, ram_gb, target, kwargs, refused
+):
+    import test_h3_hosted_video_vae as hosted
+
+    monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
+    hosted._hub(monkeypatch)
+    host(total_gb = ram_gb, available_gb = ram_gb - 4)
+    card(24576)
+    monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "refuse_other_model", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "_hub_curve_replaced_target", lambda *a, **k: target)
+    plan = v.VideoBackend().download_plan(
+        H3.base_repo, model_kind = "pipeline", loras = [{"id": "me/one", "weight": 1.0}], **kwargs
+    )
+    assert not plan.get("plan_failed")
+    assert ("about 40 GB of system RAM" in plan.get("incompatible_reason", "")) is refused
+
+
 def test_ram_that_other_programs_hold_does_not_count(host, card):
     host(total_gb = 33.4, available_gb = 22.0)
     card(24576)
@@ -78,7 +148,7 @@ def test_ram_that_other_programs_hold_does_not_count(host, card):
         (25.2, 24576, {}, "Linux"),  # 24 GB of RAM: no such load was measured
         (33.4, 98304, {}, "Linux"),  # placed whole, not block by block
         (33.4, 24576, {"transformer_quant": "none"}, "Linux"),
-        (33.4, 24576, {"loras_active": True}, "Linux"),
+        (33.4, 24576, {"loras_active": True}, "merged LoRA"),
         (33.4, 24576, {"speed_mode": "off"}, "Linux"),
         (33.4, 24576, {}, "Windows"),
         (33.4, 24576, {}, "AMD"),
@@ -92,6 +162,8 @@ def test_every_other_small_host_is_refused_as_before(
     card(total_mib)
     if system == "switch":
         monkeypatch.setenv(ENV, "0")
+    if system == "merged LoRA":
+        monkeypatch.setenv(v.video_lora.SIDE_BRANCH_ENV, "0")
     monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: system == "AMD")
     monkeypatch.setattr(platform, "system", lambda: "Windows" if system == "Windows" else "Linux")
     with pytest.raises(RuntimeError, match = "about 40 GB of system RAM.*GGUF"):
@@ -120,6 +192,26 @@ def test_the_load_is_judged_again_on_the_vram_that_is_free(
         return
     with pytest.raises(RuntimeError, match = needs):
         v._h3_refuse_unreleased_load(_target(), quantised, free)
+
+
+def test_the_loras_own_memory_counts(host, monkeypatch):
+    host(total_gb = 32.0, available_gb = 27.0)
+    monkeypatch.setattr(diffusion_memory, "cuda_reusable_cache_bytes", lambda *a, **k: 0)
+    free = int(24.8 * GB)
+    v._h3_refuse_unreleased_load(_target(), True, free, int(0.7 * GB))
+    with pytest.raises(RuntimeError, match = "about 29 GB of free system RAM"):
+        v._h3_refuse_unreleased_load(_target(), True, free, 4 * GB)
+
+
+def test_side_branch_bytes(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("peft")
+    from test_video_lora_side_branch import D, _community, _net
+
+    net = _net()
+    assert v.video_lora.side_branch_bytes(net) == 0 == v.video_lora.side_branch_bytes(None)
+    v.video_lora.attach_side_branch_(net, [(_community(tmp_path)[0], 1.0)], family = "minimax-h3")
+    assert v.video_lora.side_branch_bytes(net) == 3 * 4 * (D + 48) * torch.bfloat16.itemsize
 
 
 class _Residency(residency_mod.H3Residency):
@@ -201,12 +293,14 @@ def _small_host(host):
     host(total_gb = 32.0, available_gb = 6.4, held_gb = 21.6)  # 28.0 GB, as in that PC's log
 
 
-def test_the_default_clip_renders(host, fake_runtime, monkeypatch):
+@pytest.mark.parametrize("lora_gb, blocks", [(0, 39), (0.7, 37)])
+def test_the_default_clip_renders(host, fake_runtime, monkeypatch, lora_gb, blocks):
     _small_host(host)
+    monkeypatch.setattr(sys.modules[__name__], "BLOCK", BLOCK + int(lora_gb * GB / 50))
     residency = _Residency(on_card = 32)
     with pytest.raises(_Admitted):
         _render(monkeypatch, residency)
-    assert residency.moves == [(32, 39)]
+    assert residency.moves == [(32, blocks)]
 
 
 @pytest.mark.parametrize("roomy", [False, True])

@@ -3677,6 +3677,8 @@ function VideoGenerator({
           model_kind: opts.kind,
           // Without the token the lookup fails on a gated base and drops the companion entry.
           hf_token: hfApiToken(getHfToken()),
+          // Speed Off loads 16-bit weights: other files, and maybe another card.
+          speed_mode: advanced.speed_mode,
           transformer_quant: advanced.transformer_quant,
           text_encoder_quant: advanced.text_encoder_quant,
           memory_mode: advanced.memory_mode,
