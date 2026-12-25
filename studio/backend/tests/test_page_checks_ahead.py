@@ -25,6 +25,7 @@ def radeon(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32" if sys.platform == "win32" else "linux")
     monkeypatch.setattr(ahead, "_started", set())
     monkeypatch.setattr(ahead, "_is_radeon", lambda: True)
+    monkeypatch.setattr(ahead, "_shares_the_pc_memory", lambda index: True)
     monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
     monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: False)
     target = types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.bfloat16)
@@ -224,14 +225,11 @@ def test_radeon_loaded_reads_the_torch_that_is_in(monkeypatch):
     assert not ahead.radeon_loaded()
 
 
-def test_the_memory_of_the_checks_goes_back(radeon, monkeypatch):
-    reserved = [800 << 20]
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda index = None: reserved[0])
-    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: reserved.__setitem__(0, 50 << 20))
-    said: list = []
-    log = types.SimpleNamespace(info = lambda text, *a: said.append(text % a))
-    ahead.start_checks(log)()
-    assert reserved == [50 << 20] and said[-1].endswith("750 MiB given back")
+def test_a_card_with_its_own_memory_gets_the_attention_check_alone(radeon, monkeypatch):
+    monkeypatch.setattr(ahead, "_shares_the_pc_memory", lambda index: False)
+    assert ahead.start_checks() is None
+    _settle()
+    assert radeon == [("cuda:0", torch.bfloat16)]
 
 
 def test_chat_that_begins_meanwhile_ends_the_checks(radeon, monkeypatch):

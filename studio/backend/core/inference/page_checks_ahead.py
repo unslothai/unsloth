@@ -3,7 +3,7 @@
 
 """Radeon: the start checks of the first INT8 image load, run while the Images or Video page is open.
 
-A new Studio folder, driver or PyTorch makes the first load check the INT8 kernels, the compiled blocks and the
+A Radeon with its own memory gets the attention check alone. A new Studio folder, driver or PyTorch makes the first load check the INT8 kernels, the compiled blocks and the
 attention kernels (10 s on gfx1151) and store the answers. None of it needs a model, so an open page starts it beside its
 own imports. A load that comes meanwhile waits for the running check instead of starting its own; only the attention check,
 which it would otherwise start last, still begins here.
@@ -102,6 +102,13 @@ def _is_radeon() -> bool:
     return is_rocm_torch(torch) and torch.cuda.is_available()
 
 
+def _shares_the_pc_memory(index: int) -> bool:
+    import torch
+
+    from .host_pinning import rocm_is_integrated
+    return rocm_is_integrated(torch.device("cuda", index))
+
+
 def start_checks(
     logger: Any = None, stop: Callable[[], bool] = lambda: False
 ) -> Optional[Callable]:
@@ -139,6 +146,10 @@ def start_checks(
             daemon = True,
         )
         attention.start()
+        # The other checks run in this process and hold about 0.75 GB of the card until Studio ends, also when no model
+        # is ever loaded: only where the card uses the PC's memory.
+        if not _shares_the_pc_memory(index):
+            return None
         fam = None if stop() else _local_family(rows)
         if stop():
             return None
@@ -165,17 +176,10 @@ def start_checks(
                 from .diffusion_speed import rocm_compile_probe_passes  # noqa: F401 - the load's own imports
 
                 rocm_block_compile_probe(index)
-                seconds, held = time.perf_counter() - started, 0
-                if not stop():
-                    # The page may never load a model: what the checks used goes back to the card
-                    held = torch.cuda.memory_reserved(index)
-                    torch.cuda.empty_cache()
-                    held -= torch.cuda.memory_reserved(index)
                 if logger is not None:
                     logger.info(
-                        "media page: Radeon start checks answered %.1f s after they began, %d MiB given back",
-                        seconds,
-                        held >> 20,
+                        "media page: Radeon start checks answered %.1f s after they began",
+                        time.perf_counter() - started,
                     )
             except Exception as exc:  # noqa: BLE001 - the load checks for itself
                 if logger is not None:
