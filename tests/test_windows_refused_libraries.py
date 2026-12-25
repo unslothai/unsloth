@@ -741,7 +741,6 @@ def test_triton_never_starts_the_unsigned_rocm_sdk(
     amd.mkdir(parents = True)
     for folder in (amd, amd.parent, amd.parent.parent):
         (folder / "__init__.py").write_text("")
-    # As in Triton 3.8: only these two errors are expected.
     (amd / "driver.py").write_text(
         "import subprocess\n"
         "def root():\n"

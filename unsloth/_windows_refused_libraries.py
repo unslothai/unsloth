@@ -267,8 +267,7 @@ def _use_signed_triton_helper(build):
 
 
 def _ask_rocm_sdk_without_its_exe():
-    """Importing Triton's AMD driver starts `rocm-sdk`, an unsigned .exe that pip makes here. Triton expects it to be
-    missing or to fail, not to be refused: then no Triton kernel works. Python can answer without the .exe."""
+    """Triton expects rocm-sdk to be missing or to fail, never refused: a refusal stops every Triton kernel."""
     import subprocess
 
     original = subprocess.check_output
@@ -279,9 +278,7 @@ def _ask_rocm_sdk_without_its_exe():
         if not args or args[0] != _ROCM_SDK_ROOT:
             return original(*args, **kwargs)
         if importlib.util.find_spec("rocm_sdk") is not None:
-            if (
-                importlib.util.find_spec("rocm_sdk_devel") is None
-            ):  # the usual install: there is no root
+            if importlib.util.find_spec("rocm_sdk_devel") is None:
                 raise FileNotFoundError(2, "rocm[devel] is not installed", "rocm-sdk")
             args = ([sys.executable, "-m", "rocm_sdk", *_ROCM_SDK_ROOT[1:]], *args[1:])
         try:

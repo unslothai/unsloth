@@ -340,7 +340,6 @@ class XPUDriver:
     $script:RealProbeDir = $site
     $s = Try-Scenario "runtime probe, payload present" { Get-TritonRuntimeState }
     Check "runtime probe: the fixture triton imports" ($s -and $s.Healthy)
-    # Triton's AMD driver: it expects these two errors, and Smart App Control refuses rocm-sdk.exe with another one.
     $languageFile = Join-Path $tl "__init__.py"
     $languageBefore = Get-Content -Raw -LiteralPath $languageFile
     Set-Content -LiteralPath $languageFile -Value ($languageBefore + @'
