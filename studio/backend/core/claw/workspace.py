@@ -148,7 +148,8 @@ def _read(name: str) -> str:
         data = read_file(name, 1 << 20)
     except OSError:
         return ""
-    return (data or b"").decode("utf-8", "replace")
+    # Saved with Windows line ends: the same text for the model, which edit_file finds either way.
+    return (data or b"").decode("utf-8", "replace").replace("\r\n", "\n")
 
 
 def _write(name: str, text: str) -> None:

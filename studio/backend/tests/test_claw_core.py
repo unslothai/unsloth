@@ -504,6 +504,14 @@ def test_a_memory_edit_in_the_wrong_folder_lands_in_the_memory(ws, edit, tmp_pat
     assert not (ws / "out" / "MEMORY.md").exists()
 
 
+def test_a_memory_file_with_windows_line_ends_reads_and_edits_like_any_other(ws, edit):
+    (ws / "MEMORY.md").write_bytes(b"# Memory\r\n- Boat: Marigold\r\n- Car: green\r\n")
+    assert workspace.shown_files()["MEMORY.md"] == "# Memory\n- Boat: Marigold\n- Car: green\n"
+    with _claw(ws):
+        edit("USER.md", ("- Boat: Marigold\n- Car: green", "- Boat: Iris\n- Car: green"))
+    assert (ws / "MEMORY.md").read_bytes() == b"# Memory\r\n- Boat: Iris\r\n- Car: green\r\n"
+
+
 def test_an_edit_of_the_wrong_memory_file_lands_where_the_text_is(ws, edit):
     old, new = "Address: Tulpstraat 14", "Address: Kanaalweg 82"
     user, soul, memory = (ws / name for name in ("USER.md", "SOUL.md", "MEMORY.md"))
