@@ -4328,7 +4328,6 @@ from core.inference.providers import (
 from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
-    ask_ahead,
     llama_cpp_template_controls,
     _client as _external_http_client,
     _is_kimi_k3,
@@ -36341,8 +36340,7 @@ async def _proxy_to_external_provider(
             )
         )
         # Each of these is a round trip to a remote server before the chat request can leave.
-        await ask_ahead(
-            client,
+        await client.ask_ahead(
             model,
             ollama = _date_asks_server,
             window = _effective_max_tokens(payload) is None or (payload.stream and not _asks_engine),

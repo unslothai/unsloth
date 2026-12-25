@@ -2118,32 +2118,6 @@ class _StreamBounds:
             await lines.aclose()
 
 
-async def ask_ahead(client, model: str, *, ollama: bool, window: bool, engine: bool) -> None:
-    """Ask a custom server at once what this turn asks one by one; each step then reads its cached answer.
-
-    No answer feeds another question. Name only what the turn asks anyway: a cached window
-    or engine changes the chat body.
-    """
-
-    async def read_engine() -> None:
-        # Reads the window in the same round, unless only the engine is still cached.
-        await client.served_engine(model)
-        if window and "window" not in client._refused_ahead:
-            await client.served_context_window(model)
-
-    client._asking_ahead, client._refused_ahead = True, set()
-    questions = [client.serves_ollama()] if ollama else []
-    if engine:
-        questions.append(read_engine())
-    elif window:
-        questions.append(client.served_context_window(model))
-    try:
-        # An unexpected error is raised by the step that asks again, as before.
-        await asyncio.gather(*questions, return_exceptions = True)
-    finally:
-        client._asking_ahead = False
-
-
 class ExternalProviderClient:
     """Async proxy for OpenAI-compatible external APIs."""
 
@@ -2195,8 +2169,10 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
-        # Questions ``ask_ahead`` could not connect for; the turn takes that answer once instead of dialling again.
+        # ``ask_ahead``: requests already sent, by URL, and the questions it could not connect for, whose
+        # answer the turn takes once instead of dialling again.
         self._asking_ahead = False
+        self._sent_ahead: dict[str, asyncio.Task] = {}
         self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # The remote-Unsloth relay's peer heartbeats its own wait, so it keeps the plain stall bound.
@@ -8144,7 +8120,7 @@ class ExternalProviderClient:
             return models
 
     async def _models_payload(self, timeout: Any) -> tuple[Any, list[dict[str, Any]]]:
-        response = await _client().get(
+        response = await self._ask(
             _append_provider_path(self.base_url, "/models"),
             # Anthropic pages 20 models and native Gemini 50 by default; both cap a page at 1000. A Gemini
             # connection through a proxy gets no native parameter it may reject.
@@ -8157,7 +8133,6 @@ class ExternalProviderClient:
                 == "generativelanguage.googleapis.com"
                 else None
             ),
-            headers = self._auth_headers(),
             timeout = timeout,
         )
         response.raise_for_status()
@@ -8218,7 +8193,7 @@ class ExternalProviderClient:
         response = await _client().get(
             _native_server_path(self.base_url, "/api/v1/models"),
             headers = self._auth_headers(),
-            timeout = _SERVED_WINDOW_TIMEOUT_S,
+            timeout = None,
         )
         response.raise_for_status()
         body = response.json()
@@ -8244,6 +8219,7 @@ class ExternalProviderClient:
         return await self._read_ollama_loaded_window(model)
 
     async def _read_served_window(self, model: str) -> Optional[int]:
+        # served_context_window bounds every read below, so the second ones set no limit of their own.
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
@@ -8285,7 +8261,7 @@ class ExternalProviderClient:
             f"{self.base_url.removesuffix('/v1')}/props",
             params = {"model": entry_id if isinstance(entry_id, str) else model},
             headers = self._auth_headers(),
-            timeout = _SERVED_WINDOW_TIMEOUT_S,
+            timeout = None,
         )
         props.raise_for_status()
         body = props.json()
@@ -8321,14 +8297,81 @@ class ExternalProviderClient:
         _served_versions[key] = (now + _SERVED_WINDOW_TTL_S, full)
         return full
 
+    async def ask_ahead(self, model: str, *, ollama: bool, window: bool, engine: bool) -> None:
+        """Send a custom server this turn's questions at once, then take the answers in the usual order.
+
+        Each step keeps the full time limit it has when asking by itself, so a slow server's window is
+        not missed. Name only what the turn asks anyway: a cached window or engine changes the chat body.
+        """
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+
+        def unknown(cache: dict, key: tuple) -> bool:
+            return key not in cache or cache[key][0] <= now
+
+        ollama = ollama and unknown(_served_ollama, key[1:3])
+        engine = engine and unknown(_served_engines, key[1:])
+        window = (window or (engine and unknown(_served_owners, key))) and unknown(
+            _served_windows, key
+        )
+        if ollama + window + engine < 2:
+            return
+        sends = [(_append_provider_path(self.base_url, "/models"), None)] if window else []
+        sends += self._engine_questions(model) if engine else []
+        self._asking_ahead, self._refused_ahead = True, set()
+        # Only the last connection stays open, for the chat: an idle one blocks a server with few threads.
+        self._sent_ahead = {
+            url: asyncio.create_task(self._get(url, params, None, close = url != sends[-1][0]))
+            for url, params in sends
+        }
+        sent = list(self._sent_ahead.values())
+        try:
+            for wanted, step in (
+                (ollama, self.serves_ollama),
+                (window, functools.partial(self.served_context_window, model)),
+                (engine, functools.partial(self.served_engine, model)),
+            ):
+                # An unexpected error is raised by the step that asks again, as before.
+                with contextlib.suppress(Exception):
+                    if wanted:
+                        await step()
+        finally:
+            self._asking_ahead, self._sent_ahead = False, {}
+            for request in sent:
+                request.cancel()
+            await asyncio.gather(*sent, return_exceptions = True)
+
+    async def _get(self, url: str, params: Any, timeout: Any, *, close: bool) -> httpx.Response:
+        headers = self._auth_headers()
+        if close:
+            headers = {**headers, "Connection": "close"}
+        return await _client().get(url, params = params, headers = headers, timeout = timeout)
+
+    async def _ask(
+        self,
+        url: str,
+        params: Any = None,
+        timeout: Any = None,
+    ) -> httpx.Response:
+        """GET an answer about the server, or wait for the request ``ask_ahead`` already sent."""
+        timeout = timeout or _SERVED_WINDOW_TIMEOUT_S
+        sent = self._sent_ahead.pop(url, None)
+        if sent is None:
+            return await self._get(url, params, timeout, close = bool(self._sent_ahead))
+        try:
+            return await asyncio.wait_for(sent, timeout)
+        except asyncio.TimeoutError as exc:
+            raise httpx.ReadTimeout(f"No answer within {timeout} s") from exc
+
     def _note_refused(self, question: str) -> None:
         if self._asking_ahead:
             self._refused_ahead.add(question)
 
     def _was_refused_ahead(self, question: str) -> bool:
-        if self._asking_ahead or question not in self._refused_ahead:
+        if question not in self._refused_ahead:
             return False
-        self._refused_ahead.discard(question)
+        if not self._asking_ahead:
+            self._refused_ahead.discard(question)
         return True
 
     def _known_served_window(self, model: str) -> Optional[int]:
@@ -8366,10 +8409,13 @@ class ExternalProviderClient:
         if self._was_refused_ahead("window"):
             return _ollama_last_windows.get(key)
         window, failed = None, False
+        # A server answering one request at a time gets to a second read only after the engine questions.
+        behind_engine = len(self._sent_ahead) > 1
         try:
             # both reads share one deadline because the first token waits for them.
             window = await asyncio.wait_for(
-                self._read_served_window(model), timeout = _SERVED_WINDOW_TIMEOUT_S
+                self._read_served_window(model),
+                timeout = _SERVED_WINDOW_TIMEOUT_S * (2 if behind_engine else 1),
             )
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
@@ -8485,6 +8531,16 @@ class ExternalProviderClient:
             )
         )
 
+    def _engine_questions(self, model: str) -> list[tuple[str, Optional[dict[str, str]]]]:
+        from core.inference.engine_specs import SERVER_ENGINES
+
+        root = self.base_url.removesuffix("/v1")
+        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
+        return [
+            (root + path, {"model": model} if path == "/props" else None)
+            for path in sorted(paths | {"/props"})
+        ]
+
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
@@ -8499,21 +8555,14 @@ class ExternalProviderClient:
             return self._engine, cached[2]
         if self._was_refused_ahead("engine"):
             return None, None
-        root = self.base_url.removesuffix("/v1")
-        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
-        urls = {path: root + path for path in sorted(paths | {"/props"})}
+        questions = self._engine_questions(model)
 
-        async def probe(path: str, url: str):
-            response = await _client().get(
-                url,
-                params = {"model": model} if path == "/props" else None,
-                headers = self._auth_headers(),
-                timeout = _SERVED_WINDOW_TIMEOUT_S,
-            )
+        async def probe(url: str, params: Optional[dict[str, str]]):
+            response = await self._ask(url, params)
             return response.json() if response.status_code == 200 else None
 
         *results, owner = await asyncio.gather(
-            *(probe(path, url) for path, url in urls.items()),
+            *(probe(url, params) for url, params in questions),
             self._served_owner(model),
             return_exceptions = True,
         )
@@ -8521,8 +8570,8 @@ class ExternalProviderClient:
             self._note_refused("engine")
             return None, None
         bodies = {
-            path: result
-            for path, result in zip(urls, results)
+            url.removeprefix(self.base_url.removesuffix("/v1")): result
+            for (url, _), result in zip(questions, results)
             if result is not None and not isinstance(result, BaseException)
         }
         engine = identify(
@@ -8618,11 +8667,7 @@ class ExternalProviderClient:
             return False
         found = False
         try:
-            response = await _client().get(
-                _native_server_path(self.base_url, "/api/version"),
-                headers = self._auth_headers(),
-                timeout = _SERVED_WINDOW_TIMEOUT_S,
-            )
+            response = await self._ask(_native_server_path(self.base_url, "/api/version"))
             body = response.json() if response.status_code == 200 else None
             found = isinstance(body, dict) and isinstance(body.get("version"), str)
         except httpx.ConnectError:
