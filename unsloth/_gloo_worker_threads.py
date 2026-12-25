@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A race in PyTorch 2.8 to 2.15: gloo's two worker threads write one std::string without a lock and corrupt the heap,
-so each group gets one thread. A callback that waits on another collective of its group (torch's PowerSGD) then deadlocks:
-UNSLOTH_GLOO_ONE_WORKER_THREAD=0 opts out."""
+"""One worker thread per gloo group: PyTorch 2.8-2.15's two gloo threads write one std::string unlocked and corrupt the heap.
+Opt out with UNSLOTH_GLOO_ONE_WORKER_THREAD=0; callbacks that wait on a same-group collective (PowerSGD) deadlock with one thread."""
 
 import functools
 import os
