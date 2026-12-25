@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio reads its own llama-server argv as common/arg.cpp does: "_" is "-" in a long option, aliases are one
-option, the last value wins."""
+"""Flag readers follow llama.cpp's common/arg.cpp: "_" is "-" in long options; aliases are one option."""
 
 from __future__ import annotations
 
@@ -53,7 +52,6 @@ def test_the_last_of_an_on_off_pair_wins():
 
 
 def _spellings(argv):
-    """``argv`` as given and with its long options written with underscores."""
     yield argv
     folded = ["--" + a[2:].replace("-", "_") if a.startswith("--") else a for a in argv]
     if folded != argv:

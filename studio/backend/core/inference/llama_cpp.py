@@ -9028,7 +9028,7 @@ def _is_positive_int(value: Optional[str]) -> bool:
 def _args_place_tensors_on_cpu(extra_args: Optional[Iterable[str]] = None) -> bool:
     """True when extras keep weights on CPU whatever the layer count says; a CPU-MoE or CPU-FFN count counts only when positive (-ncmoe 0 places nothing)."""
     values = list(extra_args or ())
-    # Any -ot counts, even if it matches nothing: non-empty is enough, and the pattern is not guessed at.
+    # Any -ot counts, even one whose pattern matches nothing: presence is enough.
     return _extra_args_set_any_flag(values, _CPU_PLACEMENT_PRESENCE_FLAGS) or any(
         _is_positive_int(value)
         for _, value in iter_flag_values(values, _CPU_MOE_COUNT_FLAGS | _CPU_FFN_COUNT_FLAGS)
@@ -9328,7 +9328,6 @@ def _reserved_flash_attn_state(
 def _flash_attn_request(
     args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
 ) -> Optional[str]:
-    """The last flash-attention value llama.cpp reads, env before argv; a bare flag means on."""
     value = (os.environ if env is None else env).get("LLAMA_ARG_FLASH_ATTN")
     asked = value if value in _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES else None
     for _flag, value in iter_flag_values(args, {"-fa", "--flash-attn"}):
@@ -10691,13 +10690,12 @@ def effective_ctx_checkpoints_for_caps(
 
 
 def _idle_slot_clearing_active(cmd: Sequence[str], *, supports_cache_ram: bool) -> bool:
-    """As llama-server decides it (server-context.cpp): off with --no-cache-idle-slots, or with --cache-ram 0
-    wherever that stands; -1 is no limit. Old binaries without --cache-ram never clear."""
+    """Per llama-server (server-context.cpp): --no-cache-idle-slots or --cache-ram 0 turns it off; -1 is no limit."""
     asked = last_toggle(cmd, ("--cache-idle-slots",), ("--no-cache-idle-slots",))
     size = last_flag_text(cmd, _CACHE_RAM_FLAGS)
     if asked is False or size is None:
         return bool(supports_cache_ram) if asked is None else asked
-    # Unreadable, or "auto" (0 when RAM is short), reads as no clearing: the conservative answer.
+    # Unreadable or "auto" (0 when RAM is short) reads as no clearing.
     try:
         return int(size) != 0
     except ValueError:

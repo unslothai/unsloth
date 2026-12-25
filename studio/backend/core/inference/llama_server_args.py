@@ -349,7 +349,6 @@ def last_flag_text(args: Optional[Iterable[str]], flags: Collection[str]) -> Opt
 def last_toggle(
     args: Optional[Iterable[str]], on: Collection[str], off: Collection[str]
 ) -> Optional[bool]:
-    """The last on/off spelling in argv, as llama.cpp reads one switch; None when neither is there."""
     state: Optional[bool] = None
     for flag, _value in iter_flag_values(args, {*on, *off}):
         state = flag in on

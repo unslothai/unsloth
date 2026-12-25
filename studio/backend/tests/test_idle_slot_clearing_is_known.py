@@ -50,7 +50,6 @@ class TestTheArgvIsWhatDecides:
         ],
     )
     def test_size_zero_and_the_switch_each_turn_it_off_in_any_order(self, extras, clears):
-        """llama-server: "--cache-idle-slots requires --cache-ram, disabling"."""
         assert active(BASE + extras, supports_cache_ram = True) is clears
 
     def test_last_wins_like_llama_cpp(self):
