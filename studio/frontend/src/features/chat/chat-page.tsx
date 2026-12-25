@@ -820,7 +820,8 @@ const SingleContent = memo(function SingleContent({
     openResearchThreadId &&
       openResearchThreadId === (threadId ?? activeThreadId),
   );
-  const browserOverlaid = useContext(BrowserOverlaidContext);
+  const compareTabsShown = useBrowserStore((state) => state.chat.startsWith("compare:"));
+  const browserOverlaid = useContext(BrowserOverlaidContext) && compareTabsShown;
   const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;
   const browserFullView =
     useBrowserStore((state) => state.fullView) && showBrowserPanel;
@@ -828,6 +829,9 @@ const SingleContent = memo(function SingleContent({
   const browserFloating =
     useBrowserStore((state) => state.floating) && showBrowserPanel && !browserFullView;
   const browserDocked = showBrowserPanel && !browserFloating;
+  const holdsTypedPages = useBrowserStore((state) =>
+    state.tabs.some((tab) => tab.typedAt !== undefined && tab.chat !== state.chat),
+  );
   const chatDock = useBrowserStore((state) => state.chatDock);
   const chatOnRight =
     useBrowserPrefsStore((state) => state.chatSide === "right") &&
@@ -1182,13 +1186,14 @@ const SingleContent = memo(function SingleContent({
               browserDocked && (chatOnRight ? "border-r" : "border-l"),
               browserDocked && "border-border/70",
               browserFloating && "chat-browser-floating",
+              holdsTypedPages && !showBrowserPanel && "hidden",
             )}
             // Easing off the closed state's scale would bounce the docked bar's buttons.
             style={showBrowserPanel ? { transform: "none", transitionProperty: browserDocked ? "opacity" : undefined } : undefined}
           >
-            {showBrowserPanel ? (
+            {showBrowserPanel || holdsTypedPages ? (
               <Suspense fallback={null}>
-                <BrowserPanel active={chatActive} floating={browserFloating} floatable={true} />
+                <BrowserPanel active={chatActive} open={showBrowserPanel} floating={browserFloating} floatable={true} />
                 {browserFloating ? <FloatingResizeHandles /> : null}
               </Suspense>
             ) : null}
@@ -4029,7 +4034,10 @@ export function ChatPage({
     }
   }, [view, incognito, setIncognito]);
 
-  const browserOpen = useBrowserStore((state) => state.open);
+  // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
+  const browserOpen = useBrowserStore(
+    (state) => state.open && (view.mode !== "compare" || state.chat === `compare:${view.pairId}`),
+  );
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
   const [projectBrowserBaseline, setProjectBrowserBaseline] = useState<number | null>(null);
   const projectViewId = view.mode === "project" ? view.projectId : null;

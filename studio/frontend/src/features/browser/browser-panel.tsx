@@ -166,7 +166,7 @@ import {
   PadlockIcon,
   PadlockOpenIcon,
 } from "./icons";
-import { isEditorPreviewTab } from "./editor-preview-tab";
+import { isEditorPreviewTab, threadOfChatKey } from "./editor-preview-tab";
 import {
   hasNativeView,
   nativeAction,
@@ -2809,6 +2809,11 @@ const MAX_HIDDEN_WEB_PAGES = 1;
 const MAX_TYPED_PAGES = 3;
 const MAX_LOADING_PAGES = 3;
 
+/** The tabs the panel may keep running: the shown chat's while it is open, and other chats' with entered text. */
+function panelTabs(state: { tabs: BrowserTab[]; chat: string }, open: boolean): BrowserTab[] {
+  return state.tabs.filter((tab) => (tab.chat === state.chat ? open : tab.typedAt !== undefined));
+}
+
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const typed = tabs.filter((tab) => tab.typedAt !== undefined && tab.id !== activeTabId).sort((a, b) => (b.typedAt ?? 0) - (a.typedAt ?? 0));
   return new Set(typed.slice(0, MAX_TYPED_PAGES).map((tab) => tab.id));
@@ -2832,7 +2837,8 @@ function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTab
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const byId = new Map(tabs.map((tab) => [tab.id, tab]));
-  const typed = typedTabIds(tabs, activeTabId);
+  // Another panel's pages don't count here: a Compare runs its own.
+  const typed = typedTabIds(tabs.filter((tab) => mounted.includes(tab.id)), activeTabId);
   const loading = loadingTabIds(mounted, tabs, activeTabId);
   const live = new Set<string>();
   let hiddenWeb = 0;
@@ -2864,16 +2870,21 @@ function retainedTabs(mounted: readonly string[], tabs: BrowserTab[], activeTabI
   return { live, pendingDrafts };
 }
 
-/** The chat's in-app browser, memoized so chat renders skip it. `active`: its chat is shown. */
+/** The chat's in-app browser, memoized so chat renders skip it. `active`: its chat is shown.
+ *  Not `open`, it only keeps other chats' pages running. */
 export const BrowserPanel = memo(function BrowserPanel({
-  active = true,
+  active: chatShown = true,
+  open = true,
   floating = false,
   floatable = false,
   allowFullView = true,
-}: { active?: boolean; floating?: boolean; floatable?: boolean; allowFullView?: boolean }) {
+}: { active?: boolean; open?: boolean; floating?: boolean; floatable?: boolean; allowFullView?: boolean }) {
   const t = useT();
+  const navigate = useNavigate();
+  const active = chatShown && open;
   const tabs = useBrowserStore(useShallow(chatTabs));
-  const activeTabId = useBrowserStore((state) => state.activeTabId);
+  const keepable = useBrowserStore(useShallow((state) => panelTabs(state, open)));
+  const activeTabId = useBrowserStore((state) => (open ? state.activeTabId : null));
   const device = useBrowserStore((state) => state.device);
   const annotateTabId = useBrowserStore((state) => state.annotateTabId);
   const fileMode = useBrowserStore((state) => state.fileViews[state.activeTabId ?? ""]?.mode) ?? DEFAULT_FILE_VIEW.mode;
@@ -2924,14 +2935,18 @@ export const BrowserPanel = memo(function BrowserPanel({
   const [selection, setSelection] = useState({ id: activeTabId, previous: activeTabId, mounted });
   if (selection.id !== activeTabId) setSelection({ id: activeTabId, previous: selection.id, mounted });
   if (activeTabId && mounted[mounted.length - 1] !== activeTabId) {
-    setMounted(mountedTabIds(mounted, tabs, activeTabId));
+    setMounted(mountedTabIds(mounted, keepable, activeTabId));
   }
-  const { live, pendingDrafts } = retainedTabs(mounted, tabs, activeTabId);
+  const { live, pendingDrafts } = retainedTabs(mounted, keepable, activeTabId);
   const cancelEviction = () => {
-    const previous = tabs.find((tab) => tab.id === selection.previous) ?? pendingDrafts[0];
+    const previous = keepable.find((tab) => tab.id === selection.previous) ?? pendingDrafts[0];
     if (previous) {
       setMounted(selection.mounted);
-      useBrowserStore.getState().activateTab(previous.id);
+      const { chat, revealIn } = useBrowserStore.getState();
+      revealIn(previous.chat, previous.id);
+      if (previous.chat === chat) return;
+      const thread = threadOfChatKey(previous.chat);
+      void navigate({ to: "/chat", search: thread ? { thread } : { compare: previous.chat.slice("compare:".length) } });
     }
   };
   const fileTab = activeEntry?.kind === "file";
@@ -2953,7 +2968,8 @@ export const BrowserPanel = memo(function BrowserPanel({
   return (
     <section
       ref={sectionRef}
-      data-slot="browser-panel"
+      // Lookups by this slot mean the panel on screen.
+      data-slot={open ? "browser-panel" : undefined}
       data-browser-document={documentShown || undefined}
       data-windows-browser={!floating && shouldUseCustomWindowTitlebar() ? (documentShown ? "document" : "web") : undefined}
       aria-label={t("browser.title")}
@@ -2978,7 +2994,7 @@ export const BrowserPanel = memo(function BrowserPanel({
           : "[--browser-surface:var(--background)]",
       )}
     >
-      <AlertDialog open={active && pendingDrafts.length > 0} onOpenChange={(open) => { if (!open) cancelEviction(); }}>
+      <AlertDialog open={chatShown && pendingDrafts.length > 0} onOpenChange={(open) => { if (!open) cancelEviction(); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("browser.drafts.title")}</AlertDialogTitle>
@@ -2998,40 +3014,43 @@ export const BrowserPanel = memo(function BrowserPanel({
         </AlertDialogContent>
       </AlertDialog>
       <FloatableContext.Provider value={floatable}>
-      {floating ? (
+      {/* Not rendered while hidden: it would answer the shown panel's address and bookmark shortcuts. */}
+      {!open ? null : floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
         <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} besideChat={floatable} allowFullView={allowFullView} />
       )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">
-        <div
-          className={cn(
-            "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
-            // Kept mounted, so its shortcuts still reach the page.
-            (floating || surfaceShown) && "!hidden",
-            (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
-            floatingFileControls
-              ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
-              : // 1px less at the bottom for the page's top border.
-                "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
-          )}
-        >
-          {activeTab && activeEntry?.kind === "file" ? (
-            floatingFileControls ? (
-              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+        {open ? (
+          <div
+            className={cn(
+              "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
+              // Kept mounted, so its shortcuts still reach the page.
+              (floating || surfaceShown) && "!hidden",
+              (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
+              floatingFileControls
+                ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
+                : // 1px less at the bottom for the page's top border.
+                  "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
+            )}
+          >
+            {activeTab && activeEntry?.kind === "file" ? (
+              floatingFileControls ? (
+                <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+              ) : (
+                <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
+              )
             ) : (
-              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
-            )
-          ) : (
-            <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
-          )}
-        </div>
-        {floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
+              <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
+            )}
+          </div>
+        ) : null}
+        {!open || floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
           <BookmarksBar tab={activeTab} />
         )}
         {deviceWidth && !floating ? <DeviceBar /> : null}
-        <AgentBar activeTabId={activeTabId} />
+        {open ? <AgentBar activeTabId={activeTabId} /> : null}
         <div
           ref={setPageElement}
           data-browser-page=""
@@ -3067,7 +3086,7 @@ export const BrowserPanel = memo(function BrowserPanel({
             }
           >
             <NewTabSearchContext.Provider value={NewTabSearch}>
-              {tabs.map((tab) =>
+              {keepable.map((tab) =>
                 live.has(tab.id) ? (
                   <TabView
                     key={tab.id}
