@@ -635,6 +635,8 @@ test("remote Search mirrors Kimi thinking without overriding a chat's own choice
   open("no-thinking", { reasoningEnabled: false });
   assert.deepEqual(search(false), [false, false]);
   open(null, null);
+  useChatRuntimeStore.setState({ supportsTools: true, reasoningEnabled: true, deepResearchEnabled: true });
+  assert.deepEqual(search(true), [true, false], "Search picked over Research");
   useExternalProvidersStore.setState({ providers: [] });
 });
 

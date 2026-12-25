@@ -1370,14 +1370,19 @@ const MODEL_PILL_STORAGE_KEYS: ReadonlySet<string> = new Set(MODEL_PILL_BY_STORA
 // Fetch only has a switch in Compare, where research never runs, so it is left alone.
 const PILLS_PAUSED_BY_RESEARCH = ["toolsEnabled", "codeToolsEnabled", "mcpEnabledForChat"] as const;
 
-type PillState = Pick<ChatRuntimeStore, ModelPillKey | "pillsUnderResearch">;
+type PillState = Pick<ChatRuntimeStore, ModelPillKey | "pillsUnderResearch" | "reasoningEnabled" | "params">;
 
 function ownPill(state: PillState, key: ModelPillKey): boolean {
   return state.pillsUnderResearch?.[key] ?? state[key];
 }
 
+function thinkingExcludesSearch(state: PillState): boolean {
+  return state.reasoningEnabled && isKimiCheckpoint(state.params.checkpoint);
+}
+
 export function withDeepResearchSpent<T extends PillState>(run: T): T {
-  return { ...run, ...run.pillsUnderResearch, deepResearchEnabled: false, pillsUnderResearch: null };
+  const spent = { ...run, ...run.pillsUnderResearch, deepResearchEnabled: false, pillsUnderResearch: null };
+  return run.pillsUnderResearch && thinkingExcludesSearch(run) ? { ...spent, toolsEnabled: false } : spent;
 }
 
 function pausePillsForResearch(
@@ -1389,13 +1394,19 @@ function pausePillsForResearch(
   if (!next.deepResearchEnabled && !state.pillsUnderResearch) return patch;
   const own: ModelPills = {};
   const shown: ModelPills = {};
+  // Only a Search given back yields to Thinking; one switched on here turns Thinking off instead.
+  const searchYields = !patch.toolsEnabled && thinkingExcludesSearch(next);
   for (const key of PILLS_PAUSED_BY_RESEARCH) {
     own[key] = patch[key] ?? ownPill(state, key);
     shown[key] =
       !next.deepResearchEnabled &&
       own[key] &&
       !(isClampedPillKey(key) && isPillClampedOff(next, key)) &&
-      !(key === "toolsEnabled" && next.reasoningEnabled && isKimiCheckpoint(next.params.checkpoint));
+      !(key === "toolsEnabled" && searchYields);
+  }
+  // Saved too, or the chat reopens with Search on and drops Thinking.
+  if (!next.deepResearchEnabled && own.toolsEnabled && searchYields) {
+    captureThreadScopedEdit("toolsEnabled", null, false);
   }
   return { ...patch, ...shown, pillsUnderResearch: next.deepResearchEnabled ? own : null };
 }
@@ -6840,18 +6851,20 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         nextState.deepResearchEnabled = false;
         applied.deepResearchEnabled = false;
       }
-      if (nextState.deepResearchEnabled ?? state.deepResearchEnabled) applied.researchOverTools = true;
+      const researching = nextState.deepResearchEnabled ?? state.deepResearchEnabled;
+      if (researching) applied.researchOverTools = true;
       if (hasKeys(paramsPatch)) {
         nextState.params = { ...state.params, ...paramsPatch };
       }
       // Kimi: the enforcing effect does not rerun on a thread switch, so drop thinking here.
       if (
+        !researching &&
         isKimiCheckpoint(state.params.checkpoint) &&
         (target.toolsEnabled ?? ownPill(state, "toolsEnabled")) === true &&
         (applied.reasoningEnabled ?? state.reasoningEnabled) === true
       ) {
         applied.reasoningEnabled = false;
-        if (state.reasoningEnabled !== false) target.reasoningEnabled = false;
+        if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
       }
       if (threadId !== null && (stored === null || heldFields.size > 0)) {
         scheduleThreadScopedSettingsWrite(

@@ -18,6 +18,9 @@ const { useExternalProvidersStore } = await import(
 const { setProviderModelCapabilities } = await import(
   "../src/features/chat/external-providers.ts"
 );
+const { sanitizeThreadScopedSettings } = await import(
+  "../src/features/chat/utils/thread-scoped-settings.ts"
+);
 type RuntimeModule = typeof chatRuntime;
 const runtimeUrl = new URL(
   "../src/features/chat/stores/chat-runtime-store.ts",
@@ -740,7 +743,7 @@ test("enabling Search on a chat whose stored Research is clamped off clears the 
   assert.equal(runtime.threadScopedOverride("deepResearchEnabled"), false);
 });
 
-test("Search stays off after Research when Kimi is thinking", async (t) => {
+async function bootKimi(t: TestContext) {
   const runtime = await boot(t);
   const store = runtime.useChatRuntimeStore;
   useExternalProvidersStore.getState().setProviders([{
@@ -755,13 +758,72 @@ test("Search stays off after Research when Kimi is thinking", async (t) => {
   setProviderModelCapabilities("kimi", { "kimi-k2.5": { studio_tools: true } });
   store.getState().setCheckpoint("external::kimi::kimi-k2.5", null);
   store.setState({ supportsTools: true, supportsBuiltinWebSearch: true, reasoningEnabled: false });
-  store.getState().setToolsEnabled(true);
-  store.getState().setDeepResearchEnabled(true);
-  store.getState().setReasoningEnabled(true);
+  const armResearchThenThinking = () => {
+    store.getState().setToolsEnabled(true);
+    store.getState().setDeepResearchEnabled(true);
+    store.getState().setReasoningEnabled(true);
+  };
+  const seen = () => {
+    const { toolsEnabled, reasoningEnabled, deepResearchEnabled } = store.getState();
+    return { search: toolsEnabled, thinking: reasoningEnabled, research: deepResearchEnabled };
+  };
+  return { runtime, store, armResearchThenThinking, seen };
+}
+
+test("Search stays off after Research when Kimi is thinking", async (t) => {
+  const { store, armResearchThenThinking, seen } = await bootKimi(t);
+  armResearchThenThinking();
   store.getState().setDeepResearchEnabled(false);
-  assert.equal(store.getState().reasoningEnabled, true);
-  assert.equal(store.getState().toolsEnabled, false);
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
   assert.equal(store.getState().codeToolsEnabled, true);
+});
+
+test("Search switched on over Research turns on when Kimi is thinking", async (t) => {
+  const { store, armResearchThenThinking, seen } = await bootKimi(t);
+  armResearchThenThinking();
+  // The Search button's two writes.
+  store.getState().setToolsEnabled(true);
+  store.getState().setReasoningEnabled(false, { persist: false });
+  assert.deepEqual(seen(), { search: true, thinking: false, research: false });
+});
+
+test("a prompt queued under Research keeps Kimi thinking, without Search", async (t) => {
+  const { snapshotQueuedChatRunSettings } = await import(
+    "../src/features/chat/utils/queued-chat-run-settings.ts"
+  );
+  const { runtime, store, armResearchThenThinking } = await bootKimi(t);
+  armResearchThenThinking();
+  const thinking = runtime.withDeepResearchSpent(snapshotQueuedChatRunSettings(store.getState()));
+  assert.deepEqual([thinking.toolsEnabled, thinking.codeToolsEnabled, thinking.reasoningEnabled], [false, true, true]);
+  store.getState().setReasoningEnabled(false);
+  const plain = runtime.withDeepResearchSpent(snapshotQueuedChatRunSettings(store.getState()));
+  assert.deepEqual([plain.toolsEnabled, plain.reasoningEnabled], [true, false]);
+});
+
+test("a Kimi chat saved with Research and Thinking reopens with both, also after the run", async (t) => {
+  const { runtime, store, armResearchThenThinking, seen } = await bootKimi(t);
+  const open = (id: string | null) => {
+    store.getState().setActiveThreadId(id);
+    store.getState().applyThreadScopedSettings(
+      id,
+      id === null ? null : sanitizeThreadScopedSettings(threadRows.rows.get(id) ?? {}),
+    );
+  };
+  const reopen = async () => {
+    await runtime.awaitThreadScopedSettingsWrite(THREAD);
+    open("another-chat");
+    open(THREAD);
+  };
+  threadRows.rows.set(THREAD, { toolsEnabled: false, reasoningEnabled: false });
+  threadRows.rows.set("another-chat", { toolsEnabled: false, reasoningEnabled: false, deepResearchEnabled: false });
+  open(THREAD);
+  armResearchThenThinking();
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: true });
+  store.getState().setDeepResearchEnabled(false, { remember: false });
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  await reopen();
+  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
 });
 
 test("Fetch switched on in Compare while Research is on stays on", async (t) => {
