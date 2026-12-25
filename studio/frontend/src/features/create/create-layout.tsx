@@ -14,6 +14,7 @@ import {
   type ReactNode,
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -39,10 +40,12 @@ import {
   type MediaRailKind,
   useMediaRailWidth,
 } from "@/hooks/use-media-rail-width";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
 import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
+import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
@@ -410,6 +413,14 @@ export function CreateDock({
     observer.observe(dock);
     return () => observer.disconnect();
   }, []);
+  const uiSpaceScale = useUiSpaceScale();
+  useEffect(
+    () =>
+      ref.current
+        ? watchComposerClearance(ref.current, uiSpaceScale, true)
+        : undefined,
+    [uiSpaceScale],
+  );
   return (
     <>
       <div

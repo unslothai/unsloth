@@ -11,6 +11,7 @@ import {
   type ComponentProps,
   type ReactNode,
   type RefObject,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -37,9 +38,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
+import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import "./create.css";
@@ -234,10 +237,24 @@ export function ComposerPrompt({
   );
 }
 
+/** Moves the app's corner cards, such as an update, above the popover it sits in. */
+function ClearCornerCards() {
+  const ref = useRef<HTMLSpanElement>(null);
+  const uiSpaceScale = useUiSpaceScale();
+  useEffect(() => {
+    const popover = ref.current?.closest<HTMLElement>(".create-popover");
+    return popover
+      ? watchComposerClearance(popover, uiSpaceScale, true)
+      : undefined;
+  }, [uiSpaceScale]);
+  return <span ref={ref} hidden={true} />;
+}
+
 /** Opens over the whole bar, level with its button, so it never hides what it changes. */
 export function ComposerPopover({
   button,
   className,
+  children,
   ...props
 }: ComponentProps<typeof PopoverContent> & {
   button: RefObject<HTMLElement | null>;
@@ -270,7 +287,10 @@ export function ComposerPopover({
           className,
         )}
         {...props}
-      />
+      >
+        {children}
+        <ClearCornerCards />
+      </PopoverContent>
     </>
   );
 }
