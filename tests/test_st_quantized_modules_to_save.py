@@ -97,7 +97,10 @@ def test_a_4bit_layer_can_be_fully_trained(base_dir, dtype, name, tmp_path):
     torch.testing.assert_close(_encode(model), want, atol = 1e-2, rtol = 0)
 
     encoder = model[0].auto_model
-    out = encoder(**{k: v.to(encoder.device) for k, v in model.tokenize(TEXTS).items()})
+    tokens = model.tokenize(TEXTS)  # newer versions add texts beside the tensors
+    out = encoder(
+        **{k: v.to(encoder.device) for k, v in tokens.items() if isinstance(v, torch.Tensor)}
+    )
     (out.last_hidden_state.float().square().sum() + out.pooler_output.float().sum()).backward()
     assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in copies.values())
 
