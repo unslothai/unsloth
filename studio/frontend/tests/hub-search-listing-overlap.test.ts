@@ -6,6 +6,7 @@ import test from "node:test";
 import { mergeTaskIterators } from "../src/features/hub/lib/merge-task-iterators.ts";
 import * as filters from "../src/features/hub/lib/model-search-filters.ts";
 import { LruMap } from "../src/features/hub/lib/lru-map.ts";
+import { fingerprintToken } from "../src/features/hub/lib/token-fingerprint.ts";
 import * as searchText from "../src/features/hub/lib/search-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import type * as SearchModule from "../src/features/hub/hooks/use-hub-model-search.ts";
@@ -153,6 +154,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
       },
       "../lib/model-search-filters": filters,
       "../lib/lru-map": { LruMap },
+      "../lib/token-fingerprint": { fingerprintToken },
       "../lib/search-text": searchText,
       "./use-hub-paginated-search": {
         MAX_RAW_ITEMS_PER_BATCH: 192,

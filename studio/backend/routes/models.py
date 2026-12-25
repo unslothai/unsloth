@@ -43,6 +43,7 @@ from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_model_directory,
 )
+from hub.services.models.folder_browser import _is_path_inside_allowlist
 
 # Compat aliases for moved names; assigned via the module to satisfy verify_import_hoist.py.
 _AMBIGUOUS_DIFFUSION_GGUF_ARCHS = _catalog_classification._AMBIGUOUS_DIFFUSION_GGUF_ARCHS
@@ -912,37 +913,6 @@ def _build_browse_allowlist(
         seen.add(key)
         deduped.append(p)
     return deduped
-
-
-def _is_path_inside_allowlist(target: Path, allowed_roots: list[Path]) -> bool:
-    """Realpath, so symlinks cannot escape; whole components only; POSIX / covers no descendants"""
-    try:
-        target_real = os.path.normcase(os.path.realpath(str(target)))
-    except OSError:
-        return False
-    for root in allowed_roots:
-        try:
-            root_real = os.path.normcase(os.path.realpath(str(root)))
-        except OSError:
-            continue
-        if target_real == root_real:
-            return True
-        drive, tail = os.path.splitdrive(root_real)
-        if os.path.dirname(root_real) == root_real and not drive:
-            # Bare POSIX root ("/"): equality above is the only match; don't authorize descendants.
-            continue
-        if drive.startswith(("\\\\", "//")) and not tail:
-            # os.path.commonpath raises on a bare UNC share root, so use a boundary-safe prefix test
-            if target_real.startswith(root_real.rstrip("\\/") + os.sep):
-                return True
-            continue
-        try:
-            if os.path.commonpath([target_real, root_real]) == root_real:
-                return True
-        except ValueError:
-            # Different drives / mixed absolute-relative: not contained.
-            continue
-    return False
 
 
 def _normalize_browse_request_path(path: Optional[str]) -> str:

@@ -8342,8 +8342,6 @@ export const ar = {
     loadingSelectedGguf: "جارٍ تحميل نموذج GGUF المحلي المحدد.",
     loadingDroppedGguf: "جارٍ تحميل نموذج GGUF المحلي المُفلَت.",
     replacingWithDroppedGguf: "جارٍ الاستبدال بنموذج GGUF المحلي المُفلَت.",
-    imageSnippet: "صورة",
-    audioSnippet: "صوت",
     project: {
       newChatIn: "محادثة جديدة في {name}",
       chats: "المحادثات",
