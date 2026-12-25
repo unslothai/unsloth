@@ -3256,14 +3256,35 @@ _check_linux_deps() {
 # Keep in step with os_sandbox._BWRAP_APPARMOR_FIX.
 _BWRAP_APPARMOR_FIX="sudo apt-get install -y apparmor-profiles && sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
 
+# Arch's own image ships no package databases; with any present, -Sy would be a partial upgrade.
+_pacman_lists_missing() {
+    _pac_root="${_BW_PACMAN_ROOT:-/var/lib/pacman}"
+    [ -d "$_pac_root" ] || return 1
+    for _pac_db in "$_pac_root"/sync/*.db; do
+        if [ -e "$_pac_db" ]; then return 1; fi
+    done
+}
+
 # The command that installs bubblewrap here; keep in step with os_sandbox._BWRAP_INSTALL_COMMANDS.
 _bwrap_install_command() {
-    if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get install -y bubblewrap"
+    if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get update; sudo apt-get install -y bubblewrap"
     elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install -y bubblewrap"
+    elif command -v pacman >/dev/null 2>&1 && _pacman_lists_missing; then echo "sudo pacman -Sy --needed bubblewrap"
     elif command -v pacman >/dev/null 2>&1; then echo "sudo pacman -S --needed bubblewrap"
     elif command -v zypper >/dev/null 2>&1; then echo "sudo zypper install -y bubblewrap"
     elif command -v apk >/dev/null 2>&1; then echo "sudo apk add bubblewrap"
     fi
+}
+
+_bwrap_install_as_root() {
+    [ "$(id -u 2>/dev/null)" = 0 ] || return 1
+    if command -v dnf >/dev/null 2>&1; then dnf install -y bubblewrap
+    elif command -v pacman >/dev/null 2>&1 && _pacman_lists_missing; then pacman -Sy --needed --noconfirm bubblewrap
+    elif command -v pacman >/dev/null 2>&1; then pacman -S --needed --noconfirm bubblewrap
+    elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install bubblewrap
+    elif command -v apk >/dev/null 2>&1; then apk add bubblewrap
+    else return 1
+    fi </dev/null >/dev/null 2>&1
 }
 
 # Optional: without bubblewrap, tool calls run with software safeguards. Never elevates.
@@ -3275,6 +3296,8 @@ _check_linux_tool_sandbox() {
     if [ -r "$_bw_sysctl" ]; then read -r _bw_restrict <"$_bw_sysctl" 2>/dev/null || true; fi
     if ! command -v bwrap >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
         ( _SMART_APT_OPTIONAL=true; _smart_apt_install bubblewrap ) || true
+    elif ! command -v bwrap >/dev/null 2>&1; then
+        _bwrap_install_as_root || true
     fi
     if ! command -v bwrap >/dev/null 2>&1; then
         step "sandbox" "bubblewrap not installed: tool calls run with software safeguards" "$C_WARN"
@@ -3294,10 +3317,11 @@ _check_linux_tool_sandbox() {
         step "sandbox" "bubblewrap works: tool calls run in an OS sandbox"
         return 0
     fi
-    if [ "$_bw_restrict" = 1 ]; then
+    # Without apt-get this is another distribution in a container on an Ubuntu host: the profile cannot be loaded here.
+    if [ "$_bw_restrict" = 1 ] && command -v apt-get >/dev/null 2>&1; then
         step "sandbox" "AppArmor blocks bubblewrap: tool calls run with software safeguards" "$C_WARN"
         substep "To enable it, load Ubuntu's own bwrap profile:"
-        substep "  $_BWRAP_APPARMOR_FIX"
+        substep "  sudo apt-get update; $_BWRAP_APPARMOR_FIX"
     else
         step "sandbox" "bubblewrap cannot create a sandbox here: tool calls run with software safeguards" "$C_WARN"
         substep "Containers usually block user namespaces; outside one, check user.max_user_namespaces."

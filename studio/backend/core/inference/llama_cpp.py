@@ -3611,10 +3611,15 @@ def _single_text(content: Any) -> Optional[str]:
     return None
 
 
-@functools.lru_cache(maxsize = 8)
-def _template_replays_past_thought(template: str, preserve_thinking: bool) -> bool:
-    """Whether a past non-tool turn's reasoning reaches the render; Gemma 4 keeps only tool-call turns'."""
-    from core.inference.chat_template_helpers import compile_runtime_chat_template
+@functools.lru_cache(maxsize = 32)
+def _template_replays_past_thought(
+    template: str,
+    preserve_thinking: Optional[bool],
+    tool_turn: bool = False,
+) -> bool:
+    """Whether a past turn's reasoning reaches the render (None: the argument is left out); Gemma 4
+    keeps only tool-call turns'."""
+    from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
     messages = [
@@ -3622,16 +3627,35 @@ def _template_replays_past_thought(template: str, preserve_thinking: bool) -> bo
         {"role": "assistant", "content": "", "reasoning_content": marker},
         {"role": "user", "content": "q2"},
     ]
+    if tool_turn:
+        call = {"name": "probe", "arguments": {"arg": "value"}}
+        messages[1]["tool_calls"] = [{"id": "probe0001", "type": "function", "function": call}]
+        messages[2:2] = [
+            {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
+            {"role": "assistant", "content": "a"},
+        ]
     try:
-        rendered = compile_runtime_chat_template(template, trim_blocks = True).render(
+        rendered = render_template_probe(
+            template,
             messages = messages,
+            bos_token = "",
+            eos_token = "",
             add_generation_prompt = True,
             enable_thinking = True,
-            preserve_thinking = preserve_thinking,
+            **({} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}),
         )
     except Exception:
         return False
     return marker in rendered
+
+
+def _template_preserve_thinking_default(template: str) -> bool:
+    """Whether ``template`` keeps earlier thoughts unless preserve_thinking is off."""
+    return any(
+        _template_replays_past_thought(template, None, tool_turn)
+        and not _template_replays_past_thought(template, False, tool_turn)
+        for tool_turn in (False, True)
+    )
 
 
 # Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
@@ -4499,7 +4523,7 @@ def _extract_model_size_b(model_id: str):
 _REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _TEMPLATE_OFF_EFFORT_ALIASES = ("off", "no_think")
 
-# Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the preserve_thinking default.
+# Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the high effort default.
 _QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?:3\.8|4)(?:$|[-_/\\])", re.IGNORECASE)
 _QWEN38_NAME_RE = re.compile(r"(?:^|[^a-z0-9])qwen3\.8(?:$|[-_/\\\s])", re.IGNORECASE)
 
@@ -4849,10 +4873,12 @@ def detect_reasoning_flags(
             flags["reasoning_always_on"] = True
             _log(f"{prefix}model always reasons (<think> tags in template)")
 
-    # preserve_thinking is an independent kwarg on some Qwen templates that keeps prior <think> blocks.
+    # An independent kwarg that keeps prior thoughts; its default is the template's own.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
-        flags["preserve_thinking_default"] = bool(_QWEN38_MODEL_RE.search(model_identifier or ""))
+        flags["preserve_thinking_default"] = isinstance(
+            tpl, str
+        ) and _template_preserve_thinking_default(tpl)
         _log(f"{prefix}model supports preserve_thinking")
 
     from core.inference.template_capabilities import template_supports_tools
@@ -6981,6 +7007,17 @@ _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# On an 8 GB card Auto drafts under that floor, with the same context (32,768) and slot (1) as without; "0" turns it off.
+# RTX 3060 held to 8 GB, UD-IQ3_XXS, q8_0 KV: writing 1.29x and prompts 1.13 to 1.20x on PCIe 4 x16, 1.08x and 1.21 to
+# 1.28x on PCIe 3 x16.
+_QWEN4_MTP_SMALL_CACHE_ENV = "UNSLOTH_QWEN4_MTP_SMALL_CACHE"
+_QWEN4_SMALL_CACHE_FREE_MIB = (7168, 8192)
+# PCIe 4 x8 / 3 x16. A cache miss crosses the link: calculated from these runs, writing falls to 0.90 to 0.96x on 3 x8.
+_QWEN4_SMALL_CACHE_MIN_LINK_GBPS = 15.0
+# --fit-target: over 73 requests 1152 left 247 MiB free at the lowest, 1280 left 299 (366 with llama.cpp b13656-mix-4a00bd3).
+_QWEN4_SMALL_CACHE_FIT_TARGET_MIB = 1280
+_QWEN4_SMALL_CACHE_UBATCH = 1024
+_QWEN4_SMALL_CACHE_DRAFT_UBATCH = 256
 # Auto context for a spilled Qwen4 under the expert cache stops where its KV (and MTP) would leave the projected
 # cache under this share of the routed expert bytes, down to _REASONING_SLOT_CTX_FLOOR. RTX 3080 10 GB, UD-IQ3_XXS,
 # PCIe 3 x8: 114K left a 4.6 GB cache (0.34 share, 91% decode hits); 32K left 6.2 GB (0.46, 94%) and decoded 12-22%
@@ -8939,24 +8976,23 @@ def _reasoning_preserve_from_args_or_env(
     return None
 
 
-def _template_preserves_thinking_by_default(template: str, context: Mapping) -> bool:
-    """Whether ``template`` replays an earlier turn's reasoning with preserve_thinking
-    omitted (Qwen3.8's own does, ``|default(false)`` does not); False if unrenderable."""
-    from core.inference.chat_template_helpers import compile_runtime_chat_template
-
-    marker = "unsloth-preserve-thinking-probe"
-    messages = [
-        {"role": "user", "content": "q1"},
-        {"role": "assistant", "content": "a1", "reasoning_content": marker},
-        {"role": "user", "content": "q2"},
-    ]
+def _user_chat_template(
+    extra_args: Optional[Iterable[str]], env: Mapping[str, str]
+) -> Optional[str]:
+    """The template the user has llama-server render in place of Studio's, "" if unreadable, else None."""
+    file_flag = "--chat-template-file"
     try:
-        rendered = compile_runtime_chat_template(template, trim_blocks = True).render(
-            **{**context, "messages": messages, "add_generation_prompt": True}
+        path = _last_flag_value(extra_args, frozenset({file_flag}), preserve_raw = True)
+        chosen = _last_flag_value(
+            extra_args, frozenset({"--chat-template", file_flag}), preserve_raw = True
         )
-    except Exception:
-        return False
-    return marker in rendered
+        if chosen is None:
+            chosen = path = env.get("LLAMA_ARG_CHAT_TEMPLATE_FILE") or None
+        if chosen is None:
+            return env.get("LLAMA_ARG_CHAT_TEMPLATE") or None
+        return Path(path).read_text(encoding = "utf-8") if chosen == path else chosen
+    except (OSError, ValueError):
+        return ""
 
 
 def _reasoning_effort_from_env(env: Mapping[str, str]) -> Optional[str]:
@@ -15141,7 +15177,9 @@ _HIP_LISTED_ARCH_BY_NAME = {
     "AMD Radeon RX 9070 GRE": "gfx1201",
     "AMD Radeon RX 9060 XT": "gfx1200",
 }
-_HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!\w)", re.IGNORECASE)
+_HIP_LISTED_GFX1151_RE = re.compile(
+    r"(?<![\w-])radeon(?:\(tm\))?\s+80(?:[456]0|65)s(?!\w)", re.IGNORECASE
+)
 
 
 def _hip_listed_arch(listed, sole_discrete: Optional[dict] = None) -> Optional[str]:
@@ -15948,6 +15986,8 @@ def _gemma_lend_fit_target_argv(
             want = _GEMMA_10GB_FIT_TARGET_MIB
         elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]:
             want = _GEMMA_12GB_FIT_TARGET_MIB
+            if _argv_loads_pinned(cmd, env):
+                want = _GEMMA_12GB_PINNED_FIT_TARGET_MIB
             if env.get("LLAMA_MOE_LAYER_MAJOR_STRIDE") == "all":
                 want = _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB
     if not 0 < have < want:
@@ -15983,6 +16023,10 @@ def _cache_fit_target_argv(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
         want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
+    elif model.startswith(_QWEN4_LONG_CTX_QUANTS[1]) and _last_flag_value(
+        cmd, frozenset({"--spec-draft-n-ubatch"})
+    ) == str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH):
+        want = _QWEN4_SMALL_CACHE_FIT_TARGET_MIB
     out[at] = str(want)
     return out
 
@@ -16432,6 +16476,10 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _planned_without_fit(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return not fit_is_effectively_on(cmd, env) and not _device_selection_is_cpu(cmd, env)
+
+
 def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
         return _argv_moe_cache_enabled(cmd)
@@ -16558,6 +16606,14 @@ def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or env.get("LLAMA_ARG_UBATCH") or 512
     batch, ubatch = int(str(batch)), int(str(ubatch))  # ValueError: _pin_opt_in_env skips the row
     return batch > ubatch > 0 and batch % ubatch != 0
+
+
+def _gemma4_lends_with_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _x86_64_linux()
+        and _kv_lend_draft_launch(cmd, env)
+        and _kv_lend_keep_pinned_launch(cmd, env)
+    )
 
 
 def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -16796,6 +16852,8 @@ _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
 # RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
+# With pinned experts, over 60 prompts of 3K to 9K tokens on an RTX 3060: 832 left 215 MiB free, 896 left 279.
+_GEMMA_12GB_PINNED_FIT_TARGET_MIB = 896
 # With grouped prompts: at least 308 MiB free over 82 requests on an RTX 3060.
 _GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB = 896
 # RTX 3080 10 GB with LLAMA_KV_LEND_KEEP: 512 left 108 MiB free and slowed 8K prompts by 15%, 768 left 236, 832 left 300.
@@ -17367,6 +17425,16 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "4096"), ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "288")),
     ),
+    # A graph per draft length speeds up small expert caches. Here it takes the memory long prompts need and gains nothing.
+    _PinOptIn(
+        "LLAMA_GRAPH_SMALL_CACHE_MOE",
+        "UNSLOTH_GEMMA_FEWER_GRAPHS",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _gemma4_lends_with_drafter,
+        value = "0",
+        free_mib = _KV_LEND_FREE_MIB_16,
+    ),
     # llama.cpp#904: the MTP context holds no compute buffers until it computes. Measured on an RX 9060 XT under Linux only.
     _PinOptIn(
         "LLAMA_KV_LEND_DRAFT",
@@ -17748,6 +17816,17 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         gpu_only = True,
         free_mib = (13 * 1024, 1 << 20),
+    ),
+    # On ROCm every context takes 70 to 80 MiB for hipBLAS at the start, used or not; 0 waits for the first use. Not with
+    # --fit on, which must see that memory.
+    _PinOptIn(
+        "GGML_CUDA_BLAS_PREINIT",
+        "UNSLOTH_INKLING_ROCM_BLAS_PREINIT",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _INKLING2_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _planned_without_fit,
+        value = "0",
     ),
 )
 
@@ -18304,6 +18383,28 @@ def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = Fa
     return resident_share is not None and resident_share < _spill_mtp_floor(cached = cached)
 
 
+def _qwen4_small_cache_drafts(
+    model_path: Optional[str],
+    caps: Mapping[str, object],
+    free_mib: Optional[int],
+    link_gbps: Callable[[], Optional[float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether Auto drafts beside a small expert cache on this 8 GB card. An unreadable link keeps drafting off."""
+    low, high = _QWEN4_SMALL_CACHE_FREE_MIB
+    if (
+        _moe_switch(_QWEN4_MTP_SMALL_CACHE_ENV, env) == "off"
+        or not sys.platform.startswith("linux")
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        or not caps.get("mtp_token")
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or not low < (free_mib or 0) <= high
+    ):
+        return False
+    link = link_gbps()
+    return link is not None and link >= _QWEN4_SMALL_CACHE_MIN_LINK_GBPS
+
+
 # With the expert cache refused and the CPU experts outgrowing RAM they page from disk, and each drafted token reads
 # more of them; the #24543 disk-spill rule misses this (it prices all free VRAM as weights).
 _SPILL_MTP_PAGING_OFF_ENV = "UNSLOTH_SPILL_MTP_PAGING_OFF"
@@ -18483,9 +18584,7 @@ def _moe_pin_sized_cache_on(
     env: Optional[Mapping[str, str]] = None,
     free_mib: Sequence[int] = (),
 ) -> bool:
-    """Inkling 2, and Gemma 4 on a 10 GB card, on Linux unless asked for more: Gemma 4 on 8 and 12 GB is not fully
-    measured yet; Qwen4's mapped experts are page-locked already; on Windows no check compares pinned experts with
-    the commit limit."""
+    """Not Qwen4 (mapped experts already page-locked) nor Windows by default (no commit-limit check for pinned experts)."""
     switch = _moe_switch(_MOE_PIN_SIZED_CACHE_ENV, env = env)
     if switch != "auto":
         return switch == "on"
@@ -18494,7 +18593,10 @@ def _moe_pin_sized_cache_on(
     return architecture in _INKLING2_ARCHS or (
         architecture in _GEMMA4_ARCHS
         and len(free_mib) == 1
-        and _KV_LEND_FREE_MIB_10[0] < free_mib[0] <= _KV_LEND_FREE_MIB_10[1]
+        and any(
+            low < free_mib[0] <= high
+            for low, high in (_KV_LEND_FREE_MIB_8, _KV_LEND_FREE_MIB_10, _KV_LEND_FREE_MIB)
+        )
     )
 
 
@@ -36364,7 +36466,7 @@ class LlamaCppBackend:
             mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
-    def _at_inkling2_mask_price(self, price: Callable[..., int], *args) -> int:
+    def _at_inkling2_mask_price(self, price: Callable[..., Any], *args) -> Any:
         saved, self._inkling2_dense_margins = self._inkling2_dense_margins, None
         try:
             return price(*args)
@@ -47199,13 +47301,22 @@ class LlamaCppBackend:
                                     for s in range(least, n_parallel + 1)
                                 )
 
-                            def _mm_ctx_cost(proj: int) -> Optional[tuple]:
+                            def _mm_ctx_beside(proj: int) -> tuple:
                                 # The plan may still drop the drafter for a longer context.
                                 _on = max(_mm_plan_ctx(proj), _mm_max_ctx(proj, False, n_parallel))
-                                if _on >= _MMPROJ_MIN_CTX:
-                                    return None
-                                _off = _mm_plan_ctx(0)
-                                return (_on, _off) if _off >= max(1, _on) * 2 else None
+                                return (_on, 0 if _on >= _MMPROJ_MIN_CTX else _mm_plan_ctx(0))
+
+                            def _mm_ctx_cost(proj: int) -> Optional[tuple]:
+                                costs = lambda pair: pair[1] >= max(1, pair[0]) * 2
+                                _pair = _mm_ctx_beside(proj)
+                                # The dense graph on ROCm shortens both contexts; that alone must not move the
+                                # projector to the card.
+                                if costs(_pair) or (
+                                    self._architecture in _INKLING2_ARCHS
+                                    and costs(self._at_inkling2_mask_price(_mm_ctx_beside, proj))
+                                ):
+                                    return _pair
+                                return None
 
                             def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
                                 if not (
@@ -56688,6 +56799,41 @@ class LlamaCppBackend:
                     or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
                     or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
                 )
+                _small_cache_mtp = bool(
+                    _spill_mtp_stands_down
+                    and _spill_mtp_under_floor
+                    and not _spill_mtp_paging_now
+                    and not _spill_mtp_host_too_weak(
+                        _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                    )
+                    and _cache_capped_live
+                    and _moe_cache_switch == "auto"
+                    and effective_ctx == _REASONING_SLOT_CTX_FLOOR
+                    and n_parallel == 1
+                    and n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                    and not extra_args
+                    and not _user_named_batch
+                    and not gguf_lora_path
+                    and not (launch_mmproj_path and not _mmproj_cpu_pinned)
+                    and _scratch_cache_type_kv in ("f16", "q8_0")
+                    and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                    # A target the user set is not raised, and at 512 a draft overruns the card.
+                    and fit_target_margin_in((), os.environ) is None
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and _qwen4_small_cache_drafts(
+                        model_path,
+                        server_caps,
+                        _detected_gpus[0][1],
+                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                    )
+                )
+                if _small_cache_mtp:
+                    _spill_mtp_stands_down = False
+                    logger.info(
+                        "Auto: drafting after all, this card and link gain from it beside a small expert cache (%s=0 turns it off).",
+                        _QWEN4_MTP_SMALL_CACHE_ENV,
+                    )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
@@ -56748,7 +56894,7 @@ class LlamaCppBackend:
                         self._moe_cache_on_any_spill(model_path) or _dense_spill_kv_stepped
                     )
                     and not _spill_mtp_stands_down,
-                    spill_cache_capped = _cache_floor_live,
+                    spill_cache_capped = _cache_floor_live and not _small_cache_mtp,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
@@ -56854,6 +57000,14 @@ class LlamaCppBackend:
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                 ):
                     spec_flags.extend(["--spec-draft-n-ubatch", "128"])
+                if (
+                    _small_cache_mtp
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" not in spec_flags
+                ):
+                    spec_flags.extend(
+                        ["--spec-draft-n-ubatch", str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH)]
+                    )
                 _q4_draft_ub = (
                     self._qwen4_pinned_draft_n_ubatch(server_caps, extra_args, os.environ)
                     if self._speculative_type == "draft-mtp" and "--model-draft" not in spec_flags
@@ -57078,7 +57232,6 @@ class LlamaCppBackend:
                 _pv_device_pin: List[str] = ["--device", "none"] if _paravirtual_cpu_forced else []
                 if (
                     _paravirtual_cpu_forced
-                    # preserve_thinking is independent of the thinking gate; Qwen3.8 defaults on, other families off.
                     and _extra_args_mtp_draft_path(
                         [*spec_flags, *(extra_args or [])], env = _child_spec_env(extra_args)
                     )
@@ -57140,6 +57293,7 @@ class LlamaCppBackend:
                     logger.info(f"Using custom chat template file: {self._chat_template_file.name}")
 
                 # Qwen3.5 Small tier (<=9B) defaults reasoning off, and the templates match so it is a launch flag; always-on templates ignore the kwarg, so skip them
+                reasoning_kw = None
                 if self._supports_reasoning and not self._reasoning_always_on:
                     thinking_default = _default_thinking_for_identifier(model_identifier)
                     # argv beats the env `unsloth start` pins these through, so repeat it.
@@ -57153,24 +57307,25 @@ class LlamaCppBackend:
                         "enable_thinking",
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
-                    # preserve_thinking is independent of the thinking gate.
-                    # Qwen3.8 defaults it on; Qwen3.6, Gemma 4, and every other
-                    # supporting family keep the existing off default. The
-                    # frontend receives the same resolved value via load/status.
-                    # An override takes the default its own text renders, and an explicit
-                    # --[no-]reasoning-preserve beats both: llama.cpp applies this kwarg
-                    # after that flag, so it would otherwise undo it (#15115).
-                    if self._supports_preserve_thinking:
-                        if chat_template_override:
-                            self._preserve_thinking_default = (
-                                _template_preserves_thinking_by_default(
-                                    chat_template_override, reasoning_kw
-                                )
-                            )
-                        _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
-                        if _preserve is not None:
-                            self._preserve_thinking_default = _preserve
-                        reasoning_kw["preserve_thinking"] = self._preserve_thinking_default
+                # An explicit --[no-]reasoning-preserve beats the template's default: llama.cpp
+                # applies this kwarg after that flag, so it would otherwise undo it (#15115).
+                if self._supports_preserve_thinking:
+                    # Studio's own --chat-template-file beats the env, the extras beat both.
+                    _user_template = _user_chat_template(
+                        extra_args, {} if _effective_template else env
+                    )
+                    if _user_template is not None:
+                        self._preserve_thinking_default = _template_preserve_thinking_default(
+                            _user_template
+                        )
+                    _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
+                    if _preserve is not None:
+                        self._preserve_thinking_default = _preserve
+                    reasoning_kw = {
+                        **(reasoning_kw or {}),
+                        "preserve_thinking": self._preserve_thinking_default,
+                    }
+                if reasoning_kw is not None:
                     _reasoning_args = _build_launch_reasoning_args(server_caps, reasoning_kw)
                     cmd.extend(_reasoning_args)
                     logger.info(

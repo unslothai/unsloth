@@ -4,11 +4,16 @@
 """Per-chat file history: what python, terminal and edit_file change is recorded per turn, and
 /rewind puts back exactly this chat's changes."""
 
+import hashlib
+import importlib.util
 import itertools
 import os
 import stat
 import subprocess
 import sys
+import threading
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -160,6 +165,28 @@ def test_only_a_freshly_written_file_is_read_again(chat, monkeypatch):
     )
     assert history._walk_sync(root, _walk) == {}
     assert read == ["new.txt"]
+
+
+def test_a_file_that_grew_during_the_first_scan_is_not_read_on_every_call(chat, monkeypatch):
+    workdir, history = chat
+    root = os.path.realpath(workdir)
+    log = workdir / "build.log"
+    log.write_text("one\n", encoding = "utf-8")
+    walked = _walk(root)
+    log.write_text("one\ntwo\n", encoding = "utf-8")
+    past = log.stat().st_mtime_ns - 2 * file_history.FRESH_NS
+    os.utime(log, ns = (past, past))
+    history._sync(root, walked[0])
+    assert history._walk_sync(root, _walk) == {}
+    read = []
+    capture = history._capture
+    monkeypatch.setattr(
+        history, "_capture", lambda wd, rel, *rest: read.append(rel) or capture(wd, rel, *rest)
+    )
+    assert history._walk_sync(root, _walk) == {}
+    history._state.clear()
+    assert history._walk_sync(root, _walk) == {}
+    assert read == []
 
 
 def test_nothing_is_recorded_outside_a_chat_turn(chat):
@@ -1727,3 +1754,178 @@ def test_a_file_is_not_put_back_over_another_spelling_the_user_made(chat):
     assert report.conflicts == ["notes.md"] and report.deleted == ["other.md"]
     assert [p.name for p in workdir.glob("*.md")] == ["Notes.md"]
     assert (workdir / "Notes.md").read_text(encoding = "utf-8") == "by hand\n"
+
+
+def _use_zlib(monkeypatch, compress):
+    monkeypatch.setattr(file_history, "_zstd", None, raising = False)
+    monkeypatch.setattr(
+        file_history,
+        "zlib",
+        SimpleNamespace(compress = compress, decompress = zlib.decompress, error = zlib.error),
+    )
+
+
+def _compress_calls(monkeypatch):
+    calls = []
+    compress = zlib.compress
+
+    def spy(data, level = -1):
+        calls.append((threading.get_ident(), len(data)))
+        return compress(data, level)
+
+    _use_zlib(monkeypatch, spy)
+    return calls
+
+
+@pytest.fixture
+def first_call(tmp_path):
+    def run(files, history = None):
+        workdir = tmp_path / "project"
+        workdir.mkdir(exist_ok = True)
+        for name, data in files.items():
+            (workdir / name).write_bytes(data)
+        snap = {name: file_history._probe(str(workdir), [name])[name] for name in files}
+        history = history or file_history.FileHistory(str(tmp_path / "project_history"))
+        history.begin("chat-1", str(workdir), "u1", snap)
+        return history
+
+    return run
+
+
+def _states(history):
+    return {
+        rel: (kind, blob)
+        for rel, kind, blob in history._db.execute("SELECT rel_path, kind, blob FROM workdir_state")
+    }
+
+
+@pytest.mark.parametrize("size, calls", [(1000, 1), (64 << 10, 1), ((64 << 10) + 1, 2)])
+def test_a_file_the_probe_read_whole_is_compressed_once(first_call, monkeypatch, size, calls):
+    seen = _compress_calls(monkeypatch)
+    data = (b"some text\n" * size)[:size]
+    history = first_call({"a.txt": data})
+    assert len(seen) == calls
+    digest = _states(history)["a.txt"][1]
+    assert Path(history._blob_path(digest)).read_bytes() == b"Z" + zlib.compress(data, 1)
+    assert history._get_blob(digest) == data
+
+
+def _many_files(count = 300):
+    return {
+        f"f{i:03}.txt": os.urandom(5000)
+        if i % 50 == 7
+        else f"text of {i - (i % 10 == 9)}\n".encode() * 300
+        for i in range(count)
+    }
+
+
+def test_many_files_are_compressed_beside_the_calling_thread(first_call, monkeypatch):
+    monkeypatch.setattr(file_history.os, "cpu_count", lambda: 4)
+    seen = _compress_calls(monkeypatch)
+    files = _many_files()
+    history = first_call(files)
+    assert {thread for thread, _ in seen} - {threading.get_ident()}
+    states = _states(history)
+    assert list(states) == list(files)
+    for name, data in files.items():
+        assert states[name] == ("blob", hashlib.sha256(data).hexdigest())
+        assert history._get_blob(states[name][1]) == data
+    stored = {
+        digest: size for digest, size in history._db.execute("SELECT hash, stored FROM blobs")
+    }
+    on_disk = {
+        blob.parent.name + blob.name: blob.stat().st_size
+        for blob in Path(history.objects).glob("??/*")
+    }
+    assert stored == on_disk and history._added == sum(stored.values())
+    assert not os.listdir(os.path.join(history.objects, "tmp"))
+
+
+def test_the_budget_goes_to_the_same_files_in_the_order_of_the_walk(first_call, monkeypatch):
+    files = _many_files()
+    left, kinds = 1_000_000, {}
+    for name, data in files.items():
+        kinds[name] = "blob" if left >= len(data) else "untracked"
+        left -= len(data) if kinds[name] == "blob" else 0
+    assert set(kinds.values()) == {"blob", "untracked"}
+    monkeypatch.setattr(file_history, "BASELINE_BUDGET_BYTES", 1_000_000)
+    assert {name: kind for name, (kind, _) in _states(first_call(files)).items()} == kinds
+
+
+def test_few_files_start_no_thread(first_call, tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(file_history, "ThreadPoolExecutor", refuse, raising = False)
+    small = {f"f{i}.txt": b"x%d\n" % i * 50 for i in range(20)}
+    assert [kind for kind, _ in _states(first_call(small)).values()] == ["blob"] * 20
+    other = file_history.FileHistory(str(tmp_path / "other"))
+    first_call({"large.txt": b"line\n" * 800_000}, other)
+    assert _states(other)["large.txt"][0] == "blob"
+
+
+def test_many_files_are_recorded_when_no_thread_can_start(first_call, monkeypatch):
+    class NoThreads:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def submit(self, *args):
+            raise RuntimeError("can't start new thread")
+
+        def shutdown(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(file_history, "ThreadPoolExecutor", NoThreads, raising = False)
+    files = _many_files()
+    states = _states(first_call(files))
+    assert states == {
+        name: ("blob", hashlib.sha256(data).hexdigest()) for name, data in files.items()
+    }
+
+
+def test_a_failure_while_packing_reaches_the_caller_and_leaves_no_rows(first_call, monkeypatch):
+    def fail(data, level = -1):
+        raise MemoryError("no room")
+
+    history = first_call({"start.txt": b"start\n"})
+    before = _states(history)
+    _use_zlib(monkeypatch, fail)
+    with pytest.raises(MemoryError, match = "no room"):
+        first_call(_many_files(), history)
+    monkeypatch.undo()
+    assert _states(history) == before
+    first_call(_many_files(), history)
+    assert len(_states(history)) == 301
+
+
+def test_zstd_objects_are_not_shared_between_threads(tmp_path, monkeypatch):
+    class OneThread:
+        def __init__(self, level = None):
+            self.owner = None
+
+        def _own(self, data):
+            self.owner = self.owner or threading.get_ident()
+            assert self.owner == threading.get_ident(), "used from two threads"
+            return data
+
+        def compress(self, data):
+            return zlib.compress(self._own(data), 1)
+
+        def decompress(self, data):
+            return zlib.decompress(self._own(data))
+
+    fake = SimpleNamespace(ZstdCompressor = OneThread, ZstdDecompressor = OneThread)
+    monkeypatch.setitem(sys.modules, "zstandard", fake)
+    spec = importlib.util.spec_from_file_location("file_history_with_zstd", file_history.__file__)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+
+    def account(name):
+        history = module.FileHistory(str(tmp_path / name))
+        data = name.encode() * 1000
+        return history._get_blob(history._put_blob(data)) == data
+
+    with ThreadPoolExecutor(1) as first, ThreadPoolExecutor(1) as second:
+        assert first.submit(account, "a").result()
+        assert second.submit(account, "b").result()

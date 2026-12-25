@@ -186,7 +186,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     # Same plan apart from the added env and the larger --fit-target.
     argv = list(plans["g12"]["argv"])
     at = argv.index("--fit-target") + 1
-    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("832", "512")
+    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("896", "512")
     argv[at] = "512"
     plain = {**plans["g12"], "argv": argv, "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})

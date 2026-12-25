@@ -92,6 +92,7 @@ export interface ProviderModelReasoningInfo {
   mandatory?: boolean | null;
   default_effort?: string | null;
   default_enabled?: boolean | null;
+  preserve_thinking_default?: boolean | null;
 }
 
 export interface ProviderModelCapabilityInfo {

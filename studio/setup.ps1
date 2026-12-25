@@ -9286,13 +9286,15 @@ if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
             }
         }
         if ($_mxcExit -eq 0) {
-            if ($_mxcOutput -match "already matches") {
+            if ($_mxcOutput -match "\[mxc-prebuilt\] skipped:") {
+                step "MXC Preview" "needs Windows 11 24H2 or newer; Unsloth Studio will use software safeguards"
+            } elseif ($_mxcOutput -match "already matches") {
                 step "MXC Preview" "prebuilt up to date and validated"
             } else {
                 step "MXC Preview" "prebuilt installed and validated"
             }
         } elseif ($_mxcExit -eq 3) {
-            step "MXC Preview" "install blocked by an active MXC process; existing runtime kept" "Yellow"
+            step "MXC Preview" "files in use by a running tool call or a virus scanner; run the update again later" "Yellow"
         } else {
             step "MXC Preview" "prebuilt unavailable; Unsloth Studio will use software safeguards" "Yellow"
         }

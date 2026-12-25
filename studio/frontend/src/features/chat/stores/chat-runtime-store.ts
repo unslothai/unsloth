@@ -2739,7 +2739,7 @@ function notePreserveThinkingPreference(value: boolean): void {
   storedPreserveThinking = value;
 }
 
-/** The backend family default only seeds an unanswered switch, never replaces an answer. */
+/** The template's default only seeds an unanswered switch, never replaces an answer. */
 export function resolvePreserveThinkingOnLoad(resp: {
   supports_preserve_thinking?: boolean | null;
   preserve_thinking_default?: boolean | null;

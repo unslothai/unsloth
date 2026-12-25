@@ -6149,6 +6149,7 @@ export const es = {
     dropFile: "Suelta un archivo para traducir su texto",
     fileNotText: "Este archivo no tiene texto que traducir.",
     truncated: "Solo se han conservado los primeros {max} caracteres.",
+    textReplaced: "Tu texto se ha sustituido.",
     copy: "Copiar traducción",
     copied: "Copiado",
     useAsSource: "Traducir este texto",
@@ -8301,6 +8302,7 @@ export const es = {
       clear: "Borrar",
       changed: "El chat o el prompt cambiaron. Vuelve a abrir el editor antes de guardar.",
       characterChat: "Las respuestas de los personajes no usan este prompt; «Ver prompt» muestra lo que usan. La investigación profunda sigue leyéndolo.",
+      assistantChat: "Aquí las respuestas y la investigación profunda siguen al asistente, no a este prompt; «Ver prompt» muestra lo que usan.",
     },
     sampling: {
       temperature: "Temperatura",
@@ -9618,6 +9620,7 @@ export const es = {
         group: "Revisé tareas en segundo plano {count} veces",
       },
       tool: { done: "Usé {subject}", running: "Usando {subject}…", group: "Usé {subject} {count} veces" },
+      denied: "No permitido: {subject}",
       stopped: "detenido",
       side: "Respondiendo en el chat lateral…",
       failed: {

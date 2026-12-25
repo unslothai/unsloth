@@ -6427,6 +6427,7 @@ export const cs = {
     dropFile: "Přetáhněte soubor a přeložte jeho text",
     fileNotText: "Tento soubor neobsahuje žádný text k překladu.",
     truncated: "Zachováno bylo pouze prvních {max} znaků.",
+    textReplaced: "Váš text byl nahrazen.",
     copy: "Kopírovat překlad",
     copied: "Zkopírováno",
     useAsSource: "Přeložit tento text",
@@ -8638,6 +8639,7 @@ export const cs = {
       clear: "Vymazat",
       changed: "Chat nebo prompt se změnil. Před uložením otevřete editor znovu.",
       characterChat: "Odpovědi postav tento prompt nepoužívají; co používají, ukáže Zobrazit prompt. Hloubkový výzkum ho stále čte.",
+      assistantChat: "Odpovědi i hloubkový výzkum se tu řídí asistentem, ne tímto promptem; co používají, ukáže Zobrazit prompt.",
     },
     sampling: {
       temperature: "Teplota",
@@ -9956,6 +9958,7 @@ export const cs = {
         group: "Úlohy na pozadí zkontrolovány {count}×",
       },
       tool: { done: "Použito: {subject}", running: "Používám {subject}…", group: "{subject} použito {count}×" },
+      denied: "Nepovoleno: {subject}",
       stopped: "zastaveno",
       side: "Odpovídám v postranním chatu…",
       failed: {

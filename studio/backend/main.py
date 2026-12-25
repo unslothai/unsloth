@@ -1191,6 +1191,9 @@ async def lifespan(app: FastAPI):
     from core.inference.llama_keepwarm import idle_unload_loop, sweep_slot_save_dir
 
     sweep_slot_save_dir()
+    from core.inference.sd_cpp_lora_copies import sweep_leftovers
+
+    sweep_leftovers()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
 
     from core.external_import.sync import sync_loop as external_import_sync_loop
