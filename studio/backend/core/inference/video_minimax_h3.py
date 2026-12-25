@@ -283,19 +283,15 @@ def h3_host_released_floor_enabled() -> bool:
     )
 
 
-def _h3_released_set_enabled() -> bool:
-    """Not on WSL2, which is unmeasured: there card memory counts against the PC's RAM too."""
+def h3_released_set_gb() -> float:
+    """What a streamed int8 load needs before the copies its card gives back are taken off."""
     from utils.paths.path_utils import _is_wsl
 
     value = os.environ.get(H3_HOST_RELEASED_SET_ENV, "").strip().lower()
-    return value not in ("0", "off", "false", "no") and not _is_wsl()
-
-
-def h3_released_set_gb() -> float:
-    """What a streamed int8 load needs before the copies its card gives back are taken off."""
-    # A larger PC's load pins every block first.
+    # WSL2 is unmeasured: there card memory counts against the PC's RAM too. A larger PC's load pins every block first.
     if (
-        not _h3_released_set_enabled()
+        value in ("0", "off", "false", "no")
+        or _is_wsl()
         or h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     ):
         return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
@@ -306,26 +302,11 @@ def _h3_budgeted_pins_apply() -> bool:
     from .diffusion_prequant import prequant_mmap_enabled
 
     # Unmapped, a block that is not pinned is a private copy as well.
-    return (
-        h3_host_released_floor_enabled()
-        and _h3_released_set_enabled()
-        and prequant_mmap_enabled("cuda")
-    )
-
-
-def h3_budgeted_pins_gb() -> float:
-    """What a streamed int8 load needs when the pin reserve, which grows with the PC's RAM, stops its pins."""
-    from .diffusion_memory import _pin_reserve_mib
-
-    if not _h3_budgeted_pins_apply():
-        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
-    more = _pin_reserve_mib(h3_host_total_bytes() >> 20) - H3_BUDGETED_PINS_RESERVE_MIB
-    need = H3_BUDGETED_PINS_GB + max(0, more) * 2**20 / 1e9
-    return min(need, H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB)
+    return h3_small_host() and prequant_mmap_enabled("cuda")
 
 
 def h3_budgeted_pins_spare_bytes() -> int:
-    """What the pins of a load that streams every block leave free beyond the usual reserve; 0 in larger PCs."""
+    """What the pins of a load that streams every block leave free beyond the usual reserve; 0 in a larger PC."""
     from .diffusion_memory import _pin_reserve_mib
 
     if not _h3_budgeted_pins_apply():
@@ -348,9 +329,9 @@ def h3_released_host_ram_gb(
     lowered = whole
     if released_gb >= H3_RELEASED_SET_MIN_GB:
         lowered = h3_released_set_gb() - released_gb + adapter_gb
-    if budgeted_pins:
+    if budgeted_pins and _h3_budgeted_pins_apply():
         slack = 0.0 if clip_gb is None else H3_BUDGETED_PINS_CLIP_SLACK_GB
-        lowered = min(lowered, h3_budgeted_pins_gb() - slack + adapter_gb)
+        lowered = min(lowered, H3_BUDGETED_PINS_GB - slack + adapter_gb)
     if lowered == whole:
         return whole
     return min(whole, max(lowered + 2 * (clip_gb or 0.0), H3_RELEASED_SET_LEAST_GB))
@@ -772,13 +753,14 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
     ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
-        need_gb = h3_budgeted_pins_gb()
-        if h3_12gb_tier_applies(laptop) and need_gb < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
+        if not laptop and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
+            # 16 GB cards report 15.5 to 16.0 GiB; from 15.4 on enough blocks stay on the card for 27 GiB of free RAM.
+            # The smaller cards need the same RAM, see H3_BUDGETED_PINS_GB.
+            smaller = h3_12gb_tier_applies() and _h3_budgeted_pins_apply()
             tiers.append(
                 {
-                    "gpu_gb": h3_streamed_card_gib(),
-                    # 0.5 GB: the load's own tolerance
-                    "system_ram_gb": float(math.ceil((need_gb - 0.5) * 1e9 / 2**30)),
+                    "gpu_gb": h3_streamed_card_gib() if smaller else 15.4,
+                    "system_ram_gb": 27.0,
                     "requires_quantised_streaming": True,
                 }
             )

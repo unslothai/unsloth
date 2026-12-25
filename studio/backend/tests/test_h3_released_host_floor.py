@@ -397,9 +397,7 @@ def _render_streamed(
 
 
 @pytest.mark.parametrize("usable_gb", [8.8, 12.4])
-@pytest.mark.parametrize(
-    "ram", [(32.1, 5.7, 24.6), (32.1, 3.0, 24.6), (67.2, 10.0, 24.6), (134.0, 16.0, 24.6)]
-)
+@pytest.mark.parametrize("ram", [(32.1, 5.7, 24.6), (32.1, 3.0, 24.6), (67.2, 15.1, 24.6)])
 def test_an_8_to_12_gb_card_renders_what_it_loaded(host, fake_runtime, monkeypatch, usable_gb, ram):
     host(total_gb = ram[0], available_gb = ram[1], held_gb = ram[2])
     with pytest.raises(_Admitted):
@@ -482,7 +480,7 @@ def test_the_load_says_which_blocks_the_pins_decided(
     [
         ("another program took RAM", 28),
         ("more frames", 29),
-        ("larger PC", 32),
+        ("larger PC", "(39|40)"),
         ("blocks never copied to RAM", 40),
         ("switch", "(39|40)"),
         ("AMD", 40),
@@ -492,7 +490,7 @@ def test_a_clip_without_the_ram_is_refused(host, fake_runtime, monkeypatch, case
     ram = {
         "another program took RAM": (32.1, 1.6),
         "more frames": (32.1, 3.2),
-        "larger PC": (67.2, 5.7),
+        "larger PC": (67.2, 13.0),
     }
     total, free = ram.get(case, (32.1, 4.0))
     host(total_gb = total, available_gb = free, held_gb = 24.6)
@@ -586,8 +584,12 @@ def test_never_above_the_limit_of_before_and_falls_with_what_the_card_keeps(host
         now = [vmh3.h3_released_host_ram_gb(r, clip_gb) for r in released]
         assert all(a <= b for a, b in zip(now, before))
         assert now == sorted(now, reverse = True)
+        pins = [vmh3.h3_released_host_ram_gb(r, clip_gb, budgeted_pins = True) for r in released]
+        assert all(a <= b for a, b in zip(pins, now))
         host(total_gb = 67.4, available_gb = 29.0)  # its load pins every block first
-        assert [vmh3.h3_released_host_ram_gb(r, clip_gb) for r in released] == before
+        for pins in (False, True):
+            need = [vmh3.h3_released_host_ram_gb(r, clip_gb, budgeted_pins = pins) for r in released]
+            assert need == before
 
 
 def test_long_clips_count_their_frames(host):
@@ -675,11 +677,12 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
         m.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
         assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, rows[0]]
     host(total_gb = 67.4, available_gb = 29.0)
-    larger = vmh3.h3_diffusers_fit_tiers(nvidia = True)[-1]
-    assert (larger["gpu_gb"], larger["system_ram_gb"]) == (7.5, 31.0)
-    host(total_gb = 134.0, available_gb = 29.0)
     assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, rows[0]]
     host(total_gb = 33.4, available_gb = 29.0)
+    for name in (vmh3.H3_12GB_TIER_ENV, "UNSLOTH_DIFFUSION_PREQUANT_MMAP"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "0")  # the row of the 16 GB cards alone
+            assert vmh3.h3_diffusers_fit_tiers(nvidia = True)[-1] == {**rows[1], "gpu_gb": 15.4}
     with monkeypatch.context() as m:
         m.setattr(path_utils, "_is_wsl", lambda: True)
         assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual, rows[0]]
