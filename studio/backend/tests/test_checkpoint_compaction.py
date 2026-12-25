@@ -2992,6 +2992,18 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
     assert len(calls) == 2
 
 
+def test_a_result_is_priced_with_what_the_archive_learned_outside_a_probe(monkeypatch):
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "_rest_s", 0.0)
+    monkeypatch.setattr(conversation_archive, "_UNREACHABLE", True)
+    conversation_archive._remember_vectors("identity", [], [])
+    assert conversation_archive.known_degraded() is False
+
+    monkeypatch.setattr(conversation_archive, "_resting", lambda: True)
+    assert conversation_archive.known_degraded() is True
+
+
 def test_the_reachability_probe_requires_a_writable_database(monkeypatch, tmp_path):
     """`get_connection` succeeds against a database it cannot write.
 
