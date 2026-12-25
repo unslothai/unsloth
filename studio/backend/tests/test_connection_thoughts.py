@@ -68,6 +68,24 @@ def test_one_short_prompt_tells_what_the_template_keeps(server, keeps):
     assert server["asked"] == ["/v1/chat/count_tokens"]
 
 
+def test_the_answer_reaches_the_page(server):
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes import providers
+
+    app = FastAPI()
+    app.include_router(providers.router)
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    with TestClient(app) as client:
+        [entry] = client.post(
+            "/model-capabilities",
+            json = {"provider_type": "vllm", "base_url": "http://127.0.0.1:8000/v1"},
+        ).json()
+    assert entry["reasoning"]["preserve_thinking_default"] is True
+
+
 def test_a_server_that_may_bill_or_is_busy_says_nothing(server):
     assert _ask("vllm", "https://vllm.example.com/v1", "key") == {}
     server["models"] = ["a", "b"]
