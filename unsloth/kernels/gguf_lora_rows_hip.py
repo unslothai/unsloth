@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """One decode step of a layer whose weight stays packed as GGUF blocks on AMD Radeon, with or without LoRA, in a single
-launch: out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for 1 to 16 rows.
+launch: out[M, N] = X[M, K] @ decode(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias) for 1 to 128 rows, which are
+one token of as many answers or a short prompt.
 
 The design is nf4_lora_rows_hip.py's: one pass over K, matrix instructions, fp32 sums, one rounding at the end. The
 integer codes enter the products as exact 16-bit floats; a group of 16 or 32 codes shares a scale and an offset, and those
@@ -22,7 +23,7 @@ from . import nf4_lora_rows_hip as NF4
 
 __all__ = ["gguf_lora_rows", "gguf_lora_linear", "fp8_lora_linear", "MAX_ROWS", "STATS", "TYPES"]
 
-MAX_ROWS = 16
+MAX_ROWS = 128  # beyond, unpacking the weight once and rocBLAS wins
 MAX_RANK = 64
 STATS = {
     "calls": 0,
@@ -673,3 +674,23 @@ def _one_launch(
     if not out.is_inference():
         torch.autograd.graph.increment_version(out)  # autograd does not see the kernel's write
     return out
+
+
+def gguf_lora_prompt(
+    X,
+    state,
+    A,
+    B,
+    scale,
+    out = None,
+):
+    """The same for a prompt's rows X [M, K] in generation. None: too many rows, a layer in training, or as above."""
+    if not 1 < X.shape[0] <= MAX_ROWS or X.device.type != "cuda" or state.module.training:
+        return None
+    if A is not None and (A.dtype is not X.dtype or B.dtype is not X.dtype):
+        from .utils import _fast_lora_weights
+        A, B = _fast_lora_weights(A, B, X.dtype)
+    done = gguf_lora_linear(
+        X[:, None], state, A, B, scale, None, None if out is None else out[:, None]
+    )
+    return None if done is None else done[:, 0]

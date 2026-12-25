@@ -64,6 +64,7 @@ import {
   attachmentFileKind,
   isPastedTextFile,
   isThreadIncognito,
+  setChatUploads,
   subscribeChatHistoryUpdated,
 } from "@/features/chat";
 import {
@@ -1060,7 +1061,12 @@ export function ThreadDocumentsBar({
     canRetry,
   } = useRagDocuments(
     effectiveThreadId && ragEnabled && ragSource.type === "thread"
-      ? { type: "thread", threadId: effectiveThreadId }
+      ? {
+          type: "thread",
+          threadId: effectiveThreadId,
+          // A retry uploads under this scope.
+          temporary: isThreadIncognito(effectiveThreadId),
+        }
       : null,
     lister,
   );
@@ -1182,10 +1188,14 @@ export function ThreadDocumentsBar({
         );
         return;
       }
-      void upload(items, async () => ({
-        type: "thread",
-        threadId: await ensureThreadId(),
-      }));
+      void upload(items, async () => {
+        const threadId = await ensureThreadId();
+        return {
+          type: "thread",
+          threadId,
+          ...(isThreadIncognito(threadId) ? { temporary: true } : {}),
+        };
+      });
     },
     [ensureThreadId, projectId, sharesWithProject, upload, uploadToProject],
   );
@@ -1205,6 +1215,9 @@ export function ThreadDocumentsBar({
     uploading || projectUploading,
     `${threadItemId}:${projectId ?? ""}`,
   );
+  const uploads = queued > 0 ? "queued" : uploading || projectUploading ? "uploading" : null;
+  useEffect(() => setChatUploads(threadItemId, uploads), [threadItemId, uploads]);
+  useEffect(() => () => setChatUploads(threadItemId, null), [threadItemId]);
 
   // Only files added or dropped here are indexed; composer attachments stay with the message.
   const attachIndexable = useCallback(
