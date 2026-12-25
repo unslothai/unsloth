@@ -647,11 +647,12 @@ def test_a_merged_save_leaves_the_base_it_reads_from_the_checkpoint_on_the_cards
     writer, other = runs["ranks"][0], runs["ranks"][1]
     # The gather is collective: the same weights on both ranks.
     assert writer[f"{case}_gathered"] == other[f"{case}_gathered"] and writer[f"{case}_restored"]
-    base = [n for n in writer[f"{case}_gathered"] if n.endswith("base_layer.weight")]
+    ends = ("base_layer.weight", "proj.weight")
+    base = [n for n in writer[f"{case}_gathered"] if n.endswith(ends)]
     layers = 3
     if case == "m_broken":
         # A read nobody knew of: everything is gathered and the save runs again.
-        assert writer["m_broken_tries"] == 2 and len(base) == 3 * layers
+        assert writer["m_broken_tries"] == 2 and len(base) == 7 * layers
         return
     assert writer[f"{case}_tries"] == 1 and any("lora_A" in n for n in writer[f"{case}_gathered"])
     assert len(base) == {"m_head": 2, "m_second": layers, "m_tokens": 1}.get(case, 0), base

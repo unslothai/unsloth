@@ -844,10 +844,11 @@ def _merges_onto_dequantized_4bit(model):
 
 
 def weights_read_from_the_checkpoint(model):
-    """Names of the frozen weights under a LoRA that a merged_16bit save reads from the 16-bit checkpoint, so they need
-    not travel to rank 0: most of the model. Empty for the models whose merge reads the live base."""
+    """Names of the frozen weights that a merged_16bit save of a LoRA reads from the 16-bit checkpoint, so they need not
+    travel to rank 0: most of the model. Empty for the models whose merge reads the live base."""
     try:
         from peft.tuners.lora import LoraLayer
+        from peft.utils import ModulesToSaveWrapper
 
         from .gguf_packed import is_gguf_dense_load, is_gguf_packed_model
         from .inkling2 import is_inkling2_config
@@ -864,24 +865,31 @@ def weights_read_from_the_checkpoint(model):
         or any(MERGED_WEIGHT_HOOK in vars(module) for module in model.modules())
     ):
         return frozenset()
-    names = set()
+    live = set()  # modules whose own weights the merge takes from the model
     for name, module in model.named_modules():
-        if not isinstance(module, LoraLayer) or getattr(module, "merged_adapters", None):
-            continue
-        adapters = set(getattr(module, "active_adapters", None) or ())
-        if not adapters & set(module.lora_A):  # an embedding, or an adapter that is switched off
-            continue
-        base = getattr(module, "base_layer", None)
-        weight = getattr(base, "_parameters", {}).get("weight", None)
-        if isinstance(base, torch.nn.Linear) and weight is not None and not weight.requires_grad:
-            names.add(f"{name}.base_layer.weight" if name else "base_layer.weight")
-    # A tied weight is also the embedding, which the merge does read.
+        if isinstance(module, LoraLayer):
+            # An adapter that is switched off or already merged leaves its layer to the live weight.
+            active = set(getattr(module, "active_adapters", None) or ())
+            if getattr(module, "merged_adapters", None) or not active & set(module.lora_A):
+                live.add(f"{name}." if name else "")
+        elif isinstance(module, (torch.nn.Embedding, ModulesToSaveWrapper)):
+            live.add(f"{name}.")
     for getter in ("get_input_embeddings", "get_output_embeddings"):
         try:
             table = getattr(model, getter)()
-            names -= {f"{n}.base_layer.weight" for n, m in model.named_modules() if m is table}
         except Exception:
-            pass
+            continue
+        live.update(f"{name}." for name, module in model.named_modules() if module is table)
+    live = tuple(live)
+    names = {
+        name
+        for name, param in model.named_parameters()
+        # Norms, biases and scales are small, and trained ones are written from the model.
+        if param.dim() >= 2
+        and not param.requires_grad
+        and ".lora_" not in name
+        and not name.startswith(live)
+    }
     return frozenset(names)
 
 
