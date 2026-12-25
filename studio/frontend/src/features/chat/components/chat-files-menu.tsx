@@ -103,7 +103,7 @@ import {
 import { useChatProjectScope } from "../chat-project-scope";
 import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
-import { projectSession, refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
+import { projectFolder, refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -1173,17 +1173,13 @@ function editSession(madeIn?: number): string {
   return folderSession({ sessionId: session, folder: madeIn ?? folder });
 }
 
-function readFileIn(sessionId: string, projectId: string, path: string): Promise<Blob> {
-  return sessionId === projectSession(projectId) ? readProjectFile(projectId, path) : loadSandboxFile(sessionId, path);
-}
-
 export function readEditedFile(
   projectId: string | null,
   path: string,
   madeIn?: number,
 ): Promise<Blob> {
-  return projectId && madeIn === undefined
-    ? readProjectFile(projectId, path)
+  return projectId
+    ? readProjectFile(projectId, path, madeIn)
     : loadSandboxFile(editSession(madeIn), path);
 }
 
@@ -1193,6 +1189,7 @@ export async function openEditedFile(
   view: "preview" | "changes",
 ): Promise<boolean> {
   const sessionId = editSession(file.madeIn);
+  const folder = file.madeIn ?? useEditsStore.getState().folder;
   return openChatFile(
     {
       id: `edit:${file.path}`,
@@ -1203,7 +1200,7 @@ export async function openEditedFile(
       sandbox: { sessionId, name: file.path },
       edits: [unifiedDiff(file)],
     },
-    { view, load: () => (projectId ? readFileIn(sessionId, projectId, file.path) : loadSandboxFile(sessionId, file.path)) },
+    { view, load: () => readEditedFile(projectId, file.path, folder) },
   );
 }
 
@@ -1222,7 +1219,7 @@ export async function openProjectChange(
   status: ProjectChangeStatus,
   scope?: ProjectChangeScope,
 ): Promise<boolean> {
-  const sessionId = projectSession(projectId);
+  const { folder, sessionId } = projectFolder(projectId);
   const { diff } = await readProjectDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
@@ -1241,13 +1238,13 @@ export async function openProjectChange(
       load: () =>
         deleted
           ? Promise.resolve(new Blob([""], { type: "text/plain" }))
-          : readFileIn(sessionId, projectId, path),
+          : readProjectFile(projectId, path, folder),
     },
   );
 }
 
 export async function openProjectFile(projectId: string, path: string): Promise<boolean> {
-  const sessionId = projectSession(projectId);
+  const { folder, sessionId } = projectFolder(projectId);
   const opened = await openChatFile({
     id: `project:${path}`,
     name: path.split("/").pop() || path,
@@ -1255,7 +1252,7 @@ export async function openProjectFile(projectId: string, path: string): Promise<
     messageId: null,
     prompt: null,
     sandbox: { sessionId, name: path },
-  }, { load: () => readFileIn(sessionId, projectId, path) });
+  }, { load: () => readProjectFile(projectId, path, folder) });
   const { activeTabId, fileViews, setFileView } = useBrowserStore.getState();
   if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
     setFileView(activeTabId, { mode: "preview" });

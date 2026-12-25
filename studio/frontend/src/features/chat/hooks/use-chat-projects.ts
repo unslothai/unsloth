@@ -53,11 +53,9 @@ function getProjectsSnapshot(): ProjectRecord[] {
   return cachedProjects;
 }
 
-export function projectSession(projectId: string): string {
-  return folderSession({
-    sessionId: sandboxSessionIdFor(undefined, projectId) ?? "",
-    folder: cachedProjects.find(({ id }) => id === projectId)?.folder,
-  });
+export function projectFolder(projectId: string): { folder?: number; sessionId: string } {
+  const folder = cachedProjects.find(({ id }) => id === projectId)?.folder;
+  return { folder, sessionId: folderSession({ sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", folder }) };
 }
 
 function publishProjects(projects: ProjectRecord[]): void {

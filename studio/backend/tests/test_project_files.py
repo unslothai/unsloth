@@ -939,6 +939,27 @@ def test_route_serves_project_files_as_downloads_up_to_a_size(env, monkeypatch):
         assert get("main.py").status_code == 413
 
 
+def test_route_reads_a_deep_file_of_the_folder_the_project_left(env, tmp_path):
+    deep = "src/features/chat/components/app.py"
+    _tree(env.repo, [deep])
+    _use_repo(env)
+    left = studio_db.get_chat_project("p1")["folder"]
+    other = tmp_path / "other"
+    _tree(other, [deep, "only-here.py"])
+    (other / deep).write_bytes(b"other")
+    studio_db.set_chat_project_working_folder("p1", str(other), _identity(other))
+    with _routes() as client:
+
+        def get(path, **folder):
+            params = {"path": path, **folder}
+            return client.get("/api/chat/projects/p1/files/content", params = params)
+
+        assert (get(deep, folder = left).content, get(deep).content) == (b"x", b"other")
+        assert get("only-here.py", folder = left).content == b"x"
+        for path in ("../other/only-here.py", ".git/config"):
+            assert get(path, folder = left).status_code == 404, path
+
+
 def _marker(folder):
     mark, script = folder / "ran", folder / "evil.sh"
     script.write_text(f"#!/bin/sh\necho ran >> '{mark}'\ncat\n")

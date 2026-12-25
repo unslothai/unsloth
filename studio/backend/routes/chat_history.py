@@ -1969,22 +1969,37 @@ def clear_project_working_folder(
     return _project_out(project)
 
 
-def _project_files_root(project_id: str) -> tuple[str, bool]:
-    """The folder this caller's tools run in for the project, and whether it is the owner's chosen one."""
-    from core.inference.tools import project_session_id, resolve_sandbox_workdir
+def _project_files_root(
+    project_id: str,
+    folder: Optional[int] = None,
+    path: str = "",
+) -> tuple[str, bool]:
+    """The folder this caller's tools run in for the project, or its n-th while that has *path*, and whether it is
+    one the owner chose."""
+    from core.inference.tools import (
+        project_session_id,
+        reply_session,
+        reply_workdir,
+        resolve_sandbox_workdir,
+    )
     from storage.studio_db import available_project_working_folder
 
     project = get_chat_project(project_id)
     if project is None:
         raise HTTPException(status_code = 404, detail = f"Project {project_id} not found")
+    session = project_session_id(project_id)
     try:
-        root = os.path.realpath(resolve_sandbox_workdir(project_session_id(project_id)))
+        if folder is None:
+            root = os.path.realpath(resolve_sandbox_workdir(session))
+        else:
+            root = os.path.realpath(reply_workdir(reply_session(f"{session}@{folder}", path)))
     except ProjectWorkspaceUnavailableError as exc:
         raise _project_workspace_unavailable_error(exc) from exc
-    chosen = available_project_working_folder(project)
-    return root, bool(chosen) and os.path.normcase(os.path.realpath(chosen)) == os.path.normcase(
-        root
-    )
+    chosen = {known["workingFolder"] for known in project["folders"]}
+    chosen.add(available_project_working_folder(project))
+    return root, os.path.normcase(root) in {
+        os.path.normcase(os.path.realpath(known)) for known in chosen if known
+    }
 
 
 @router.get("/projects/{project_id}/files", response_model = ProjectFileListing)
@@ -2053,6 +2068,7 @@ _PROJECT_FILE_IMAGE_TYPES = {
 def read_project_file(
     project_id: str,
     path: str = Query(..., min_length = 1, max_length = 4096),
+    folder: Optional[int] = Query(None, ge = 0, le = 999_999),
     current_subject: str = Depends(get_current_subject),
 ):
     from urllib.parse import quote
@@ -2060,7 +2076,7 @@ def read_project_file(
     from core import project_files
     from core.inference.tools import _INTERNAL_SANDBOX_FILES
 
-    root, chosen = _project_files_root(project_id)
+    root, chosen = _project_files_root(project_id, folder, path)
     try:
         handle, size = project_files.open_file(
             root, path, skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES
