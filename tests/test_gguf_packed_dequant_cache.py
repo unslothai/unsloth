@@ -188,6 +188,9 @@ def test_inference_runs_mains_path_and_custom_loops_keep_eager_ops(monkeypatch, 
     assert calls == [None, gp.gguf_eager_ops()] and dc.cached_count() == 0
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_bf16_supported(including_emulation = False), reason = "needs a card with bf16"
+)
 def test_compiled_layer_has_no_graph_break_and_hits(monkeypatch, cache):
     module = _packed_linear()
     x = torch.randn(256, 1024, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
