@@ -4,7 +4,8 @@
 """Remembers which models run, so one that was running when the PC went down is not loaded the same way again.
 
 The file is written before a load and dropped on unload or exit. An entry from an earlier boot blocks loads
-nobody asked for, and the user's next load of that model runs with Auto context once. Best effort throughout."""
+nobody asked for, and the user's next load of that model runs with Auto context once. Best effort throughout.
+Only Studio's server turns it on: a CLI chat beside it must not drop the entries of a running Studio."""
 
 from __future__ import annotations
 
@@ -32,22 +33,29 @@ logger = get_logger(__name__)
 _FILE_NAME = "running-models.json"
 _CACHED_REPO = re.compile(r"models--([^/\\]+?)--([^/\\]+)")
 _EVENT_LOG_TIMEOUT_SECONDS = 5
+_FILETIME_EPOCH_SECONDS = 11_644_473_600
 
 _lock = threading.RLock()
 _running: dict[int, dict] = {}
-# Entries an earlier boot left behind; None until the file was read.
+# Entries an earlier boot left behind; None while the guard is off.
 _left_over: Optional[list[dict]] = None
 # Context the guard set aside, kept so a second restart does not bring it back.
 _set_aside: dict[str, int] = {}
 
 
-def _repo(model: str) -> str:
-    """The Hub repo of a cache path or a ``repo:quant`` name; any other name as it is."""
+def _split(model: str) -> tuple[str, Optional[str]]:
+    """The Hub repo of a cache path, or repo and quant of a ``repo:quant`` name; any other name as it is."""
     cached = _CACHED_REPO.search(model)
     if cached:
-        return f"{cached[1]}/{cached[2]}"
+        return f"{cached[1]}/{cached[2]}", None
     repo, _, quant = model.partition(":")
-    return repo if "/" in repo and quant and not re.search(r"[/\\]", quant) else model
+    if "/" in repo and quant and not re.search(r"[/\\]", quant):
+        return repo, quant
+    return model, None
+
+
+def _repo(model: str) -> str:
+    return _split(model)[0]
 
 
 def _boot_id() -> str:
@@ -73,30 +81,49 @@ def _restarted_since(entry: dict) -> bool:
     return _boot_time() > entry["at"]
 
 
+def _shut_down_since(since: float) -> bool:
+    """The last ordinary Windows shutdown by the registry, for when the event log cannot be read."""
+    try:
+        import winreg
+        path = r"SYSTEM\CurrentControlSet\Control\Windows"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+            ticks = int.from_bytes(winreg.QueryValueEx(key, "ShutdownTime")[0], "little")
+    except (ImportError, OSError, TypeError):
+        return False
+    return ticks / 10_000_000 - _FILETIME_EPOCH_SECONDS >= since
+
+
 @functools.lru_cache(maxsize = 32)
 def _went_down_hard(since: float) -> bool:
     """False after an ordinary Windows restart, which ends Studio (and WSL) without letting it clean up.
 
-    Kernel-Power 41 is what Windows logs for a power loss, a reset or a blue screen."""
+    The first of these events since the load decides, so a crash weeks later is not blamed on it: Kernel-Power 41
+    (power loss, reset, blue screen), or User32 1074 and Kernel-General 13 (a shutdown was asked for, is done)."""
     windows = sys.platform == "win32"
-    if not windows and not _is_wsl():
+    if windows:
+        tool = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "wevtutil.exe")
+    elif _is_wsl():
+        tool = shutil.which("wevtutil.exe") or "/mnt/c/Windows/System32/wevtutil.exe"
+    else:
         return True
-    stamp = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    query = (
-        "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=41)"
-        f" and TimeCreated[@SystemTime>='{stamp}']]]"
-    )
-    tool = shutil.which("wevtutil.exe") or "/mnt/c/Windows/System32/wevtutil.exe"
-    try:
+    found = None
+    with contextlib.suppress(OSError, ValueError, OverflowError, subprocess.SubprocessError):
+        stamp = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        query = (
+            "*[System[((Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41)"
+            " or (Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=13)"
+            " or (Provider[@Name='User32'] and EventID=1074))"
+            f" and TimeCreated[@SystemTime>='{stamp}']]]"
+        )
         found = subprocess.run(
-            [tool, "qe", "System", f"/q:{query}", "/c:1", "/rd:true", "/f:text"],
+            [tool, "qe", "System", f"/q:{query}", "/c:1", "/rd:false", "/f:xml"],
             capture_output = True,
             timeout = _EVENT_LOG_TIMEOUT_SECONDS,
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except (OSError, subprocess.SubprocessError):
-        return windows
-    return bool(found.stdout.strip()) if found.returncode == 0 else windows
+    if found is None or found.returncode != 0:
+        return windows and not _shut_down_since(since)
+    return b">41</EventID>" in found.stdout
 
 
 def _write() -> None:
@@ -133,36 +160,43 @@ def _save() -> None:
         logger.debug("Could not update %s: %s", _FILE_NAME, error)
 
 
-def read_left_over() -> list[dict]:
-    """Entries of an earlier boot. What only Studio or the engine left behind in this boot is dropped."""
+def start() -> None:
+    """Studio's server starts. What only Studio or the engine left behind in this boot is dropped."""
     global _left_over
     with _lock:
-        if _left_over is None:
-            _left_over = []
-            try:
-                text = (studio_root() / _FILE_NAME).read_text(encoding = "utf-8")
-            except (OSError, ValueError):
-                return _left_over
-            found = None
-            with contextlib.suppress(ValueError, KeyError, TypeError):
-                found = json.loads(text)
-                _left_over = [
-                    entry
-                    for entry in found
-                    if isinstance(entry["model"], str)
-                    and isinstance(entry["context"], int)
-                    and isinstance(entry["saved"], int)
-                    and _restarted_since(entry)
-                ]
-            if _left_over != found:
-                _save()
-        return _left_over
+        if _left_over is not None:
+            return
+        _left_over = []
+        try:
+            text = (studio_root() / _FILE_NAME).read_text(encoding = "utf-8")
+        except (OSError, ValueError):
+            return
+        found = None
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            found = json.loads(text)
+            _left_over = [
+                entry
+                for entry in found
+                if isinstance(entry["model"], str)
+                and isinstance(entry["variant"], (str, type(None)))
+                and isinstance(entry["context"], int)
+                and isinstance(entry["saved"], int)
+                and isinstance(entry["at"], (int, float))
+                and _restarted_since(entry)
+            ]
+        if _left_over != found:
+            _save()
 
 
 def _same_model(entry: dict, names: Iterable[Optional[str]], variant: Optional[str]) -> bool:
-    if variant and entry.get("variant") and variant.lower() != entry["variant"].lower():
-        return False
-    return _repo(entry["model"]).lower() in {_repo(name).lower() for name in names if name}
+    repo, quant = _split(entry["model"].lower())
+    quant = (entry["variant"] or quant or "").lower()
+    for name in filter(None, names):
+        other, other_quant = _split(name.lower())
+        other_quant = (variant or other_quant or "").lower()
+        if other == repo and (quant == other_quant or not quant or not other_quant):
+            return True
+    return False
 
 
 def interrupted_load(
@@ -171,7 +205,7 @@ def interrupted_load(
     """The entry of a model that was loading or running when the PC went down, until it is loaded again."""
     names = list(names)
     with _lock:
-        for entry in list(read_left_over()):
+        for entry in list(_left_over or ()):
             if not _same_model(entry, names, variant):
                 continue
             if _went_down_hard(entry["at"]):
@@ -184,8 +218,9 @@ def interrupted_load(
 def note_load(owner: object, model: str, variant: Optional[str], context: int) -> None:
     """Call right before *owner* starts the process that holds *model*."""
     with _lock:
-        left_over = read_left_over()
-        left_over[:] = [entry for entry in left_over if not _same_model(entry, [model], variant)]
+        if _left_over is None:
+            return
+        _left_over[:] = [entry for entry in _left_over if not _same_model(entry, [model], variant)]
         context = int(context or 0)
         _running[id(owner)] = {
             "model": model,
@@ -205,11 +240,13 @@ def note_unload(owner: object) -> None:
 
 
 def note_exit() -> None:
-    """Studio is ending on purpose or its terminal closed: nothing of this process runs on."""
+    """Studio is ending on purpose or its terminal closed: nothing of this process runs on, so the guard is off."""
+    global _left_over
     with _lock:
         if _running:
             _running.clear()
             _save()
+        _left_over = None
 
 
 def _name(entry: dict) -> str:

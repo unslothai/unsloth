@@ -14,7 +14,7 @@ from unsloth_cli.commands import studio as studio_mod
 STUDIO_SRC = Path(studio_mod.__file__).read_text(encoding = "utf-8")
 
 
-def _installs_before_waiting(fn: ast.FunctionDef) -> bool:
+def _installs_before_waiting(fn: ast.FunctionDef, installer: str) -> bool:
     waits = [
         node.lineno
         for node in ast.walk(fn)
@@ -29,8 +29,7 @@ def _installs_before_waiting(fn: ast.FunctionDef) -> bool:
     return any(
         isinstance(stmt, ast.Expr)
         and isinstance(stmt.value, ast.Call)
-        and isinstance(stmt.value.func, ast.Name)
-        and stmt.value.func.id == "_graceful_shutdown_on_sigterm"
+        and installer in ast.unparse(stmt.value)
         and stmt.lineno < min(waits)
         for stmt in fn.body
     )
@@ -52,8 +51,12 @@ def test_sigterm_becomes_a_keyboard_interrupt_once(restore_sigterm):
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
 
 
-def test_both_server_wait_loops_install_the_handler():
+# The second leaves no note of running models behind when the terminal is closed.
+@pytest.mark.parametrize(
+    "installer", ["_graceful_shutdown_on_sigterm()", "'_forget_running_models_on_hangup'"]
+)
+def test_both_server_wait_loops_install_the_handler(installer):
     """Both in-process commands, matched on the parsed tree so a commented-out call fails."""
     functions = [n for n in ast.walk(ast.parse(STUDIO_SRC)) if isinstance(n, ast.FunctionDef)]
-    installed = sorted(fn.name for fn in functions if _installs_before_waiting(fn))
+    installed = sorted(fn.name for fn in functions if _installs_before_waiting(fn, installer))
     assert installed == ["run", "studio_default"], installed

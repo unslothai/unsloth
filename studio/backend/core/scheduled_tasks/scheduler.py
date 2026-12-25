@@ -1310,8 +1310,11 @@ async def generate_answer(
         holder.pending = None
         await _restore_after_swap(carried, app)
         carried = None
-    model_fields, provider, allow_switch = _model_fields(
-        task.get("model"), bool(task.get("allowModelLoad") or run.get("allowModelLoad"))
+    # Off the loop: after a PC restart this can read the Windows event log.
+    model_fields, provider, allow_switch = await asyncio.to_thread(
+        _model_fields,
+        task.get("model"),
+        bool(task.get("allowModelLoad") or run.get("allowModelLoad")),
     )
     unattended = run.get("source") == "schedule" and not run.get("allowModelLoad")
     swap = await _plan_swap(task, task["model"], unattended, carried) if allow_switch else None
@@ -1891,7 +1894,9 @@ class ScheduledTaskScheduler:
         if not fresh():
             return
         try:
-            loads = _model_fields(task.get("model"), bool(task.get("allowModelLoad")))[2]
+            _, _, loads = await asyncio.to_thread(
+                _model_fields, task.get("model"), bool(task.get("allowModelLoad"))
+            )
         except RunFailed:
             return
         while loads and fresh():

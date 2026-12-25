@@ -41,7 +41,7 @@ class Pc:
         self.monkeypatch.setattr(guard, "_running", {})
         self.monkeypatch.setattr(guard, "_left_over", None)
         self.monkeypatch.setattr(guard, "_set_aside", {})
-        guard.read_left_over()
+        guard.start()
 
     def restart(self, hard = True):
         self.boot += 1
@@ -129,6 +129,22 @@ def test_another_model_or_quant_is_not_touched(pc):
     pc.restart()
     assert load(model = "unsloth/Qwen3-1.7B-GGUF", by_user = False)[0].max_seq_length == SAVED
     assert load(variant = "Q4_K_M")[0].max_seq_length == SAVED
+    # A scheduled task names its quant in the model.
+    assert guard.interrupted_load([f"{REPO}:{QUANT}"])
+    assert not guard.interrupted_load([f"{REPO}:Q4_K_M"])
+
+
+def test_a_cli_chat_beside_a_running_studio_leaves_its_note_alone(pc):
+    run(object())
+    noted = pc.file.read_text()
+    # Another process, where Studio's server never started.
+    pc.monkeypatch.setattr(guard, "_left_over", None)
+    pc.monkeypatch.setattr(guard, "_running", {})
+    chat = object()
+    run(chat, model = "unsloth/Qwen3-1.7B-GGUF", variant = "Q4_K_M")
+    guard.note_unload(chat)
+    guard.note_exit()
+    assert pc.file.read_text() == noted
 
 
 def test_a_context_the_user_chose_since_wins(pc):
@@ -230,7 +246,20 @@ def test_one_model_is_known_under_all_its_names(pc, name):
     assert guard.interrupted_load([name], QUANT)
 
 
-@pytest.mark.parametrize("content", ["", "{", "{}", "[1]", '{"a": 1}', '[{"model": 1}]', "null"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "{",
+        "{}",
+        "[1]",
+        '{"a": 1}',
+        '[{"model": 1}]',
+        "null",
+        f'[{{"model": "{REPO}", "variant": null, "context": 1, "saved": {SAVED}, "boot": "old"}}]',
+        f'[{{"model": "{REPO}", "variant": 1, "context": 1, "saved": {SAVED}, "boot": "old", "at": 1}}]',
+    ],
+)
 def test_a_damaged_file_never_stops_a_load(pc, content):
     pc.file.write_text(content)
     pc.start_studio()
@@ -266,27 +295,48 @@ def test_this_boot_and_an_earlier_one_are_told_apart(monkeypatch):
     assert guard._restarted_since({"boot": "", "at": guard._boot_time() - 60})
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason = "reads the Windows event log")
-def test_windows_answers_the_event_log_query():
-    # Nothing was logged tomorrow: a query Windows rejects would read as a crash.
-    assert REAL_WENT_DOWN_HARD(time.time() + 86400) is False
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads the Windows event log and registry")
+def test_windows_answers_the_event_log_query(monkeypatch):
+    tomorrow = time.time() + 86400
+    # Nothing was logged tomorrow: a query Windows rejects would leave it to the registry, which says crash.
+    assert REAL_WENT_DOWN_HARD(tomorrow) is False
+    assert guard._shut_down_since(0) and not guard._shut_down_since(tomorrow)
+
+
+EVENT = b"<Event><System><Provider Name='%s'/><EventID%s>%d</EventID></System></Event>"
+CRASH = EVENT % (b"Microsoft-Windows-Kernel-Power", b"", 41)
+SHUTDOWN = EVENT % (b"User32", b" Qualifiers='32768'", 1074)
 
 
 @pytest.mark.parametrize(
-    ("answer", "code", "hard"), [(b"Event[0]: 41", 0, True), (b"", 0, False), (b"", 5, True)]
+    ("answer", "code", "shut_down", "hard"),
+    [
+        (CRASH, 0, True, True),
+        (SHUTDOWN, 0, False, False),
+        (b"", 0, False, False),
+        (b"", 5, False, True),
+        (b"", 5, True, False),
+        (None, 0, False, True),
+        (None, 0, True, False),
+    ],
 )
-def test_windows_restarts_count_only_when_windows_logged_a_crash(monkeypatch, answer, code, hard):
+def test_windows_restarts_count_only_when_the_pc_crashed_first(
+    monkeypatch, answer, code, shut_down, hard
+):
     asked = []
 
     def wevtutil(command, **kwargs):
         asked.append(command)
+        if answer is None:
+            raise guard.subprocess.TimeoutExpired(command, 5)
         return SimpleNamespace(stdout = answer, returncode = code)
 
     monkeypatch.setattr(guard.sys, "platform", "win32")
-    monkeypatch.setattr(guard.shutil, "which", lambda name: name)
+    monkeypatch.setattr(guard, "_shut_down_since", lambda since: shut_down)
     monkeypatch.setattr(guard.subprocess, "run", wevtutil)
     assert REAL_WENT_DOWN_HARD.__wrapped__(1_766_620_800.0) is hard
-    assert "(EventID=41)" in asked[0][3] and "2025-12-25T00:00:00.000Z" in asked[0][3]
+    assert "EventID=41" in asked[0][3] and "2025-12-25T00:00:00.000Z" in asked[0][3]
+    assert "/rd:false" in asked[0], "the oldest event since the load decides, not the newest"
 
 
 def test_the_engine_is_noted_while_it_runs_and_not_after(pc):
@@ -365,11 +415,32 @@ def test_the_real_load_is_refused_before_it_touches_anything(pc, monkeypatch):
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason = "no SIGHUP on Windows")
-def test_closing_the_terminal_leaves_no_note():
-    import inspect
-
+def test_closing_the_terminal_leaves_no_note(pc, monkeypatch):
     import run as studio
 
-    main = inspect.getsource(studio)
-    handler = main[main.index("def _hangup_handler") :]
-    assert handler.index("_forget_running_models()") < handler.index("os.kill(os.getpid(), signum)")
+    before = signal.getsignal(signal.SIGHUP)
+    killed = []
+    monkeypatch.setattr(
+        studio.os, "kill", lambda pid, signum: killed.append((pid, signum, pc.file.exists()))
+    )
+    try:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        studio._forget_running_models_on_hangup()
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN, "nohup keeps Studio running"
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        studio._forget_running_models_on_hangup()
+        run(object())
+        signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert killed == [(os.getpid(), signal.SIGHUP, False)]
+
+
+def test_the_server_turns_the_guard_on_before_anything_loads_by_itself():
+    import inspect
+
+    import main
+
+    startup = inspect.getsource(main.lifespan)
+    assert startup.index("pc_restart_guard.start()") < startup.index("ScheduledTaskScheduler(app)")

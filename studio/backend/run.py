@@ -1507,6 +1507,22 @@ def _forget_running_models() -> None:
         logger.warning("Could not clear the running models file: %s", e)
 
 
+def _forget_running_models_on_hangup() -> None:
+    """A closed terminal still ends Studio at once; unless nohup already ignores that signal."""
+    import signal
+
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is None or signal.getsignal(hangup) != signal.SIG_DFL:
+        return
+
+    def _handler(signum, frame):
+        _forget_running_models()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    signal.signal(hangup, _handler)
+
+
 def _graceful_shutdown(server = None):
     """Shut down subprocess backends and uvicorn; atexit is unreliable on Windows after Ctrl+C."""
     logger.info("Graceful shutdown initiated -- cleaning up subprocesses...")
@@ -1517,6 +1533,8 @@ def _graceful_shutdown(server = None):
         mark_process_shutting_down()
     except Exception as e:
         logger.warning("Could not latch the process shutdown flag: %s", e)
+    # Early: a logout can end this process before the cleanup below is done.
+    _forget_running_models()
 
     # 0. Drop the LAN listener first: it shares the loop uvicorn is about to stop.
     try:
@@ -1606,7 +1624,6 @@ def _graceful_shutdown(server = None):
     except Exception as e:
         logger.warning("Error in process-lifetime sweep: %s", e)
 
-    _forget_running_models()
     # Last: a retried `stop` or new launch must still find the server during cleanup.
     _remove_pid_file()
     logger.info("All subprocesses cleaned up")
@@ -3471,15 +3488,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, _signal_handler)
     signal.signal(signal.SIGTERM, _signal_handler)
 
-    # A closed terminal still ends Studio at once; unless nohup already ignores that signal.
-    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:
-
-        def _hangup_handler(signum, frame):
-            _forget_running_models()
-            signal.signal(signum, signal.SIG_DFL)
-            os.kill(os.getpid(), signum)
-
-        signal.signal(signal.SIGHUP, _hangup_handler)
+    _forget_running_models_on_hangup()
 
     # On Windows, some terminals send SIGBREAK for Ctrl+C / Ctrl+Break.
     if hasattr(signal, "SIGBREAK"):

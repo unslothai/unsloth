@@ -1164,6 +1164,11 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("re-arming unattended research runs failed: %s", exc)
 
+    from core.inference import pc_restart_guard
+
+    # Before anything can load a model by itself.
+    pc_restart_guard.start()
+
     from core.scheduled_tasks.scheduler import ScheduledTaskScheduler
 
     app.state.scheduled_task_scheduler = ScheduledTaskScheduler(app)

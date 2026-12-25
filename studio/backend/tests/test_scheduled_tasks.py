@@ -3426,7 +3426,13 @@ def test_a_run_cut_off_by_a_power_loss_is_marked_and_not_repeated():
 def test_a_task_leaves_the_model_alone_that_ran_when_the_pc_went_down(monkeypatch):
     from core.inference import pc_restart_guard
 
-    entry = {"model": SwapWorld.TASK_MODEL, "context": 262144, "saved": 262144, "at": 0.0}
+    entry = {
+        "model": SwapWorld.TASK_MODEL,
+        "variant": None,
+        "context": 262144,
+        "saved": 262144,
+        "at": 0.0,
+    }
     monkeypatch.setattr(pc_restart_guard, "_left_over", [entry])
     monkeypatch.setattr(pc_restart_guard, "_went_down_hard", lambda since: True)
     world = SwapWorld(monkeypatch)

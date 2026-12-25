@@ -20537,8 +20537,6 @@ class LlamaCppBackend:
         self._pending_plan_mib: dict[int, int] = {}
 
         if manages_processes:
-            # What only Studio or llama-server left behind is dropped now, not after a later restart.
-            pc_restart_guard.read_left_over()
             _reaped = self._kill_orphaned_servers()
             if _reaped:
                 # Reaped VRAM frees lazily, so the first load waits before ranking GPUs.
