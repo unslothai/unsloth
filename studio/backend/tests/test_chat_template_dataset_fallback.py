@@ -268,17 +268,29 @@ def test_calls_with_other_ids_are_trained(monkeypatch, ids):
         )
 
 
-def test_result_ids_without_call_ids_follow_the_call_order(monkeypatch):
+@pytest.mark.parametrize(
+    "call_ids, result_ids, order",
+    [
+        ((None, None), ("call_abc", "call_def"), (1, 2)),
+        (("", ""), ("call_abc", "call_def"), (1, 2)),
+        (("call_a", None), (None, "call_a"), (2, 1)),
+        (("call_a", None), (None, None), (1, 2)),
+    ],
+)
+def test_results_that_name_no_call_follow_the_call_order(monkeypatch, call_ids, result_ids, order):
     convo = [
         {"role": "user", "content": "Two calls"},
-        {"role": "assistant", "content": "", "tool_calls": [_WEATHER, _WEATHER]},
-        {"role": "tool", "content": "one", "tool_call_id": "call_abc"},
-        {"role": "tool", "content": "two", "tool_call_id": "call_def"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{**_WEATHER, "id": i} for i in call_ids],
+        },
+        *({"role": "tool", "content": "result", "tool_call_id": i} for i in result_ids),
     ]
     result = _format(_dataset_info(lambda i: convo), _NineCharIdTokenizer(), monkeypatch)
     assert result["success"], result["errors"]
     for text in result["dataset"]["text"]:
-        assert text.endswith("tool: one for call00001\ntool: two for call00002\n")
+        assert text.endswith("".join(f"tool: result for call0000{n}\n" for n in order))
 
 
 def test_sparse_tool_catalog_is_included_in_the_template_probe(monkeypatch):

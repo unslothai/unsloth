@@ -449,11 +449,12 @@ def _nine_char_call_ids(tokenizer, conversation):
         turns.append(message)
     calls = [call for message in turns for call in calls_of(message) or []]
     ids = [call.get("id") for call in calls if isinstance(call, dict)]
-    ids += [
+    answered = [
         message.get("tool_call_id")
         for message in turns
         if isinstance(message, dict) and message.get("role") == "tool"
     ]
+    ids += answered
     if len(ids) < len(calls) or all(
         isinstance(value, str) and _NINE_CHAR_ID.fullmatch(value) for value in ids
     ):
@@ -468,19 +469,18 @@ def _nine_char_call_ids(tokenizer, conversation):
             for call in message["tool_calls"]:
                 count += 1
                 new = f"call{count:05d}"
-                renamed[call.get("id")] = new
-                waiting.append(new)
+                renamed[call.get("id") or None] = new
+                waiting.append((new, call.get("id")))
                 numbered.append({**call, "id": new})
             turns[index] = {**message, "tool_calls": numbered}
         elif isinstance(message, dict) and message.get("role") == "tool":
             old = message.get("tool_call_id")
-            # A result that names no call belongs to the next call that has no result yet.
             new = renamed.get(old) if old else None
             if new is None and waiting and (not old or None in renamed):
-                new = waiting[0]
+                # A result that names no call belongs to the next call that no result names.
+                new = next((n for n, call_id in waiting if not call_id or call_id not in answered), waiting[0][0])
             if new is not None:
-                if new in waiting:
-                    waiting.remove(new)
+                waiting = [entry for entry in waiting if entry[0] != new]
                 turns[index] = {**message, "tool_call_id": new}
     return turns
 
