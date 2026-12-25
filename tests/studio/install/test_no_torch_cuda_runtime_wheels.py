@@ -519,6 +519,9 @@ def test_the_next_update_moves_an_arm64_cpu_install_to_cuda_and_then_rests(
     assert arm64_cpu_install.pip == [CUDA13]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason = "simulates a Linux install, which needs POSIX file modes"
+)
 def test_an_arm64_wheel_that_does_not_install_leaves_the_cpu_install(arm64_cpu_install):
     arm64_cpu_install.pip_works = False
     arm64_cpu_install.update()
