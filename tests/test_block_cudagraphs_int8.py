@@ -132,35 +132,87 @@ def test_the_bitsandbytes_note_points_to_the_unsloth_int8_base(monkeypatch):
     assert "bitsandbytes" in seen[0][1] and "load_in_8bit = 'int8'" in seen[0][1]
 
 
-def _lora_layer(four, dora):
+def _lora_layer(base, dora):
     peft = pytest.importorskip("peft")
     layer = _Layer(torch.nn.Linear(8, 8, bias = False))
     layer = peft.get_peft_model(
         layer, peft.LoraConfig(target_modules = ["down_proj"], r = 2, use_dora = dora)
-    ).base_model.model
-    if four:  # what a loaded Params4bit carries
-        layer.mlp.down_proj.base_layer.weight.quant_state = object()
+    )
+    _pack(layer.base_model.model.mlp.down_proj.base_layer, base)
     return layer
 
 
-@pytest.mark.parametrize("four, dora", [(True, True), (True, False), (False, True), (False, False)])
-def test_only_dora_on_4bit_weights_never_takes_graphs(four, dora, monkeypatch):
+def _pack(linear, base):
+    """The marks each loader leaves on a packed linear."""
+    if base == "bnb-4bit":
+        linear.weight.quant_state = object()
+    elif base in ("gguf", "nvfp4"):  # the weight itself is a property that unpacks these blocks
+        del linear._parameters["weight"]
+        packed = torch.zeros(8, 8, dtype = torch.uint8)
+        linear.weight_packed = torch.nn.Parameter(packed, requires_grad = False)
+    elif base == "fp8":
+        weight = torch.zeros(8, 8, dtype = torch.float8_e4m3fn)
+        linear.weight = torch.nn.Parameter(weight, requires_grad = False)
+    elif base == "int8":
+        linear.__dict__["_unsloth_fp8_lora"] = object()
+
+
+@pytest.mark.parametrize("dora", [True, False])
+@pytest.mark.parametrize("base", ["bnb-4bit", "gguf", "nvfp4", "fp8", "int8", "16-bit"])
+def test_only_dora_on_packed_weights_never_takes_graphs(base, dora, monkeypatch):
     from unsloth.models import fsdp2_native
 
-    layer, hidden, notes = _lora_layer(four, dora), torch.zeros(1, 4, 8), []
-    want = "DoRA on 4-bit weights" if four and dora else None
-    assert bc._auto_call_reason(layer, hidden, (), {}) == want
+    layer, notes = _lora_layer(base, dora).base_model.model, []
+    want = "DoRA on packed weights" if dora and base != "16-bit" else None
+    assert bc._auto_call_reason(layer, torch.zeros(1, 4, 8), (), {}) == want
     assert fsdp2_native._block_never_graphed(layer) == bool(want)
-    monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append(key))
-    monkeypatch.setattr(layer, "modules", None)  # asked once per layer
+    monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append((key, message)))
     assert bc._graphs_unsafe_dora(layer) == bool(want)  # UNSLOTH_BLOCK_CUDAGRAPHS=1 asks here
-    assert notes == (["dora"] if want else [])
+    assert [key for key, _ in notes] == (["dora"] if want else [])
+    assert all("UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored" in message for _, message in notes)
+
+
+def test_dora_counts_only_while_it_is_the_active_adapter():
+    import peft
+
+    model = _lora_layer("bnb-4bit", True)
+    layer = model.base_model.model
+    assert bc._graphs_unsafe_dora(layer, note = False)
+    model.add_adapter("plain", peft.LoraConfig(target_modules = ["down_proj"], r = 2))
+    model.set_adapter("plain")
+    assert not bc._graphs_unsafe_dora(layer, note = False)
+    model.set_adapter("default")
+    assert bc._graphs_unsafe_dora(layer, note = False)
 
 
 def test_a_block_used_before_it_has_adapters_is_asked_again():
     peft = pytest.importorskip("peft")
     layer = _Layer(torch.nn.Linear(8, 8, bias = False))
-    layer.mlp.down_proj.weight.quant_state = object()
+    _pack(layer.mlp.down_proj, "bnb-4bit")
     assert not bc._graphs_unsafe_dora(layer)
     config = peft.LoraConfig(target_modules = ["down_proj"], r = 2, use_dora = True)
     assert bc._graphs_unsafe_dora(peft.get_peft_model(layer, config).base_model.model)
+
+
+def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
+    """The compiled block itself, with UNSLOTH_BLOCK_CUDAGRAPHS=1: which copy a call takes."""
+    ran = []
+
+    def fake_compile(fn, **kwargs):
+        tag = "graphs" if kwargs.get("options", {}).get("triton.cudagraphs") else "plain"
+        return lambda *args, **kw: (ran.append(tag), fn(*args, **kw))[1]
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    for dora in (True, False):
+
+        class Block(_Layer):
+            def forward(self, hidden_states, **kwargs):
+                return hidden_states
+
+        Block.__name__ = f"Block{int(dora)}DecoderLayer"
+        bc._wrap(Block, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
+        block = Block(_lora_layer("bnb-4bit", dora).base_model.model.mlp.down_proj)
+        with torch.no_grad():
+            block(torch.zeros(1, 4, 8))
+        assert ran.pop() == ("plain" if dora else "graphs")
