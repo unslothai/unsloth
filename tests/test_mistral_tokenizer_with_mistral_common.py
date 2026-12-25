@@ -89,6 +89,43 @@ def test_a_repo_with_only_tekken_json_still_uses_mistral_common(repo):
     assert _name(repo) == "MistralCommonBackend"
 
 
+def test_a_voxtral_repo_still_uses_mistral_common(repo):
+    (repo / "config.json").write_text(json.dumps({"model_type": "voxtral"}))
+    assert _name(repo) == "MistralCommonBackend"
+
+
+def _split(tokenizer):
+    state = json.loads(tokenizer.backend_tokenizer.pre_tokenizer.__getstate__())
+    return state["pretokenizers"][0]["pattern"]["Regex"]
+
+
+def test_a_wrong_split_in_tokenizer_json_is_corrected_for_that_repo_only(repo, tmp_path_factory):
+    from tokenizers import Regex, Tokenizer, pre_tokenizers
+
+    from unsloth.import_fixes import _TEKKEN_SPLIT, _TEKKEN_WRONG_SPLIT
+
+    tokenizer = Tokenizer.from_file(str(repo / "tokenizer.json"))
+    # transformers looks at the split only above 100,000 tokens.
+    tokenizer.add_tokens([f"<filler_{i}>" for i in range(100_001)])
+    tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(_TEKKEN_WRONG_SPLIT), "isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
+        ]
+    )
+    tokenizer.save(str(repo / "tokenizer.json"))
+    fixed = transformers.AutoTokenizer.from_pretrained(str(repo))
+    assert _split(fixed) == _TEKKEN_SPLIT
+
+    saved = tmp_path_factory.mktemp("saved")
+    fixed.save_pretrained(str(saved))
+    assert _split(transformers.AutoTokenizer.from_pretrained(str(saved))) == _TEKKEN_SPLIT
+
+    (repo / "tekken.json").unlink()
+    (repo / "config.json").write_text(json.dumps({"model_type": "llama"}))
+    assert _split(transformers.AutoTokenizer.from_pretrained(str(repo))) == _TEKKEN_WRONG_SPLIT
+
+
 def test_an_explicit_choice_wins(repo):
     assert _name(repo, mistral_format = True) == "MistralCommonBackend"
     assert _name(repo, mistral_format = False) != "MistralCommonBackend"

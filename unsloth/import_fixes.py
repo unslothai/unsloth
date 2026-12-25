@@ -16582,16 +16582,40 @@ def fix_transformers_nemochonk_native():
     AutoTokenizer.from_pretrained = classmethod(tokenizer_from_pretrained)
 
 
+# Tekken tokenizer.json conversions such as Devstral and Magistral shipped Llama 3's split, not tekken.json's.
+_TEKKEN_WRONG_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+_TEKKEN_SPLIT = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def _use_tekken_split(tokenizer):
+    state = json.loads(tokenizer.pre_tokenizer.__getstate__())
+    first = (state.get("pretokenizers") or [{}])[0]
+    if (first.get("pattern") or {}).get("Regex") == _TEKKEN_WRONG_SPLIT:
+        from tokenizers import Regex, pre_tokenizers
+        tokenizer.pre_tokenizer[0] = pre_tokenizers.Split(Regex(_TEKKEN_SPLIT), "isolated")
+    return tokenizer
+
+
 def fix_transformers_mistral_tokenizer_choice():
-    """Prefer tokenizer.json when present: MistralCommonBackend has no Jinja chat template and rejects chats ending in a reply."""
+    """Prefer tokenizer.json when present: MistralCommonBackend has no Jinja chat template and rejects chats ending in
+    a reply. Its token ids are kept, also where tokenizer.json has the wrong split."""
     try:
         from transformers.models.auto import tokenization_auto
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
         from transformers.utils import cached_file
     except Exception:
         return
     original = getattr(tokenization_auto, "_use_mistral_format", None)
     if original is None or getattr(original, "_unsloth_prefers_tokenizer_json", False):
         return
+    chosen = threading.local()
 
     @functools.wraps(original)
     def _use_mistral_format(
@@ -16599,25 +16623,54 @@ def fix_transformers_mistral_tokenizer_choice():
         mistral_format = None,
         **kwargs,
     ):
+        chosen.repo = None
         use = original(pretrained_model_name_or_path, mistral_format = mistral_format, **kwargs)
         if not use or mistral_format is not None:
             return use
         hub_names = ("subfolder", "revision", "token", "cache_dir", "local_files_only")
         hub_kwargs = {name: kwargs[name] for name in hub_names if kwargs.get(name) is not None}
-        return (
-            cached_file(
+
+        def find(filename):
+            return cached_file(
                 pretrained_model_name_or_path,
-                "tokenizer.json",
+                filename,
                 _raise_exceptions_for_gated_repo = False,
                 _raise_exceptions_for_missing_entries = False,
                 _raise_exceptions_for_connection_errors = False,
                 **hub_kwargs,
             )
-            is None
-        )
+
+        if find("tokenizer.json") is None:
+            return True
+        config = find("config.json")
+        if config is not None:
+            model_type = json.loads(Path(config).read_text(encoding = "utf-8")).get("model_type")
+            # VoxtralProcessor calls mistral-common's own audio encoder.
+            if str(model_type).startswith("voxtral"):
+                return True
+        chosen.repo = str(pretrained_model_name_or_path)
+        return False
 
     _use_mistral_format._unsloth_prefers_tokenizer_json = True
     tokenization_auto._use_mistral_format = _use_mistral_format
+
+    regex_patch = TokenizersBackend.__dict__.get("_patch_mistral_regex")
+    if not isinstance(regex_patch, classmethod):
+        return
+    regex_patch = regex_patch.__func__
+
+    @functools.wraps(regex_patch)
+    def _patch_mistral_regex(cls, tokenizer, pretrained_model_name_or_path, *args, **kwargs):
+        repo, chosen.repo = getattr(chosen, "repo", None), None
+        if (
+            repo is not None
+            and repo == str(pretrained_model_name_or_path)
+            and kwargs.get("fix_mistral_regex") is None
+        ):
+            return _use_tekken_split(tokenizer)
+        return regex_patch(cls, tokenizer, pretrained_model_name_or_path, *args, **kwargs)
+
+    TokenizersBackend._patch_mistral_regex = classmethod(_patch_mistral_regex)
 
 
 class _BailingHybridLowRankQuery:
