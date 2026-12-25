@@ -34888,8 +34888,7 @@ class LlamaCppBackend:
         every_slot: bool = False,
     ) -> int:
         """``--preempt-ram`` MiB: target + draft pool per slot, bounded by host RAM left after offloaded experts and the
-        prompt cache (--cache-ram; None = unbounded, priced at one full-context state). The MoE-cache peak already holds
-        the prompt cache. ``draft_kv_bytes``: the KV inside ``draft_bytes``."""
+        prompt cache (--cache-ram; None = priced as one full context). ``draft_kv_bytes``: the KV inside ``draft_bytes``."""
         target = draft = 0
         if n_ctx and n_ctx > 0:
             try:
@@ -35012,7 +35011,7 @@ class LlamaCppBackend:
         extra_args = None,
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[dict]:
-        """The resident-window cap for a parking launch (other flags as without parking): R and the context it buys in the SAME
+        """The resident-window cap for a parking launch: R and the context it buys in the SAME
         memory (cost(ctx', R) <= cost(ctx, uncapped)), so nothing a single user gets is lost.
 
         The user's --kv-resident-seqs (argv or LLAMA_ARG_KV_RESIDENT_SEQS) is priced, never overridden;
@@ -44605,8 +44604,7 @@ class LlamaCppBackend:
                 raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
 
             server_caps = _launch_caps(binary)
-            # Planning below is today's (a window per slot); only the final argv may cap the resident windows
-            # and spend what that frees on context (_plan_kv_resident).
+            # Planning keeps a window per slot; only the final argv caps the resident windows (_plan_kv_resident).
             _has_preempt, _has_dsv4_pool, _has_resident = _server_preempt_markers(binary)
             _hybrid_unfixed = (
                 _has_preempt
@@ -57154,7 +57152,6 @@ class LlamaCppBackend:
                     spec_flags = _ink_ngram
                     logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
-                # A CUDA build without a usable card, or --device none, runs on the CPU: not measured.
                 _parking_planned = _parking_planned and (
                     _preempt.parking_asked(extra_args)
                     or (
@@ -57205,7 +57202,7 @@ class LlamaCppBackend:
                                 flash_attn = planned_flash_attn,
                                 nextn_only = _engaged_is_mtp,
                             )
-                        except Exception:  # noqa: BLE001 -- unsized drafter
+                        except Exception:  # noqa: BLE001
                             return None
 
                     def _preempt_draft_bytes(ctx: int) -> Optional[int]:

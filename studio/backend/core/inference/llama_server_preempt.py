@@ -11,7 +11,7 @@ single-slot opt-ins), except a resident-window cap the user or ``UNSLOTH_KV_RESI
 
 The gate is the server Studio spawns and the libraries it links, read without spawning it. A build
 without the preemption marker gets exactly the non-parking launch. ``UNSLOTH_LLAMA_SERVER_PREEMPT=0``
-(or false / no / off) turns the feature off everywhere; parking is by swap only: recompute opt-ins are dropped.
+(or false / no / off) turns it off everywhere; recompute opt-ins are dropped.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
 # Every marker below must be in the spawned server or the libs it links: one library set, never stray siblings.
 # common/arg.cpp: .set_env("LLAMA_ARG_KV_RESIDENT_SEQS") (server or libllama-common).
 KV_RESIDENT_COMMON_MARKERS = (b"LLAMA_ARG_KV_RESIDENT_SEQS",)
-# One libllama kill switch per pin; the LLAMA_KVU_FAST_* pins stay out: they change no memory.
+# The LLAMA_KVU_FAST_* pins stay out: they change no memory.
 KV_RESIDENT_LIB_ENVS = (
     "LLAMA_KVU_RESIDENT",
     "LLAMA_KVU_RSROWS",
@@ -46,7 +46,6 @@ KV_RESIDENT_LIB_MARKERS = tuple(name.encode() + b"\0" for name in KV_RESIDENT_LI
 KV_RESIDENT_SERVER_MARKERS = (b"recurrent state rows in parallel; this server keeps",)
 # Bumped whenever the marker set above changes meaning.
 KV_RESIDENT_CONTRACT = 4
-# Log line of builds that hold a hybrid's saved chat until a state row is free; earlier builds stall all chats.
 HYBRID_RESTORE_MARKERS = (
     b"no recurrent state row is free: the saved chat is loaded when the request starts",
 )
@@ -364,8 +363,7 @@ def parking_planned(
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Before launch: the preemption marker (DeepSeek-V4: its row pool one too) and no opt-out. /props confirms it
-    after launch; admission keeps the fair share until then. Unmeasured or ``hybrid_unfixed``: only when asked (=1, --preempt-ram)."""
+    """Pre-launch plan; /props confirms it after launch, and admission keeps the fair share until then."""
     env = os.environ if env is None else env
     if not preempt_switch_on(env) or not has_preempt_marker:
         return False
@@ -396,8 +394,7 @@ def resident_cap_possible(
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Whether a launch may cap the resident windows: parking, the full contract, no kill switch, not DeepSeek-V4
-    (per-sequence row streams libllama won't cap). ``hybrid_unfixed``: only a count the user or
-    UNSLOTH_KV_RESIDENT_SEQS names, since fewer rows than slots stall."""
+    (per-sequence row streams libllama won't cap); hybrid_unfixed needs a user- or env-named count (fewer rows stall)."""
     if (
         hybrid_unfixed
         and user_kv_resident_seqs(extra_args, env) is None
@@ -500,8 +497,7 @@ def preempt_ram_mib(
 ) -> int:
     """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
     park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
-    in host RAM. The server runs budget / full state (target + draft KV) + 1 requests at once, however short: 0 (parking
-    off) unless that is every slot (``every_slot``) or two. Unreadable RAM gets ``unsized_mib``."""
+    in host RAM. Budget / full state + 1 requests run at once: 0 unless that is every slot (``every_slot``) or two."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0

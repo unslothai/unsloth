@@ -834,7 +834,6 @@ def test_parking_without_the_pins_keeps_todays_plan(plans, model):
     ids = lambda k: "|".join(map(str, k)),
 )
 def test_a_parking_plan_never_costs_a_single_user_anything(plans, key):
-    """Rule 5: only parking flags change; fewer windows and the longer -c they buy come only when asked."""
     group, model, vram, profile = key
     base = "pin_oi_lib" if profile == "kvpre_r15_pins" else "auto"
     auto = _p(plans, model, base, group, vram)
@@ -886,7 +885,6 @@ def test_windows_parks_only_when_asked(plans):
 
 
 def test_parking_never_lets_fewer_chats_run(tmp_path):
-    """The server runs budget / full cache + 1 requests at once: with 32 GB of RAM two of these four."""
     asked = {**H.PROFILES["kvpre_r15"], "env": {preempt.PREEMPT_ENV: "1"}}
     ids = {
         (ram, p): _cid("gemma4_e4b_q4kxl", p, f"cuda-linux@{ram}")
@@ -1007,7 +1005,6 @@ def test_a_budget_below_one_full_cache_keeps_todays_plan(plans, group, model, vr
     assert int(H.flag(auto, "--parallel", "-np")) > 1
     for profile in ("kvpre_r142_on", "kvpre_r15", "kvpre_r15_opt1"):
         assert _p(plans, model, profile, group, vram)["argv"] == auto
-    # A typed cap stays in the argv (ignored without a budget) and is not priced.
     typed = _p(plans, model, "kvpre_r15_user1", group, vram)["argv"]
     assert "--preempt-ram" not in typed and H.flag(typed, "--kv-resident-seqs") == "1"
     assert _ctx(typed) == _ctx(auto)
