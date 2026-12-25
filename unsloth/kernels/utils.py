@@ -894,12 +894,12 @@ elif torch.version.cuda is not None:
 LORA_FIRST_STATS = {"calls": 0}
 
 
-def _lora_first_decode(device):
+def _lora_first_decode(device, rows):
     # Only where the one launch kernel is on. An RTX 4060 Ti and an RTX 5060 Ti take 1% more time per one-row step.
     return (
         _CAPABILITIES.get(device.index) == (7, 5)
         and not _is_rocm_torch(torch)
-        and _nf4_lora_takes(1, device.index)
+        and _nf4_lora_takes(rows, device.index)
     )
 
 
@@ -2267,7 +2267,7 @@ def _nf4_onto_lora(
     base output already rounded to 16 bits, which loses updates smaller than half a step of that output."""
     M, _, in_dim = X.shape
     if (
-        not _lora_first_decode(X.device)
+        not _lora_first_decode(X.device, M)
         or not _USE_NF4_KERNELS
         or not _TRITON_GEMV_EAGER
         or M > _gemv_rows_cap(X.device)
@@ -2749,7 +2749,7 @@ def fast_linear_forward(
         if (
             fused is None
             and lora_A is not None
-            and _lora_first_decode(X.device)
+            and _lora_first_decode(X.device, bsz)
             and _USE_NF4_KERNELS
             and bsz <= _GEMV_MAX_ROWS
         ):

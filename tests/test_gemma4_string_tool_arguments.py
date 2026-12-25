@@ -493,3 +493,84 @@ def test_every_import_site_patched_once(fixed):
     (wrapper,) = wrappers
     assert getattr(wrapper, "_unsloth_patched_gemma4_tool_arguments", False)
     assert not getattr(wrapper.__wrapped__, "_unsloth_patched_gemma4_tool_arguments", False)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_null_tool_fields_that_datasets_fills_in_are_dropped(fixed, batched):
+    tokenizer = _tokenizer(
+        "{% for m in messages %}{% if 'tool_calls' in m %}<call>{{ m.tool_calls[0].function.name }}"
+        "{% elif 'tool_call_id' in m %}<result {{ m.tool_call_id }}>{{ m.content }}"
+        "{% else %}<{{ m.role }}>{{ m.content }}{% endif %}{% endfor %}"
+    )
+    messages = _messages({"city": "Paris"})
+    messages[2]["tool_call_id"] = "call00001"
+    filled = [{"tool_calls": None, "tool_call_id": None, **message} for message in messages]
+    before = copy.deepcopy(filled)
+    text = tokenizer.apply_chat_template([filled] if batched else filled, tokenize = False)
+    assert (text[0] if batched else text) == (
+        "<user>Weather in Paris?<call>get_weather<result call00001>sunny<assistant>It is sunny."
+    )
+    assert filled == before
+
+
+FIRST_CALL_ONLY = (
+    "{% for m in messages %}{% if m.tool_calls %}{{ m.content }}<call>{{ m.tool_calls[0].function.name }}"
+    " {{ m.tool_calls[0].function.arguments | tojson }}{% else %}<{{ m.role }}>{{ m.content }}{% endif %}{% endfor %}"
+)
+ONE_CALL_ALLOWED = (
+    "{% for m in messages if m.tool_calls and m.tool_calls | length > 1 %}{{ raise_exception('one call') }}{% endfor %}"
+    + FIRST_CALL_ONLY
+)
+EVERY_CALL = (
+    "{% for m in messages %}<{{ m.role }}>{{ m.content }}{% for c in m.tool_calls or [] %}<call>{{ c.function.name }}"
+    " {{ c.function.arguments | tojson }}{% endfor %}{% endfor %}"
+)
+
+
+def _two_calls(*answers):
+    calls = [
+        {"id": f"id{i}", "type": "function", "function": {"name": f"f{i}", "arguments": {"x": i}}}
+        for i in (1, 2)
+    ]
+    return [
+        {"role": "user", "content": "Go"},
+        {"role": "assistant", "content": "Both.", "tool_calls": calls},
+        *({"role": "tool", "tool_call_id": i, "content": f"R{i}"} for i in answers),
+    ]
+
+
+@pytest.mark.parametrize("template", [FIRST_CALL_ONLY, ONE_CALL_ALLOWED])
+def test_every_call_of_a_turn_reaches_a_template_for_one_call(fixed, template):
+    tokenizer = _tokenizer(template)
+    first, second = 'Both.<call>f1 {"x": 1}', '<call>f2 {"x": 2}'
+    for answers, expected in (
+        (("id2", "id1"), f"<user>Go{first}<tool>Rid1{second}<tool>Rid2"),
+        (("id1",), f"<user>Go{first}{second}<tool>Rid1"),
+        ((), f"<user>Go{first}{second}"),
+    ):
+        messages = _two_calls(*answers)
+        before = copy.deepcopy(messages)
+        assert tokenizer.apply_chat_template(messages, tokenize = False) == expected
+        assert messages == before
+
+
+def test_a_template_that_takes_several_calls_keeps_them_in_one_turn(fixed):
+    text = _tokenizer(EVERY_CALL).apply_chat_template(_two_calls("id2", "id1"), tokenize = False)
+    assert text == (
+        '<user>Go<assistant>Both.<call>f1 {"x": 1}<call>f2 {"x": 2}<tool>Rid2<tool>Rid1'
+    )
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_tools_stored_as_one_json_string_reach_the_template(fixed, wrapped):
+    tokenizer = _tokenizer(
+        "{% for t in tools or [] %}<{{ t.type }} {{ t.function.name }}>{% endfor %}"
+    )
+    tools = [{"name": name, "parameters": {"type": "object", "properties": {}}} for name in "ab"]
+    if wrapped:
+        tools = [{"type": "function", "function": tool} for tool in tools]
+    messages = [{"role": "user", "content": "Go"}]
+    for stored, expected in ((json.dumps(tools), "<function a><function b>"), ("[]", "")):
+        assert tokenizer.apply_chat_template(messages, tools = stored, tokenize = False) == expected
+    with pytest.raises(Exception):
+        tokenizer.apply_chat_template(messages, tools = "no JSON", tokenize = False)

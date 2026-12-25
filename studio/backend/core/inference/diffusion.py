@@ -6675,11 +6675,6 @@ def _idle_race_signature(
     return None if key is None or negative is None else (key, negative, guidance)
 
 
-def _coalesce_prompt_key(family: Any, name: Any, pipe: Any, prompt: str) -> Optional[tuple]:
-    from .diffusion_batch_adapters import DEFAULT_ADAPTER
-    return DEFAULT_ADAPTER.prepare(family, pipe, prompt)
-
-
 def _per_call_activation_scale(state: Any) -> Optional[str]:
     """First denoiser layer with a per-call amax activation scale (dynamic NVFP4), else None. Cached on the module."""
     pipe = getattr(state, "pipe", None)
@@ -22336,6 +22331,10 @@ class DiffusionBackend:
                             reference_pixels = guard_reference_pixels,
                             cfg = guard_cfg,
                             itemsize = 4 if "32" in str(state.dtype) else 2,
+                            prompts = [p for p, _ in jobs]
+                            + ([kwargs.get("negative_prompt")] if guard_cfg is not False else []),
+                            pictures = [im.size for im in (init_pil, *ref_extra)],
+                            resolution = ref_resolution,
                             logger = logger,
                         )
                     if verdict is None:
