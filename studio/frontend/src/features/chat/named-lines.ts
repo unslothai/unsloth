@@ -239,7 +239,7 @@ const isFileName = (text: string) => {
 function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): Beside {
   const before = line.slice(Math.max(0, start - 200), start);
   const [, gap = "", word = "", quote = "", next = ""] =
-    /^(["'`)\s:,]*)((?:\p{L}+ )?)(["'`(]*)([^\s"'`()<>,;:?!]+)/u.exec(line.slice(end, end + 200)) ?? [];
+    /^(["'`)\s:,]*)((?:\p{L}+ )?)(["'`(]*)((?:[a-z]:(?=[\\/]))?[^\s"'`()<>,;:?!]+)/u.exec(line.slice(end, end + 200)) ?? [];
   const nextStart = end + gap.length + word.length + quote.length;
   const nextPlace = attached.find((place) => place.start < nextStart + next.length && nextStart < place.end);
   if (IN_FILE.test(word.trim()) && !/[,:]/.test(gap) && (nextPlace || isFileName(next) || /\w\.[a-z]\w+$/.test(trimName(next)))) return nextPlace ? { place: nextPlace, of: true } : { other: true };
@@ -306,7 +306,7 @@ function filesOf(line: string, mentions: Map<Mention, Beside>, places: Placed[],
 }
 
 // `elsewhere`: the lines of the longest snippet or code block since the file, which an unnamed line may be about.
-function namedLines(typed: string, files: TextFile[], current: TextFile[], elsewhere: number): Map<TextFile, Range[]> {
+function namedLines(typed: string, files: TextFile[], current: TextFile[], elsewhere: number) {
   const text = plainText(typed);
   const wanted = new Map<TextFile, Range[]>();
   const want = (targets: TextFile[], ranges: Range[]) => {
@@ -325,18 +325,25 @@ function namedLines(typed: string, files: TextFile[], current: TextFile[], elsew
     if (first) want([file], [[Number(first), Number(last)]]);
   }
   const named = filesIn(places);
+  let others = 0;
   for (const line of text.split("\n")) {
     const mentions = [...linesAfterWord(line), ...linesBeforeWord(line)];
     if (mentions.length === 0) continue;
-    const beside = placesOf(line, named);
+    const onLine = placesOf(line, named);
+    // The file of "a.py:3" already has its line.
+    const free = onLine.filter(({ end }) => !matchesAt(SHORTHAND, line, end));
+    const beside = free.length > 0 ? free : onLine;
     const own = new Map(mentions.map((mention) => [mention, fileBeside(line, mention, beside)] as const).filter(([, { other }]) => !other));
+    others += mentions.length - own.size;
     const targets = beside.length > 0 ? filesIn(beside) : named.length > 0 ? named : current;
     const owners = filesOf(line, own, beside, targets);
     for (const mention of own.keys()) {
       want(owners.get(mention)!, named.length > 0 ? mention.ranges : mention.ranges.filter(([, last]) => last > elsewhere));
     }
   }
-  return wanted;
+  // Then "the same file" is not an attached one.
+  const leaves = others > 0 && wanted.size === 0 && named.length === 0;
+  return { wanted, leaves };
 }
 
 function excerpts(wanted: Map<TextFile, Range[]>): string {
@@ -431,7 +438,9 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     if (message.role === "user") readFiles(message);
     const typed = readText(message);
     if (message.role !== "user" || !/\p{Nd}/u.test(typed)) continue;
-    const text = excerpts(namedLines(typed, files, current, elsewhere));
+    const { wanted, leaves } = namedLines(typed, files, current, elsewhere);
+    if (leaves) current = [];
+    const text = excerpts(wanted);
     if (!text) continue;
     const lines = { id: "named-lines", type: "document", name: "", content: [{ type: "text", text }] };
     messages[index] = { ...message, attachments: [...(message.attachments ?? []), lines] };

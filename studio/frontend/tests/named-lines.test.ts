@@ -173,6 +173,8 @@ test("a follow-up is about the file named last", () => {
   const sent = [user("Read these", code), user("And this", other)];
   assert.deepEqual(added(...sent, user("line 90 of app.py?"), user("And line 91 of the same file?")), lines(row(91)));
   assert.deepEqual(added(...sent, user("What is app.py for?"), user("Line 12?")), lines(row(12)));
+  assert.deepEqual(added(...sent, user("line 12 of other.py?"), user("And line 13 of the same file?")), []);
+  assert.deepEqual(added(...sent, user("line 12 of other.py?"), user("And line 13 of app.py?"), user("Line 14?")), lines(row(14)));
   const shot = { type: "image", content: [{ type: "text", text: "" }] };
   assert.deepEqual(added(...sent, user("What is app.py for?", shot), user("Line 12?")), lines(row(12)));
   assert.deepEqual(added(...sent, user("line 90 of app.py?"), user("And here?", other), user("Line 12?")), [["util.py", row(12, "util")]]);
@@ -225,6 +227,7 @@ test("with several files, the line comes from the file the question names, else 
     "app.py line 3 against line 4 of util.py",
     "Compare line 3 of app.py against util.py line 4",
     "Compare line 3 of app.py and util.py line 4",
+    "Compare app.py:3 with util.py line 4",
     "Unlike util.py, line 3 of app.py. And util.py line 4",
     "比较app.py的第3行和util.py的第4行",
     "app.py의 3번째 줄과 util.py의 4번째 줄",
@@ -247,6 +250,7 @@ test("with several files, the line comes from the file the question names, else 
     ["util.py", `${row(3, "util")}\n${row(4, "util")}`],
     ...lines(row(4)),
   ]);
+  assert.deepEqual(added(user("Compare line 3 of app.py with util.py:4", code, other)), [["util.py", row(4, "util")], ...lines(row(3))]);
   const upper = file("App.py", rows("upper", 50));
   assert.deepEqual(added(user("App.py:3", code, upper)), [...lines(row(3)), ["App.py", row(3, "upper")]]);
   for (const question of ["my app.py:3", "What is line 3 of my app.py?", "my app.py#L3?\nwhy"]) {
@@ -290,6 +294,8 @@ test("an error message about another file adds none of its lines", () => {
     "app.pyではなくother.pyの12行目",
     "What does line 12 of report.pdf say?",
     "What does line 12 of .env do?",
+    "What does line 12 of C:\\src\\other.py do?",
+    'What does line 12 of "C:\\src\\other.py" do?',
     ".env: line 12: syntax error",
     "What does line 12 of config/settings.unknown do?",
     'File "/srv/別app.py", line 12, in main',
