@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A Gemma 4 GGUF opened without gguf_packed used to be unpacked by transformers, which misses its shared key / value
-layers, score cap and layer scales: E4B loaded as another model without an error, the other sizes and gpt-oss stopped
-with a config error. They load packed now, on the GPU and the CPU path."""
-
 import importlib.util
 import json
 import os
@@ -79,7 +75,6 @@ def _load_cpu(folder, **kwargs):
 
 @pytest.fixture(params = ["gpu", "cpu"])
 def load(request, monkeypatch):
-    """The kwargs a loader gets for a call of from_pretrained."""
     if request.param == "cpu":
         if importlib.util.find_spec("unsloth_zoo.cpu") is None:
             pytest.skip("this unsloth_zoo has no CPU backend")

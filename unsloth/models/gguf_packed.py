@@ -3175,9 +3175,6 @@ def gguf_packed_retry_kwargs(
     return {**kwargs, GGUF_PACKED_KWARG: True}
 
 
-# transformers has a reader for these GGUFs, but reads them wrong when it unpacks them. Gemma 4: no shared key / value
-# layers, score cap or layer scales, so E4B loaded as another model without an error and the other sizes stopped with a
-# config error. gpt-oss: RoPE scaling as raw file fields, which stops too. Our packed reader reads both right.
 _MISREAD_UNPACKED_ARCHS = frozenset(("gemma4", "gpt-oss"))
 
 
@@ -3187,9 +3184,7 @@ def packed_kwargs_if_misread(
     where,
     base = None,
 ):
-    """`kwargs` with gguf_packed = True for a GGUF that transformers would unpack wrongly, else `kwargs` as they are.
-    Raises the same error as for a packed-only GGUF when the request needs an unpacked model. `base`: the model of a
-    saved adapter, which holds the GGUF; the adapter's revision and subfolder do not lead there."""
+    """`base` is the adapter's base model, which holds the GGUF: the adapter's revision and subfolder do not apply."""
     if kwargs.get(GGUF_PACKED_KWARG) or gguf_packed_supported() is not None:
         return kwargs
     if base:
