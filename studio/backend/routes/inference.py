@@ -59972,7 +59972,7 @@ async def _external_image_generation(
     body: DiffusionGenerateRequest, request: Optional[Request]
 ) -> DiffusionGenerateResponse:
     """``request`` is None from chat's generate_image tool, whose turn already passed the owner check."""
-    from core.inference import image_gallery
+    from core.inference import image_gallery, image_sources
     from core.inference.llama_keepwarm import (
         untrack_current_media_request,
         untrack_current_request,
@@ -60186,6 +60186,7 @@ async def _external_image_generation(
         generation_seconds = time.perf_counter() - generation_started
         created_at = time.time()
 
+        @image_sources.saving()
         def _persist() -> list[dict]:
             kept_sources = _record_image_sources(body)
             finished = [_snapback_edit(body, {"workflow": body.workflow}, im) for im in images]
@@ -60604,7 +60605,7 @@ async def _generate_diffusion_image_run(
     queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
-    from core.inference import finished_images, image_gallery
+    from core.inference import finished_images, image_gallery, image_sources
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
     from core.inference.diffusion_families import (
@@ -60664,6 +60665,10 @@ async def _generate_diffusion_image_run(
 
     def _save_images(result: dict, indices: Any, seconds: float) -> Iterator[dict]:
         """``seconds``: what the images at ``indices`` took together."""
+        with image_sources.saving():
+            yield from image_gallery.save_many(_records_of(result, indices, seconds))
+
+    def _records_of(result: dict, indices: Any, seconds: float) -> list[tuple[Any, dict]]:
         # A prompts/seeds LIST drives the image count and each image's own seed, so persist those as single-image recipes keyed on that seed.
         list_driven = bool(request.prompts or request.seeds)
         per_image_seeds = result.get("seeds")
@@ -60792,7 +60797,7 @@ async def _generate_diffusion_image_run(
                     },
                 )
             )
-        return image_gallery.save_many(items)
+        return items
 
     result = None
     early: Optional[finished_images.FinishedImages] = None

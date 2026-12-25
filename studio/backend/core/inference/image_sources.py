@@ -12,19 +12,19 @@ import logging
 import os
 import re
 import threading
-import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
 SOURCES_DIR = ".sources"
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
 _lock = threading.Lock()
-# Kept for an edit whose gallery record is not written yet; the time bounds a save that failed.
-_pending: dict[tuple[str, str], float] = {}
-_PENDING_S = 300.0
+# Uploads of edits still being saved: no gallery record names them yet.
+_held: list[list[tuple[str, str]]] = []
+_saving = threading.local()
 
 _MAGIC = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -65,7 +65,8 @@ def _store(directory: Path, data_url: str) -> Optional[str]:
         tmp = folder / f".{key}.{uuid.uuid4().hex}.tmp"
         tmp.write_bytes(data)
         os.replace(tmp, target)
-    _pending[str(directory), key] = time.monotonic() + _PENDING_S
+    if (held := getattr(_saving, "held", None)) is not None:
+        held.append((str(directory), key))
     return key
 
 
@@ -131,19 +132,28 @@ def keys_of(sources: Any) -> set[str]:
     return {e["key"] for e in entries if isinstance(e, dict) and isinstance(e.get("key"), str)}
 
 
-def saved(directory: Path, sources: Any) -> None:
-    """The gallery record now names them."""
-    for key in keys_of(sources):
-        _pending.pop((str(directory), key), None)
+@contextmanager
+def saving() -> Iterator[None]:
+    """Around ``record`` and the gallery save, on one thread: deleting another edit meanwhile keeps the uploads."""
+    held: list[tuple[str, str]] = []
+    outer, _saving.held = getattr(_saving, "held", None), held
+    with _lock:
+        _held.append(held)
+    try:
+        yield
+    finally:
+        _saving.held = outer
+        with _lock:
+            _held[:] = [other for other in _held if other is not held]
 
 
 def release(directory: Path, removed: set[str], still_used: Iterable[Any]) -> None:
     if not removed:
         return
     with _lock:
-        # Before the gallery is read: a record written since then has already left this list.
-        now = time.monotonic()
-        left = {key for key in removed if _pending.get((str(directory), key), 0.0) < now}
+        # Before the gallery is read: what left this list since then has its record there.
+        held = {key for uploads in _held for where, key in uploads if where == str(directory)}
+        left = set(removed) - held
         for sources in still_used:
             left -= keys_of(sources)
             if not left:
