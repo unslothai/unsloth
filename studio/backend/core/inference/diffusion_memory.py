@@ -121,6 +121,7 @@ def _resolve_host_memory_reclaimer() -> Optional[Callable[[], None]]:
 
 OFFLOAD_KEEP_CPU_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_KEEP_CPU"
 _KEEP_ATTR = "_unsloth_offload_keep_cpu"
+_EVICTS_ATTR = "_unsloth_offload_evicts"
 # diffusion_vae_upcast.DTYPE_ONLY_TO_ATTR
 _DTYPE_ONLY_TO_ATTR = "_unsloth_dtype_only_to"
 
@@ -278,6 +279,17 @@ def _wrap_cpu_offload_hooks(
                     type(module).__name__,
                     exc,
                 )
+    vae = components.get("vae")
+    vae_hook = getattr(vae, "_hf_hook", None)
+    if getattr(vae_hook, _KEEP_ATTR, False):
+        # The stock hook offloads the denoiser only: an edit's encode ran beside the text encoder, which leaves before
+        # the denoise anyway.
+        others = [
+            h
+            for h in getattr(pipe, "_all_hooks", None) or ()
+            if h.model is not vae and h is not vae_hook.prev_module_hook
+        ]
+        setattr(vae_hook, _EVICTS_ATTR, others)
     return wrapped
 
 
@@ -1145,6 +1157,13 @@ def _wrap_cpu_offload_hook(
         return out
 
     def _pre_forward(mod: Any, *args: Any, **kwargs: Any) -> Any:
+        evicted = [other for other in getattr(hook, _EVICTS_ATTR, ()) if _on_device(other.model)]
+        for other in evicted:
+            other.offload()
+        if evicted:
+            # the VAE and its latents must not settle in the encoder's chunks: the denoiser needs those whole
+            from accelerate.utils.memory import clear_device_cache
+            clear_device_cache()
         # `host` gate: an all-subclass module (torchao) never fills `version`, so would rescan every forward.
         onload = not version and not buffer_version and bool(host or buffer_host)
         if onload:
