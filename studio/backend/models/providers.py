@@ -481,6 +481,7 @@ class ProviderModelInfo(BaseModel):
     display_name: str = Field("", description = "Human-readable model name")
     context_length: Optional[int] = Field(None, description = "Maximum context length in tokens")
     owned_by: Optional[str] = Field(None, description = "Model owner/organization")
+    model_type: Optional[str] = Field(None, description = "Model type reported by oMLX")
     capabilities: Optional[list[str]] = Field(
         None,
         description = "Per-model capability names (Ollama /api/tags: thinking, tools, vision, ...)",

@@ -118,8 +118,12 @@ export function resolveUiProviderTypeFromConfig(
   configDisplayName: string | null | undefined,
   configBaseUrl: string | null | undefined,
   _registryRows: ProviderRegistryEntry[],
-  _existingProviderType: string | undefined,
+  existingProviderType: string | undefined,
 ): string {
+  // oMLX shares the Custom transport. Only the saved preset identifies it after a rename.
+  if (configProviderType === LEGACY_CUSTOM_PROVIDER_TYPE && existingProviderType === "omlx") {
+    return "omlx";
+  }
   if (configProviderType === "gemini" && isVertexBaseUrl(configBaseUrl)) {
     return "vertex";
   }
@@ -140,7 +144,7 @@ export function resolveUiProviderTypeFromConfig(
     return LEGACY_CUSTOM_PROVIDER_TYPE;
   }
   const matchingCustomPreset = CUSTOM_PROVIDER_PRESETS.find(
-    (preset) => preset.displayName.toLowerCase() === displayName,
+    (preset) => preset.providerType !== "omlx" && preset.displayName.toLowerCase() === displayName,
   );
   if (matchingCustomPreset) {
     return matchingCustomPreset.providerType;
@@ -325,7 +329,10 @@ export async function syncExternalProvidersFromBackend(
         config.display_name,
         config.base_url,
         registryRows,
-        existing?.providerType,
+        existing?.baseUrl === config.base_url &&
+          (config.api_type ?? "chat_completions") === "chat_completions"
+          ? existing?.providerType
+          : undefined,
       );
       const createdAt = Number.isFinite(Date.parse(config.created_at))
         ? Date.parse(config.created_at)
