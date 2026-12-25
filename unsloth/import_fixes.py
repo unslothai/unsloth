@@ -10678,7 +10678,7 @@ def _is_linux_arm64() -> bool:
 def _torch_index_url_for_remedy(
     local_tag: str, codec: "tuple[int, ...]" = _TORCHCODEC_ABI_STABLE_CODEC
 ) -> str:
-    """The index a torchcodec remedy should name for a `+local_tag` torch and this codec line.
+    """
 
     An explicitly configured index wins, exactly as it does in
     install_python_stack._torchcodec_index_url: on an authenticated, corporate or
@@ -10732,12 +10732,7 @@ def _torchcodec_version_mismatch_hint() -> str | None:
     codec_minor = ".".join(str(p) for p in codec_release)
 
     def _index_flag(recommended: "tuple[int, ...]") -> str:
-        """`--index-url ...` when torch carries an accelerator tag, else "".
-
-        The default index carries a CUDA 13 build, which cannot dlopen on a cu126 or cu128 venv,
-        so the remedy names the cpu index. Mirrors install_python_stack._torchcodec_index_url,
-        including the lines it will not pin: torchcodec 0.1 and 0.2 exist on PyPI only.
-        """
+        """`--index-url ...` when torch carries an accelerator tag, else ""."""
         if recommended < (0, 3):
             return ""
         local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
@@ -10747,7 +10742,7 @@ def _torchcodec_version_mismatch_hint() -> str | None:
 
     allowed = _TORCH_TORCHCODEC_MINORS.get(torch_minor)
     if torch_at_abi and _is_linux_arm64() and codec_minor not in (allowed or ()):
-        allowed = None  # no cpu build of 0.11 there, and torch 2.11 loads the later ones
+        allowed = None
     if allowed is None:
         # No lockstep row for this torch: silent below the ABI floor, and at or above it the codec must be pre-0.12.
         if not torch_at_abi:

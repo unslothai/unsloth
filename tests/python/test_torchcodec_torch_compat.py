@@ -40,7 +40,7 @@ def _no_inherited_index_config(monkeypatch):
         "UNSLOTH_PYTORCH_MIRROR",
     ):
         monkeypatch.delenv(name, raising = False)
-    if sys.platform.startswith("linux"):  # ARM64 has rows of its own below
+    if sys.platform.startswith("linux"):
         monkeypatch.setattr("platform.machine", lambda: "x86_64")
 
 
@@ -491,7 +491,6 @@ _INDEX_INVENTORY = {
 
 
 def test_torchcodec_index_follows_the_resident_torch_build():
-    """CUDA and XPU builds of torch get the cpu build: audio is decoded on the CPU, and a CUDA build needs NPP."""
     ips = _load_install_python_stack()
     base = "https://download.pytorch.org/whl/"
     assert ips._torchcodec_index_url("2.11.0+cu128") == base + "cpu"
@@ -534,13 +533,11 @@ def _starved_index_cells():
 
 
 def test_pinning_the_index_starves_only_where_the_retry_covers_it():
-    """The cpu index publishes something for every torch build that is pinned to it."""
     starved = {(tag, minor) for tag, minor, _ in _starved_index_cells()}
     assert starved == set(), sorted(starved)
 
 
 def test_the_installer_retries_without_the_index_when_the_pin_finds_nothing():
-    """A mirror may not carry the cpu index."""
     source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
     step = source.split("# 13b. torchcodec", 1)[1].split("# 14.", 1)[0]
     assert "retrying from the default index" in step
@@ -797,7 +794,6 @@ def test_the_installer_never_installs_what_the_guard_rejects(monkeypatch):
             )
 
 
-# Builds without CUDA: win_amd64 from 0.7.0, aarch64 from 0.13.0, macOS 14 minimum from 0.12.0.
 _TORCHCODEC_WHEEL_HISTORY = {
     "0.1.0": {"linux_x86_64", "macos_arm64_11"},
     "0.2.0": {"linux_x86_64", "macos_arm64_11"},
@@ -1532,7 +1528,7 @@ def test_a_plain_mirror_is_still_joined_the_obvious_way(monkeypatch):
     [
         ("1.0.0+cpu", True),
         ("0.11.1+cpu", True),
-        ("0.10.0", True),  # the cpu index has no tag before 0.11
+        ("0.10.0", True),
         ("0.9.1", True),
         ("0.11.1", False),
         ("1.0.0", False),
@@ -1554,7 +1550,6 @@ def test_only_the_cpu_build_is_kept_beside_a_cuda_torch(have, kept):
 
 
 def _two_updates(monkeypatch, host, torch_version, installed):
-    """What pip is asked in two updates in a row, with uv's answer for the cpu index."""
     ips = _load_install_python_stack()
     _patch_host(ips, monkeypatch, host)
     monkeypatch.setattr(ips.sys, "version_info", (3, 13, 0, "final", 0))
@@ -1590,7 +1585,6 @@ def test_arm64_linux_keeps_its_codec_where_the_cpu_index_has_none(monkeypatch, h
 
 @pytest.mark.parametrize("have", ["0.11.1+cu130", "0.11.1", None])
 def test_arm64_linux_with_torch_211_gets_the_cpu_build_once(monkeypatch, have):
-    """The cpu index has no 0.11 there, but torch 2.11 loads 0.12 and later."""
     installed = {"torchcodec": have} if have else {}
     asked = _two_updates(monkeypatch, "linux-aarch64", "2.11.0+cu130", installed)
     assert [asked[0], asked[2:]] == ["update", ["update"]]
@@ -1622,7 +1616,6 @@ def test_the_remedies_on_arm64_linux_name_a_build_that_exists(
 
 
 def test_an_untagged_cpu_build_is_not_blamed_on_the_accelerator(monkeypatch):
-    """The cpu index has no tag before 0.11, so the remedy would fetch the same file again."""
     fixes = _load_import_fixes_module()
     _stub_torch(monkeypatch, "2.10.0+cu128")
     for codec, blamed in (("0.10.0", False), ("0.9.1", False), ("0.10.0+cu126", True)):

@@ -881,8 +881,6 @@ _TORCHCODEC_TORCH_SPECS: dict[int, str] = {
 _TORCHCODEC_MIN_KNOWN_MINOR = min(_TORCHCODEC_TORCH_SPECS)
 _TORCHCODEC_MAX_KNOWN_MINOR = max(_TORCHCODEC_TORCH_SPECS)
 
-# First release per platform: win_amd64 0.7.0, x86_64 and macOS arm64 from the start. A window with no wheel here
-# aborts the install instead of skipping audio. aarch64: cpu builds start at 0.13, older CUDA builds need nvidia-npp.
 _TORCHCODEC_MIN_WHEEL_VERSION = (0, 1, 0)
 _TORCHCODEC_MIN_WHEEL_WINDOWS = (0, 7, 0)
 _TORCHCODEC_MIN_WHEEL_LINUX_AARCH64 = (0, 13, 0)
@@ -966,8 +964,7 @@ def _torchcodec_python_is_supported(
 # download.pytorch.org carries torchcodec only from 0.3, so torch 2.5/2.6 rows stay unpinned.
 _TORCHCODEC_MIN_ON_TORCH_INDEX = (0, 3, 0)
 
-# Always the cpu build: nothing here decodes video on the GPU, audio is only decoded on the CPU, and the CUDA builds
-# below 0.13 need nvidia-npp (742 MB) to load. There is no xpu build either.
+# Always cpu: audio is decoded on the CPU, and CUDA builds below 0.13 need nvidia-npp; xpu has no build.
 _TORCHCODEC_INDEX_TAGS = {"xpu": "cpu", **{f"cu{n}": "cpu" for n in range(110, 200)}}
 
 
@@ -1023,8 +1020,7 @@ def _torch_accelerator_index_url(
 
 def _torchcodec_index_url(torch_version: "str | None", spec: str = "") -> "str | None":
     """Returns the torchcodec index for the resident torch's build, or None to stay unpinned: PyPI's
-    default codec may target another CUDA and fail to dlopen, rocm leaves answer 404/403, CUDA and xpu
-    map to cpu, and an unserved pin falls back to the caller's unpinned retry."""
+    default codec may target another CUDA and fail to dlopen; rocm leaves answer 404/403."""
     local = str(torch_version or "").partition("+")[2].strip().lower()
     if local.startswith("rocm"):
         return None
@@ -1075,7 +1071,7 @@ def _torchcodec_index_tag(torch_version: "str | None") -> "str | None":
 
 
 def _codec_build_is(want: "str | None", have: str) -> bool:
-    """Whether the installed torchcodec is the build the index serves; cpu builds carry a tag from 0.11 on."""
+    """cpu builds carry no local tag before 0.11, so an untagged codec below 0.11 counts as cpu."""
     tag = have.partition("+")[2].strip().lower()
     return tag == want or (
         want == "cpu" and not tag and _codec_spec_is_satisfied("torchcodec<0.11", have)
@@ -1144,7 +1140,7 @@ def _select_torchcodec_spec(torch_version: "str | None") -> "str | None":
         return None
     # Clamp to the ABI-stable floor, never the 0.11 row: 0.11 is locked to torch 2.11 exactly.
     minor = min(minor, _TORCHCODEC_MAX_KNOWN_MINOR)
-    # Linux ARM64 has no cpu build of 0.11, and torch 2.11 loads the later ones too.
+    # Linux ARM64 cpu builds start at 0.13, so 0.11 has none; torch 2.11 loads the later ones too.
     if minor == 11 and IS_LINUX and platform.machine().lower() in {"aarch64", "arm64"}:
         return _TORCHCODEC_ABI_STABLE_SPEC
     return _TORCHCODEC_TORCH_SPECS.get(minor, _TORCHCODEC_DEFAULT_SPEC)
@@ -12938,7 +12934,6 @@ def install_python_stack() -> int:
             _record_step("torchcodec", "ran")
             _codec_ok = pip_install_try("Installing torchcodec", *_codec_args, _codec_spec)
         if not _codec_ok and _codec_index and _STEP_RESULTS.get("torchcodec") == "ran":
-            # The index (a mirror) may not carry this window, so retry unpinned.
             _note(
                 f"{_strip_index_url_credentials(_codec_index)} did not serve {_codec_spec} "
                 "-- retrying from the default index"
