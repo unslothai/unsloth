@@ -44777,8 +44777,8 @@ async def produce_openai_chat_completions(
             raise HTTPException(status_code = 500, detail = safe_error_detail(e))
         finally:
             # Nested under the except arms too: reset_generation_state() can throw, and a leaked entry 409s swaps.
-            await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
             _tracker.__exit__(None, None, None)
+            await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
 
 
 # =====================================================================
