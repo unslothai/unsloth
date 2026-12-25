@@ -19992,7 +19992,7 @@ def _result_char_budget(cap: int) -> int:
 def _tool_result_char_budget() -> int:
     """The terminal/python cap, sized to the window. See `_result_char_budget`."""
     cap = _tool_result_max_chars()
-    if not _request_context_tokens() and _request_result_room() is None:
+    if not _request_context_tokens() and _request_result_room(0) is None:
         # No window and no priced room (a hosted provider, a server reporting none): a raised setting is not applied blind.
         cap = min(cap, _MAX_OUTPUT_CHARS)
     return _result_char_budget(cap)
@@ -20013,11 +20013,28 @@ def _page_char_budget() -> int:
     return max(_MIN_PAGE_CHARS, min(_MAX_PAGE_CHARS, int(ctx * 4 * _PAGE_CONTEXT_SHARE)))
 
 
-def _request_result_room() -> int | None:
-    """None when the caller cannot price its prompt; external and hosted paths get the old caps."""
+# With this much room a result is made before all of its room is worked out: most results are smaller.
+ROOM_FOR_MOST = 1024
+
+
+class LaterRoom(int):
+    """Tokens a result can have at least. ``grown`` works out all it can have, which takes a while near
+    the limit and is only needed for a result that would be cut."""
+
+    def __new__(cls, tokens: int, grown: Callable[[], int]):
+        room = super().__new__(cls, tokens)
+        room.grown = functools.cache(grown)
+        return room
+
+
+def _request_result_room(enough: float = math.inf) -> int | None:
+    """None when the caller cannot price its prompt; external and hosted paths get the old caps.
+    ``enough``: with this much, more room would change nothing."""
     room = _REQUEST_RESULT_BUDGET.get()
     if room is None:
         return None
+    if isinstance(room, LaterRoom) and room < enough:
+        room = room.grown()
     try:
         return max(0, int(room))
     except (TypeError, ValueError):
@@ -20313,6 +20330,7 @@ def _exact_prefix_chars(
     token_budget: float,
     ctx: int,
     floor: int | None = None,
+    passes: int = _EXACT_FIT_PASSES,
 ) -> int:
     """Shrinks chars until the prefix costs token_budget (tokenizer when one serves); never grows"""
     if floor is None:
@@ -20327,7 +20345,7 @@ def _exact_prefix_chars(
     # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
     goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
-    for _ in range(_EXACT_FIT_PASSES):
+    for _ in range(passes):
         # A count that already fits can skip pricing the baseline. See `_count`.
         spent = counter(text[:chars], token_budget)
         if spent is None:
@@ -20390,8 +20408,26 @@ def _dense_char_limit(
     reserve_tokens: float = 0.0,
 ) -> int:
     """Lowers the cap for dense text, since English-sized caps can cost most of the prompt budget."""
+    whole = min(max_chars, len(text))
+    room = _REQUEST_RESULT_BUDGET.get()
+    # Tried with the sure room only if the estimate allows it, and with one count: where to cut is not asked yet.
+    if (
+        isinstance(room, LaterRoom)
+        and _charged_quarters(text[:whole]) / 4 + reserve_tokens <= room
+        and _char_limit(text, max_chars, reserve_tokens, room, 1) >= whole
+    ):
+        return whole
+    return _char_limit(text, max_chars, reserve_tokens, _request_result_room())
+
+
+def _char_limit(
+    text: str,
+    max_chars: int,
+    reserve_tokens: float,
+    room: int | None,
+    passes: int = _EXACT_FIT_PASSES,
+) -> int:
     ctx = _window_context_tokens()
-    room = _request_result_room()
     if room is None and (not ctx or len(text) <= _MIN_PAGE_CHARS):
         # Nothing measured, so the cap is the only budget; the reserve uses the usual 4 chars/token.
         return max(0, max_chars - int(reserve_tokens * 4))
@@ -20415,10 +20451,10 @@ def _dense_char_limit(
             # No window to measure against, so the estimate above stands, already halved for being unmeasurable.
             return min(max_chars, room_chars)
         # Bottomed at zero so a full thread gets the cheap stub, not the ~90-token notice.
-        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0))
+        floor = min(floor, _exact_prefix_chars(text, room_chars, float(room), ctx, 0, passes))
     fitted = _dense_prefix_chars(text, share)
     # Measured when possible; the floor goes with it or a nearly full thread gets 2,000 chars.
-    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor)
+    fitted = _exact_prefix_chars(text, min(fitted, max_chars), share, ctx, floor, passes)
     # An explicit cap smaller than the floor still wins.
     return min(max_chars, max(floor, fitted))
 
@@ -21255,9 +21291,9 @@ def found_nothing(web_result: str) -> bool:
 
 def _search_snippets(parts, footer):
     separator = "\n\n---\n\n"
-    room = _request_result_room()
+    cap = _other_tool_result_char_budget("web_search")
+    room = _request_result_room(cap / 4 / _UNMEASURED_ROOM_MARGIN)
     if room is not None and len(parts) > 1:
-        cap = _other_tool_result_char_budget("web_search")
         overhead = len(footer) + len(separator) * (len(parts) - 1)
         overhead += sum(_charged_quarters(header) for header, _ in parts)
         sizes = [_charged_quarters(body) for _, body in parts]
@@ -25130,7 +25166,7 @@ def _truncate(
         limit = _dense_char_limit(text, limit, cost)
     if len(text) <= limit:
         return text + hint
-    if _request_result_room() is not None:
+    if _request_result_room(0) is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
     if limit <= 0:
@@ -25211,10 +25247,10 @@ def _truncate(
 
 def _model_text_fits(text: str) -> bool:
     """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
-    room = _request_result_room()
-    if room is None:
+    if _request_result_room(0) is None:
         return True
-    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+    cost = _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text)
+    return cost <= _request_result_room(cost)
 
 
 def _split_ui_envelope(result: str) -> "tuple[str, str]":
@@ -25293,7 +25329,7 @@ def _fit_result_to_room(
     """Only real results get readers. Fit probes must never write files."""
     if not isinstance(text, str) or not text:
         return text
-    if _request_result_room() is None:
+    if _request_result_room(0) is None:
         # Against the shipped default: an environment cap sets `_MAX_OUTPUT_CHARS` too.
         lowered = _tool_result_max_chars() < tool_result_limit.DEFAULT_MAX_CHARS
         if not (lowered and isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)):
@@ -25360,7 +25396,7 @@ def _fit_result_to_room(
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
         text = body + suffix
-    if read_on or _request_result_room() is None:
+    if read_on or _request_result_room(0) is None:
         reader = None
     fitted = _truncate(body, cap, session_id = session_id, reader = reader)
     return fitted + suffix if fitted is not body else text

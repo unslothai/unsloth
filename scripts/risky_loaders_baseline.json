@@ -595,6 +595,14 @@
       "reason": "Target is a module path passed by Studio's own worker spawn code."
     },
     {
+      "file": "studio/backend/utils/rocm_pal_env.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "47c83dcf1ad6cb9e",
+      "count": 1,
+      "reason": "Loads Unsloth's own installed _rocm_shared_ram_copies.py (standard library only), located via find_spec, without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/security/__init__.py",
       "rule": "trust-remote-code",
       "sink": "default",
