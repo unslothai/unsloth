@@ -62,8 +62,10 @@ class FakeElement {
     return this.nodes.map((node) => (typeof node === "string" ? node : node.textContent)).join("");
   }
 
-  matches(selector: string): boolean {
-    return selector.startsWith(".") ? this.classes.includes(selector.slice(1)) : this.name === selector;
+  matches(selectors: string): boolean {
+    return selectors
+      .split(", ")
+      .some((selector) => (selector.startsWith(".") ? this.classes.includes(selector.slice(1)) : this.name === selector));
   }
   inside(selector: string): boolean {
     return this.parent !== null && (this.parent.matches(selector) || this.parent.inside(selector));
@@ -162,7 +164,7 @@ test("a formula is copied once, as the page shows it", () => {
 });
 
 test("powers, indices, fractions and roots keep the formula's own notation", () => {
-  const formulas = ["x^2", "1.5 \\times 10^{-5}", "\\text{CO}_2", "\\frac{1}{2}", "\\sqrt{2}", "\\bar{x}"];
+  const formulas = ["x^2", "1.5 \\times 10^{-5}", "\\text{CO}_2", "\\frac{1}{2}", "\\sqrt{2}", "\\bar{x}", "22\\frac{1}{2}^\\circ", "{10^2}^\\circ"];
   assert.deepEqual(pick("CSV", ...formulas.map((formula) => `$${formula}$`)), formulas);
 });
 
