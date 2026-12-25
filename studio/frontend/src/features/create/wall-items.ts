@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { editStacks } from "@/features/images/lib/edit-stacks";
 import type { LibraryItem } from "@/features/library";
 
 export type WallMedia = "image" | "video" | "audio";
 export type WallFilter = "all" | WallMedia | "favorites";
+/** Pictures made from a prompt, or from another picture. */
+export type WallOrigin = "all" | "created" | "edits";
 
 export const wallMedia = (id: string): WallMedia | null => {
   const kind = id.slice(0, id.indexOf(":"));
@@ -24,12 +27,16 @@ export function wallRatio(item: LibraryItem): number {
 export const wallPrompt = (item: LibraryItem): string =>
   item.media?.prompt || item.name.replace(/\.[a-z0-9]{2,4}$/i, "");
 
-/** Generated media, newest first. A split song is one tile, not one per stem. */
+const placeOf = (item: LibraryItem) =>
+  item.media?.orderAt ?? item.createdAt / 1000;
+
+/** Generated media: pins first, then newest, or wherever it was dragged. A split song is one tile, not one per stem. */
 export function wallItems(
   items: readonly LibraryItem[],
   filter: WallFilter,
   query: string,
   favorites: ReadonlySet<string>,
+  origin: WallOrigin = "all",
 ): LibraryItem[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const groups = new Set<string>();
@@ -43,11 +50,21 @@ export function wallItems(
           : filter !== "all" && filter !== media
       )
         return false;
+      if (
+        origin !== "all" &&
+        (media !== "image" ||
+          Boolean(item.media?.edited) !== (origin === "edits"))
+      )
+        return false;
       if (words.length === 0) return true;
       const text = `${wallPrompt(item)} ${item.name}`.toLowerCase();
       return words.every((word) => text.includes(word));
     })
-    .sort((a, b) => b.createdAt - a.createdAt)
+    .sort(
+      (a, b) =>
+        (b.media?.pinnedAt ?? 0) - (a.media?.pinnedAt ?? 0) ||
+        placeOf(b) - placeOf(a),
+    )
     .filter((item) => {
       const group = item.audio?.groupId;
       if (!group) return true;
@@ -56,3 +73,38 @@ export function wallItems(
       return true;
     });
 }
+
+export interface WallStack {
+  item: LibraryItem;
+  versions: LibraryItem[];
+}
+
+export const wallStacks = (
+  items: readonly LibraryItem[],
+  stacked: boolean,
+): WallStack[] =>
+  editStacks(
+    items.map((item) => {
+      const source = item.media?.sourceId;
+      return {
+        id: item.id,
+        sources: source ? { init: { id: `image:${source}` } } : null,
+        item,
+      };
+    }),
+    stacked,
+  ).map(({ image, versions }) => ({
+    item: image.item,
+    versions: versions.map((version) => version.item),
+  }));
+
+/** A song's tile stands for every stem. */
+export const tileMembers = (
+  item: LibraryItem,
+  items: readonly LibraryItem[],
+): LibraryItem[] => {
+  const group = item.audio?.groupId;
+  return group
+    ? items.filter((other) => other.audio?.groupId === group && !other.archived)
+    : [item];
+};

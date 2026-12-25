@@ -697,6 +697,25 @@ def test_listed_images_are_sized_in_the_folder_in_use_after_listing(client, monk
     assert _items(client)[0][f"image:{image}"]["sizeBytes"] == 3
 
 
+def test_a_picture_says_when_it_was_pinned_and_what_it_was_made_from(client, monkeypatch):
+    from PIL import Image
+
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    first = _gallery_image("A boat")
+    meta = {"prompt": "Red sail", "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+    sources = {"init": {"id": first, "key": "0" * 64 + ".png"}}
+    edit = image_gallery.save(
+        Image.new("RGB", (4, 4)), {**meta, "created_at": 2, "sources": sources}
+    )["id"]
+    image_gallery.set_flags(first, pinned = True)
+    media = {key: item["media"] for key, item in _items(client)[0].items()}
+    assert media[f"image:{first}"]["pinnedAt"] > 0 and not media[f"image:{first}"]["edited"]
+    assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
+    assert media[f"image:{edit}"]["pinnedAt"] is None
+
+
 def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     import routes.video as video_routes
     from core.inference import audio_gallery, video_gallery
@@ -711,13 +730,17 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert (item["source"], item["createdAt"]) == ("generated", 1_700_000_000_000)
     item = items[f"video:{video}"]
     assert (item["name"], item["contentType"]) == ("A calm sea.mp4", "video/mp4")
-    # What the wall lays a tile out with.
+    # What the wall lays a tile out and orders it with.
+    assert item["media"].pop("orderAt") > 0
     assert item["media"] == {
         "width": 1,
         "height": 1,
         "durationS": 1,
         "prompt": "A calm sea",
         "draft": False,
+        "pinnedAt": None,
+        "edited": False,
+        "sourceId": None,
     }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200

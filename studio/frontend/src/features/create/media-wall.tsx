@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { FavouriteIcon, PauseIcon, PlayIcon } from "@hugeicons/core-free-icons";
+import {
+  FlimSlateIcon,
+  ImageIcon,
+  PauseIcon,
+  PlayIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  type DragEvent,
+  type MouseEvent,
   type ReactNode,
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,7 +21,15 @@ import {
   useState,
 } from "react";
 
+import { GalleryPinBadge } from "@/components/gallery-item-menu";
+import {
+  StripSelectionBar,
+  TileTick,
+  TileVersions,
+} from "@/components/gallery-strip-parts";
 import { Spinner } from "@/components/ui/spinner";
+import { stackMoves } from "@/features/images/lib/edit-stacks";
+import { downloadLibraryItems } from "@/features/library/actions";
 import {
   type LibraryItem,
   fetchLibraryStreamUrl,
@@ -23,18 +39,41 @@ import {
   toggleLibraryAudio,
   useLibraryAudioPlaying,
 } from "@/features/library/audio-playback";
-import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
+import {
+  setFavorites,
+  useLibraryFavoritesStore,
+} from "@/features/library/favorites-store";
 import {
   useLibraryAudioPeaks,
   useLibraryThumbnail,
 } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
+import { useSettingsDialogStore } from "@/features/settings";
+import { useGalleryKeys } from "@/hooks/use-gallery-keys";
+import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
 import { type GalleryKind, subscribeGalleryChanged } from "@/lib/gallery-flags";
+import { StarPointedIcon } from "@/lib/hugeicons-derived";
+import {
+  NO_SELECTION,
+  extended,
+  kept,
+  neighbour,
+  toggled,
+} from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
 import { useCreateView, wallScroll } from "./create-store";
-import { wallItems, wallMedia, wallPrompt, wallRatio } from "./wall-items";
+import { useWallStacks } from "./use-wall-stacks";
+import {
+  archiveFromWall,
+  deleteFromWall,
+  fileIdOf,
+  moveOnWall,
+  pinOnWall,
+} from "./wall-actions";
+import { tileMembers, wallMedia, wallPrompt, wallRatio } from "./wall-items";
 import { justifiedRows, visibleRows } from "./wall-layout";
+import { WallTileMenu } from "./wall-tile-menu";
 
 /** A result still being made: it takes its place on the wall at once. */
 export interface WallPending {
@@ -94,6 +133,7 @@ function HoverClip({ item }: { item: LibraryItem }) {
   const [src, setSrc] = useState<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: one clip per hover; the item changes on every refresh
   useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     let live = true;
     const timer = setTimeout(() => {
       fetchLibraryStreamUrl(item).then(
@@ -195,34 +235,70 @@ function AudioFace({ item }: { item: LibraryItem }) {
 
 const WallTile = memo(function WallTile({
   item,
+  versions,
   favorite,
-  onOpen,
+  picking,
+  ticked,
+  active,
+  onPress,
   onUsePrompt,
   onEnhance,
-  onFavorite,
-  menu,
+  menuItems,
 }: {
   item: LibraryItem;
+  versions: number;
   favorite: boolean;
-  onOpen: (item: LibraryItem) => void;
+  picking: boolean;
+  ticked: boolean;
+  active: boolean;
+  onPress: (item: LibraryItem, event: MouseEvent<HTMLElement>) => void;
   onUsePrompt?: (item: LibraryItem) => void;
   onEnhance?: (item: LibraryItem) => void;
-  onFavorite: (item: LibraryItem) => void;
-  menu?: ReactNode;
+  menuItems?: (item: LibraryItem) => ReactNode;
 }) {
   const media = wallMedia(item.id);
   const visual = media !== "audio";
-  const { url } = useLibraryThumbnail(item, visual);
+  const { url, failed } = useLibraryThumbnail(item, visual);
   const [hovered, setHovered] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const prompt = wallPrompt(item);
   const seconds = item.media?.durationS;
+  const pinned = Boolean(item.media?.pinnedAt);
+  const open = (
+    <button
+      type="button"
+      data-open=""
+      aria-label={`${picking ? "Select" : "Open"}: ${prompt || media}`}
+      aria-pressed={picking ? ticked : undefined}
+      onClick={(event) => onPress(item, event)}
+      className={cn(
+        "absolute inset-0 rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        ticked && "ring-3 ring-foreground",
+        // Over the play button too, so a tap anywhere picks.
+        picking && "z-20",
+      )}
+    />
+  );
   return (
     <div
-      className="group/tile absolute inset-0"
+      className="group group/tile absolute inset-0"
       onPointerEnter={(event) =>
         event.pointerType === "mouse" && setHovered(true)
       }
       onPointerLeave={() => setHovered(false)}
+      onContextMenu={(event) => {
+        // Not from the portalled menu or its dialogs, which bubble here too.
+        if (picking || !event.currentTarget.contains(event.target as Node))
+          return;
+        event.preventDefault();
+        const show = () => setMenuOpen(true);
+        // Opened under a held button, the menu would take its release as a pick.
+        if (event.buttons === 0) show();
+        else
+          window.addEventListener("pointerup", () => setTimeout(show), {
+            once: true,
+          });
+      }}
     >
       {visual ? (
         <div className="absolute inset-0 overflow-hidden rounded-2xl bg-muted">
@@ -234,84 +310,121 @@ const WallTile = memo(function WallTile({
               className="size-full object-cover"
             />
           )}
-          {media === "video" && hovered && <HoverClip item={item} />}
-          {media === "video" && seconds ? (
-            <span className="absolute left-2.5 top-2.5 rounded-full bg-black/60 px-2 py-0.5 text-ui-11 font-medium tabular-nums text-white">
-              {formatClock(seconds)}
-            </span>
-          ) : null}
-          {item.media?.draft && (
-            <span className="absolute left-2.5 top-2.5 rounded-full bg-black/60 px-2 py-0.5 text-ui-11 font-medium text-white">
-              Draft
-            </span>
+          {failed && (
+            <HugeiconsIcon
+              icon={media === "video" ? FlimSlateIcon : ImageIcon}
+              strokeWidth={1.5}
+              className="absolute inset-0 m-auto size-7 text-muted-foreground"
+            />
           )}
-          <span className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/0 via-60% opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100" />
+          {media === "video" && hovered && <HoverClip item={item} />}
+          <span
+            className={cn(
+              "pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/0 via-60% opacity-0 transition-opacity",
+              !picking &&
+                "group-focus-within/tile:opacity-100 group-hover/tile:opacity-100",
+            )}
+          />
         </div>
       ) : (
         <AudioFace item={item} />
       )}
-      <button
-        type="button"
-        aria-label={`Open: ${prompt || media}`}
-        onClick={() => onOpen(item)}
-        className="absolute inset-0 rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-      />
-      {visual && (
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 grid gap-2 opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100">
-          <p className="line-clamp-2 text-ui-13 leading-snug text-white">
-            {prompt}
-          </p>
-          <span className="flex flex-wrap gap-1.5">
-            {onEnhance && item.media?.draft && (
-              <button
-                type="button"
-                title="Finish this draft at full size"
-                onClick={() => onEnhance(item)}
-                className={TILE_ACTION}
-              >
-                Enhance
-              </button>
+      {open}
+      {picking ? (
+        <TileTick ticked={ticked} />
+      ) : (
+        <>
+          <span className="pointer-events-none absolute left-2 top-2 flex items-center gap-1 text-ui-11 font-medium tabular-nums [&>*]:static [&>span]:pointer-events-none">
+            {versions > 1 && <TileVersions count={versions} />}
+            {visual && media === "video" && seconds ? (
+              <span className="rounded-full bg-black/60 px-2 py-0.5 text-white">
+                {formatClock(seconds)}
+              </span>
+            ) : null}
+            {item.media?.draft && (
+              <span className="rounded-full bg-black/60 px-2 py-0.5 text-white">
+                Draft
+              </span>
             )}
-            {onUsePrompt && prompt && (
-              <button
-                type="button"
-                onClick={() => onUsePrompt(item)}
-                className={TILE_ACTION}
-              >
-                Use prompt
-              </button>
+            {pinned && visual && (
+              <GalleryPinBadge
+                noun={media ?? "file"}
+                onUnpin={() => void pinOnWall([item], false)}
+                className="pointer-events-auto size-5"
+              />
             )}
           </span>
-        </div>
-      )}
-      <div
-        className={cn(
-          "absolute right-2 top-2 flex items-center gap-1 transition-opacity",
-          !favorite &&
-            "opacity-0 focus-within:opacity-100 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
-        )}
-      >
-        <button
-          type="button"
-          aria-label={favorite ? "Remove from favorites" : "Add to favorites"}
-          aria-pressed={favorite}
-          onClick={() => onFavorite(item)}
-          className={cn(
-            "flex size-7 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            visual
-              ? "bg-black/45 text-white hover:bg-black/65"
-              : "text-muted-foreground hover:bg-accent",
-            favorite && (visual ? "text-rose-300" : "text-rose-500"),
+          {visual && (
+            <div className="pointer-events-none absolute inset-x-3 bottom-3 grid gap-2 opacity-0 transition-opacity group-focus-within/tile:opacity-100 group-hover/tile:opacity-100">
+              <p className="line-clamp-2 text-ui-13 leading-snug text-white">
+                {prompt}
+              </p>
+              <span className="flex flex-wrap gap-1.5">
+                {onEnhance && item.media?.draft && (
+                  <button
+                    type="button"
+                    title="Finish this draft at full size"
+                    onClick={() => onEnhance(item)}
+                    className={TILE_ACTION}
+                  >
+                    Enhance
+                  </button>
+                )}
+                {onUsePrompt && prompt && (
+                  <button
+                    type="button"
+                    onClick={() => onUsePrompt(item)}
+                    className={TILE_ACTION}
+                  >
+                    Use prompt
+                  </button>
+                )}
+              </span>
+            </div>
           )}
-        >
-          <HugeiconsIcon
-            icon={FavouriteIcon}
-            strokeWidth={2}
-            className={cn("size-3.5", favorite && "[&_path]:fill-current")}
-          />
-        </button>
-        {menu}
-      </div>
+          <div
+            className={cn(
+              "absolute right-2 top-2 flex items-center gap-1 transition-opacity",
+              !favorite &&
+                "opacity-0 focus-within:opacity-100 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100",
+            )}
+          >
+            <button
+              type="button"
+              aria-label={
+                favorite ? "Remove from favorites" : "Add to favorites"
+              }
+              aria-pressed={favorite}
+              onClick={() =>
+                void useLibraryFavoritesStore
+                  .getState()
+                  .setFavorite(item.id, !favorite)
+              }
+              className={cn(
+                "flex size-7 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                visual
+                  ? "bg-black/45 text-white hover:bg-black/65"
+                  : "text-muted-foreground hover:bg-accent",
+                favorite && (visual ? "text-amber-300" : "text-amber-500"),
+              )}
+            >
+              <HugeiconsIcon
+                icon={StarPointedIcon}
+                strokeWidth={2}
+                className={cn("size-3.5", favorite && "[&_path]:fill-current")}
+              />
+            </button>
+            <WallTileMenu
+              item={item}
+              favorite={favorite}
+              active={active}
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
+              leadingItems={menuItems?.(item)}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 });
@@ -320,29 +433,30 @@ const WallTile = memo(function WallTile({
 export function MediaWall({
   active,
   pending,
-  onOpen,
   onUsePrompt,
   onEnhance,
-  tileMenu,
+  menuItems,
   empty,
 }: {
   active: boolean;
   pending: readonly WallPending[];
-  onOpen: (item: LibraryItem) => void;
   onUsePrompt?: (item: LibraryItem) => void;
   onEnhance?: (item: LibraryItem) => void;
-  /** The owning page's own menu; null for media another page owns. */
-  tileMenu?: (item: LibraryItem) => ReactNode;
+  /** Entries only the owning page can offer. */
+  menuItems?: (item: LibraryItem) => ReactNode;
   empty: ReactNode;
 }) {
   const all = useLibraryStore((s) => s.items);
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
   const favorites = useLibraryFavoritesStore((s) => s.ids);
-  const setFavorite = useLibraryFavoritesStore((s) => s.setFavorite);
   const filter = useCreateView((s) => s.filter);
   const query = useCreateView((s) => s.query);
+  const origin = useCreateView((s) => s.origin);
   const tileHeight = useCreateView((s) => s.tileHeight);
+  const picked = useCreateView((s) => s.picked);
+  const setPicked = useCreateView((s) => s.setPicked);
+  const setViewing = useCreateView((s) => s.setViewing);
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ width: 0, height: 0, top: 0 });
 
@@ -388,11 +502,130 @@ export function MediaWall({
     return () => observer.disconnect();
   }, [active]);
 
-  const items = useMemo(
-    () => wallItems(all, filter, query, favorites),
-    [all, filter, query, favorites],
+  const stacks = useWallStacks(active);
+  const items = useMemo(() => stacks.map((stack) => stack.item), [stacks]);
+  const order = useMemo(() => items.map(({ id }) => id), [items]);
+  useEffect(() => {
+    if (!active) return;
+    const now = kept(picked, order);
+    if (now !== picked) setPicked(now);
+  }, [active, picked, order, setPicked]);
+  useEffect(
+    () => (active ? () => setPicked(NO_SELECTION) : undefined),
+    [active, setPicked],
   );
-  const shown = query.trim() === "" && filter !== "favorites" ? pending : [];
+  const press = useCallback(
+    (item: LibraryItem, event: MouseEvent<HTMLElement>) => {
+      const { picked: now } = useCreateView.getState();
+      // Safari does not focus a clicked button.
+      event.currentTarget.focus();
+      if (event.shiftKey) setPicked(extended(now, item.id, order, null));
+      else if (now.on || event.metaKey || event.ctrlKey)
+        setPicked(toggled(now, item.id));
+      else setViewing(item.id);
+    },
+    [order, setPicked, setViewing],
+  );
+  const pickedItems = stacks
+    .filter((stack) => picked.ids.has(stack.item.id))
+    .flatMap((stack) =>
+      stack.versions.flatMap((version) => tileMembers(version, all)),
+    );
+  const allFavorite = pickedItems.every(({ id }) => favorites.has(id));
+  const focusedId = () =>
+    document.activeElement?.closest<HTMLElement>("[data-wall-id]")?.dataset
+      .wallId ?? null;
+  const focusTile = (id: string | null) =>
+    requestAnimationFrame(() => {
+      const tile =
+        id &&
+        scroller.current?.querySelector<HTMLElement>(
+          `[data-wall-id="${CSS.escape(id)}"] [data-open]`,
+        );
+      if (!tile) return;
+      tile.scrollIntoView({ block: "nearest" });
+      tile.focus({ preventScroll: true });
+    });
+  useGalleryKeys(active, scroller, {
+    step: (delta) => focusTile(neighbour(order, focusedId(), delta)),
+    remove: () => {
+      const at = focusedId();
+      const doomed = picked.on
+        ? pickedItems
+        : items
+            .filter(({ id }) => id === at)
+            .flatMap((item) => tileMembers(item, all));
+      if (doomed.length === 0) return;
+      const next = order.find(
+        (id, i) => i > order.indexOf(at ?? "") && !picked.ids.has(id),
+      );
+      void deleteFromWall(doomed).then(() => focusTile(next ?? null));
+    },
+    escape: () => {
+      if (!picked.on) return false;
+      setPicked(NO_SELECTION);
+      return true;
+    },
+  });
+
+  const dragged = useRef<string | null>(null);
+  const [cue, setCue] = useState<{ id: string; after: boolean } | null>(null);
+  // Each kind keeps its own order, so a mixed wall has no single place to drop on.
+  const sortable = useMemo(
+    () => new Set(order.map(wallMedia)).size === 1,
+    [order],
+  );
+  const dragProps = (id: string) => ({
+    draggable: true,
+    onDragStart: (event: DragEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.target as Node)) return;
+      dragged.current = id;
+      event.dataTransfer.effectAllowed = "copyMove";
+      if (wallMedia(id) === "image")
+        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, fileIdOf(id));
+      else event.dataTransfer.setData("text/plain", "");
+    },
+    onDragEnd: () => {
+      dragged.current = null;
+      setCue(null);
+    },
+    onDragOver: (event: DragEvent<HTMLElement>) => {
+      if (!sortable || !dragged.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
+      const { left, width } = event.currentTarget.getBoundingClientRect();
+      const after = event.clientX > left + width / 2;
+      setCue((now) =>
+        now?.id === id && now.after === after ? now : { id, after },
+      );
+    },
+    onDrop: (event: DragEvent<HTMLElement>) => {
+      const from = dragged.current;
+      if (!sortable || !from || !cue) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragged.current = null;
+      setCue(null);
+      const rest = order.filter((other) => other !== from);
+      const at = rest.indexOf(cue.id) + (cue.after ? 1 : 0);
+      if (cue.id === from || order[at] === from) return;
+      const stack = stacks.find(({ item }) => item.id === from);
+      if (!stack) return;
+      void moveOnWall(
+        stackMoves(
+          { image: stack.item, versions: stack.versions } as never,
+          rest[at - 1] ?? null,
+          stacks.flatMap(({ versions }) => versions.map(({ id: v }) => v)),
+        ),
+      );
+    },
+  });
+
+  const shown =
+    query.trim() === "" && filter !== "favorites" && origin !== "edits"
+      ? pending
+      : [];
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
   const rows = useMemo(
@@ -410,74 +643,120 @@ export function MediaWall({
   );
   const last = rows[rows.length - 1];
   const nothing = items.length === 0 && shown.length === 0;
-  const narrowed = filter !== "all" || query.trim() !== "";
+  const narrowed = filter !== "all" || origin !== "all" || query.trim() !== "";
 
   return (
-    <div
-      ref={scroller}
-      data-testid="media-wall"
-      onScroll={(event) => {
-        const { scrollTop } = event.currentTarget;
-        wallScroll.top = scrollTop;
-        setView((prev) =>
-          Math.abs(prev.top - scrollTop) < 40
-            ? prev
-            : { ...prev, top: scrollTop },
-        );
-      }}
-      className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
-    >
-      {nothing ? (
-        status === "loading" ? null : narrowed && all.length > 0 ? (
-          <p className="pt-[18vh] text-center text-sm text-muted-foreground">
-            {query.trim()
-              ? "Nothing matches your search."
-              : filter === "favorites"
-                ? "Tap the heart on anything you like and it shows up here."
-                : "Nothing here yet."}
-          </p>
+    <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
+      <div
+        ref={scroller}
+        data-testid="media-wall"
+        onScroll={(event) => {
+          const { scrollTop } = event.currentTarget;
+          wallScroll.top = scrollTop;
+          setView((prev) =>
+            Math.abs(prev.top - scrollTop) < 40
+              ? prev
+              : { ...prev, top: scrollTop },
+          );
+        }}
+        className="hover-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)] max-sm:px-3"
+      >
+        {nothing ? (
+          status === "loading" ? null : narrowed && all.length > 0 ? (
+            <p className="pt-[18vh] text-center text-sm text-muted-foreground">
+              {query.trim()
+                ? "Nothing matches your search."
+                : filter === "favorites"
+                  ? "Star anything you like and it shows up here."
+                  : "Nothing here yet."}
+            </p>
+          ) : (
+            empty
+          )
         ) : (
-          empty
-        )
-      ) : (
-        <ul
-          className="relative"
-          style={{ height: last ? last.top + last.height : 0 }}
-        >
-          {visibleRows(rows, view.top, view.height).flatMap((row) => {
-            let left = 0;
-            return row.widths.map((width, offset) => {
-              const index = row.from + offset;
-              const tile = shown[index];
-              const item = items[index - shown.length];
-              const style = { left, top: row.top, width, height: row.height };
-              left += width + GAP;
-              return (
-                <li
-                  key={tile?.id ?? item.id}
-                  className="absolute"
-                  style={style}
-                >
-                  {tile ? (
-                    <PendingTile tile={tile} />
-                  ) : (
-                    <WallTile
-                      item={item}
-                      onOpen={onOpen}
-                      onUsePrompt={onUsePrompt}
-                      onEnhance={onEnhance}
-                      favorite={favorites.has(item.id)}
-                      onFavorite={(target) =>
-                        void setFavorite(target.id, !favorites.has(target.id))
-                      }
-                      menu={tileMenu?.(item)}
-                    />
-                  )}
-                </li>
-              );
-            });
-          })}
-        </ul>
+          <ul
+            className="relative"
+            style={{ height: last ? last.top + last.height : 0 }}
+          >
+            {visibleRows(rows, view.top, view.height).flatMap((row) => {
+              let left = 0;
+              return row.widths.map((width, offset) => {
+                const index = row.from + offset;
+                const tile = shown[index];
+                const item = items[index - shown.length];
+                const style = { left, top: row.top, width, height: row.height };
+                left += width + GAP;
+                return (
+                  <li
+                    key={tile?.id ?? item.id}
+                    className="absolute"
+                    style={style}
+                    data-wall-id={item?.id}
+                    {...(item && dragProps(item.id))}
+                  >
+                    {item && cue?.id === item.id && (
+                      <span
+                        className={cn(
+                          "pointer-events-none absolute inset-y-0 z-30 w-1 rounded-full bg-control-accent",
+                          cue.after ? "-right-1.5" : "-left-1.5",
+                        )}
+                      />
+                    )}
+                    {tile ? (
+                      <PendingTile tile={tile} />
+                    ) : (
+                      <WallTile
+                        item={item}
+                        versions={stacks[index - shown.length].versions.length}
+                        favorite={favorites.has(item.id)}
+                        picking={picked.on}
+                        ticked={picked.ids.has(item.id)}
+                        active={active}
+                        onPress={press}
+                        onUsePrompt={onUsePrompt}
+                        onEnhance={onEnhance}
+                        menuItems={menuItems}
+                      />
+                    )}
+                  </li>
+                );
+              });
+            })}
+          </ul>
+        )}
+      </div>
+      {picked.on && (
+        // The bar sits 6rem up from its frame; this one ends just inside the prompt bar.
+        <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">
+          <StripSelectionBar
+            count={pickedItems.length}
+            allSelected={items.length > 0 && picked.ids.size === items.length}
+            allFavorite={allFavorite}
+            busy={false}
+            selecting={false}
+            onSelectAll={() =>
+              setPicked({ on: true, ids: new Set(order), anchor: null })
+            }
+            onSelectNone={() =>
+              setPicked({ on: true, ids: new Set(), anchor: null })
+            }
+            onFavorite={() =>
+              void setFavorites(
+                pickedItems.map(({ id }) => id),
+                !allFavorite,
+              )
+            }
+            onDownload={() => void downloadLibraryItems(pickedItems)}
+            onArchive={() =>
+              void archiveFromWall(
+                pickedItems,
+                useSettingsDialogStore.getState().openArchivedMedia,
+              )
+            }
+            onDelete={() => void deleteFromWall(pickedItems)}
+            onClose={() => setPicked(NO_SELECTION)}
+          />
+        </div>
       )}
     </div>
   );

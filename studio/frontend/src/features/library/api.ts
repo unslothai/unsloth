@@ -46,6 +46,12 @@ export interface LibraryMedia {
   durationS: number | null;
   prompt: string;
   draft?: boolean;
+  pinnedAt?: number | null;
+  /** Epoch seconds: where it was dragged, else when it was saved. */
+  orderAt?: number | null;
+  /** Made from another picture; `sourceId` when that one was in the gallery. */
+  edited?: boolean;
+  sourceId?: string | null;
 }
 
 export interface LibraryAudio {

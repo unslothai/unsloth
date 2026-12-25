@@ -278,17 +278,8 @@ test("restorable settings are type-checked and fall back to the form's values", 
 
 test("the Images page wires downloads, the stamp setting and import", () => {
   const page = readSrc("features/images/images-page.tsx");
-  for (const format of ["png", "jpeg", "webp"]) {
-    assert.ok(
-      page.includes(`downloadImage(selected, "${format}", selectedSrc)`),
-      format,
-    );
-  }
+  for (const format of ["png", "jpeg", "webp"]) assert.ok(page.includes(`saveAs(item, "${format}")`), format);
   assert.match(page, /useLibrarySettingsStore\.getState\(\)\.imageInfoStamp/);
-  assert.match(
-    page,
-    /\(image: GalleryImage\) => downloadImage\(image, "png", srcById\[image\.id\]\)/,
-  );
   assert.match(
     page,
     /onImportFromFile=\{\(\) => importFileRef\.current\?\.click\(\)\}/,

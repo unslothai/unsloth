@@ -19,8 +19,6 @@ import type { CompareRun } from "./compare/compare-run";
 import ComparePanel from "./compare/compare-panel";
 import {
   type DragEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  memo,
   type ReactNode,
   type SetStateAction,
   useCallback,
@@ -34,9 +32,6 @@ import { flushSync } from "react-dom";
 import {
   ArrowLeftRightIcon,
   ArrowUpDownIcon,
-  Download01Icon,
-  Edit03Icon,
-  FlimSlateIcon,
   HistoryIcon,
   ImageIcon,
   ImageAdd02Icon,
@@ -56,9 +51,11 @@ import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { ReloadIcon } from "@/lib/reload-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
-import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
-import { ReloadPendingNote } from "@/components/media-generate-bar";
-import { MediaViewer } from "@/components/media-viewer";
+import { TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import {
+  ReloadPendingNote,
+} from "@/components/media-generate-bar";
+import { ViewerPill } from "@/components/media-viewer";
 import { shortPrompt } from "@/lib/prompt-text";
 
 import { ImageDropzone, useGalleryImageDropSource } from "@/components/image-dropzone";
@@ -73,11 +70,8 @@ import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildImagesTourSteps } from "./tour";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
@@ -166,13 +160,13 @@ import {
   HeaderButton,
   MediaSwitch,
   MediaWall,
+  WallViewer,
   RatioGlyph,
   RatioTiles,
   SettingsToggle,
   type WallPending,
   readPicture,
   useCreateView,
-  wallMedia,
   wallPrompt,
   ModelSettingsBar,
   ResetValue,
@@ -185,38 +179,21 @@ import {
   ComposerPrompt,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
-import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
-import { StripDropLine } from "@/components/gallery-strip-reorder";
-import { type StripDropCue, useStripReorder } from "@/hooks/use-strip-reorder";
 import { MediaApiButton } from "@/components/media-api-button";
 import { LibraryPageLink, SiblingMediaPageLink } from "@/components/media-page-link";
-import { translate, useT } from "@/i18n";
-import {
-  chatAboutMedia,
-  revealInFolder,
-  useLibraryFavorites,
-  useRevealLabel,
-} from "@/features/library";
+import { useT } from "@/i18n";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import {
   type NewRecordProbeBaseline,
   PAGE_MAX_ATTEMPTS,
-  applyPin,
-  fetchNextPage,
   fetchWhileStable,
   hasUnknownRecord,
   mergeGenerated,
-  moveGalleryItem,
   newRecordProbeBaseline,
-  nextSelectedId,
-  pinnedOrder,
   recoveredGalleryItems,
-  removeGalleryItem,
-  restorePinOrder,
   serializeById,
-  sortGalleryItems,
   subscribeArchiveChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
@@ -227,14 +204,14 @@ import {
   saveLastPrompt,
 } from "@/lib/last-prompt";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
-import { useImageEditHandoffStore } from "@/stores/image-edit-handoff";
-import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
+import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
 import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   offeredWorkflows,
   WORKFLOW_EXAMPLE_PROMPTS,
   WORKFLOW_TABS,
+  madeByHand,
   recipeWorkflowLabel,
   recipeWorkflowTab,
   type WorkflowId,
@@ -263,7 +240,7 @@ import {
 import { isCloudRun } from "./lib/connection-run";
 import { DescribeImageButton } from "./describe-image-button";
 import { EditHistory } from "./edit-history";
-import { imageSourceUrl, readImageSources } from "./image-sources-api";
+import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
 import { ComposerSources } from "./composer-sources";
 import { restorableSlots } from "./lib/edit-history";
@@ -359,7 +336,6 @@ import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusal
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
-import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
@@ -428,7 +404,6 @@ import {
 } from "./lib/detailer";
 
 import {
-  type ControlNetSpecInput,
   type ChatImageSwapSetting,
   type DiffusionControlNetInfo,
   type DiffusionGenerateProgress,
@@ -447,11 +422,9 @@ import {
   cancelDiffusionQueueJob,
   chatImageSwapSetting,
   clearDiffusionQueue,
-  deleteGalleryImage,
   endSequenceWithPage,
   enqueueDiffusionImage,
   fetchGalleryBlob,
-  fetchGalleryResponse,
   fetchGalleryObjectUrl,
   galleryThumbnailUrl,
   generateDiffusionImage,
@@ -460,7 +433,6 @@ import {
   getGallery,
   getGenerateProgress,
   listDiffusionLoras,
-  setGalleryImageFlags,
   getDiffusionDownloadPlan,
   withSettledVramBudget,
   VramBudgetSaveError,
@@ -472,7 +444,6 @@ import {
 import { GenerationQueuePanel } from "./generation-queue-panel";
 import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
-import { promptBoundaryIds } from "./lib/prompt-boundaries";
 import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
@@ -517,6 +488,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
+import { useLibraryStore } from "@/features/library/store";
 import {
   ALLOW_OVERSIZED_HINT,
   ALLOW_OVERSIZED_LABEL,
@@ -561,7 +533,7 @@ import {
   withEmbeddingTrigger,
 } from "./lib/shift-choice";
 import { listDiffusionEmbeddings } from "./embeddings-api";
-import { addGalleryImageToProject, listDiffusionControlNets, moveGalleryImage } from "./images-page-api";
+import { listDiffusionControlNets } from "./images-page-api";
 import { EmbeddingsField, FastCfgField, ShiftField } from "./shift-embeddings-controls";
 import {
   FAST_CFG_STORAGE_KEY,
@@ -773,7 +745,7 @@ const galleryCache: {
   deleted: new Set(),
 };
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
 // More would bury the wall under one big batch.
 const MAX_PENDING_TILES = 8;
 // Enough to finish a draft at full size without moving what is in it.
@@ -1253,6 +1225,30 @@ function AdvancedSelect({
   );
 }
 
+/** A picture can sit past the loaded pages. */
+async function imageRecord(id: string): Promise<GalleryImage> {
+  const found =
+    galleryCache.images.find((image) => image.id === id) ??
+    (await listImageVersions(id)).find((image) => image.id === id);
+  if (!found) throw new Error("This image is no longer in the gallery");
+  return found;
+}
+
+function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (image: GalleryImage, exactCaption?: boolean) => void }) {
+  const [image, setImage] = useState<GalleryImage | null>(null);
+  useEffect(() => {
+    let live = true;
+    imageRecord(id).then(
+      (found) => live && setImage(found),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return image?.id === id && !madeByHand(image) ? <RecipePopover image={image} onRestore={onRestore} active={true} /> : null;
+}
+
 function useSourceCompare(id: string | null) {
   const [shown, setShown] = useState<{ id: string; url: string } | null>(null);
   const [comparing, setComparing] = useState(false);
@@ -1481,10 +1477,7 @@ function RecipePopover({
   return (
     <Popover open={active && open} onOpenChange={(o) => setOpen(active && o)}>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" className="gap-1.5">
-          <HugeiconsIcon icon={InformationCircleIcon} className="size-4" />
-          Recipe
-        </Button>
+        <ViewerPill icon={InformationCircleIcon} label="Recipe" extra={true} />
       </PopoverTrigger>
       <PopoverContent
         align="end"
@@ -1813,148 +1806,6 @@ function openImageLabel(t: ReturnType<typeof useT>, prompt: string): string {
   return text ? t("library.viewer.openImageNamed", { prompt: text }) : t("library.viewer.openImage");
 }
 
-/** Page callbacks a tile reads at event time, so new page closures never re-render it. */
-interface StripTileActions {
-  tileProps: ReturnType<typeof useStripReorder>["tileProps"];
-  select: (id: string) => void;
-  setMenuId: (id: string | null) => void;
-  togglePin: (id: string, pinned: boolean) => void;
-  archive: (id: string) => void;
-  remove: (id: string) => void;
-  download: (image: GalleryImage) => void;
-  addToProject: (id: string, projectId: string) => Promise<{ already: boolean }>;
-  toggleFavorite: (key: string) => void;
-  editImage: (image: GalleryImage) => void;
-  makeVideo: (image: GalleryImage) => void;
-}
-
-class StripTileActionsBox {
-  private actions: StripTileActions | null = null;
-  set(actions: StripTileActions) {
-    this.actions = actions;
-  }
-  get(): StripTileActions {
-    return this.actions as StripTileActions;
-  }
-}
-
-function EditImageMenuItem({ onClick, onMakeVideo }: { onClick: () => void; onMakeVideo: () => void }) {
-  return (
-    <>
-      <DropdownMenuItem onClick={onClick}>
-        <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
-        Edit image
-      </DropdownMenuItem>
-      <DropdownMenuItem onClick={onMakeVideo}>
-        <HugeiconsIcon icon={FlimSlateIcon} strokeWidth={1.75} className="size-icon" />
-        Make a video
-      </DropdownMenuItem>
-    </>
-  );
-}
-
-const GalleryStripTile = memo(function GalleryStripTile({
-  image,
-  src,
-  selected,
-  menuOpen,
-  active,
-  favorite,
-  dragging,
-  cueEdge,
-  promptBoundary,
-  actions,
-}: {
-  image: GalleryImage;
-  src: string | undefined;
-  selected: boolean;
-  menuOpen: boolean;
-  active: boolean;
-  favorite: boolean;
-  dragging: boolean;
-  cueEdge: StripDropCue["edge"] | null;
-  promptBoundary: boolean;
-  actions: StripTileActionsBox;
-}) {
-  const id = image.id;
-  return (
-    <div
-      data-image-id={id}
-      data-reorder-id={id}
-      draggable={true}
-      onDragStart={(event: DragEvent<HTMLElement>) => actions.get().tileProps(id).onDragStart(event)}
-      onDragEnd={() => actions.get().tileProps(id).onDragEnd()}
-      onKeyDown={(event: ReactKeyboardEvent<HTMLElement>) => actions.get().tileProps(id).onKeyDown(event)}
-      // Desktop only: a browser's own image menu works on these thumbnails, so keep it there.
-      // Portalled children (the New project dialog) bubble here too: leave their menu alone.
-      onContextMenu={(event) => {
-        if (!isTauri || !event.currentTarget.contains(event.target as Node)) return;
-        event.preventDefault();
-        actions.get().setMenuId(id);
-      }}
-      className={cn("group relative size-16 shrink-0", dragging && "opacity-40")}
-    >
-      {promptBoundary && (
-        <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -top-1 left-2 right-2 h-px bg-border" />
-      )}
-      {cueEdge && <StripDropLine edge={cueEdge} axis="y" />}
-      <button
-        type="button"
-        onClick={() => actions.get().select(id)}
-        className="relative size-full overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {src ? (
-          <img
-            src={src}
-            alt={image.prompt}
-            draggable={false}
-            className="size-full object-cover"
-          />
-        ) : (
-          <span className="flex size-full items-center justify-center">
-            <Spinner className="size-4 text-muted-foreground" />
-          </span>
-        )}
-        {/* Selection marker on a non-focusable overlay, so the button's focus state cannot mask it. */}
-        {selected && (
-          <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-[2.5px] ring-inset ring-foreground" />
-        )}
-      </button>
-      {image.pinned && (
-        <GalleryPinBadge
-          noun="image"
-          className="bottom-0.5 left-0.5"
-          onUnpin={() => actions.get().togglePin(id, false)}
-        />
-      )}
-      <div className="absolute right-0.5 top-0.5">
-        <GalleryItemMenu
-          variant="overlay"
-          noun="image"
-          active={active}
-          open={menuOpen}
-          onOpenChange={(open) => actions.get().setMenuId(open ? id : null)}
-          pinned={Boolean(image.pinned)}
-          archived={Boolean(image.archived)}
-          favorite={favorite}
-          onToggleFavorite={() => actions.get().toggleFavorite(`image:${id}`)}
-          onTogglePin={() => actions.get().togglePin(id, !image.pinned)}
-          onToggleArchive={() => actions.get().archive(id)}
-          onDelete={() => actions.get().remove(id)}
-          onDownload={() => actions.get().download(image)}
-          onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
-          leadingItems={
-            <EditImageMenuItem
-              onClick={() => actions.get().editImage(image)}
-              onMakeVideo={() => actions.get().makeVideo(image)}
-            />
-          }
-        />
-      </div>
-    </div>
-  );
-});
-
 export function ImagesPage({
   active = true,
   onInitialReady,
@@ -2195,7 +2046,6 @@ export function ImagesPage({
   const [availableControlNets, setAvailableControlNets] = useState<DiffusionControlNetInfo[]>([]);
   const advancedOpen = useCreateView((s) => s.panelOpen && s.level === "all");
   // One result open over the wall. A tool other than Create always shows its picture.
-  const [stageOpen, setStageOpen] = useState(false);
   const [allowOversized, setAllowOversized] = usePersistedToggle(
     "unsloth_images_allow_oversized",
   );
@@ -2223,6 +2073,8 @@ export function ImagesPage({
   const sessionSeedAt = useRef(0);
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
   // Set by Vary for the next Generate only: the seed to keep and the variation seed to slerp toward.
+  // What the draft was drawn from: a second rewrite would ask for a different picture.
+  const exactCaption = useRef<string | null>(null);
   const varyOnce = useRef<{ seed: number; variationSeed: number; strength: number } | null>(null);
   // Set only around a confirmed Load anyway retry.
   const oversizedLoadOnce = useRef(false);
@@ -2395,7 +2247,6 @@ export function ImagesPage({
   const [selectorOpen, setSelectorOpen] = useState(false);
   const [aspectOpen, setAspectOpen] = useState(false);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
-  const promptBoundaries = useMemo(() => promptBoundaryIds(images), [images]);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
   // A pick made during a run takes the stage from the live preview and is not replaced by finished runs.
@@ -2447,9 +2298,6 @@ export function ImagesPage({
     galleryCache.thumbById.toRecord(),
   );
   const [srcErrors, setSrcErrors] = useState<Record<string, boolean>>({});
-  const loadingMore = useRef(false);
-  const stripRef = useRef<HTMLDivElement | null>(null);
-  const visibleIds = useRef<Set<string>>(new Set());
   // Tab switches keep this mounted, so a batch keeps generating off-tab.
   const isMounted = useRef(true);
   // The backend cancel only reaches the current denoise, so later runs must be stopped here.
@@ -3025,22 +2873,7 @@ export function ImagesPage({
   const livePreviewSrc =
     busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
   const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
-  const [viewerId, setViewerId] = useState<string | null>(null);
-  const viewerImage = viewerId ? (images.find((image) => image.id === viewerId) ?? (olderVersion?.id === viewerId ? olderVersion : null)) : null;
-  const viewerSrc = viewerImage ? srcById[viewerImage.id] : undefined;
-  if (viewerId && (!active || !viewerImage)) setViewerId(null);
-  // The strip tile whose actions menu a right-click opened. A tile's <img> would otherwise get the
-  // webview's own image menu, whose Open in New Window and Copy Image cannot act on a blob: URL.
-  const [tileMenuId, setTileMenuId] = useState<string | null>(null);
-  if (tileMenuId && (!active || !images.some((image) => image.id === tileMenuId))) setTileMenuId(null);
-  // Pruning below must not revoke the image on screen.
-  const viewerIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    viewerIdRef.current = viewerId;
-  }, [viewerId]);
-  const openViewer = () => selected && selectedSrc && setViewerId(selected.id);
-  const navigateToChat = useNavigate();
-  const revealLabel = useRevealLabel();
+  const setViewing = useCreateView((s) => s.setViewing);
 
   const ensureSrc = useCallback(async (image: GalleryImage) => {
     if (galleryCache.srcById.has(image.id) || galleryCache.inflight.has(image.id)) return;
@@ -3059,12 +2892,7 @@ export function ImagesPage({
       }
       galleryCache.srcById.set(image.id, url, bytes);
       const evicted = galleryCache.srcById.prune(
-        new Set([
-          image.id,
-          ...visibleIds.current,
-          galleryCache.selectedId ?? "",
-          viewerIdRef.current ?? "",
-        ]),
+        new Set([image.id, galleryCache.selectedId ?? ""]),
       );
       setSrcById((prev) => {
         const next = { ...prev, [image.id]: url };
@@ -3096,7 +2924,7 @@ export function ImagesPage({
       }
       galleryCache.thumbById.set(image.id, url, bytes);
       const evicted = galleryCache.thumbById.prune(
-        new Set([image.id, ...visibleIds.current, galleryCache.selectedId ?? ""]),
+        new Set([image.id, galleryCache.selectedId ?? ""]),
       );
       setThumbById((prev) => {
         const next = { ...prev, [image.id]: url };
@@ -3114,8 +2942,6 @@ export function ImagesPage({
   const pageEpoch = useRef(0);
   const resyncSeq = useRef(0);
   const refreshSeq = useRef(0);
-  // The epoch is an EDGE, so a page starting after the bump sees it unchanged.
-  const pendingShelfMutations = useRef(0);
 
   const loadGallery = useCallback(async () => {
     try {
@@ -3130,134 +2956,18 @@ export function ImagesPage({
       galleryCache.hasMore = page.has_more;
       setImages(page.images);
       setHasMore(page.has_more);
-      if (typeof IntersectionObserver === "undefined") {
-        page.images.forEach((image) => void ensureThumb(image));
-      }
     } catch {
       // Best-effort: a failed gallery load should not block the page.
     }
-  }, [ensureThumb]);
-
-  const loadMore = useCallback(async () => {
-    if (loadingMore.current || !galleryCache.hasMore) return;
-    loadingMore.current = true;
-    try {
-      // An archive during this GET shifts a record past the page boundary, where no page returns it.
-      const result = await fetchNextPage(
-        () => galleryCache.images.length,
-        () => stripEpoch.current,
-        () => pendingShelfMutations.current,
-        (offset) => getGallery(offset, PAGE_SIZE),
-      );
-      if (!result) return;
-      const page = result.page;
-      pageEpoch.current += 1;
-      setImages((prev) => {
-        const seen = new Set(prev.map((i) => i.id));
-        const next = [...prev, ...page.images.filter((i) => !seen.has(i.id))];
-        galleryCache.images = next;
-        return next;
-      });
-      galleryCache.hasMore = page.has_more;
-      setHasMore(page.has_more);
-      if (typeof IntersectionObserver === "undefined") {
-        page.images.forEach((image) => void ensureThumb(image));
-      }
-    } catch {
-      // transient; the user can scroll again to retry
-    } finally {
-      loadingMore.current = false;
-    }
-  }, [ensureThumb]);
-
-  useEffect(() => {
-    const root = stripRef.current;
-    if (!root || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.imageId;
-          if (!id) continue;
-          if (!entry.isIntersecting) {
-            visibleIds.current.delete(id);
-            continue;
-          }
-          visibleIds.current.add(id);
-          galleryCache.srcById.touch(id);
-          galleryCache.thumbById.touch(id);
-          const image = images.find((i) => i.id === id);
-          if (image) void ensureThumb(image);
-        }
-      },
-      // rootMargin applies to the ROOT box only, so the root must be the scrolling strip.
-      { root, rootMargin: "600px 0px" },
-    );
-    for (const tile of root.querySelectorAll("[data-image-id]")) io.observe(tile);
-    return () => io.disconnect();
-  }, [images, ensureThumb]);
-
-  // The preview is what the user looks at, so the selected image is fetched whether or not its tile is on screen.
-  useEffect(() => {
-    if (!selected) return;
-    void (async () => {
-      await ensureSrc(selected);
-    })();
-  }, [selected, ensureSrc]);
-
-  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
-
-  // Drop an image from the strip. `discardBlob` is for a real delete: the bytes are gone, so
-  // the object URL is revoked and any in-flight fetch discards. An archived image keeps both.
-  const dropFromStrip = useCallback((id: string, discardBlob: boolean) => {
-    if (discardBlob) {
-      galleryCache.srcById.delete(id);
-      galleryCache.thumbById.delete(id);
-      galleryCache.deleted.add(id);
-      setSrcErrors((prev) => {
-        if (!prev[id]) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setSrcById((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setThumbById((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
-    visibleIds.current.delete(id);
-    stripEpoch.current += 1;
-    // No setSelectedId inside a setImages updater: that would run a side effect during dispatch.
-    const at = galleryCache.images.findIndex((i) => i.id === id);
-    const next = removeGalleryItem(galleryCache.images, id);
-    galleryCache.images = next;
-    setImages(next);
-    setSelectedId((cur) => nextSelectedId(next, id, cur, at));
   }, []);
 
-  const handleDelete = useCallback(
-    async (id: string) => {
-      // Held for the whole round trip: the server shortens the shelf while processing this.
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        await deleteGalleryImage(id);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to delete image");
-        return;
-      }
-      pendingGallery.current?.remove(id);
-      dropFromStrip(id, true);
-      pendingShelfMutations.current -= 1;
-    },
-    [dropFromStrip],
-  );
+  useEffect(() => {
+    if (!selected) return;
+    void ensureSrc(selected);
+    void ensureThumb(selected);
+  }, [selected, ensureSrc, ensureThumb]);
+
+  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
 
   /** Unpinning can drop an image past the window and promote an unloaded one into it. */
   const resyncWindow = useCallback(
@@ -3277,18 +2987,19 @@ export function ImagesPage({
         if (!result) return false;
         const { images: collected, hasMore: more } = result;
         if (pageEpoch.current !== paged) continue;
+        // Shelved from the wall while a run is out: its late reply must not bring it back.
+        const listed = new Set(collected.map((image) => image.id));
+        for (const image of galleryCache.images) if (!listed.has(image.id)) pendingGallery.current?.remove(image.id, image);
+        for (const id of listed) pendingGallery.current?.restore(id);
         galleryCache.images = collected;
         galleryCache.hasMore = more;
         setImages(collected);
         setHasMore(more);
-        if (typeof IntersectionObserver === "undefined") {
-          collected.forEach((image) => void ensureThumb(image));
-        }
         return true;
       }
       return false;
     },
-    [ensureThumb],
+    [],
   );
 
   const refreshLoadedGallery = useCallback((select?: string) => {
@@ -3311,138 +3022,18 @@ export function ImagesPage({
     })().catch(() => void loadGallery());
   }, [loadGallery, resyncWindow]);
 
+  const showFinished = useCallback(
+    (first?: string) => {
+      refreshLoadedGallery(first);
+      void useLibraryStore.getState().refresh();
+    },
+    [refreshLoadedGallery],
+  );
   // This page stays mounted across routes, so an archive restore needs a resync.
   useEffect(() => subscribeGalleryChanged("images", refreshLoadedGallery), [refreshLoadedGallery]);
 
-  const { isFavorite, toggleFavorite } = useLibraryFavorites();
-  const pinAttempt = useRef(new Map<string, number>());
-  const pinSeq = useRef(0);
-
-  const handleTogglePin = useCallback(
-    async (id: string, pinned: boolean) => {
-      const loadedCount = galleryCache.images.length;
-      const orderBefore = pinnedOrder(galleryCache.images);
-      // A per-attempt token, not the target boolean: pin, unpin, pin stores true twice.
-      const attempt = (pinSeq.current += 1);
-      pinAttempt.current.set(id, attempt);
-      stripEpoch.current += 1;
-      const epoch = stripEpoch.current;
-      setImages((prev) => {
-        const next = applyPin(prev, id, pinned);
-        galleryCache.images = next;
-        return next;
-      });
-      try {
-        // The server stamps `pinned_at` on PATCH, so requests run one at a time to follow click order.
-        await serializeById("image-pin", () => setGalleryImageFlags(id, { pinned }));
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to pin image");
-        if (pinAttempt.current.get(id) === attempt) {
-          pinAttempt.current.delete(id);
-          stripEpoch.current += 1;
-          setImages((prev) => {
-            const next = pinned
-              ? applyPin(prev, id, false)
-              : restorePinOrder(prev, id, orderBefore);
-            galleryCache.images = next;
-            return next;
-          });
-        }
-        return;
-      }
-      if (pinAttempt.current.get(id) !== attempt) return;
-      pinAttempt.current.delete(id);
-      if (!pinned && loadedCount > 0) {
-        try {
-          await resyncWindow(loadedCount, () => stripEpoch.current === epoch);
-        } catch {
-          // Best-effort: the strip is still usable, just possibly short one image until a reload.
-        }
-      }
-    },
-    [resyncWindow],
-  );
-
-  const handleMove = useCallback(
-    async (id: string, afterId: string | null) => {
-      const next = moveGalleryItem(galleryCache.images, id, afterId);
-      if (next === galleryCache.images) return;
-      const guessedPinned = Boolean(next.find((i) => i.id === id)?.pinned);
-      const attempt = (pinSeq.current += 1);
-      pinAttempt.current.set(id, attempt);
-      stripEpoch.current += 1;
-      galleryCache.images = next;
-      setImages(next);
-      try {
-        const record = await serializeById("image-pin", () => moveGalleryImage(id, afterId));
-        if (pinAttempt.current.get(id) !== attempt) return;
-        pinAttempt.current.delete(id);
-        setImages((prev) => {
-          const patched = prev.map((i) =>
-            i.id === id ? { ...i, pinned: record.pinned, order_at: record.order_at } : i,
-          );
-          const out =
-            Boolean(record.pinned) === guessedPinned ? patched : sortGalleryItems(patched);
-          galleryCache.images = out;
-          return out;
-        });
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to move image");
-        stripEpoch.current += 1;
-        const epoch = stripEpoch.current;
-        try {
-          await resyncWindow(galleryCache.images.length, () => stripEpoch.current === epoch);
-        } catch {
-          void loadGallery();
-        }
-      }
-    },
-    [resyncWindow, loadGallery],
-  );
-  const handleQuickDownload = useCallback(
-    (image: GalleryImage) => downloadImage(image, "png", srcById[image.id]),
-    [srcById],
-  );
-  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId), { axis: "y" });
-  const imagesRef = useRef(images);
-  imagesRef.current = images;
   useGalleryImageDropSource(
-    useCallback(async (id: string) => {
-      const image = imagesRef.current.find((item) => item.id === id);
-      return image ? fetchGalleryBlob(image.url) : null;
-    }, []),
-  );
-
-  const handleArchive = useCallback(
-    async (id: string) => {
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        const archived = await setGalleryImageFlags(id, { archived: true });
-        // A concurrent refresh may already have removed the record from the strip.
-        pendingGallery.current?.remove(id, archived);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to archive image");
-        return;
-      }
-      dropFromStrip(id, false);
-      pendingShelfMutations.current -= 1;
-      const toastId = toast(
-        <button
-          type="button"
-          onClick={() => {
-            toast.dismiss(toastId);
-            useSettingsDialogStore.getState().openArchivedMedia("images");
-          }}
-          className="w-full cursor-pointer text-left"
-        >
-          You can view archived images in Settings
-        </button>,
-        { closeButton: true },
-      );
-    },
-    [dropFromStrip],
+    useCallback((id: string) => fetchGalleryBlob(`/api/inference/images/gallery/${id}/file`), []),
   );
 
   // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
@@ -3489,6 +3080,10 @@ export function ImagesPage({
 
   // `via`: "import" names what was not applied in its own toast; "vary" restores silently for the Vary run.
   const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
+    if (madeByHand(image)) {
+      toast.info("This picture was changed by hand", { description: "There are no settings that would make it again." });
+      return false;
+    }
     // An unsupported tab would fall back to Create and pair these settings with Create's draft.
     const reopened = recipeWorkflowTab(image.workflow);
     // Restoring this computer's picture brings the run back here, not to a billed provider.
@@ -4191,7 +3786,7 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
-    const watchFinished = createFinishedImageWatch(() => refreshLoadedGallery());
+    const watchFinished = createFinishedImageWatch(() => showFinished());
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
@@ -4231,7 +3826,7 @@ export function ImagesPage({
   }, [refreshLoadedGallery, refreshStatus]);
 
   const imageQueue = useImageQueue(active, (finished) => {
-    if (finished.some((job) => job.status === "done")) refreshLoadedGallery();
+    if (finished.some((job) => job.status === "done")) showFinished();
     let latest: ImageQueueJob | null = null;
     for (const job of finished) {
       if (job.status === "failed") toast.error(job.error ?? "A queued generation failed");
@@ -4731,8 +4326,34 @@ export function ImagesPage({
     [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, dropRefusedLoras, status],
   );
 
+  // Only the newest click applies: the gallery fetch can outlive a second one.
+  const editRequest = useRef(0);
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string) => {
+    (dataUrl: string, galleryId?: string, tool?: ImageEditTool) => {
+      // The stage opens on the picture being changed.
+      const claimed = editRequest.current;
+      const show = (then?: (image: GalleryImage) => void) => {
+        if (!galleryId) return;
+        void imageRecord(galleryId).then(
+          (image) => {
+            if (claimed !== editRequest.current) return;
+            pickVersion(image);
+            then?.(image);
+          },
+          () => undefined,
+        );
+      };
+      if (tool) {
+        if (!isWorkflowEnabled(tool, supported)) {
+          toast.info("The loaded model cannot do this. Pick another model.");
+          return false;
+        }
+        setWorkflow(tool);
+        handleInitChange(dataUrl, galleryId);
+        show((image) => tool === "upscale" && setPromptFor("upscale", image.prompt));
+        return true;
+      }
+      show();
       // FLUX.2 klein edits through Reference; without this fallback the source lands hidden on Create.
       const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
         ? "edit"
@@ -4756,44 +4377,10 @@ export function ImagesPage({
           description: "The loaded model cannot edit images. Load an edit model, then pick Edit.",
         });
       }
+      return true;
     },
-    [supported, setWorkflow, handleInitChange],
+    [supported, setWorkflow, setPromptFor, handleInitChange, pickVersion],
   );
-  // Only the newest click applies: the gallery fetch can outlive a second one.
-  const editRequest = useRef(0);
-  const editGalleryImage = useCallback(
-    async (image: GalleryImage) => {
-      const claimed = ++editRequest.current;
-      let dataUrl: string;
-      try {
-        const blob = await fetchGalleryBlob(image.url);
-        dataUrl = await fitImageDataUrl(await blobToDataUrl(blob), MAX_UPLOAD_IMAGE_SIDE);
-      } catch (error) {
-        if (claimed === editRequest.current) {
-          toast.error("Could not open the image for editing", {
-            description: error instanceof Error ? error.message : String(error),
-          });
-        }
-        return;
-      }
-      if (claimed === editRequest.current) applyEditSource(dataUrl, image.id);
-    },
-    [applyEditSource],
-  );
-  const makeVideoFrom = async (image: GalleryImage) => {
-    const claimed = ++editRequest.current;
-    try {
-      const dataUrl = await fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(image.url)), MAX_UPLOAD_IMAGE_SIDE);
-      if (claimed !== editRequest.current) return;
-      useVideoStartHandoffStore.getState().offer({ dataUrl });
-      void navigateToChat({ to: "/video" });
-    } catch (error) {
-      if (claimed !== editRequest.current) return;
-      toast.error("Could not open the image", {
-        description: error instanceof Error ? error.message : undefined,
-      });
-    }
-  };
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until the loaded model's workflows are known, or a later snap to Create drops the source.
   const capabilitiesKnown = external
@@ -4804,8 +4391,8 @@ export function ImagesPage({
     const source = useImageEditHandoffStore.getState().take();
     if (!source) return;
     editRequest.current += 1;
-    applyEditSource(source.dataUrl, source.galleryId);
-  }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource]);
+    if (applyEditSource(source.dataUrl, source.galleryId, source.tool)) setViewing(null);
+  }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource, setViewing]);
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
     if (busy !== null) return;
     handleModelSelect(option.id, option.meta);
@@ -4831,29 +4418,6 @@ export function ImagesPage({
     ) : (
       emptyNote
     );
-  const editImageItem = (image: GalleryImage) => (
-    <EditImageMenuItem
-      onClick={() => void editGalleryImage(image)}
-      onMakeVideo={() => void makeVideoFrom(image)}
-    />
-  );
-  // Refreshed after every commit, read only from tile event handlers, so new page closures never re-render a tile.
-  const [stripTileActions] = useState(() => new StripTileActionsBox());
-  useLayoutEffect(() => {
-    stripTileActions.set({
-      tileProps: stripReorder.tileProps,
-      select: pickImage,
-      setMenuId: setTileMenuId,
-      togglePin: (id, pinned) => void handleTogglePin(id, pinned),
-      archive: (id) => void handleArchive(id),
-      remove: (id) => void handleDelete(id),
-      download: (image) => void handleQuickDownload(image),
-      addToProject: addGalleryImageToProject,
-      toggleFavorite,
-      editImage: (image) => void editGalleryImage(image),
-      makeVideo: (image) => void makeVideoFrom(image),
-    });
-  });
   const { openCrop: openInpaintCrop, cropDialog: inpaintCropDialog } = useImageCrop(
     initImage,
     handleInitChange,
@@ -5499,36 +5063,12 @@ export function ImagesPage({
     revertPick,
   ]);
 
-  // A counter, not effect cleanup, retires a lookup: clearing the query must not cancel its own.
   const routedItem = active ? routeSearch?.item : undefined;
-  const routedLookup = useRef(0);
-  useEffect(() => {
-    if (!active) routedLookup.current += 1;
-  }, [active]);
   useEffect(() => {
     if (!routedItem) return;
-    const lookup = ++routedLookup.current;
     void navigateSelf({ to: "/images", search: {}, replace: true });
-    void loadGalleryUntil({
-      has: () => galleryCache.images.some((entry) => entry.id === routedItem),
-      count: () => galleryCache.images.length,
-      hasMore: () => galleryCache.hasMore,
-      refresh: loadGallery,
-      loadMore,
-      busy: () => loadingMore.current,
-      cancelled: () => lookup !== routedLookup.current,
-    }).then((found) => {
-      if (lookup !== routedLookup.current) return;
-      if (found) {
-        pickImage(routedItem);
-        setStageOpen(true);
-      } else {
-        toast(translate("library.toast.imageNotFound"), {
-          description: translate("library.toast.notFoundDescription"),
-        });
-      }
-    });
-  }, [routedItem, navigateSelf, loadGallery, loadMore, pickImage]);
+    setViewing(`image:${routedItem}`);
+  }, [routedItem, navigateSelf, setViewing]);
 
   // `keepLoras` carries the selection even when this page did not load the resident model.
   const reapplyLoad = useCallback((keepLoras: boolean): boolean => {
@@ -6348,6 +5888,8 @@ export function ImagesPage({
     }
     const allowOversizedSent = allowOversizedField(allowOversized, oversizedOnce.current) === true;
     oversizedOnce.current = false;
+    const exact = exactCaption.current;
+    exactCaption.current = null;
     const vary = sdCaps?.variation_seed ? varyOnce.current : null;
     varyOnce.current = null;
     if (!prompt.trim()) {
@@ -6554,7 +6096,8 @@ export function ImagesPage({
         ),
         ...shiftRequestFields(shiftControl, shiftValue),
         ...fastCfgRequestFields(fastCfgShown, fastCfgOn, fastCfgEnd),
-        ...enhancePromptRequestField(upsamplerCapability, enhanceOn),
+        ...enhancePromptRequestField(upsamplerCapability, enhanceOn && exact === null),
+        ...(exact !== null && exact !== prompt.trim() ? { prompt: exact, saved_prompt: prompt.trim() } : {}),
         ...condFields,
         ...detailerRequestField(detailerOn, detailerReady, detailerOptions),
         // Drop empty and zero-weight rows and trim hand-typed repo ids, so the recipe records only
@@ -6614,7 +6157,7 @@ export function ImagesPage({
     // visibilitychange listener, so a throttled tab catches up when visible.
     let pollInFlight = false;
     // As the response does at the end: the first image of the batch is the one on the stage.
-    const watchFinished = createFinishedImageWatch(refreshLoadedGallery);
+    const watchFinished = createFinishedImageWatch(showFinished);
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
@@ -6715,7 +6258,7 @@ export function ImagesPage({
           setSessionSeed(runSeed);
         }
         // Asked for enhancement and did not get it: say so once, without blocking the result.
-        if (enhanceOn && upsamplerCapability.supported) {
+        if (enhanceOn && exact === null && upsamplerCapability.supported) {
           const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
           if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
         }
@@ -7039,22 +6582,30 @@ export function ImagesPage({
     });
   }, [oversizedRetryQueued, busy, handleGenerateWithRecall]);
 
-  const canVary =
-    runsHere && Boolean(status?.loaded && sdCaps?.variation_seed) && workflow === "create" && selected !== null &&
-    canVaryImage(selected, status?.display_repo_id ?? status?.repo_id ?? null);
-  const varyBlocked = canVary && selected ? varyBlockedReason(selected, loraCapable, sdCaps, status ?? {}) : null;
-  // Vary runs the SELECTED image's recipe, not the form: restore it, then generate once the form has rendered.
+  const offersVary = runsHere && Boolean(status?.loaded && sdCaps?.variation_seed);
+  // Vary runs the image's own recipe, not the form: restore it, then generate once the form has rendered.
   const [varyQueued, setVaryQueued] = useState(false);
-  const handleVary = useCallback(() => {
-    if (busy !== null || !selected || !sdCaps?.variation_seed || varyBlocked) return;
-    varyOnce.current = {
-      seed: selected.seed,
-      variationSeed: randomVariationSeed(),
-      strength: sdCaps.vary_strength ?? FALLBACK_VARY_STRENGTH,
-    };
-    restoreSettings(selected, true, "vary");
-    setVaryQueued(true);
-  }, [busy, restoreSettings, sdCaps, selected, varyBlocked]);
+  const handleVary = useCallback(
+    (image: GalleryImage) => {
+      if (busy !== null || !sdCaps?.variation_seed) return;
+      const blocked = canVaryImage(image, status?.display_repo_id ?? status?.repo_id ?? null)
+        ? varyBlockedReason(image, loraCapable, sdCaps, status ?? {})
+        : "Only an image this model made from a prompt can be varied.";
+      if (blocked) {
+        toast.info(blocked);
+        return;
+      }
+      varyOnce.current = {
+        seed: image.seed,
+        variationSeed: randomVariationSeed(),
+        strength: sdCaps.vary_strength ?? FALLBACK_VARY_STRENGTH,
+      };
+      restoreSettings(image, true, "vary");
+      setViewing(null);
+      setVaryQueued(true);
+    },
+    [busy, loraCapable, restoreSettings, sdCaps, setViewing, status],
+  );
   useEffect(() => {
     if (!varyQueued || busy !== null) return;
     setVaryQueued(false);
@@ -7423,43 +6974,14 @@ export function ImagesPage({
       <LoadedBuildSummary status={status} />
     </>
   );
-  const stageShown = stageOpen || workflow !== "create";
-  const showWall = () => {
-    setStageOpen(false);
-    if (workflow !== "create") setWorkflow("create");
-  };
-  const openWallItem = (item: LibraryItem) => {
-    const media = wallMedia(item.id);
-    const id = item.id.slice(item.id.indexOf(":") + 1);
-    if (media === "video") void navigateToChat({ to: "/video", search: { item: id } });
-    else if (media === "audio") void navigateToChat({ to: "/audio", search: { item: id } });
-    else if (images.some((image) => image.id === id)) {
-      pickImage(id);
-      setStageOpen(true);
-    } else void navigateSelf({ to: "/images", search: { item: id } });
-  };
-  const wallMenu = (item: LibraryItem) => {
-    const id = wallMedia(item.id) === "image" ? item.id.slice("image:".length) : null;
-    const image = id ? images.find((candidate) => candidate.id === id) : undefined;
-    if (!image) return null;
-    return (
-      <GalleryItemMenu
-        variant="overlay"
-        noun="image"
-        active={active}
-        pinned={Boolean(image.pinned)}
-        archived={Boolean(image.archived)}
-        favorite={isFavorite(item.id)}
-        onToggleFavorite={() => toggleFavorite(item.id)}
-        onTogglePin={() => void handleTogglePin(image.id, !image.pinned)}
-        onToggleArchive={() => void handleArchive(image.id)}
-        onDelete={() => void handleDelete(image.id)}
-        onDownload={() => void handleQuickDownload(image)}
-        onAddToProject={(projectId) => addGalleryImageToProject(image.id, projectId)}
-        leadingItems={editImageItem(image)}
-      />
+  const stageShown = workflow !== "create";
+  const showWall = () => setWorkflow("create");
+  const withImage = (item: LibraryItem, use: (image: GalleryImage) => unknown) =>
+    void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
+      toast.error("Could not open the image", { description: error instanceof Error ? error.message : undefined }),
     );
-  };
+  const saveAs = (item: LibraryItem, format: ImageExportFormat) =>
+    withImage(item, (image) => downloadImage(image, format, srcById[image.id]));
   const outputRatio =
     workflow === "create" || workflow === "reference"
       ? width / height
@@ -7468,7 +6990,7 @@ export function ImagesPage({
         : 1;
   const wallPending: WallPending[] =
     busy === "generating"
-      ? Array.from({ length: Math.min(batchSize, MAX_PENDING_TILES) }, (_, index) => ({
+      ? Array.from({ length: Math.min(Math.max(1, batchSize - (genStep?.finished?.length ?? 0)), MAX_PENDING_TILES) }, (_, index) => ({
           id: `pending-${index}`,
           ratio: outputRatio,
           label: genStep ? wallStepLabel(genStep) : "Starting…",
@@ -7476,7 +6998,10 @@ export function ImagesPage({
           preview: index === 0 ? livePreviewSrc : undefined,
         }))
       : [];
-  const toolList: CreateTool[] = WORKFLOW_TABS.map(({ id, label, icon }) => ({
+  // The viewer edits and extends; this bar is for what it cannot do, and the tool in use.
+  const toolList: CreateTool[] = WORKFLOW_TABS.filter(
+    ({ id }) => id === workflow || ["transform", "inpaint", "upscale", "reference"].includes(id),
+  ).map(({ id, label, icon }) => ({
     id,
     label,
     icon,
@@ -7484,7 +7009,6 @@ export function ImagesPage({
   }));
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
-    setStageOpen(true);
     setWorkflow(next);
     if (next === "create" || !stagePicture || (initImage && initSourceId === stagePicture.id)) return;
     const claimed = ++editRequest.current;
@@ -7516,8 +7040,7 @@ export function ImagesPage({
     } else if (generateButton.action === "queue") handleQueue();
     else void handleGenerateWithRecall();
   };
-  const enhanceable = (image: GalleryImage | null | undefined) =>
-    Boolean(image?.draft) && !external && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
+  const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const [enhanceQueued, setEnhanceQueued] = useState(false);
   const enhanceDraft = async (image: GalleryImage) => {
     const full = image.draft;
@@ -7531,8 +7054,10 @@ export function ImagesPage({
       return;
     }
     if (claimed !== editRequest.current) return;
+    setViewing(null);
     setWorkflow("upscale");
     setPromptFor("upscale", image.prompt);
+    exactCaption.current = image.enhanced_prompt?.trim() || image.prompt;
     handleInitChange(source, image.id);
     setUpscaleFactor(Math.min(4, Math.max(1, full.width / image.width)));
     setUpscaleStrength(DRAFT_DETAIL);
@@ -7744,7 +7269,7 @@ export function ImagesPage({
           </div>
         </>
       ) : (
-        <CreateHeader back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
+        <CreateHeader shelf="images" back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
           <MediaApiButton
             kind="images"
             model={status?.loaded ? (status.repo_id ?? null) : null}
@@ -7801,58 +7326,60 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
-            {viewerImage && viewerSrc && (
-              <MediaViewer
-                open={true}
-                onOpenChange={(open) => !open && setViewerId(null)}
-                title={viewerImage.prompt || t("library.viewer.untitledImage")}
-                meta={`Generated · ${viewerImage.width} × ${viewerImage.height}`}
-                media={true}
-                noun="image"
-                actions={{
-                  primary: {
-                    label: t("library.menu.chatAboutThis"),
-                    icon: MessageCircleIcon,
-                    onClick: () =>
-                      void chatAboutMedia(
-                        navigateToChat,
-                        // WebKit shows the object URL but cannot refetch it.
-                        () => fetchGalleryResponse(viewerImage.url),
-                        viewerImage.prompt,
-                        "image",
-                      ),
-                  },
-                  onDownload: () => void handleQuickDownload(viewerImage),
-                  reveal: revealLabel
-                    ? { label: revealLabel, onClick: () => revealInFolder(`image:${viewerImage.id}`) }
-                    : undefined,
-                  favorite: isFavorite(`image:${viewerImage.id}`),
-                  onToggleFavorite: () => toggleFavorite(`image:${viewerImage.id}`),
-                  onAddToProject: (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
-                  onDelete: () => {
-                    setViewerId(null);
-                    void handleDelete(viewerImage.id);
-                  },
-                }}
-              >
-                <img src={viewerSrc} alt={viewerImage.prompt} className="size-full object-contain" />
-              </MediaViewer>
-            )}
+            <WallViewer
+              active={active && pageMode === "create"}
+              kind="image"
+              extra={(item) => (
+                <>
+                  {item.media?.draft && canEnhance && (
+                    <ViewerPill
+                      icon={SparklesIcon}
+                      label="Enhance"
+                      title="Finish this draft at full size. Small details may change."
+                      onClick={() => withImage(item, enhanceDraft)}
+                    />
+                  )}
+                  <ViewerRecipe
+                    id={item.id.slice("image:".length)}
+                    onRestore={(image, exact) => {
+                      setViewing(null);
+                      restoreSettings(image, exact);
+                    }}
+                  />
+                </>
+              )}
+              tools={(item) => (
+                <>
+                  {offersVary && !item.media?.edited && (
+                    <DropdownMenuItem
+                      disabled={busy !== null}
+                      title={`Re-runs this image's own settings and seed with a new variation seed at strength ${sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes`}
+                      onClick={() => withImage(item, handleVary)}
+                    >
+                      <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-icon" />
+                      Vary
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => saveAs(item, "png")}>Save as PNG</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => saveAs(item, "jpeg")}>Save as JPEG (smaller)</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => saveAs(item, "webp")}>Save as WebP</DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => useSettingsDialogStore.getState().openDialog("library")}
+                    className="justify-between gap-4 text-muted-foreground"
+                  >
+                    Info stamp
+                    <span className="text-xs">{imageInfoStamp ? "On" : "Off"}</span>
+                  </DropdownMenuItem>
+                </>
+              )}
+            />
             <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
               <MediaWall
                 active={active && !stageShown}
                 pending={wallPending}
-                onOpen={openWallItem}
                 onUsePrompt={(item) => setPromptFor("create", wallPrompt(item))}
-                tileMenu={wallMenu}
-                onEnhance={
-                  external || busy !== null || !status?.loaded || !isWorkflowEnabled("upscale", supported)
-                    ? undefined
-                    : (item) => {
-                        const draft = images.find((image) => `image:${image.id}` === item.id);
-                        if (draft) void enhanceDraft(draft);
-                      }
-                }
+                onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 empty={
                   <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
                     <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
@@ -7922,11 +7449,11 @@ export function ImagesPage({
                           role="button"
                           tabIndex={0}
                           aria-label={openImageLabel(t, selected.prompt)}
-                          onClick={openViewer}
+                          onClick={() => setViewing(`image:${selected.id}`)}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
-                              openViewer();
+                              setViewing(`image:${selected.id}`);
                             }
                           }}
                           className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
@@ -7944,25 +7471,11 @@ export function ImagesPage({
                           onClick={(event) => {
                             // Safari does not focus a clicked button, and the viewer returns focus to what had it.
                             event.currentTarget.focus();
-                            openViewer();
+                            setViewing(`image:${selected.id}`);
                           }}
                         >
                           <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
                         </Button>
-                        <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
-                        {enhanceable(selected) && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="gap-1.5"
-                            title="Finish this draft at full size. Small details may change."
-                            disabled={busy !== null}
-                            onClick={() => void enhanceDraft(selected)}
-                          >
-                            <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-4" />
-                            Enhance
-                          </Button>
-                        )}
                         {comparable && (
                           <Button
                             size="sm"
@@ -7976,55 +7489,6 @@ export function ImagesPage({
                             Before
                           </Button>
                         )}
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild={true}>
-                            <Button size="sm" variant="ghost" className="gap-1.5">
-                              <HugeiconsIcon icon={Download01Icon} className="size-4" />
-                              Download
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem
-                              onClick={() => void downloadImage(selected, "png", selectedSrc)}
-                            >
-                              PNG (lossless)
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() => void downloadImage(selected, "jpeg", selectedSrc)}
-                            >
-                              JPEG (smaller)
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() => void downloadImage(selected, "webp", selectedSrc)}
-                            >
-                              WebP
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              onClick={() => useSettingsDialogStore.getState().openDialog("library")}
-                              className="justify-between gap-4 text-muted-foreground"
-                            >
-                              Info stamp
-                              <span className="text-xs">{imageInfoStamp ? "On" : "Off"}</span>
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                        <GalleryItemMenu
-                          noun="image"
-                          active={active}
-                          pinned={Boolean(selected.pinned)}
-                          archived={Boolean(selected.archived)}
-                          favorite={isFavorite(`image:${selected.id}`)}
-                          onToggleFavorite={() => toggleFavorite(`image:${selected.id}`)}
-                          onTogglePin={() =>
-                            void handleTogglePin(selected.id, !selected.pinned)
-                          }
-                          onToggleArchive={() => void handleArchive(selected.id)}
-                          onDelete={() => void handleDelete(selected.id)}
-                          onDownload={() => void handleQuickDownload(selected)}
-                          onAddToProject={(projectId) => addGalleryImageToProject(selected.id, projectId)}
-                          leadingItems={editImageItem(selected)}
-                        />
                       </div>
                     </>
                   ) : selected ? (
@@ -8096,55 +7560,6 @@ export function ImagesPage({
                   )}
                 </div>
               </div>
-              {(images.length > 0 || busy === "generating") && (
-                <div
-                  ref={stripRef}
-                  {...stripReorder.stripProps}
-                  aria-label="History"
-                  className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 [scrollbar-width:none] @max-[40rem]:hidden"
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) void loadMore();
-                  }}
-                >
-                  {busy === "generating" && (
-                    <button
-                      type="button"
-                      data-testid="images-live-tile"
-                      aria-label="Follow the running generation"
-                      title="Follow the running generation"
-                      onClick={() => setPickedDuringRun(false)}
-                      className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
-                    >
-                      {livePreviewSrc ? (
-                        <img src={livePreviewSrc} alt="" className="size-full object-cover" />
-                      ) : (
-                        <Spinner className="size-5 text-muted-foreground" />
-                      )}
-                    </button>
-                  )}
-                  {images.map((image) => (
-                    <GalleryStripTile
-                      key={image.id}
-                      image={image}
-                      src={thumbById[image.id] ?? srcById[image.id]}
-                      selected={!stagePreviewSrc && image.id === selected?.id}
-                      menuOpen={tileMenuId === image.id}
-                      active={active}
-                      favorite={isFavorite(`image:${image.id}`)}
-                      dragging={stripReorder.draggingId === image.id}
-                      cueEdge={stripReorder.cue?.id === image.id ? stripReorder.cue.edge : null}
-                      promptBoundary={promptBoundaries.has(image.id)}
-                      actions={stripTileActions}
-                    />
-                  ))}
-                  {hasMore && (
-                    <div className="flex size-16 shrink-0 items-center justify-center">
-                      <Spinner className="size-4 text-muted-foreground" />
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
             <CreateDock>
               <GenerationQueuePanel
@@ -8333,31 +7748,6 @@ export function ImagesPage({
                         >
                           {drafting && generateButton.action !== "queue" && generateButton.label === "Generate" ? (batchSize * count > 1 ? "Generate drafts" : "Generate draft") : generateButton.label}
                         </Button>
-                        {canVary && (
-                          <Tooltip>
-                            <TooltipTrigger asChild={true}>
-                              {/* A disabled button gets no pointer events; the span keeps the reason reachable. */}
-                              <span className="relative z-10 inline-flex">
-                                <Button
-                                  className="text-ui-13"
-                                  variant="secondary"
-                                  disabled={busy !== null || varyBlocked !== null}
-                                  onClick={handleVary}
-                                >
-                                  Vary
-                                </Button>
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {varyBlocked ?? (
-                                <>
-                                  Restore the selected image&apos;s settings and re-run its seed with a new variation seed at
-                                  strength {sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes
-                                </>
-                              )}
-                            </TooltipContent>
-                          </Tooltip>
-                        )}
                         {reloadPending && !external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
                           <Tooltip>
                             <TooltipTrigger asChild={true}>

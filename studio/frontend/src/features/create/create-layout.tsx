@@ -20,6 +20,7 @@ import {
   useState,
 } from "react";
 
+import { StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
 import { Button } from "@/components/ui/button";
@@ -43,9 +44,12 @@ import {
   type MediaRailKind,
   useMediaRailWidth,
 } from "@/hooks/use-media-rail-width";
+import { useSettingsDialogStore } from "@/features/settings";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import type { GalleryKind } from "@/lib/gallery-flags";
 import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { NO_SELECTION } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
 import { type SettingsLevel, TILE_HEIGHT, useCreateView } from "./create-store";
@@ -59,14 +63,22 @@ const FILTERS: { value: WallFilter; label: string }[] = [
   { value: "favorites", label: "Favorites" },
 ];
 
+const ORIGINS = [
+  { value: "all", label: "Everything" },
+  { value: "created", label: "Created from a prompt" },
+  { value: "edits", label: "Edits" },
+] as const;
+
 const TAB =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 rounded-full px-3 font-heading text-ui-14 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
 
 /** What the wall shows, its search and its tile size; `back` replaces the tabs while one result is open. */
 export function CreateHeader({
+  shelf,
   back,
   children,
 }: {
+  shelf: GalleryKind;
   back?: { label: string; onClick: () => void };
   children?: ReactNode;
 }) {
@@ -77,6 +89,12 @@ export function CreateHeader({
   const setQuery = useCreateView((s) => s.setQuery);
   const tileHeight = useCreateView((s) => s.tileHeight);
   const setTileHeight = useCreateView((s) => s.setTileHeight);
+  const origin = useCreateView((s) => s.origin);
+  const setOrigin = useCreateView((s) => s.setOrigin);
+  const stacked = useCreateView((s) => s.stacked);
+  const setStacked = useCreateView((s) => s.setStacked);
+  const setPicked = useCreateView((s) => s.setPicked);
+  const navigate = useNavigate();
   const [searching, setSearching] = useState(query !== "");
   return (
     <div
@@ -171,6 +189,23 @@ export function CreateHeader({
                 onClick={() => setSearching(true)}
               />
             )}
+            <StripMenu
+              active={true}
+              noun="results"
+              shelf={shelf}
+              filter={origin}
+              filters={ORIGINS}
+              onFilter={setOrigin}
+              stacked={stacked}
+              onStacked={setStacked}
+              onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
+              onOpenLibrary={() =>
+                void navigate({ to: "/library", search: { show: shelf } })
+              }
+              onOpenArchive={() =>
+                useSettingsDialogStore.getState().openArchivedMedia(shelf)
+              }
+            />
             <input
               type="range"
               aria-label="Tile size"

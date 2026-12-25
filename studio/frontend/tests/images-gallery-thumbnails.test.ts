@@ -26,41 +26,18 @@ function between(text: string, start: string, end: string): string {
 
 const page = source("../src/features/images/images-page.tsx");
 
-test("strip tiles fetch and show thumbnails, falling back to a cached original", () => {
-  // The strip hands each tile its thumbnail (or the cached original); the tile draws it or a spinner.
-  const strip = between(page, "{images.map((image) => (", "{hasMore && (");
-  assert.ok(strip.includes("src={thumbById[image.id] ?? srcById[image.id]}"));
-  const tile = between(page, "const GalleryStripTile = memo(", "{/* Selection marker");
-  assert.ok(tile.includes("{src ? ("));
-  assert.ok(tile.includes("src={src}"));
-
-  const observer = between(page, "const io = new IntersectionObserver(", "return () => io.disconnect();");
-  assert.ok(observer.includes("void ensureThumb(image);"));
-  assert.ok(!observer.includes("ensureSrc("));
-  assert.ok(page.includes("fetchGalleryObjectUrl(galleryThumbnailUrl(image.url))"));
-  const thumbPrune = between(page, "galleryCache.thumbById.prune(", ");");
-  assert.ok(thumbPrune.includes("galleryCache.selectedId"));
-});
-
 test("the canvas, viewer and downloads read only the original", () => {
   assert.ok(page.includes("const selectedSrc = selected ? srcById[selected.id] : undefined;"));
-  assert.ok(page.includes("const viewerSrc = viewerImage ? srcById[viewerImage.id] : undefined;"));
-  const preview = between(page, "// The preview is what the user looks at", "// Drop an image from the strip.");
-  assert.ok(preview.includes("await ensureSrc(selected);"));
+  assert.ok(page.includes("void ensureSrc(selected);"));
 
   // The live denoise preview branch comes first while a run is in flight.
   const canvas = between(page, ") : selected && selectedSrc ? (", ") : selected ? (");
   assert.ok(canvas.includes("src={selectedSrc}"));
   assert.ok(canvas.includes("<CompareSlider before={before} after={selectedSrc}"));
-  for (const format of ["png", "jpeg", "webp"]) {
-    assert.ok(canvas.includes(`downloadImage(selected, "${format}", selectedSrc)`));
-  }
   assert.ok(!canvas.includes("thumbById"));
   assert.ok(!canvas.includes("selectedThumb"));
 
-  const quickDownload = between(page, "const handleQuickDownload = useCallback(", "const stripReorder");
-  assert.ok(quickDownload.includes("srcById[image.id]"));
-  assert.ok(!quickDownload.includes("thumbById"));
+  assert.ok(page.includes("downloadImage(image, format, srcById[image.id])"));
   // Without a cached original, the download fetches the full PNG, never a thumbnail.
   const download = between(page, "async function downloadImage(", "\n}\n");
   assert.ok(download.includes("fetchGalleryBlob(image.url)"));
@@ -70,7 +47,7 @@ test("the canvas, viewer and downloads read only the original", () => {
 test("the thumbnail placeholder offers no action that needs the original", () => {
   const placeholder = between(page, ") : selected ? (", ') : busy === "generating" ? null : (');
   assert.ok(placeholder.includes("src={selectedThumb}"));
-  for (const action of ["downloadImage", "openViewer", "GalleryItemMenu", "RecipePopover"]) {
+  for (const action of ["downloadImage", "setViewing"]) {
     assert.ok(!placeholder.includes(action), action);
   }
 });
@@ -83,7 +60,7 @@ test("the live denoise preview shows only the in-flight preview and offers no ac
   );
   const live = between(page, "{stagePreviewSrc ? (", ") : selected && selectedSrc ? (");
   assert.ok(live.includes("src={stagePreviewSrc}"));
-  for (const forbidden of ["selectedSrc", "thumbById", "selectedThumb", "downloadImage", "openViewer", "GalleryItemMenu"]) {
+  for (const forbidden of ["selectedSrc", "thumbById", "selectedThumb", "downloadImage", "setViewing"]) {
     assert.ok(!live.includes(forbidden), forbidden);
   }
 });
@@ -93,19 +70,14 @@ test("an image picked during a run takes the stage from the live preview until t
   const pick = between(page, "const pickImage = useCallback((id: string) => {", "}, []);");
   assert.ok(pick.includes("galleryCache.selectedId = id;"));
   assert.ok(pick.includes("setSelectedId(id);") && pick.includes("setPickedDuringRun(true);"));
-  assert.ok(page.includes("select: pickImage,"));
-  assert.ok(page.includes("pickImage(routedItem);"));
   assert.ok(page.includes("() => galleryCache.selectedId,"));
-  const liveTile = between(page, 'data-testid="images-live-tile"', "</button>");
-  assert.ok(liveTile.includes("onClick={() => setPickedDuringRun(false)}"));
   assert.ok(page.includes("localRun.current = true;\n    setPickedDuringRun(false);"));
   assert.match(
     page,
     /pickedDuringRun &&\s*pickReleased\(\{\s*statusKnown: generateProbed && imageQueue\.polled,\s*generating: busy === "generating",\s*queueBusy: queueBusy\(imageQueue\.jobs\),/,
   );
-  assert.match(page, /const archived = await setGalleryImageFlags\(id, \{ archived: true \}\);[\s\S]{0,180}pendingGallery\.current\?\.remove\(id, archived\)/);
   assert.ok(page.includes("if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);"));
-  assert.ok(page.includes('if (finished.some((job) => job.status === "done")) refreshLoadedGallery();'));
+  assert.ok(page.includes('if (finished.some((job) => job.status === "done")) showFinished();'));
   assert.match(page, /setGenStep\(null\);\s*refreshLoadedGallery\(\);\s*void refreshStatus\(\);/);
   const refresh = between(page, "const refreshLoadedGallery = useCallback((select?: string) => {", "}, [loadGallery, resyncWindow]);");
   assert.match(
@@ -114,5 +86,4 @@ test("an image picked during a run takes the stage from the live preview until t
   );
   // An image the running batch just finished takes the stage unless the user picked another one.
   assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
-  assert.ok(page.includes("selected={!stagePreviewSrc && image.id === selected?.id}"));
 });

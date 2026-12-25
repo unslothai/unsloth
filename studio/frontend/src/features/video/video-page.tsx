@@ -11,8 +11,6 @@ import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import {
   type DragEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -28,7 +26,6 @@ import {
   ArrowUpDownIcon,
   Clock01Icon,
   Cancel01Icon,
-  Download01Icon,
   FlimSlateIcon,
   HistoryIcon,
   ImageCropIcon,
@@ -37,7 +34,6 @@ import {
   Refresh01Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
-import { Volume02Icon } from "@/lib/volume-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Shuffle } from "lucide-react";
 
@@ -56,6 +52,7 @@ import {
   HeaderButton,
   MediaSwitch,
   MediaWall,
+  WallViewer,
   RatioGlyph,
   SettingsToggle,
   type WallPending,
@@ -69,6 +66,7 @@ import {
   loadedModelRef,
   modelSettings,
   sameSettings,
+  useCreateView,
   useModelSettings,
   CREATE_PANEL_BODY,
   ComposerPrompt,
@@ -76,14 +74,13 @@ import {
 import type { LibraryItem } from "@/features/library";
 import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
-import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
-import { ReloadPendingNote } from "@/components/media-generate-bar";
+import {
+  ReloadPendingNote,
+} from "@/components/media-generate-bar";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
-import { MediaViewer } from "@/components/media-viewer";
-import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { ViewerPill } from "@/components/media-viewer";
+import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
-import { StripDropLine } from "@/components/gallery-strip-reorder";
-import { type StripDropCue, useStripReorder } from "@/hooks/use-strip-reorder";
 import { ImageDropzone } from "@/components/image-dropzone";
 import { MediaApiButton } from "@/components/media-api-button";
 import { LibraryPageLink, SiblingMediaPageLink } from "@/components/media-page-link";
@@ -99,13 +96,7 @@ import {
   TrainBaseSelector,
   type TrainFamilyOption,
 } from "@/features/images/train/train-base-selector";
-import { translate, useT } from "@/i18n";
-import {
-  chatAboutMedia,
-  revealInFolder,
-  useLibraryFavorites,
-  useRevealLabel,
-} from "@/features/library";
+import { translate } from "@/i18n";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { useImageDownloadConsent } from "@/features/images/image-download-consent";
 import {
@@ -162,20 +153,10 @@ import {
 } from "@/features/media-catalog";
 import { type RestyleRecipe, VideoRestylePanel } from "./restyle-panel";
 import { checkMediaCodecsOnce, desktopMissingMediaCodecPackages } from "./media-codec-notice";
-import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { FullInstallDialog } from "@/features/settings/components/full-install-dialog";
 import { useFullInstallBringsVideo } from "@/hooks/use-full-install-upgrade";
 import {
-  applyPin,
-  fetchNextPage,
-  fetchWhileStable,
-  moveGalleryItem,
-  nextSelectedId,
-  pinnedOrder,
-  removeGalleryItem,
-  restorePinOrder,
-  serializeById,
-  sortGalleryItems,
+  notifyGalleryChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
 import {
@@ -189,16 +170,6 @@ import { useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { usePendingReload } from "@/hooks/use-pending-reload";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -208,10 +179,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuTrigger,
+  DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
@@ -378,9 +347,7 @@ import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot 
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { WAITING_FOR_PREVIOUS_LOAD, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
-import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
-import { BlobUrlCache } from "@/lib/blob-url-cache";
 
 import { videoFailureToast } from "./generation-failure";
 import {
@@ -437,14 +404,8 @@ import {
   type VideoLoadRequest,
   type VideoStatus,
   cancelVideoGeneration,
-  clearVideoGallery,
-  deleteGalleryVideo,
-  addGalleryVideoToProject,
-  moveGalleryVideo,
-  setGalleryVideoFlags,
   fetchGalleryVideoExport,
   fetchGalleryVideoSignedUrl,
-  fetchGalleryVideoThumbnail,
   generateVideo,
   getVideoGallery,
   getVideoGenerateProgress,
@@ -463,8 +424,6 @@ import { isGuardrailInstallRefusal, runGuardrailInstall } from "./cosmos-guardra
 import { isAccountOwner } from "@/features/auth";
 import { getAuthSessionMark } from "@/features/auth/session";
 import { stopButtonLabel } from "@/features/images/lib/generation-stop";
-import { type Playback, fetchWithFreshLink, playWithMutedFallback, readPlayback } from "./viewer";
-import { videoThumbnailQueue, withThumbnailRetries } from "./thumbnail-request-queue";
 import {
   type QueuedVideo,
   VIDEO_QUEUE_POLL_MS,
@@ -474,7 +433,6 @@ import {
   queuedVideoLabel,
   queuedVideoNext,
 } from "./video-queue";
-import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
 const VIDEO_EXAMPLE_PROMPT =
   "A slow cinematic shot down a quiet Kyoto street at sunrise, cherry blossom petals drifting in the air, a shopkeeper opening a wooden storefront, warm natural light.";
@@ -546,50 +504,8 @@ const FALLBACK_FRAME_OFFSET = 1;
 const FALLBACK_FPS = 24;
 const FALLBACK_DURATION_TARGETS = [1, 2, 3, 5];
 
-// Module cache so a tab switch re-renders instantly.
-const galleryCache: {
-  videos: GalleryVideo[];
-  hasMore: boolean;
-  selectedId: string | null;
-  quant: string | null;
-  // Signed links expire and their secret is per-process while this cache survives, so re-mint.
-  srcById: Map<string, { url: string; mintedAt: number }>;
-  thumbnailById: BlobUrlCache;
-  thumbnailInflight: Map<string, Promise<boolean>>;
-  thumbnailFailed: Set<string>;
-  // Re-minted once after a media error, so a broken clip cannot loop.
-  refreshed: Set<string>;
-  inflight: Set<string>;
-  // Deleted mid-mint, so a late reply is not cached. Clear-all bumps the epoch instead.
-  deleted: Set<string>;
-  /** A terminal progress snapshot taken before the archive must not return the clip to the strip. */
-  archived: Set<string>;
-  epoch: number;
-} = {
-  videos: [],
-  hasMore: false,
-  selectedId: null,
-  quant: null,
-  srcById: new Map(),
-  thumbnailById: new BlobUrlCache(32 * 1024 * 1024),
-  thumbnailInflight: new Map(),
-  thumbnailFailed: new Set(),
-  refreshed: new Set(),
-  inflight: new Set(),
-  deleted: new Set(),
-  archived: new Set(),
-  epoch: 0,
-};
-
-// Re-mint a cached signed link once it is this old, well inside the backend expiry window.
-const VIDEO_LINK_REFRESH_MS = 6 * 60 * 60 * 1000;
-
-const PAGE_SIZE = 50;
-
-const INLINE_PLAYBACK: Playback = { time: 0, playing: false, muted: true, volume: 1 };
-
-// Extra passes only happen when pagination moved mid-fetch.
-const RESYNC_MAX_ATTEMPTS = 3;
+// Survives a tab switch.
+const galleryCache: { quant: string | null } = { quant: null };
 
 type VideoExportFormat = "mp4" | "webm" | "gif";
 
@@ -637,11 +553,6 @@ const CONDITIONING_INPUTS: Record<string, string> = {
   ref2va: "the references",
   v2v: "the clip to continue",
 };
-
-function clipMeta(video: GalleryVideo): string {
-  const secs = video.duration_s > 0 ? `${video.duration_s.toFixed(1)}s` : `${video.num_frames}f`;
-  return `${secs} · ${video.width}×${video.height}`;
-}
 
 function genStepLabel(p: VideoGenerateProgress, hasAudio: boolean): string {
   if (p.provider) return connectedPhaseLabel(p);
@@ -1037,143 +948,31 @@ function ReferenceVideoTrimStatus({
   );
 }
 
-/** Page callbacks a card reads at event time, so new page closures never re-render it. */
-interface VideoStripTileActions {
-  tileProps: ReturnType<typeof useStripReorder>["tileProps"];
-  select: (id: string) => void;
-  posterError: (id: string) => void;
-  togglePin: (id: string, pinned: boolean) => void;
-  archive: (id: string) => void;
-  remove: (id: string) => void;
-  download: (video: GalleryVideo) => void;
-  addToProject: (id: string, projectId: string) => Promise<{ already: boolean }>;
-  toggleFavorite: (key: string) => void;
-  continueClip: (video: GalleryVideo) => void;
-}
-
-class VideoStripTileActionsBox {
-  private actions: VideoStripTileActions | null = null;
-  set(actions: VideoStripTileActions) {
-    this.actions = actions;
-  }
-  get(): VideoStripTileActions {
-    return this.actions as VideoStripTileActions;
+/** The gallery has no single-clip read, so page to it. */
+async function videoRecord(id: string): Promise<GalleryVideo> {
+  for (let offset = 0; ; ) {
+    const { videos, has_more } = await getVideoGallery(offset, 100);
+    const found = videos.find((video) => video.id === id);
+    if (found) return found;
+    if (!has_more || videos.length === 0) throw new Error("This video is no longer in the gallery");
+    offset += videos.length;
   }
 }
 
-const VideoStripTile = memo(function VideoStripTile({
-  video,
-  thumbnail,
-  thumbnailFailed,
-  selected,
-  active,
-  favorite,
-  dragging,
-  cueEdge,
-  actions,
-}: {
-  video: GalleryVideo;
-  thumbnail: string | undefined;
-  thumbnailFailed: boolean;
-  selected: boolean;
-  active: boolean;
-  favorite: boolean;
-  dragging: boolean;
-  cueEdge: StripDropCue["edge"] | null;
-  actions: VideoStripTileActionsBox;
-}) {
-  const id = video.id;
-  return (
-    <div
-      data-clip-id={id}
-      data-reorder-id={id}
-      draggable={true}
-      onDragStart={(event: DragEvent<HTMLElement>) => actions.get().tileProps(id).onDragStart(event)}
-      onDragEnd={() => actions.get().tileProps(id).onDragEnd()}
-      onKeyDown={(event: ReactKeyboardEvent<HTMLElement>) => actions.get().tileProps(id).onKeyDown(event)}
-      className={cn("group relative h-16 w-24 shrink-0", dragging && "opacity-40")}
-    >
-      {cueEdge && <StripDropLine edge={cueEdge} axis="y" />}
-      <Tooltip>
-      <TooltipTrigger asChild={true}>
-      <button
-        type="button"
-        onClick={() => actions.get().select(id)}
-        className="relative flex size-full flex-col justify-end overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {thumbnail ? (
-          <img
-            src={thumbnail}
-            alt=""
-            draggable={false}
-            onError={() => actions.get().posterError(id)}
-            className="absolute inset-0 size-full object-cover"
-          />
-        ) : thumbnailFailed ? (
-          <span className="absolute inset-0 flex items-center justify-center">
-            <HugeiconsIcon
-              icon={FlimSlateIcon}
-              className="size-4 text-muted-foreground"
-            />
-          </span>
-        ) : (
-          <span className="absolute inset-0 flex items-center justify-center">
-            <Spinner className="size-4 text-muted-foreground" />
-          </span>
-        )}
-        {/* A terse caption strip so cards read at a glance. Left/bottom padding clears the rounded
-            corner and the selection border. */}
-        <span className="relative z-10 truncate bg-gradient-to-t from-black/70 to-transparent px-2 pb-1 pt-2 text-left text-ui-9 font-medium leading-none text-white">
-          {clipMeta(video)}
-        </span>
-        {selected && (
-          <span className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] ring-[2.5px] ring-inset ring-foreground" />
-        )}
-      </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-xs">
-        {video.prompt}
-        <span className="mt-0.5 block opacity-70">
-          {video.seed != null ? `seed ${video.seed} - ` : ""}
-          {clipMeta(video)}
-          {CONDITIONING_LABELS[video.conditioning ?? ""]
-            ? ` - ${CONDITIONING_LABELS[video.conditioning ?? ""]}`
-            : ""}
-        </span>
-      </TooltipContent>
-      </Tooltip>
-      {video.pinned && (
-        <GalleryPinBadge
-          noun="video"
-          className="left-0.5 top-0.5 z-30"
-          onUnpin={() => actions.get().togglePin(id, false)}
-        />
-      )}
-      <div className="absolute right-0.5 top-0.5 z-30">
-        <GalleryItemMenu
-          variant="overlay"
-          noun="video"
-          active={active}
-          pinned={Boolean(video.pinned)}
-          archived={Boolean(video.archived)}
-          favorite={favorite}
-          onToggleFavorite={() => actions.get().toggleFavorite(`video:${id}`)}
-          onTogglePin={() => actions.get().togglePin(id, !video.pinned)}
-          onToggleArchive={() => actions.get().archive(id)}
-          onDelete={() => actions.get().remove(id)}
-          onDownload={() => actions.get().download(video)}
-          onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
-          leadingItems={
-            <DropdownMenuItem onClick={() => actions.get().continueClip(video)}>
-              <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
-              Continue from last frame
-            </DropdownMenuItem>
-          }
-        />
-      </div>
-    </div>
-  );
-});
+function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (video: GalleryVideo) => void }) {
+  const [video, setVideo] = useState<GalleryVideo | null>(null);
+  useEffect(() => {
+    let live = true;
+    videoRecord(id).then(
+      (found) => live && setVideo(found),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return video?.id === id ? <RecipePopover video={video} onRestore={onRestore} active={true} /> : null;
+}
 
 function RecipePopover({
   video,
@@ -1192,10 +991,7 @@ function RecipePopover({
   return (
     <Popover open={active && open} onOpenChange={(o) => setOpen(active && o)}>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" className="gap-1.5">
-          <HugeiconsIcon icon={InformationCircleIcon} className="size-4" />
-          Recipe
-        </Button>
+        <ViewerPill icon={InformationCircleIcon} label="Recipe" extra={true} />
       </PopoverTrigger>
       <PopoverContent
         align="end"
@@ -1506,7 +1302,6 @@ function VideoGenerator({
   connectedModels: ConnectedVideoModel[];
   localRefusal: string | null;
 }) {
-  const t = useT();
   const initialReadySent = useRef(false);
   const isMobileShell = useIsMobileShell();
   const { pinned } = useSidebar();
@@ -1629,8 +1424,6 @@ function VideoGenerator({
   const [pendingPresetFps, setPendingPresetFps] = useState<{ fps: number | null } | null>(null);
   const [loadProbed, setLoadProbed] = useState(false);
   const [recoveringVideo, setRecoveringVideo] = useState(true);
-  // One clip open over the wall.
-  const [stageOpen, setStageOpen] = useState(false);
   const [livePreviewOff, setLivePreviewOff] = usePersistedToggle("unsloth_video_live_preview_off");
   const livePreview = !livePreviewOff;
   const [memoryMode, setMemoryMode] = useState<"auto" | "fast" | "balanced" | "low_vram">("auto");
@@ -1711,37 +1504,9 @@ function VideoGenerator({
     steps: tourSteps,
     enabled: active,
   });
-  const [videos, setVideos] = useState<GalleryVideo[]>(() => galleryCache.videos);
+  const [savedSeed, setSavedSeed] = useState<number | null>(null);
+  const setViewing = useCreateView((s) => s.setViewing);
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
-  const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
-  const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const [clearingGallery, setClearingGallery] = useState(false);
-  // Radix does not call onOpenChange for a parent-forced close, so reset during render.
-  if (!active && clearConfirmOpen) setClearConfirmOpen(false);
-  // 3 plays per selected clip, then pause.
-  const playCountRef = useRef(0);
-  useEffect(() => {
-    playCountRef.current = 0;
-  }, [selectedId]);
-  // The keep-alive layout only hides the page, and display:none does not pause media.
-  const previewRef = useRef<HTMLVideoElement | null>(null);
-  const activeRef = useRef(active);
-  useEffect(() => {
-    activeRef.current = active;
-    if (!active) previewRef.current?.pause();
-  }, [active]);
-  const [srcById, setSrcById] = useState<Record<string, string>>(() =>
-    Object.fromEntries([...galleryCache.srcById].map(([id, e]) => [id, e.url])),
-  );
-  const [thumbnailById, setThumbnailById] = useState<Record<string, string>>(() =>
-    galleryCache.thumbnailById.toRecord(),
-  );
-  const [thumbnailFailedIds, setThumbnailFailedIds] = useState<ReadonlySet<string>>(
-    () => new Set(galleryCache.thumbnailFailed),
-  );
-  const visibleThumbnailIds = useRef(new Set<string>());
-  const loadingMore = useRef(false);
   // The page stays mounted across tab switches, so only a true unmount flips this.
   const isMounted = useRef(true);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1814,86 +1579,12 @@ function VideoGenerator({
   }, [dismissLoadToast, pickGuard, pickToast, revertPick]);
 
   useEffect(() => {
-    galleryCache.videos = videos;
-    galleryCache.hasMore = hasMore;
-    galleryCache.selectedId = selectedId;
     galleryCache.quant = quant;
-  }, [videos, hasMore, selectedId, quant]);
+  }, [quant]);
 
-  const selected = useMemo(
-    () => videos.find((v) => v.id === selectedId) ?? videos[0] ?? null,
-    [videos, selectedId],
-  );
-  const selectedSrc = selected ? srcById[selected.id] : undefined;
-  const lastSeed = useMemo(() => {
-    if (sessionSeed !== null) return sessionSeed;
-    const newest = videos.reduce<GalleryVideo | null>((a, b) => (a && a.created_at >= b.created_at ? a : b), null);
-    return typeof newest?.seed === "number" ? newest.seed : null;
-  }, [sessionSeed, videos]);
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const showStage = useCallback(() => {
-    const stage = stageRef.current;
-    if (stage && stage.getBoundingClientRect().top > window.innerHeight * 0.7) {
-      stage.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }, []);
+  const lastSeed = sessionSeed ?? savedSeed;
   const livePreviewSrc =
     generating && livePreview ? (genStep?.preview ?? undefined) : undefined;
-  const [pickedDuringRun, setPickedDuringRun] = useState(false);
-  const pickedDuringRunRef = useRef(false);
-  useEffect(() => {
-    pickedDuringRunRef.current = pickedDuringRun;
-  }, [pickedDuringRun]);
-  if (pickedDuringRun && !generating) setPickedDuringRun(false);
-  const pickVideo = useCallback((id: string) => {
-    galleryCache.selectedId = id;
-    setSelectedId(id);
-    setPickedDuringRun(true);
-  }, []);
-  const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
-  const [viewer, setViewer] = useState<{ id: string; from: Playback } | null>(null);
-  const viewerVideoRef = useRef<HTMLVideoElement | null>(null);
-  const viewerPositioned = useRef(false);
-  const handback = useRef<{ id: string; playback: Playback } | null>(null);
-  const navigateToChat = useNavigate();
-  const revealLabel = useRevealLabel();
-  const viewerVideo = viewer ? (videos.find((video) => video.id === viewer.id) ?? null) : null;
-  const viewerSrc = viewerVideo ? srcById[viewerVideo.id] : undefined;
-  if (viewer && (!active || !viewerVideo)) setViewer(null);
-  const openViewer = () => {
-    if (!selected || !selectedSrc) return;
-    const inline = previewRef.current;
-    viewerPositioned.current = false;
-    handback.current = null;
-    setViewer({ id: selected.id, from: readPlayback(inline, INLINE_PLAYBACK) });
-    inline?.pause();
-  };
-  const recordViewer = (video: HTMLVideoElement) => {
-    if (!viewer || video !== viewerVideoRef.current) return;
-    handback.current = {
-      id: viewer.id,
-      playback: readPlayback(video, viewer.from, viewerPositioned.current),
-    };
-  };
-  const closeViewer = () => {
-    if (viewerVideoRef.current) recordViewer(viewerVideoRef.current);
-    setViewer(null);
-  };
-  const shownId = selected?.id;
-  useEffect(() => {
-    const last = handback.current;
-    if (viewer || !last || last.id !== shownId) return;
-    const inline = previewRef.current;
-    if (!selectedSrc || !inline) return;
-    handback.current = null;
-    const { playback } = last;
-    inline.currentTime = playback.time;
-    inline.muted = playback.muted;
-    inline.volume = playback.volume;
-    if (playback.playing && activeRef.current) void playWithMutedFallback(inline);
-    else inline.pause();
-  }, [viewer, shownId, selectedSrc]);
-
   const resolutionPresets = useMemo<Array<[number, number]>>(() => {
     const presets = status?.defaults?.resolution_presets;
     if (presets && presets.length > 0) {
@@ -2062,7 +1753,6 @@ function VideoGenerator({
 
   const sourceSized = matchSource && canvasSource != null && matchedResolution != null;
   const shownSize = sourceSized ? matchedResolution : videoSize;
-  const livePreviewBox = { maxWidth: shownSize[0], maxHeight: shownSize[1] };
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
     const resolution = sourceSized ? matchedResolution : videoSize;
@@ -2439,551 +2129,31 @@ function VideoGenerator({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resolvedKey stands for the record
   }, [resolvedKey, failedLoadReseed]);
 
-  const ensureSrc = useCallback(async (video: GalleryVideo) => {
-    const cached = galleryCache.srcById.get(video.id);
-    if (cached && Date.now() - cached.mintedAt < VIDEO_LINK_REFRESH_MS) return;
-    if (galleryCache.inflight.has(video.id)) return;
-    galleryCache.inflight.add(video.id);
-    const epochAtStart = galleryCache.epoch;
+  // For "Reuse last seed" before this session has made a clip.
+  const loadSavedSeed = useCallback(async () => {
     try {
-      const url = await fetchGalleryVideoSignedUrl(video.id);
-      // Deleted or cleared while minting; caching would strand an entry.
-      if (galleryCache.deleted.has(video.id) || galleryCache.epoch !== epochAtStart) return;
-      galleryCache.srcById.set(video.id, { url, mintedAt: Date.now() });
-      if (isMounted.current) setSrcById((prev) => ({ ...prev, [video.id]: url }));
+      const { videos } = await getVideoGallery(0, 20);
+      const newest = videos.reduce<GalleryVideo | null>((a, b) => (a && a.created_at >= b.created_at ? a : b), null);
+      setSavedSeed(typeof newest?.seed === "number" ? newest.seed : null);
     } catch {
-      // Leave it without a src; the card shows a placeholder.
-    } finally {
-      galleryCache.inflight.delete(video.id);
+      // Only the shortcut goes without.
     }
   }, []);
-
-  // The selected clip's card is usually off-strip, so its poster would evict first.
-  const protectedThumbnailIds = useCallback((extra?: string) => {
-    const keep = new Set(visibleThumbnailIds.current);
-    if (galleryCache.selectedId) keep.add(galleryCache.selectedId);
-    if (extra) keep.add(extra);
-    return keep;
-  }, []);
-
-  // On visibility too: a fully cached strip fetches nothing.
-  const pruneThumbnails = useCallback(() => {
-    const evicted = galleryCache.thumbnailById.prune(protectedThumbnailIds());
-    if (evicted.length === 0 || !isMounted.current) return;
-    setThumbnailById((prev) => {
-      const next = { ...prev };
-      for (const id of evicted) delete next[id];
-      return next;
-    });
-  }, [protectedThumbnailIds]);
-
-  const ensureThumbnail = useCallback((video: GalleryVideo): Promise<boolean> => {
-    const cached = galleryCache.thumbnailById.get(video.id);
-    if (cached) {
-      galleryCache.thumbnailById.touch(video.id);
-      return Promise.resolve(true);
-    }
-    if (galleryCache.thumbnailFailed.has(video.id)) return Promise.resolve(false);
-    const existing = galleryCache.thumbnailInflight.get(video.id);
-    if (existing) return existing;
-    const epochAtStart = galleryCache.epoch;
-    // Skip decoding once the record was deleted or the gallery cleared.
-    const stale = () => galleryCache.deleted.has(video.id) || galleryCache.epoch !== epochAtStart;
-    const request = (async () => {
-      try {
-        // Retried because the undecodable marker is permanent for the session.
-        const fetched = await withThumbnailRetries(() =>
-          videoThumbnailQueue.run(() =>
-            stale() ? Promise.resolve(null) : fetchGalleryVideoThumbnail(video.id),
-          ),
-        );
-        if (!fetched) return false;
-        if (stale()) {
-          URL.revokeObjectURL(fetched.url);
-          return false;
-        }
-        galleryCache.thumbnailById.set(video.id, fetched.url, fetched.bytes);
-        // Unprotected, an oversized poster evicts every neighbour, then itself.
-        const evicted = galleryCache.thumbnailById.prune(protectedThumbnailIds(video.id));
-        if (isMounted.current) {
-          setThumbnailById((prev) => {
-            const next = { ...prev, [video.id]: fetched.url };
-            for (const id of evicted) delete next[id];
-            return next;
-          });
-        }
-        return true;
-      } catch {
-        galleryCache.thumbnailFailed.add(video.id);
-        if (isMounted.current) {
-          setThumbnailFailedIds(new Set(galleryCache.thumbnailFailed));
-        }
-        return false;
-      } finally {
-        galleryCache.thumbnailInflight.delete(video.id);
-      }
-    })();
-    galleryCache.thumbnailInflight.set(video.id, request);
-    return request;
-  }, [protectedThumbnailIds]);
-
-  // Terminal: the cache hit ends retries, and refetching rejected bytes spins.
-  const handlePosterError = useCallback((id: string) => {
-    galleryCache.thumbnailById.delete(id);
-    galleryCache.thumbnailFailed.add(id);
-    if (!isMounted.current) return;
-    setThumbnailById((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    setThumbnailFailedIds(new Set(galleryCache.thumbnailFailed));
-  }, []);
-
-  // A media error on a playing clip means its link died early (the server restarted, changing
-  // its signing secret). Re-mint once per clip per session.
-  const remintSrc = useCallback(
-    (video: GalleryVideo) => {
-      if (galleryCache.refreshed.has(video.id)) return;
-      galleryCache.refreshed.add(video.id);
-      galleryCache.srcById.delete(video.id);
-      void ensureSrc(video);
-    },
-    [ensureSrc],
-  );
-
-  // Posters, not video elements: WebKit creates decoders and queues per element even with
-  // preload="metadata".
-  const stripRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const root = stripRef.current;
-    if (!root || typeof IntersectionObserver === "undefined") return;
-    // disconnect() delivers no final entry, so a resynced-away id would protect its blob forever.
-    const listed = new Set(videos.map((v) => v.id));
-    let stranded = false;
-    for (const id of visibleThumbnailIds.current) {
-      if (listed.has(id)) continue;
-      visibleThumbnailIds.current.delete(id);
-      stranded = true;
-    }
-    if (stranded) pruneThumbnails();
-    const io = new IntersectionObserver(
-      (entries) => {
-        let left = false;
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.clipId;
-          if (!id) continue;
-          if (!entry.isIntersecting) {
-            if (visibleThumbnailIds.current.delete(id)) left = true;
-            continue;
-          }
-          visibleThumbnailIds.current.add(id);
-          galleryCache.thumbnailById.touch(id);
-          const clip = videos.find((v) => v.id === id);
-          if (clip) void ensureThumbnail(clip);
-        }
-        if (left) pruneThumbnails();
-      },
-      // rootMargin applies to the root box, so the root must be the horizontally scrolling strip.
-      { root, rootMargin: "600px 0px" },
-    );
-    for (const card of root.querySelectorAll("[data-clip-id]")) io.observe(card);
-    return () => io.disconnect();
-  }, [videos, ensureThumbnail, pruneThumbnails]);
-
-  // The preview player is what the user watches, so the selected clip is fetched whether or not its card is on screen.
-  useEffect(() => {
-    if (!selected) return;
-    void ensureThumbnail(selected);
-    void ensureSrc(selected);
-  }, [selected, ensureSrc, ensureThumbnail]);
-
-  // Bumped by every LOCAL change to the strip. A resync started before one holds a snapshot the
-  // server listing cannot reconcile with what the user just did, so it drops it.
-  const stripEpoch = useRef(0);
-  // Bumped when the window grows from the server; a resync refetches rather than drops.
-  const pageEpoch = useRef(0);
-  // Only the newest resync may apply.
-  const resyncSeq = useRef(0);
-  // The epoch is an EDGE; a page applies only while no shelf mutation is in flight.
-  const pendingShelfMutations = useRef(0);
-
-  const loadGallery = useCallback(async () => {
-    try {
-      // Fenced: tiles stay actionable during the load, so a pre-pin snapshot would undo an action.
-      const page = await fetchWhileStable(
-        () => stripEpoch.current,
-        () => getVideoGallery(0, PAGE_SIZE),
-      );
-      if (!page) return;
-      pageEpoch.current += 1;
-      // Otherwise one backend restart during an open bricks every poster.
-      if (galleryCache.thumbnailFailed.size > 0) {
-        galleryCache.thumbnailFailed.clear();
-        setThumbnailFailedIds(new Set());
-      }
-      galleryCache.videos = page.videos;
-      galleryCache.hasMore = page.has_more;
-      setVideos(page.videos);
-      setHasMore(page.has_more);
-      // Without IntersectionObserver (jsdom / old webview) keep the eager poster fetch.
-      if (typeof IntersectionObserver === "undefined") {
-        page.videos.forEach((video) => void ensureThumbnail(video));
-      }
-    } catch {
-      // Best-effort: a failed gallery load should not block the page.
-    }
-  }, [ensureThumbnail]);
-
-  const loadMore = useCallback(async () => {
-    if (loadingMore.current || !galleryCache.hasMore) return;
-    loadingMore.current = true;
-    try {
-      // An archive landing across this GET shifts a clip past the page boundary.
-      const result = await fetchNextPage(
-        () => galleryCache.videos.length,
-        () => stripEpoch.current,
-        () => pendingShelfMutations.current,
-        (offset) => getVideoGallery(offset, PAGE_SIZE),
-      );
-      if (!result) return;
-      const page = result.page;
-      pageEpoch.current += 1;
-      setVideos((prev) => {
-        const seen = new Set(prev.map((v) => v.id));
-        const next = [...prev, ...page.videos.filter((v) => !seen.has(v.id))];
-        galleryCache.videos = next;
-        return next;
-      });
-      galleryCache.hasMore = page.has_more;
-      setHasMore(page.has_more);
-      if (typeof IntersectionObserver === "undefined") {
-        page.videos.forEach((video) => void ensureThumbnail(video));
-      }
-    } catch {
-      // transient; the user can scroll again to retry
-    } finally {
-      loadingMore.current = false;
-    }
-  }, [ensureThumbnail]);
+  useEffect(() => subscribeGalleryChanged("videos", () => void loadSavedSeed()), [loadSavedSeed]);
 
   // WebM/GIF transcode can take seconds and 501s without the codec.
-  const handleDownload = useCallback(
-    async (src: string, video: GalleryVideo, format: "mp4" | "webm" | "gif") => {
-      const toastId =
-        format === "mp4" ? null : toast.loading(`Converting to ${format.toUpperCase()}…`);
-      try {
-        const savedFileName = await downloadVideo(src, video, format);
-        if (toastId !== null) toast.dismiss(toastId);
-        if (savedFileName !== undefined) {
-          toast.success("Video saved", { description: savedFileName });
-        }
-      } catch (err) {
-        if (toastId !== null) toast.dismiss(toastId);
-        if (isDownloadCancelled(err)) return;
-        toast.error("Could not save video", {
-          description: err instanceof Error ? err.message : undefined,
-        });
-      }
-    },
-    [],
-  );
-
-  const handleQuickDownload = useCallback(
-    async (video: GalleryVideo) => {
-      const cached = galleryCache.srcById.get(video.id);
-      let url =
-        cached && Date.now() - cached.mintedAt < VIDEO_LINK_REFRESH_MS ? cached.url : null;
-      if (!url) {
-        try {
-          url = await fetchGalleryVideoSignedUrl(video.id);
-        } catch (err) {
-          toast.error("Could not save video", {
-            description: err instanceof Error ? err.message : undefined,
-          });
-          return;
-        }
-      }
-      await handleDownload(url, video, "mp4");
-    },
-    [handleDownload],
-  );
-
-  // `discardLink` is for a real delete; an archived clip keeps its link.
-  const dropFromStrip = useCallback((id: string, discardLink: boolean) => {
-    visibleThumbnailIds.current.delete(id);
-    if (discardLink) {
-      galleryCache.srcById.delete(id);
-      galleryCache.thumbnailById.delete(id);
-      galleryCache.thumbnailFailed.delete(id);
-      galleryCache.refreshed.delete(id);
-      galleryCache.deleted.add(id);
-      setSrcById((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setThumbnailById((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setThumbnailFailedIds(new Set(galleryCache.thumbnailFailed));
-    }
-    stripEpoch.current += 1;
-    // Avoid a side effect inside a setVideos updater.
-    const at = galleryCache.videos.findIndex((v) => v.id === id);
-    const next = removeGalleryItem(galleryCache.videos, id);
-    galleryCache.videos = next;
-    setVideos(next);
-    setSelectedId((cur) => nextSelectedId(next, id, cur, at));
-  }, []);
-
-  const handleDelete = useCallback(
-    async (id: string) => {
-      // Held for the round trip: the server shortens the shelf while processing this.
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        await deleteGalleryVideo(id);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to delete video");
-        return;
-      }
-      dropFromStrip(id, true);
-      pendingShelfMutations.current -= 1;
-    },
-    [dropFromStrip],
-  );
-
-  /** Unpinning can drop a clip past the window and promote an unloaded one into it. */
-  const resyncWindow = useCallback(
-    async (count: number, stillFresh?: () => boolean) => {
-      const ticket = (resyncSeq.current += 1);
-      for (let attempt = 0; attempt < RESYNC_MAX_ATTEMPTS; attempt += 1) {
-        const paged = pageEpoch.current;
-        // Sized against the live window so a page appended meanwhile is covered.
-        const wanted = Math.max(count, galleryCache.videos.length, PAGE_SIZE);
-        const collected: GalleryVideo[] = [];
-        let more = false;
-        while (collected.length < wanted) {
-          // Only the remainder, not a whole page.
-          const page = await getVideoGallery(
-            collected.length,
-            Math.min(PAGE_SIZE, wanted - collected.length),
-          );
-          collected.push(...page.videos);
-          more = page.has_more;
-          if (!page.has_more || page.videos.length === 0) break;
-        }
-        // Checked here because the window is applied before this returns.
-        if (stillFresh && !stillFresh()) return;
-        if (resyncSeq.current !== ticket) return;
-        // Pagination moved: only server data, so take another pass.
-        if (pageEpoch.current !== paged) continue;
-        galleryCache.videos = collected;
-        galleryCache.hasMore = more;
-        setVideos(collected);
-        setHasMore(more);
-        if (typeof IntersectionObserver === "undefined") {
-          collected.forEach((video) => void ensureThumbnail(video));
-        }
-        return;
-      }
-    },
-    [ensureThumbnail],
-  );
-
-  // The page stays mounted, so resync on archive restore; loadGallery would cut to page one.
-  useEffect(
-    () =>
-      subscribeGalleryChanged("videos", () => {
-        // Bumped first so in-flight reads are discarded.
-        stripEpoch.current += 1;
-        // A generation or new page landing meanwhile would be overwritten by an older snapshot.
-        const epoch = stripEpoch.current;
-        void resyncWindow(
-          galleryCache.videos.length,
-          () => stripEpoch.current === epoch,
-        ).catch(() => void loadGallery());
-      }),
-    [loadGallery, resyncWindow],
-  );
-
-  // The last clicked pin state per id, so a slow failure cannot roll back a later success.
-  const { isFavorite, toggleFavorite } = useLibraryFavorites();
-  const pinAttempt = useRef(new Map<string, number>());
-  const pinSeq = useRef(0);
-
-  const handleTogglePin = useCallback(
-    async (id: string, pinned: boolean) => {
-      const loadedCount = galleryCache.videos.length;
-      // A failed unpin returns the clip to its old position, not the front.
-      const orderBefore = pinnedOrder(galleryCache.videos);
-      // A per-attempt token: pin, unpin, pin stores true twice.
-      const attempt = (pinSeq.current += 1);
-      pinAttempt.current.set(id, attempt);
-      stripEpoch.current += 1;
-      const epoch = stripEpoch.current;
-      setVideos((prev) => {
-        const next = applyPin(prev, id, pinned);
-        galleryCache.videos = next;
-        return next;
-      });
-      try {
-        // One queue: the server stamps `pinned_at` when it runs, so concurrent requests could reorder.
-        await serializeById("video-pin", () => setGalleryVideoFlags(id, { pinned }));
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to pin video");
-        // Roll back only while this is still the user's latest intent.
-        if (pinAttempt.current.get(id) === attempt) {
-          pinAttempt.current.delete(id);
-          stripEpoch.current += 1;
-          setVideos((prev) => {
-            const next = pinned
-              ? applyPin(prev, id, false)
-              : restorePinOrder(prev, id, orderBefore);
-            galleryCache.videos = next;
-            return next;
-          });
-        }
-        return;
-      }
-      if (pinAttempt.current.get(id) !== attempt) return;
-      pinAttempt.current.delete(id);
-      // Only unpinning can open a gap in the window.
-      if (!pinned && loadedCount > 0) {
-        try {
-          // Fenced against a pin clicked while this GET is in flight.
-          await resyncWindow(loadedCount, () => stripEpoch.current === epoch);
-        } catch {
-          // Best-effort: the strip may be short one clip until a reload.
-        }
-      }
-    },
-    [resyncWindow],
-  );
-
-  const handleMove = useCallback(
-    async (id: string, afterId: string | null) => {
-      const next = moveGalleryItem(galleryCache.videos, id, afterId);
-      if (next === galleryCache.videos) return;
-      const guessedPinned = Boolean(next.find((i) => i.id === id)?.pinned);
-      // Takes a pin token too, so a later pin is not undone by this response.
-      const attempt = (pinSeq.current += 1);
-      pinAttempt.current.set(id, attempt);
-      stripEpoch.current += 1;
-      galleryCache.videos = next;
-      setVideos(next);
-      try {
-        // Shares the pin queue, since both rewrite the order.
-        const record = await serializeById("video-pin", () => moveGalleryVideo(id, afterId));
-        if (pinAttempt.current.get(id) !== attempt) return;
-        pinAttempt.current.delete(id);
-        setVideos((prev) => {
-          const patched = prev.map((i) =>
-            i.id === id ? { ...i, pinned: record.pinned, order_at: record.order_at } : i,
-          );
-          const out =
-            Boolean(record.pinned) === guessedPinned ? patched : sortGalleryItems(patched);
-          galleryCache.videos = out;
-          return out;
-        });
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to move video");
-        stripEpoch.current += 1;
-        const epoch = stripEpoch.current;
-        try {
-          await resyncWindow(galleryCache.videos.length, () => stripEpoch.current === epoch);
-        } catch {
-          void loadGallery();
-        }
-      }
-    },
-    [resyncWindow, loadGallery],
-  );
-  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId), { axis: "y" });
-
-  const handleArchive = useCallback(
-    async (id: string) => {
-      // Held for the round trip: the server shortens the shelf while processing this.
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        await setGalleryVideoFlags(id, { archived: true });
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to archive video");
-        return;
-      }
-      galleryCache.archived.add(id);
-      dropFromStrip(id, false);
-      pendingShelfMutations.current -= 1;
-      const toastId = toast(
-        <button
-          type="button"
-          onClick={() => {
-            toast.dismiss(toastId);
-            useSettingsDialogStore.getState().openArchivedMedia("videos");
-          }}
-          className="w-full cursor-pointer text-left"
-        >
-          You can view archived videos in Settings
-        </button>,
-        { closeButton: true },
-      );
-    },
-    [dropFromStrip],
-  );
-
-  // Refreshed after every commit, read only from card event handlers, so new page closures never re-render a card.
-  const [stripTileActions] = useState(() => new VideoStripTileActionsBox());
-  useLayoutEffect(() => {
-    stripTileActions.set({
-      tileProps: stripReorder.tileProps,
-      select: pickVideo,
-      posterError: handlePosterError,
-      togglePin: (id, pinned) => void handleTogglePin(id, pinned),
-      archive: (id) => void handleArchive(id),
-      remove: (id) => void handleDelete(id),
-      download: (video) => void handleQuickDownload(video),
-      addToProject: addGalleryVideoToProject,
-      toggleFavorite,
-      continueClip: (video) => void continueClip(video),
-    });
-  });
-
-  const handleClearAll = useCallback(async () => {
-    setClearingGallery(true);
+  const saveAs = async (video: GalleryVideo, format: VideoExportFormat) => {
+    const toastId = format === "mp4" ? null : toast.loading(`Converting to ${format.toUpperCase()}…`);
     try {
-      await clearVideoGallery();
-      galleryCache.srcById.clear();
-      galleryCache.thumbnailById.clear();
-      galleryCache.thumbnailFailed.clear();
-      // Else a regenerated id joins a fenced promise and spins forever.
-      galleryCache.thumbnailInflight.clear();
-      visibleThumbnailIds.current.clear();
-      galleryCache.refreshed.clear();
-      // Discard every in-flight mint, listed or not.
-      galleryCache.epoch += 1;
-      stripEpoch.current += 1;
-      galleryCache.videos = [];
-      galleryCache.hasMore = false;
-      galleryCache.selectedId = null;
-      setSrcById({});
-      setThumbnailById({});
-      setThumbnailFailedIds(new Set());
-      setVideos([]);
-      setHasMore(false);
-      setSelectedId(null);
-      setClearConfirmOpen(false);
+      const savedFileName = await downloadVideo(await fetchGalleryVideoSignedUrl(video.id), video, format);
+      if (savedFileName !== undefined) toast.success("Video saved", { description: savedFileName });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to clear gallery");
+      if (isDownloadCancelled(err)) return;
+      toast.error("Could not save video", { description: err instanceof Error ? err.message : undefined });
     } finally {
-      setClearingGallery(false);
+      if (toastId !== null) toast.dismiss(toastId);
     }
-  }, []);
+  };
 
   // Read at restore time without rebuilding restoreSettings on every status poll.
   const restoreStatusRef = useRef(status);
@@ -3136,13 +2306,6 @@ function VideoGenerator({
     [importSettings],
   );
   const nativeDropRef = useNativeDropTarget({ onDrop: (paths) => void importNativePath(paths[0]) });
-  const stageDropRef = useCallback(
-    (element: HTMLDivElement | null) => {
-      stageRef.current = element;
-      nativeDropRef(element);
-    },
-    [nativeDropRef],
-  );
   const onImportDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
@@ -3225,20 +2388,7 @@ function VideoGenerator({
     }
     let cancelled = false;
     void (async () => {
-      await Promise.all([
-        refreshStatus(),
-        (async () => {
-          await loadGallery();
-          const initialSelection =
-            galleryCache.videos.find(
-              (video) => video.id === galleryCache.selectedId,
-            ) ?? galleryCache.videos[0];
-          if (initialSelection) {
-            void ensureThumbnail(initialSelection);
-            await ensureSrc(initialSelection);
-          }
-        })(),
-      ]);
+      await Promise.all([refreshStatus(), loadSavedSeed()]);
       if (cancelled || initialReadySent.current) return;
       initialReadySent.current = true;
       onInitialReady?.();
@@ -3246,7 +2396,7 @@ function VideoGenerator({
     return () => {
       cancelled = true;
     };
-  }, [active, ensureSrc, ensureThumbnail, loadGallery, onInitialReady, refreshStatus]);
+  }, [active, loadSavedSeed, onInitialReady, refreshStatus]);
 
   useEffect(() => {
     const repoId = status?.loaded ? status.repo_id : null;
@@ -3407,20 +2557,10 @@ function VideoGenerator({
     }
   }, []);
 
-  const showNewClip = useCallback(
-    (clip: GalleryVideo) => {
-      // Archiving cannot revoke a response already on the wire.
-      if (galleryCache.archived.has(clip.id) || galleryCache.deleted.has(clip.id)) return;
-      stripEpoch.current += 1;
-      // Sorted, not prepended: a new clip is unpinned and goes after the pinned group.
-      setVideos((prev) => sortGalleryItems([clip, ...prev.filter((v) => v.id !== clip.id)]));
-      if (typeof clip.seed === "number") setSessionSeed(clip.seed);
-      if (!pickedDuringRunRef.current) setSelectedId(clip.id);
-      void ensureThumbnail(clip);
-      void ensureSrc(clip);
-    },
-    [ensureSrc, ensureThumbnail],
-  );
+  const showNewClip = useCallback((clip: GalleryVideo) => {
+    if (typeof clip.seed === "number") setSessionSeed(clip.seed);
+    notifyGalleryChanged("videos");
+  }, []);
   const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip } = useMoreClips({
     onCompleted: showNewClip,
     onFailed: showVideoFailureToast,
@@ -3656,16 +2796,7 @@ function VideoGenerator({
         } else if (g.phase === "completed" && g.video) {
           if (savedJob) storeVideoJob(null, savedJob);
           // The terminal record persists until the next job, covering a finish after the mount fetch.
-          const clip = g.video;
-          // A client racing the delete must not merge a record whose file is gone.
-          if (!galleryCache.deleted.has(clip.id) && !galleryCache.archived.has(clip.id)) {
-            stripEpoch.current += 1;
-            setVideos((prev) =>
-              prev.some((v) => v.id === clip.id) ? prev : sortGalleryItems([clip, ...prev]),
-            );
-            void ensureThumbnail(clip);
-            void ensureSrc(clip);
-          }
+          notifyGalleryChanged("videos");
         } else if (g.phase === "failed") {
           if (savedJob) storeVideoJob(null, savedJob);
           // Kept until the next job, so a reload still shows the failure.
@@ -3701,7 +2832,7 @@ function VideoGenerator({
       stopQueuePoll();
       dismissLoadToast();
     };
-  }, [refreshStatus, dismissLoadToast, pollLoadProgress, startGenPoll, stopGenPoll, startQueuePoll, stopQueuePoll, ensureSrc, ensureThumbnail, loadToast, storeVideoJob, videoJobKey, addMoreClip]);
+  }, [refreshStatus, dismissLoadToast, pollLoadProgress, startGenPoll, stopGenPoll, startQueuePoll, stopQueuePoll, loadToast, storeVideoJob, videoJobKey, addMoreClip]);
 
   // Stable because route effects depend on loadOrStage.
   const loadControlsRef = useRef({
@@ -4274,38 +3405,13 @@ function VideoGenerator({
     videoPresets.hydrated,
   ]);
 
-  // Page back until the ?item= clip loads. A counter retires lookups, since clearing the query must
-  // not cancel its own.
   const routedItem = active ? routeSearch?.item : undefined;
-  const routedLookup = useRef(0);
-  useEffect(() => {
-    if (!active) routedLookup.current += 1;
-  }, [active]);
   useEffect(() => {
     if (!routedItem) return;
-    const lookup = ++routedLookup.current;
     void navigateSelf({ to: "/video", search: {}, replace: true });
-    void loadGalleryUntil({
-      has: () => galleryCache.videos.some((entry) => entry.id === routedItem),
-      count: () => galleryCache.videos.length,
-      hasMore: () => galleryCache.hasMore,
-      refresh: loadGallery,
-      loadMore,
-      busy: () => loadingMore.current,
-      cancelled: () => lookup !== routedLookup.current,
-    }).then((found) => {
-      if (lookup !== routedLookup.current) return;
-      if (found) {
-        setSelectedId(routedItem);
-        setStageOpen(true);
-      } else {
-        toast(translate("library.toast.clipNotFound"), {
-          description: translate("library.toast.notFoundDescription"),
-        });
-      }
-    });
-  }, [routedItem, navigateSelf, loadGallery, loadMore]);
-
+    setPageMode("create");
+    setViewing(`video:${routedItem}`);
+  }, [routedItem, navigateSelf, setViewing]);
 
   // The task dialog defers the load out of the branch that snapshotted the rollback, so the two
   // ways out carry that branch's two endings: choosing runs the load and reverts if it never
@@ -4973,8 +4079,6 @@ function VideoGenerator({
       await queueRuns(seeds);
       return;
     }
-    setPickedDuringRun(false);
-    showStage();
     const provider = hosted?.provider_name ?? null;
     setFollowed({ provider, canCancel: hosted?.can_cancel ?? true });
     setGenStep(null);
@@ -5027,7 +4131,6 @@ function VideoGenerator({
     generating,
     hosted,
     runs,
-    showStage,
     livePreview,
     prompt,
     negativePrompt,
@@ -5249,37 +4352,12 @@ function VideoGenerator({
     </>
   );
 
-  const showWall = () => setStageOpen(false);
-  const openWallItem = (item: LibraryItem) => {
-    const media = wallMedia(item.id);
-    const id = item.id.slice(item.id.indexOf(":") + 1);
-    if (media === "image") void navigateToChat({ to: "/images", search: { item: id } });
-    else if (media === "audio") void navigateToChat({ to: "/audio", search: { item: id } });
-    else if (videos.some((video) => video.id === id)) {
-      pickVideo(id);
-      setStageOpen(true);
-    } else void navigateSelf({ to: "/video", search: { item: id } });
-  };
-  const wallMenu = (item: LibraryItem) => {
-    const video = videos.find((entry) => `video:${entry.id}` === item.id);
-    if (!video) return null;
-    return (
-      <GalleryItemMenu
-        variant="overlay"
-        noun="video"
-        active={active}
-        pinned={Boolean(video.pinned)}
-        archived={Boolean(video.archived)}
-        favorite={isFavorite(item.id)}
-        onToggleFavorite={() => toggleFavorite(item.id)}
-        onTogglePin={() => void handleTogglePin(video.id, !video.pinned)}
-        onToggleArchive={() => void handleArchive(video.id)}
-        onDelete={() => void handleDelete(video.id)}
-        onDownload={() => void handleQuickDownload(video)}
-        onAddToProject={(projectId) => addGalleryVideoToProject(video.id, projectId)}
-      />
-    );
-  };
+  const withVideo = (item: LibraryItem, use: (video: GalleryVideo) => unknown) =>
+    void videoRecord(item.id.slice("video:".length))
+      .then(use)
+      .catch((error) =>
+        toast.error("Could not open the video", { description: error instanceof Error ? error.message : undefined }),
+      );
   const counting = !queuedVideo && (genStep?.phase === "denoise" || genStep?.provider) && genStep.total > 0;
   const wallPending: WallPending[] = generating
     ? [
@@ -5454,35 +4532,6 @@ function VideoGenerator({
       {active && <GuidedTour {...tour.tourProps} />}
       <StopClipsDialog ask={active ? stopAsk : null} onClose={() => setStopAsk(null)} />
       <OrderClipsDialog ask={active ? orderAsk : null} onClose={() => setOrderAsk(null)} />
-      <AlertDialog
-        open={active && clearConfirmOpen}
-        onOpenChange={(open) => {
-          if (!clearingGallery) setClearConfirmOpen(open);
-        }}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Clear all videos?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This permanently deletes every generated video from the gallery. This action cannot
-              be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={clearingGallery}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={clearingGallery}
-              onClick={(event) => {
-                event.preventDefault();
-                void handleClearAll();
-              }}
-            >
-              {clearingGallery ? "Clearing…" : "Clear all"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
       <Dialog
         open={pendingH3Load !== null}
         onOpenChange={(open) => {
@@ -5588,7 +4637,7 @@ function VideoGenerator({
           </div>
         </>
       ) : (
-        <CreateHeader back={stageOpen ? { label: "All results", onClick: showWall } : undefined}>
+        <CreateHeader shelf="videos">
           {status?.loaded && !hosted && <LoadedModelDetails status={status} />}
           <MediaApiButton
             kind="video"
@@ -5631,7 +4680,7 @@ function VideoGenerator({
       {pageMode === "create" && (
         <div className="relative flex min-h-0 w-full min-w-0 flex-1">
           <div
-            ref={stageDropRef}
+            ref={nativeDropRef}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
@@ -5649,317 +4698,60 @@ function VideoGenerator({
                 if (file) void importSettings(file);
               }}
             />
-            {viewer && viewerVideo && viewerSrc && (
-              <MediaViewer
-                open={true}
-                onOpenChange={(open) => !open && closeViewer()}
-                title={viewerVideo.prompt || t("library.viewer.untitledVideo")}
-                meta={`Generated · ${viewerVideo.width} × ${viewerVideo.height} · ${Math.round(viewerVideo.duration_s)}s`}
-                media={true}
-                noun="video"
-                actions={{
-                  primary: {
-                    label: t("library.menu.chatAboutThis"),
-                    icon: MessageCircleIcon,
-                    onClick: () =>
-                      void chatAboutMedia(
-                        navigateToChat,
-                        () => fetchWithFreshLink(viewerSrc, () => fetchGalleryVideoSignedUrl(viewerVideo.id)),
-                        viewerVideo.prompt,
-                        "video",
-                      ),
-                  },
-                  onDownload: () => void handleQuickDownload(viewerVideo),
-                  reveal: revealLabel
-                    ? { label: revealLabel, onClick: () => revealInFolder(`video:${viewerVideo.id}`) }
-                    : undefined,
-                  favorite: isFavorite(`video:${viewerVideo.id}`),
-                  onToggleFavorite: () => toggleFavorite(`video:${viewerVideo.id}`),
-                  onAddToProject: (projectId) => addGalleryVideoToProject(viewerVideo.id, projectId),
-                  onDelete: () => {
-                    viewerVideoRef.current?.pause();
-                    handback.current = null;
-                    setViewer(null);
-                    void handleDelete(viewerVideo.id);
-                  },
-                }}
-              >
-                <video
-                  ref={viewerVideoRef}
-                  src={viewerSrc}
-                  controls
-                  playsInline
-                  muted={viewer.from.muted}
-                  onLoadedMetadata={(event) => {
-                    const video = event.currentTarget;
-                    if (viewer.from.time) video.currentTime = viewer.from.time;
-                    video.volume = viewer.from.volume;
-                    viewerPositioned.current = true;
-                    if (viewer.from.playing) void playWithMutedFallback(video);
+            <WallViewer
+              active={active && pageMode === "create"}
+              kind="video"
+              extra={(item) => (
+                <ViewerRecipe
+                  id={item.id.slice("video:".length)}
+                  onRestore={(video) => {
+                    setViewing(null);
+                    restoreSettings(video);
                   }}
-                  onTimeUpdate={(event) => recordViewer(event.currentTarget)}
-                  onVolumeChange={(event) => recordViewer(event.currentTarget)}
-                  onError={(event) => {
-                    const from = readPlayback(event.currentTarget, viewer.from, viewerPositioned.current);
-                    viewerPositioned.current = false;
-                    setViewer((current) => current && { ...current, from });
-                    remintSrc(viewerVideo);
-                  }}
-                  className="size-full object-contain"
                 />
-              </MediaViewer>
-            )}
-            <div className={cn("flex min-h-0 flex-1 flex-col", stageOpen && "hidden")} inert={stageOpen || undefined}>
-              <MediaWall
-                active={active && !stageOpen}
-                pending={wallPending}
-                onOpen={openWallItem}
-                onUsePrompt={(item) => setPrompt(wallPrompt(item))}
-                tileMenu={wallMenu}
-                empty={
-                  <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
-                    <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
-                    {generating ? null : emptyStage}
-                  </div>
-                }
-              />
-            </div>
-            <div
-              className={cn(
-                "flex min-h-0 flex-1 pb-[calc(var(--create-dock-height,180px)+0.25rem)]",
-                !stageOpen && "hidden",
               )}
-            >
-              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-                <div className="hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))] @[70rem]:pl-[calc(128px*var(--ui-space-scale,1))]">
-                  {stagePreviewSrc ? (
-                    // Scaled to clip size from the preview's own aspect; the finished clip replaces it.
-                    <img
-                      src={stagePreviewSrc}
-                      alt="Live preview of the first frame being generated"
-                      data-testid="video-live-preview"
-                      style={livePreviewBox}
-                      className="media-stage-shadow size-full object-contain shadow-sm"
-                    />
-                  ) : selected && selectedSrc ? (
-                    <>
-                      {/* autoPlay + muted + playsInline so it plays inline without a gesture; controls let the user
-                          scrub. onEnded replays up to 3 total plays, reset per selection. */}
-                      <video
-                        key={selected.id}
-                        ref={previewRef}
-                        src={selectedSrc}
-                        controls
-                        // A clip finishing behind the open viewer must not play under it.
-                        autoPlay={viewer === null}
-                        muted
-                        playsInline
-                        onPlay={() => {
-                          playCountRef.current += 1;
-                        }}
-                        onEnded={(e) => {
-                          // Not while hidden: a replay would restart audio on another page.
-                          if (activeRef.current && playCountRef.current < 3) {
-                            e.currentTarget.currentTime = 0;
-                            void e.currentTarget.play();
-                          }
-                        }}
-                        onError={() => remintSrc(selected)}
-                        className="media-stage-shadow max-h-full max-w-full object-contain shadow-sm"
-                      />
-                      {selected.has_audio && (
-                        <div className="absolute left-4 top-4 flex items-center gap-1 rounded-full bg-background/80 px-2 py-1 text-ui-11 font-medium shadow-lg ring-1 ring-border backdrop-blur">
-                          <HugeiconsIcon icon={Volume02Icon} className="size-3.5" />
-                          Audio
-                        </div>
-                      )}
-                      {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                      <div className="absolute bottom-4 right-4 z-10 flex items-center gap-0.5 rounded-full bg-background/80 @[50rem]:bottom-auto @[50rem]:top-2 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
-                        {/* Not a click on the clip itself: Chrome's ⋮ menu, WebKit's centred play button and the
-                            first click of a double-click to fullscreen all land on the frame, above the controls. */}
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label={t("library.viewer.openVideo")}
-                          title={t("library.viewer.openVideo")}
-                          onClick={(event) => {
-                            // Safari does not focus a clicked button, and the viewer returns focus to what had it.
-                            event.currentTarget.focus();
-                            openViewer();
-                          }}
-                        >
-                          <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
-                        </Button>
-                        <RecipePopover video={selected} onRestore={restoreSettings} active={active} />
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="gap-1.5"
-                          title="Start a new clip from this one's last frame"
-                          onClick={() => void continueClip(selected)}
-                        >
-                          <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-4" />
-                          Continue
-                        </Button>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild={true}>
-                            <Button size="sm" variant="ghost" className="gap-1.5">
-                              <HugeiconsIcon icon={Download01Icon} className="size-4" />
-                              Download
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem
-                              onClick={() => void handleDownload(selectedSrc, selected, "mp4")}
-                            >
-                              MP4 (original{selected.has_audio ? ", keeps audio" : ""})
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() => void handleDownload(selectedSrc, selected, "webm")}
-                            >
-                              WebM (web embeds)
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() => void handleDownload(selectedSrc, selected, "gif")}
-                            >
-                              GIF (preview, no audio)
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                        <GalleryItemMenu
-                          noun="video"
-                          active={active}
-                          pinned={Boolean(selected.pinned)}
-                          archived={Boolean(selected.archived)}
-                          favorite={isFavorite(`video:${selected.id}`)}
-                          onToggleFavorite={() => toggleFavorite(`video:${selected.id}`)}
-                          onTogglePin={() =>
-                            void handleTogglePin(selected.id, !selected.pinned)
-                          }
-                          onToggleArchive={() => void handleArchive(selected.id)}
-                          onDelete={() => void handleDelete(selected.id)}
-                          onDownload={() => void handleQuickDownload(selected)}
-                          onAddToProject={(projectId) => addGalleryVideoToProject(selected.id, projectId)}
-                        />
-                      </div>
-                    </>
-                  ) : selected ? (
-                    <div className="flex flex-col items-center gap-3 text-muted-foreground">
-                      <Spinner className="size-8" />
-                      <p className="text-sm">Loading…</p>
-                    </div>
-                  ) : generating ? null : (
-                    emptyStage
-                  )}
-
-                  {/* Live generation progress (or the queued place): a per-step bar with the phase label and ETA,
-                      centered when there is nothing else to show, stacked above the shown clip's action bar
-                      (bottom-4, ~40px tall) so it never covers Recipe / Download. */}
-                  {generating && (
-                    <div
-                      className={cn(
-                        "pointer-events-none absolute flex justify-center px-4",
-                        stagePreviewSrc
-                          ? "inset-x-0 bottom-4"
-                          : selectedSrc
-                            ? "inset-x-0 bottom-16"
-                            : "inset-0 items-center",
-                      )}
-                    >
-                      <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                        <ModelLoadDescription
-                          className="min-h-0"
-                          title={null}
-                          message={
-                            queuedVideo
-                              ? queuedVideoLabel(queuedVideo.position, queuedVideo.etaSeconds)
-                              : "Starting…"
-                          }
-                          progressPercent={
-                            !queuedVideo && (genStep?.phase === "denoise" || genStep?.provider) && genStep.total > 0
-                              ? (genStep.step / genStep.total) * 100
-                              : null
-                          }
-                          progressLabel={
-                            !queuedVideo && genStep ? genStepLabel(genStep, Boolean(status?.has_audio)) : null
-                          }
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-              {(videos.length > 0 || generating) && (
-                <div
-                  ref={stripRef}
-                  {...stripReorder.stripProps}
-                  aria-label="History"
-                className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 [scrollbar-width:none] @max-[40rem]:hidden"
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) void loadMore();
-                  }}
-                >
-                  {/* In-progress generation: a placeholder tile at the front so past clips stay browsable while
-                      the new one renders. */}
-                  {generating && (
-                    <button
-                      type="button"
-                      data-testid="video-live-tile"
-                      aria-label="Follow the running generation"
-                      title="Follow the running generation"
-                      onClick={() => setPickedDuringRun(false)}
-                      className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
-                    >
-                      {livePreviewSrc ? (
-                        <img src={livePreviewSrc} alt="" className="size-full object-cover" />
-                      ) : (
-                        <Spinner className="size-5 text-muted-foreground" />
-                      )}
-                    </button>
-                  )}
-                  {/* The card is a wrapper, not a button: the actions menu must be the select button's SIBLING,
-                      since a button inside a button is invalid. data-clip-id rides the wrapper so the observer
-                      still sees it. */}
-                  {videos.map((video) => (
-                    <VideoStripTile
-                      key={video.id}
-                      video={video}
-                      thumbnail={thumbnailById[video.id]}
-                      thumbnailFailed={thumbnailFailedIds.has(video.id)}
-                      selected={video.id === selected?.id}
-                      active={active}
-                      favorite={isFavorite(`video:${video.id}`)}
-                      dragging={stripReorder.draggingId === video.id}
-                      cueEdge={stripReorder.cue?.id === video.id ? stripReorder.cue.edge : null}
-                      actions={stripTileActions}
-                    />
-                  ))}
-                  {/* Tail spinner while older pages stream in on scroll. */}
-                  {hasMore && (
-                    <div className="flex size-16 shrink-0 items-center justify-center">
-                      <Spinner className="size-4 text-muted-foreground" />
-                    </div>
-                  )}
-                  {/* Clear-all, tucked at the end so it never sits under a hover. */}
-                  {videos.length > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild={true}>
-                        <button
-                          type="button"
-                          onClick={() => setClearConfirmOpen(true)}
-                          className="btn-fill flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-1 rounded-lg text-muted-foreground transition-colors hover:text-destructive"
-                        >
-                          <HugeiconsIcon icon={TrashIcon} className="size-4" />
-                          <span className="text-ui-9 font-medium">Clear all</span>
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent>Clear all videos</TooltipContent>
-                    </Tooltip>
-                  )}
-                </div>
+              tools={(item) => (
+                <>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      withVideo(item, (video) => {
+                        setViewing(null);
+                        return continueClip(video);
+                      })
+                    }
+                  >
+                    <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
+                    Continue from last frame
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => withVideo(item, (video) => saveAs(video, "webm"))}>
+                    Save as WebM (web embeds)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => withVideo(item, (video) => saveAs(video, "gif"))}>
+                    Save as GIF (no audio)
+                  </DropdownMenuItem>
+                </>
               )}
-            </div>
+            />
+            <MediaWall
+              active={active && pageMode === "create"}
+              pending={wallPending}
+              onUsePrompt={(item) => setPrompt(wallPrompt(item))}
+              menuItems={(item) =>
+                wallMedia(item.id) === "video" ? (
+                  <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
+                    <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
+                    Continue from last frame
+                  </DropdownMenuItem>
+                ) : null
+              }
+              empty={
+                <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">
+                  <h1 className="text-balance font-heading text-3xl font-medium">What do you want to make?</h1>
+                  {generating ? null : emptyStage}
+                </div>
+              }
+            />
             <CreateDock>
               <VideoQueuePanel
                 clips={moreClips}
@@ -6012,7 +4804,7 @@ function VideoGenerator({
                 </ComposerPrompt>
                 <div className={COMPOSER_ROW}>
                   <AddPictureButton onFile={(file) => void addPicture(file)} />
-                  {!stageOpen && <MediaSwitch kind="video" />}
+                  <MediaSwitch kind="video" />
                   <div className={COMPOSER_CHIPS}>
                     {localRefusal !== null ? (
                       hosted && <span className="truncate px-3 text-ui-13 font-medium">{hosted.label}</span>

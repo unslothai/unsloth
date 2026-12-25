@@ -56,27 +56,3 @@ export class ThumbnailRequestQueue {
 }
 
 export const videoThumbnailQueue = new ThumbnailRequestQueue();
-
-// Like the archived view: retry a blip, but stop on a clip that truly cannot decode.
-export const VIDEO_THUMBNAIL_RETRY_LIMIT = 2;
-export const VIDEO_THUMBNAIL_RETRY_DELAY_MS = 750;
-
-/** Only the final rethrow may be treated as permanent. */
-export async function withThumbnailRetries<T>(
-  attempt: () => Promise<T>,
-  limit = VIDEO_THUMBNAIL_RETRY_LIMIT,
-  delayMs = VIDEO_THUMBNAIL_RETRY_DELAY_MS,
-): Promise<T> {
-  for (let tries = 0; ; tries += 1) {
-    try {
-      return await attempt();
-    } catch (error) {
-      if (tries >= limit) {
-        throw error;
-      }
-      await new Promise((resolve) =>
-        setTimeout(resolve, delayMs * (tries + 1)),
-      );
-    }
-  }
-}

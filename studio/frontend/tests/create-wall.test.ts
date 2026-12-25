@@ -2,18 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 
-import {
-  wallItems,
-  wallPrompt,
-  wallRatio,
-} from "../src/features/create/wall-items.ts";
 import {
   justifiedRows,
   visibleRows,
 } from "../src/features/create/wall-layout.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
+import { readSrc } from "./helpers/kit.ts";
+
+register("./bundler-resolver.mjs", import.meta.url);
+const { tileMembers, wallItems, wallPrompt, wallRatio, wallStacks } =
+  await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
   ({
@@ -105,4 +106,97 @@ test("the wall shows generated media, newest first, with a split song as one til
   assert.equal(wallRatio(library[0]), 2);
   assert.equal(wallRatio(library[1]), 16 / 9);
   assert.equal(wallPrompt(library[1]), "video:b");
+});
+
+const media = (extra: object) =>
+  ({ media: { prompt: "", ...extra } }) as Partial<LibraryItem>;
+
+test("pins lead by pin time, the rest follow their dragged or saved place", () => {
+  const library = [
+    item("image:new", media({ orderAt: 30 })),
+    item("video:dragged", media({ orderAt: 40 })),
+    item("audio:old", media({ orderAt: 10 })),
+    item("image:first", media({ orderAt: 1, pinnedAt: 5 })),
+    item("image:latest-pin", media({ orderAt: 2, pinnedAt: 9 })),
+  ];
+  assert.deepEqual(ids(wallItems(library, "all", "", new Set())), [
+    "image:latest-pin",
+    "image:first",
+    "video:dragged",
+    "image:new",
+    "audio:old",
+  ]);
+});
+
+test("an edit stacks on its original, and the filters tell the two apart", () => {
+  const library = [
+    item("image:c", {
+      createdAt: 3,
+      ...media({ edited: true, sourceId: "b" }),
+    }),
+    item("image:b", {
+      createdAt: 2,
+      ...media({ edited: true, sourceId: "a" }),
+    }),
+    item("image:upload-edit", { createdAt: 1.5, ...media({ edited: true }) }),
+    item("image:a", { createdAt: 1, ...media({}) }),
+    item("video:v", { createdAt: 0 }),
+  ];
+  const none = new Set<string>();
+  const wall = wallItems(library, "all", "", none);
+  assert.deepEqual(
+    wallStacks(wall, true).map(({ item: { id }, versions }) => [
+      id,
+      ids(versions),
+    ]),
+    [
+      ["image:c", ["image:c", "image:b", "image:a"]],
+      ["image:upload-edit", ["image:upload-edit"]],
+      ["video:v", ["video:v"]],
+    ],
+  );
+  assert.equal(wallStacks(wall, false).length, 5);
+  assert.deepEqual(ids(wallItems(library, "all", "", none, "created")), [
+    "image:a",
+  ]);
+  assert.equal(wallItems(library, "all", "", none, "edits").length, 3);
+});
+
+test("a song's tile acts on every stem that is still there", () => {
+  const stem = (id: string, extra = {}) =>
+    item(id, { audio: { groupId: "song" } as LibraryItem["audio"], ...extra });
+  const library = [
+    stem("audio:1"),
+    stem("audio:2"),
+    stem("audio:3", { archived: true }),
+    item("audio:x"),
+  ];
+  assert.deepEqual(ids(tileMembers(library[0], library)), [
+    "audio:1",
+    "audio:2",
+  ]);
+  assert.deepEqual(ids(tileMembers(library[3], library)), ["audio:x"]);
+});
+
+test("one viewer: the Library and all three Create pages open the same one, and none draws its own", () => {
+  for (const file of [
+    "features/library/library-page.tsx",
+    "features/create/wall-viewer.tsx",
+  ])
+    assert.match(readSrc(file), /<LibraryItemViewer/, file);
+  for (const page of ["images/images", "video/video", "audio/audio"]) {
+    const src = readSrc(`features/${page}-page.tsx`);
+    assert.match(src, /<WallViewer/, page);
+    assert.doesNotMatch(src, /<MediaViewer|<StripSelectionBar/, page);
+  }
+});
+
+test("Enhance finishes a draft with the words it was drawn from, never a second rewrite", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(
+    page,
+    /exactCaption\.current = image\.enhanced_prompt\?\.trim\(\) \|\| image\.prompt;/,
+  );
+  assert.match(page, /upsamplerCapability, enhanceOn && exact === null\)/);
+  assert.match(page, /\{ prompt: exact, saved_prompt: prompt\.trim\(\) \}/);
 });

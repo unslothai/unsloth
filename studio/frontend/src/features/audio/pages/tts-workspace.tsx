@@ -6,6 +6,7 @@ import {
   GalleryItemMenu,
   GalleryPinBadge,
 } from "@/components/gallery-item-menu";
+import { MEDIA_GO_BUTTON, MEDIA_STOP_BUTTON } from "@/components/media-generate-bar";
 import { StripDropLine } from "@/components/gallery-strip-reorder";
 import { Button } from "@/components/ui/button";
 import {
@@ -112,11 +113,6 @@ export function GenerateActions({ actions }: { actions?: GenerateAction[] }) {
   );
 }
 
-export const AUDIO_ACTION_BUTTON =
-  "relative z-10 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100";
-export const AUDIO_GO_BUTTON =
-  "h-[calc(36px*var(--ui-space-scale,1))] px-5 py-0 text-ui-13 font-semibold bg-control-accent text-control-accent-foreground hover:bg-control-accent/85";
-export const AUDIO_STOP_BUTTON = "text-ui-13 hover:bg-muted dark:hover:bg-muted";
 /** A line of its own under the prompt bar's controls, which the footers share a row with. */
 export const AUDIO_NOTE_SLOT = "order-3 basis-full px-2 text-right text-ui-12 leading-normal empty:hidden";
 
@@ -475,8 +471,7 @@ export function TtsFooter({
         {secondaryAction}
         <Button
           className={cn(
-            AUDIO_ACTION_BUTTON,
-            generationPresentation ? AUDIO_STOP_BUTTON : AUDIO_GO_BUTTON,
+            generationPresentation ? MEDIA_STOP_BUTTON : MEDIA_GO_BUTTON,
           )}
           onClick={
             generationPresentation?.canStop
@@ -501,12 +496,12 @@ export function TtsFooter({
         >
           {generationPresentation?.canStop ? (
             <>
-              <HugeiconsIcon icon={StopIcon} className="mr-2 size-4" />
+              <HugeiconsIcon icon={StopIcon} className="size-4" />
               Stop
             </>
           ) : generationPresentation ? (
             <>
-              <Spinner className="mr-2 size-4" />
+              <Spinner className="size-4" />
               {generationPresentation.actionLabel}
             </>
           ) : (

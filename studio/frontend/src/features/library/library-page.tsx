@@ -68,14 +68,14 @@ import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
-import { LibraryPreview } from "./components/library-preview";
+import { LibraryItemViewer } from "./components/library-item-viewer";
 import { LibraryHeader } from "./components/library-header";
 import {
   type LibrarySortChoice,
   LibraryToolbar,
   type NewAction,
 } from "./components/library-toolbar";
-import { audioWorkflowOptions, runSiblings } from "./audio-items";
+import { audioWorkflowOptions } from "./audio-items";
 import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "./audio-playback";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
@@ -452,9 +452,9 @@ function LibraryView({
     if (pushedPreview.current === search.item) pushedPreview.current = id;
     go({ ...search, item: id }, true);
   };
-  const previewRun = useMemo(
-    () => (previewItem ? runSiblings(items, previewItem) : []),
-    [items, previewItem],
+  const pictures = useMemo(
+    () => visibleItems.filter((item) => ["image", "video"].includes(fileKind(item))),
+    [visibleItems],
   );
   const closePreview = () => {
     if (!search.item) return;
@@ -1237,17 +1237,12 @@ function LibraryView({
         onConfirm={() => pendingDelete && void confirmDelete(pendingDelete)}
         onOpenChange={(open) => !open && setPendingDelete(null)}
       />
-      <LibraryPreview
+      <LibraryItemViewer
         item={previewItem}
-        onOpenChange={(open) => !open && closePreview()}
-        onChat={chatAbout}
-        onDownload={(item) => void downloadLibraryItem(item)}
-        onToggleFavorite={actions.toggleFavorite}
-        onDelete={(item) => actions.remove({ kind: "item", item })}
-        onSaved={() => void refresh()}
-        run={previewRun}
+        pictures={pictures}
+        onClose={closePreview}
         onOpenItem={switchPreview}
-        onDownloadRun={(run) => void downloadLibraryItems(run)}
+        onDelete={(item) => actions.remove({ kind: "item", item })}
       />
     </LibraryActionsProvider>
   );

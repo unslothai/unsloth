@@ -41,3 +41,4 @@ export {
 } from "./model-settings";
 export { MediaWall, type WallPending } from "./media-wall";
 export { type WallMedia, wallMedia, wallPrompt } from "./wall-items";
+export { WallViewer } from "./wall-viewer";

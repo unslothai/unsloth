@@ -378,7 +378,6 @@ test("every attachment opens in the Library's viewer, from the composer and from
     "components/assistant-ui/attachment-document-dialog.tsx",
   );
   for (const dialog of [
-    "ImageGalleryDialog",
     "AttachmentTextDialog",
     "AttachmentAudioDialog",
     "AttachmentVideoDialog",
@@ -386,6 +385,8 @@ test("every attachment opens in the Library's viewer, from the composer and from
     const body = preview.slice(preview.indexOf(`const ${dialog}: FC`));
     assert.match(body, /^[\s\S]*?<AttachmentViewer\n/, dialog);
   }
+  assert.match(preview, /const SessionImage: FC[\s\S]*?openSessionImage\(ref\.current, \[image\]\)/);
+  assert.match(await readSrcAsync("components/image-viewer-dialog.tsx"), /<MediaViewer\n[\s\S]*?variant="lightbox"/);
   assert.match(viewer, /const DocumentDialog[\s\S]*?<AttachmentViewer\n/);
   assert.match(viewer, /export const AttachmentViewer[\s\S]*?<MediaViewer\n/);
   assert.doesNotMatch(preview, /<DialogContent/);

@@ -529,31 +529,6 @@ export async function getVideoGallery(
   );
 }
 
-/** Pin/unpin or archive/restore one clip; omitted flags are left alone. Returns the new record. */
-/** `afterId` null = front. The server also decides the pin. */
-export async function moveGalleryVideo(id: string, afterId: string | null): Promise<GalleryVideo> {
-  return parseJson(
-    await authFetch(`/api/inference/video/gallery/${id}/move`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ after_id: afterId }),
-    }),
-  );
-}
-
-export async function addGalleryVideoToProject(
-  id: string,
-  projectId: string,
-): Promise<{ path: string; already: boolean }> {
-  return parseJson(
-    await authFetch(`/api/inference/video/gallery/${id}/project`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId }),
-    }),
-  );
-}
-
 export async function setGalleryVideoFlags(
   id: string,
   flags: { pinned?: boolean; archived?: boolean },
@@ -567,14 +542,9 @@ export async function setGalleryVideoFlags(
   );
 }
 
-export async function deleteGalleryVideo(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
-}
-
-export async function clearVideoGallery(): Promise<void> {
-  const res = await authFetch("/api/inference/video/gallery", { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
+export async function deleteGalleryVideo(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE", keepalive });
+  if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
 /** res.blob() would download a whole MP4 before playback and pin it; the file route streams

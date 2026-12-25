@@ -11,14 +11,13 @@ import {
   HeaderButton,
   MediaSwitch,
   MediaWall,
+  WallViewer,
   SettingsToggle,
   type WallPending,
-  wallMedia,
   useCreateView,
   wallPrompt,
   CREATE_PANEL_BODY,
 } from "@/features/create";
-import type { LibraryItem } from "@/features/library";
 import { RailAdvancedSlot } from "./components/rail-advanced";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { LibraryPageLink } from "@/components/media-page-link";
@@ -1859,13 +1858,6 @@ export function AudioPage({
     setStageOpen(false);
     if (pageWorkflow !== "speak" && pageWorkflow !== "music") transitionWorkflow("speak");
   };
-  const openWallItem = (item: LibraryItem) => {
-    const media = wallMedia(item.id);
-    const id = item.id.slice(item.id.indexOf(":") + 1);
-    if (media === "image") void navigateSelf({ to: "/images", search: { item: id } });
-    else if (media === "video") void navigateSelf({ to: "/video", search: { item: id } });
-    else void navigateSelf({ to: "/audio", search: (prev) => ({ ...prev, item: id }) });
-  };
   const wallPending: WallPending[] =
     busy === "generating" && generationPresentation
       ? [{ id: "pending-audio", ratio: 2.3, label: generationPresentation.status, progress: null }]
@@ -1900,7 +1892,7 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      <CreateHeader back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
+      <CreateHeader shelf="audio" back={stageShown ? { label: "All results", onClick: showWall } : undefined}>
         {connection || (mode === "transcribe" && transcribeConnection) ? null : (
           <UseViaApiButton
             workflow={pageWorkflow}
@@ -1917,11 +1909,11 @@ export function AudioPage({
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
         <div data-tour="audio-output" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+          <WallViewer active={active} kind="audio" />
           <div className={cn("flex min-h-0 flex-1 flex-col", stageShown && "hidden")} inert={stageShown || undefined}>
             <MediaWall
               active={active && !stageShown}
               pending={wallPending}
-              onOpen={openWallItem}
               onUsePrompt={(item) => setPrompt(wallPrompt(item))}
               empty={
                 <div className="flex flex-col items-center gap-8 pt-[max(2rem,10vh)] text-center">

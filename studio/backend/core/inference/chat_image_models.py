@@ -16,6 +16,10 @@ from core.inference.media_model_index import (
 )
 
 
+DRAWS = ("txt2img",)
+EDITS = ("edit", "reference")
+
+
 @dataclass(frozen = True)
 class ChatImageModel:
     name: str
@@ -28,7 +32,7 @@ def generator_name(model: str, filename: Optional[str]) -> str:
     return f"{model}:{filename}" if filename else model
 
 
-def _loads_for_chat(pick: MediaModelPick) -> bool:
+def _loads_for_chat(pick: MediaModelPick, workflows: tuple[str, ...] = DRAWS) -> bool:
     from core.inference.diffusion import _family_workflows, get_diffusion_backend
     from core.inference.diffusion_content import assert_local_pick_is_dit
 
@@ -42,10 +46,10 @@ def _loads_for_chat(pick: MediaModelPick) -> bool:
         )
     except Exception:  # noqa: BLE001 -- whatever the loader refuses is not offered
         return False
-    return "txt2img" in _family_workflows(family)
+    return not set(workflows).isdisjoint(_family_workflows(family))
 
 
-def chat_image_models() -> list[ChatImageModel]:
+def chat_image_models(workflows: tuple[str, ...] = DRAWS) -> list[ChatImageModel]:
     from core.inference.media_locality import normalized_pick
 
     models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
@@ -53,7 +57,7 @@ def chat_image_models() -> list[ChatImageModel]:
         repo_id = info.model_id if info.source == "hf_cache" else None
         for pick in map(normalized_pick, picks):
             key = (identity_key(repo_id or pick.model_path), pick.gguf_filename)
-            if key in models or not _loads_for_chat(pick):
+            if key in models or not _loads_for_chat(pick, workflows):
                 continue
             model_id = repo_id or pick.model_path
             models[key] = ChatImageModel(pick.model_id, replace(pick, model_id = model_id), repo_id)

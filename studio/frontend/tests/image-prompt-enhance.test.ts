@@ -87,7 +87,7 @@ test("enhance_prompt is sent only when the loaded family supports it", () => {
   // Wired into the generate request.
   const page = readSrc("features/images/images-page.tsx");
   const call = page.slice(page.indexOf("const requestFor = (i: number)"));
-  assert.match(call.slice(0, 4000), /\.\.\.enhancePromptRequestField\(upsamplerCapability, enhanceOn\)/);
+  assert.match(call.slice(0, 4000), /\.\.\.enhancePromptRequestField\(upsamplerCapability, enhanceOn && exact === null\)/);
 });
 
 test("recipe restore: an applied run restores the user's prompt with the toggle on, or the caption with it off", () => {
