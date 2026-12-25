@@ -65,7 +65,22 @@ def test_tiny_gemma4_compiles_nothing_at_the_first_unpadded_batch(monkeypatch):
         pytest.skip("this transformers has no Gemma 4")
     pytest.importorskip("unsloth_zoo")
     from torch._dynamo.testing import CompileCounter
+    from transformers.models.gemma4 import modeling_gemma4
     from unsloth.models import _block_compile as B
+
+    # A model Unsloth loaded gets a compiled mask builder, which returns a mask for an unpadded batch too, not None.
+    name = "create_sliding_window_causal_mask"
+    builder = torch.compile(getattr(modeling_gemma4, name), backend = "eager", dynamic = True)
+    monkeypatch.setattr(modeling_gemma4, name, builder)
+    marks, settle = [], B._settle_mask_flags
+
+    def settle_and_note(layer, kwargs, hidden_states):
+        mask = kwargs["attention_mask"]
+        if not getattr(mask, B._MATERIALISED_ATTR, False):
+            marks.append(getattr(mask, B._MASK_FLAG_ATTRS[0]))
+        settle(layer, kwargs, hidden_states)
+
+    monkeypatch.setattr(B, "_settle_mask_flags", settle_and_note)
 
     config = transformers.Gemma4TextConfig(
         hidden_size = 32,
@@ -106,8 +121,9 @@ def test_tiny_gemma4_compiles_nothing_at_the_first_unpadded_batch(monkeypatch):
     for lengths in ([20, 13], [18, 25]):
         step(lengths)
     before = counter.frame_count
-    assert before
+    assert before and not any(marks)
     for lengths in ([22, 22], [27, 20], [24, 24]):
         step(lengths)
     torch._dynamo.reset()
+    assert any(marks)
     assert counter.frame_count == before
