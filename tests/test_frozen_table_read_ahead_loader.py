@@ -76,3 +76,75 @@ def test_the_trainer_asks_once():
     assert (Trainer.get_train_dataloader, Trainer.get_eval_dataloader) == patched
     assert Trainer().get_train_dataloader() == "loader"
     assert Trainer().get_eval_dataloader("evals") == "evals"
+
+
+def _hinted_run(monkeypatch, prefetched):
+    import threading
+
+    from accelerate.data_loader import DataLoaderShard
+
+    from unsloth.models import _batch_prefetch as prefetch
+    from unsloth.models import _block_compile as block_compile
+
+    events, padded_on, state = [], [], {"extra": 0}
+
+    def pad(model, batch, **kwargs):
+        padded_on.append(threading.current_thread() is threading.main_thread())
+        return {k: torch.nn.functional.pad(v, (0, state["extra"])) for k, v in batch.items()}
+
+    def hint(batch):
+        assert threading.current_thread() is threading.main_thread()
+        events.append(("hint", int(batch["input_ids"][0, 0]), batch["input_ids"].shape[1]))
+
+    monkeypatch.setattr(block_compile, "bucket_training_inputs", pad)
+    monkeypatch.setattr(fts, "frozen_table_read_ahead", lambda model: hint)
+
+    class Trainer:
+        model, args = torch.nn.Linear(1, 1), None
+
+    trainer = Trainer()
+    rows = [torch.full((4,), i) for i in range(24)]
+    collated_on = set()
+
+    def collate(features):
+        collated_on.add(threading.current_thread() is threading.main_thread())
+        return {"input_ids": torch.stack(features)}
+
+    loader = DataLoaderShard(
+        rows, batch_size = 2, collate_fn = block_compile._BucketCollator(collate, trainer)
+    )
+    assert _utils._read_tables_ahead(loader, trainer.model)
+    run = prefetch._Run("on", 3)
+    if prefetched:
+        assert prefetch.attach(loader, run)
+    batches, window = [], iter(loader)
+    for step in range(4):
+        for batch in [next(window) for _ in range(3)]:
+            events.append(("train", int(batch["input_ids"][0, 0]), batch["input_ids"].shape[1]))
+            batches.append(batch["input_ids"])
+        if run.iterator is not None:
+            run.iterator.wait_idle()
+        state["extra"] += 1
+    window.close()
+    run.close()
+    assert set(padded_on) == {True}
+    assert collated_on == ({True, False} if prefetched else {True})
+    return batches, events
+
+
+@needs_zoo
+def test_the_batch_thread_keeps_the_hints_and_the_padding(monkeypatch):
+    with monkeypatch.context() as patch:
+        batches, events = _hinted_run(patch, prefetched = False)
+    with monkeypatch.context() as patch:
+        ahead, ahead_events = _hinted_run(patch, prefetched = True)
+    assert len(batches) == len(ahead) == 12
+    assert all(torch.equal(a, b) for a, b in zip(batches, ahead))
+    assert (
+        ahead_events == events
+    )  # the same hints at the same points: no more rows in flight than without the thread
+    for i in range(12):
+        hints = [n for n, e in enumerate(events) if e[:2] == ("hint", 2 * i)]
+        assert len(hints) == 1
+        trained = next(n for n, e in enumerate(events) if e[:2] == ("train", 2 * i))
+        assert sum(e[0] == "train" for e in events[hints[0] : trained]) >= (1 if i else 0)
