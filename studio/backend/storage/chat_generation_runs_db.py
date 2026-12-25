@@ -387,23 +387,6 @@ def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
     return _run_fields(row, _loads(row["request_json"], {}))
 
 
-def _run_json_from_row(row: sqlite3.Row) -> str:
-    """json.dumps(_run_from_row(row), ensure_ascii=False, separators=(",", ":")) without parsing
-    request_json: canonical_request's output is a fixed point of loads then dumps with these options."""
-    fields = _run_fields(row, None)
-    keys = list(fields)
-    split = keys.index("requestPayload")
-    head, tail = (
-        json.dumps(
-            {key: fields[key] for key in part},
-            ensure_ascii = False,
-            separators = (",", ":"),
-        )
-        for part in (keys[:split], keys[split + 1 :])
-    )
-    return f'{head[:-1]},"requestPayload":{row["request_json"]},{tail[1:]}'
-
-
 def _apply_anthropic_workspace_event(
     conn: sqlite3.Connection, run_id: str, event: dict[str, Any]
 ) -> None:
@@ -770,32 +753,6 @@ def get_run_state(run_id: str) -> dict[str, Any] | None:
             "lastEventSeq": int(row["last_event_seq"]),
             "updatedAt": int(row["updated_at"]),
         }
-    finally:
-        conn.close()
-
-
-def get_run_frame(run_id: str) -> tuple[dict[str, Any], str] | None:
-    """get_run_state fields plus get_run row as compact JSON text, without parsing request_json; an
-    invalid request_json is re-encoded so the route never splices unparseable or frame-splitting
-    text."""
-    conn = _connect()
-    try:
-        row = _execute_splice(
-            conn,
-            "SELECT *, {} AS splice_ok FROM chat_generation_runs WHERE id=?",
-            "request_json",
-            (run_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        state = {
-            "status": row["status"],
-            "lastEventSeq": int(row["last_event_seq"]),
-            "updatedAt": int(row["updated_at"]),
-        }
-        if row["splice_ok"]:
-            return state, _run_json_from_row(row)
-        return state, json.dumps(_run_from_row(row), ensure_ascii = False, separators = (",", ":"))
     finally:
         conn.close()
 
