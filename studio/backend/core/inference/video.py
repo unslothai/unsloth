@@ -9800,7 +9800,11 @@ class VideoBackend:
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
             from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+
             hand_media_imports_to_load("video load", logger)
+            from . import page_read_ahead
+
+            page_read_ahead.speed_chosen(kwargs.get("speed_mode"))
             gate_torch_stack_import("video load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
@@ -21637,13 +21641,17 @@ class VideoBackend:
                     # Only while a visible page polls this render's progress for its preview.
                     watch = "video",
                 )
-                pipe_call = (
-                    ltx25_render_call
-                    if ltx25_render_call is not None
-                    else (
-                        lambda: _carried_call(pipe, kwargs, has_step_callback or carry_by_scheduler)
-                    )
-                )
+
+                def _plain_call() -> Any:
+                    if fam.name != "ltx-2":
+                        return _carried_call(pipe, kwargs, has_step_callback or carry_by_scheduler)
+                    from .video_ltx25 import reuse_connector_outputs
+
+                    # LTX-2.0 / 2.3 in one stage: a clip with the same prompt skips its streamed connectors.
+                    with reuse_connector_outputs(pipe, state.pipe, again = False):
+                        return _carried_call(pipe, kwargs, has_step_callback or carry_by_scheduler)
+
+                pipe_call = ltx25_render_call if ltx25_render_call is not None else _plain_call
 
                 def render_call() -> Any:
                     if fam.name == "minimax-h3" and not check_h3_boundaries:
