@@ -199,7 +199,9 @@ import {
   useHostClass,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
+  useSlowMediaRows,
 } from "@/hooks/use-host-class";
+import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
   type RestoredRecipe,
@@ -394,10 +396,11 @@ const VIDEO_EXAMPLE_PROMPT =
 function useVideoModels(
   host: HostClass,
   denseQuantSchemes: readonly string[],
+  slowRows: SlowMediaRows,
 ): ModelOption[] {
   return useMemo(
-    () => catalogToModelOptions(VIDEO_CATALOG, host, denseQuantSchemes),
-    [host, denseQuantSchemes],
+    () => catalogToModelOptions(VIDEO_CATALOG, host, denseQuantSchemes, slowRows),
+    [host, denseQuantSchemes, slowRows],
   );
 }
 
@@ -1466,7 +1469,7 @@ function VideoGenerator({
   const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
-  const videoModels = useVideoModels(hostClass, denseQuantSchemes);
+  const videoModels = useVideoModels(hostClass, denseQuantSchemes, useSlowMediaRows());
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const [prompt, setPrompt] = useState(() => readLastPrompt("video"));
   const [exampleDismissed, setExampleDismissed] = useState(() => isExampleDismissed("video"));
@@ -3674,6 +3677,8 @@ function VideoGenerator({
           model_kind: opts.kind,
           // Without the token the lookup fails on a gated base and drops the companion entry.
           hf_token: hfApiToken(getHfToken()),
+          // Speed Off loads 16-bit weights: other files, and maybe another card.
+          speed_mode: advanced.speed_mode,
           transformer_quant: advanced.transformer_quant,
           text_encoder_quant: advanced.text_encoder_quant,
           memory_mode: advanced.memory_mode,

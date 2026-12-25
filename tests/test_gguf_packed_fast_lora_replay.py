@@ -2,7 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import numpy as np
+import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
@@ -95,3 +97,47 @@ def test_traced_fused_lora_keeps_one_graph_and_leaves_a_replay_weight():
     finally:
         state.__dict__.pop("_unsloth_recompute_weight", None)
         torch._dynamo.reset()
+
+
+def test_dx_of_a_training_step_decodes_with_the_kernels(monkeypatch):
+    """The LoRA kernels' backward is eager: it must not run the decoder made for compiled graphs (torch < 2.14)."""
+    from unsloth.kernels.fast_lora import _base_dgrad
+
+    module = _cpu_linear()
+    state, W, g = module.mxfp4_quant_state(), module.weight_packed, torch.randn(16, 64)
+    want, used, ops = g @ module.weight, [], gp.gguf_ops()
+
+    def named(name):
+        def dequantize(*args):
+            used.append(name)
+            return ops.dequantize(*args)
+
+        return type(ops)(**{**vars(ops), "dequantize": dequantize})
+
+    kernels, graph = named("kernels"), named("graph")
+    monkeypatch.setattr(gp, "gguf_eager_ops", lambda: kernels)
+    monkeypatch.setattr(gp, "gguf_ops", lambda: graph)
+    assert torch.allclose(_base_dgrad(g, W, state), want)
+    state.dequantize(W)
+    assert used == ["kernels"] * len(used) and used
+    used.clear()
+    with torch.inference_mode():  # generate keeps its route
+        state.dequantize(W)
+    monkeypatch.setattr(gp, "_compiling", lambda: True)
+    monkeypatch.setattr(gp, "_shared_graph_args", lambda *args: None)
+    state.dequantize(W)
+    assert used == ["graph"] * 2
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.parametrize("name", ["Q4_K", "Q5_K", "Q6_K", "Q8_0", "Q4_0", "Q3_K", "Q2_K", "IQ4_XS"])
+def test_the_kernels_decode_the_same_bits(name, dtype):
+    testing = pytest.importorskip("unsloth_zoo.gguf_kernels.testing")
+    if dtype is torch.bfloat16 and not torch.cuda.is_bf16_supported(including_emulation = False):
+        pytest.skip("no bf16")
+    t = ref.GGML_TYPE_IDS[name]
+    packed = testing.random_packed(t, 48, 1024, seed = 1, special = False).cuda()
+    want = ref.dequantize_gguf(packed, t, (48, 1024), dtype)
+    got = gp.gguf_eager_ops().dequantize(packed, t, (48, 1024), dtype)
+    assert torch.equal(got, want)

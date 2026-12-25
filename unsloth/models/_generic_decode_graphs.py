@@ -42,6 +42,7 @@ from ._cache_kwarg import get_cache_kwarg, output_cache
 __all__ = [
     "wanted",
     "plan",
+    "would_replay",
     "ineligible",
     "begin",
     "end",
@@ -686,6 +687,21 @@ def plan(model, args, kwargs, input_ids):
             return "eager"
     PLANS["graph kept" if kept else "graph"] += 1
     return "graph"
+
+
+def would_replay(model, args, kwargs, input_ids):
+    """Whether plan() would pick graphs once the call decodes over a static cache; keeps no state, drops nothing."""
+    if not wanted(model):
+        return False
+    try:
+        prompt = _decoder_prompt(kwargs) if _encoder_decoder(model) else int(input_ids.shape[1])
+        rows = G.decode_batch(
+            int(input_ids.shape[0]), kwargs, getattr(model, "generation_config", None)
+        )
+    except Exception:
+        return False
+    max_len = _plan_len(model, args, kwargs)
+    return rows <= MAX_BSZ and bool(max_len) and max_len - prompt - 1 >= G.CAPTURE_MIN_STEPS
 
 
 def ineligible(model):
@@ -2631,9 +2647,13 @@ def decode_step(
         with _BACKEND.device(index):
             return decode_step(model, forward, kwargs, eager_regions)
 
-    from ._decode_promote import cached_experts
+    from ._decode_promote import cached_experts, streams_layers
 
     experts = state.experts = cached_experts(model)
+    if experts is None and streams_layers(model):
+        # A recording cannot hold the copies: do not try, and do not ask again in this call.
+        state.call_eager = "offload_layers streams layers from host RAM in this step"
+        return _refusal(state, state.call_eager)
     if experts is not None and not hasattr(experts, "cut"):
         return _refusal(state, "this unsloth_zoo cannot cut a graph where it copies experts")
     if experts is not None and experts.many(int(ids.shape[0])):
