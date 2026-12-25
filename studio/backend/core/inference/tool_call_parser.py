@@ -3878,7 +3878,8 @@ def strip_leading_bare_json_call(
     *,
     blocked_too: bool = False,
 ) -> str:
-    """Consume the whole ;-chain, or a leftover executed call is replayed beside tool_calls."""
+    """Consume the whole ;-chain, or a leftover executed call is replayed beside tool_calls.
+    ``blocked_too`` also drops the calls that are never run from bare JSON; nothing is run here."""
     remainder = text
     stripped_any = False
     # The blocked call-shaped objects the parser skipped, in order, so parse and strip agree.
