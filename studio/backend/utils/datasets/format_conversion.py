@@ -1309,6 +1309,7 @@ def own_message_videos(
 _AUDIO_KEYS = ("audio", "audio_url")
 _VIDEO_KEYS = ("video", "video_url", "input_video")
 _PART_MEDIA_KEYS = ("image", "image_url", *_VIDEO_KEYS, *_AUDIO_KEYS)
+# Only the MLX collator opens clips from a column beside the messages.
 _READS_VIDEO_COLUMNS = sys.platform == "darwin"
 _PROTOCOL = re.compile(r"[A-Za-z0-9+.-]{2,}:|subfile,")
 
@@ -1333,6 +1334,7 @@ def _file_uri_path(uri):
 
 
 def _opened_paths(text, audio = False):
+    """Exact text only: the collator does not trim or lowercase, so any other spelling of a URL is a file name."""
     if text.startswith(("http://", "https://")):
         return
     # Windows folds `..` even after a missing folder.
@@ -1344,6 +1346,7 @@ def _opened_paths(text, audio = False):
     if _PROTOCOL.match(path):
         _refuse_media(text)
     yield path
+    # ffmpeg opens the rest of the URI undecoded.
     if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
         yield text[7:]
 
