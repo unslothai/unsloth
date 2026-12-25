@@ -4971,67 +4971,26 @@ class ReplaceWarningMessage:
         warnings.showwarning = _patched_showwarning
 
 
+_VLLM_SLEEP_MESSAGES = ("to fall asleep", "to wake up", "Executor is not sleeping")
+
 if not UNSLOTH_ENABLE_LOGGING:
-    try:
-        from vllm.worker.worker import logger as vllm_worker_logger
-        vllm_worker_logger.addFilter(HideLoggingMessage("Sleep mode freed"))
-        del vllm_worker_logger
-    except:
-        pass
-    try:
-        from vllm.v1.worker.gpu_worker import logger as vllm_gpu_worker_logger
-        vllm_gpu_worker_logger.addFilter(HideLoggingMessage("Sleep mode freed"))
-        del vllm_gpu_worker_logger
-    except:
-        pass
-    try:
-        from vllm.executor.executor_base import logger as vllm_executor_logger
-
-        vllm_executor_logger.addFilter(HideLoggingMessage("to fall asleep"))
-        vllm_executor_logger.addFilter(HideLoggingMessage("to wake up"))
-        vllm_executor_logger.addFilter(HideLoggingMessage("Executor is not sleeping"))
-        del vllm_executor_logger
-    except:
-        pass
-    try:
-        from vllm.v1.executor.abstract import logger as vllm_v1_executor_logger
-
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("to fall asleep"))
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("to wake up"))
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("Executor is not sleeping"))
-        del vllm_v1_executor_logger
-    except:
-        pass
-    try:
-        from vllm.core.block.prefix_caching_block import (
-            logger as vllm_prefix_caching_logger,
-        )
-        vllm_prefix_caching_logger.addFilter(HideLoggingMessage("reset prefix cache"))
-        del vllm_prefix_caching_logger
-    except:
-        pass
-    try:
-        from vllm.v1.core.block_pool import logger as vllm_block_pool_logger
-        vllm_block_pool_logger.addFilter(HideLoggingMessage("reset prefix cache"))
-        del vllm_block_pool_logger
-    except:
-        pass
-    try:
-        from vllm.lora.models import logger as vllm_lora_model_logger
-        vllm_lora_model_logger.addFilter(
-            HideLoggingMessage("Regarding multimodal models, vLLM currently only supports adding")
-        )
-        del vllm_lora_model_logger
-    except:
-        pass
-    try:
-        from vllm.attention.utils.fa_utils import (
-            logger as vllm_attention_utils_fa_utils_logger,
-        )
-        vllm_attention_utils_fa_utils_logger.addFilter(HideLoggingMessage("Cannot use FA version"))
-        del vllm_attention_utils_fa_utils_logger
-    except:
-        pass
+    # By name: importing these modules only for their logger builds vLLM's whole worker (seconds) at every start.
+    for _vllm_module, _vllm_messages in (
+        ("worker.worker", ("Sleep mode freed",)),
+        ("v1.worker.gpu_worker", ("Sleep mode freed",)),
+        ("executor.executor_base", _VLLM_SLEEP_MESSAGES),
+        ("v1.executor.abstract", _VLLM_SLEEP_MESSAGES),
+        ("core.block.prefix_caching_block", ("reset prefix cache",)),
+        ("v1.core.block_pool", ("reset prefix cache",)),
+        (
+            "lora.models",
+            ("Regarding multimodal models, vLLM currently only supports adding",),
+        ),
+        ("attention.utils.fa_utils", ("Cannot use FA version",)),
+    ):
+        for _vllm_message in _vllm_messages:
+            logging.getLogger(f"vllm.{_vllm_module}").addFilter(HideLoggingMessage(_vllm_message))
+    del _vllm_module, _vllm_messages, _vllm_message
 
 from transformers.training_args import logger as transformers_training_args_logger
 
