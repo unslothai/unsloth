@@ -127,24 +127,39 @@ def test_every_load_routes_the_model():
 
 
 @pytest.mark.parametrize(
-    "threads, cores, env, want",
+    "threads, cores, quota, env, hip, mkl, want",
     [
-        (32, 16, None, [16]),
-        (32, 16, "24", []),
-        (16, 16, None, []),
-        (4, 16, None, []),
-        (8, None, None, []),
+        (32, 16, None, None, "7.13.0", False, [16]),
+        (32, 16, 4, None, "7.13.0", False, [4]),
+        (32, 16, 24, None, "7.13.0", False, [16]),
+        (32, 16, None, "24", "7.13.0", False, []),
+        (4, 16, None, None, "7.13.0", False, []),
+        (8, None, None, None, "7.13.0", False, []),
+        (32, 16, None, None, "7.1.0", True, []),
+        (32, 16, None, None, None, False, []),
     ],
-    ids = ["hyperthreads", "user's value", "MKL's own default", "a smaller pool", "unknown cores"],
+    ids = [
+        "hyperthreads",
+        "a smaller quota",
+        "a larger quota",
+        "user's value",
+        "a smaller pool",
+        "unknown cores",
+        "MKL with the user's MKL_NUM_THREADS",
+        "no ROCm",
+    ],
 )
-def test_the_embedder_takes_physical_cores(monkeypatch, threads, cores, env, want):
+def test_the_embedder_takes_physical_cores(monkeypatch, threads, cores, quota, env, hip, mkl, want):
     from utils import cpu_threads
 
     if env is None:
         monkeypatch.delenv("OMP_NUM_THREADS", raising = False)
     else:
         monkeypatch.setenv("OMP_NUM_THREADS", env)
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(torch.backends.mkl, "is_available", lambda: mkl)
     monkeypatch.setattr(cpu_threads, "_linux_physical_cores", lambda: cores)
+    monkeypatch.setattr(cpu_threads, "_cpu_quota_cpus", lambda: quota)
     monkeypatch.setattr(torch, "get_num_threads", lambda: threads)
     taken = []
     monkeypatch.setattr(torch, "set_num_threads", taken.append)
