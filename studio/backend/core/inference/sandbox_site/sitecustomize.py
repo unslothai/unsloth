@@ -720,22 +720,32 @@ def _save_shown_charts(plt):
 
     # HOME is that folder, also after a cd.
     home = os.path.realpath(os.environ.get("HOME") or os.getcwd())
-    # figure -> (its chart-N.png, mtime), or ("", 0) once the code saved it.
+    # figure -> (its chart-N.png, its stamp), or ("", None) once the code saved it.
     charts = weakref.WeakKeyDictionary()
     made, last = [], []
-    show, print_figure = plt.show, FigureCanvasBase.print_figure
+    stand_ins = weakref.WeakSet()
+    show, gcf, print_figure = plt.show, plt.gcf, FigureCanvasBase.print_figure
 
     def _blank(figure):
-        return not (figure.axes or figure.lines)
+        return figure.get_children() == [figure.patch]
+
+    def _stamp(path):
+        try:
+            info = os.stat(path)
+        except OSError:
+            return None
+        return info.st_mtime_ns, info.st_size
 
     def _manager_show(self):
         figure = self.canvas.figure
         if _blank(figure):
             return
         last[:] = [figure]
-        chart, number = charts.get(figure, (None,))[0], 0
+        (chart, stamp), number = charts.get(figure, (None, None)), 0
         if chart == "" and not figure.stale:
             return
+        if chart and _stamp(chart) != stamp:
+            chart = None  # the code replaced it
         try:
             picture = io.BytesIO()
             figure.savefig(picture, format = "png", bbox_inches = "tight")
@@ -750,7 +760,7 @@ def _save_shown_charts(plt):
                     pass
             with open(chart, "wb") as fh:
                 fh.write(picture.getvalue())
-            charts[figure] = chart, os.stat(chart).st_mtime_ns
+            charts[figure] = chart, _stamp(chart)
             figure.stale = False
         except Exception as exc:  # noqa: BLE001 - show() never raised here
             print(f"plt.show() could not save the chart: {exc}", file = sys.stderr)
@@ -758,24 +768,35 @@ def _save_shown_charts(plt):
     def _saved_by_code(figure, path, unchanged):
         path = os.path.realpath(_remapped_writes.get(path) or _remap(path, notify = False))
         in_chat = _within(path, os.path.join(os.path.normcase(home), ""))
-        if not in_chat or (os.path.splitext(path)[1].lower() or ".png") not in _CARD_PICTURES:
+        if not in_chat or os.path.splitext(path)[1].lower() not in _CARD_PICTURES:
             return
-        chart, stamp = charts.get(figure, ("", 0))
-        charts[figure] = "", 0
+        chart, stamp = charts.get(figure, ("", None))
+        charts[figure] = "", None
         figure.stale = False
-        if unchanged and chart not in ("", path) and os.stat(chart).st_mtime_ns == stamp:
+        if unchanged and chart not in ("", path) and _stamp(chart) == stamp:
             os.unlink(chart)
+
+    @functools.wraps(gcf)
+    def _gcf():
+        implicit = last and not plt.get_fignums()
+        figure = gcf()
+        if implicit:
+            stand_ins.add(figure)
+        return figure
 
     @functools.wraps(print_figure)
     def _print_figure(self, filename, *args, **kwargs):
-        # show() closed the chart, so a savefig() after it asks for a new, empty figure.
-        if last and _blank(self.figure):
+        # show() closed the chart, so plt.savefig() after it made a new, empty figure.
+        if self.figure in stand_ins and _blank(self.figure):
             self = last[0].canvas
         unchanged = not self.figure.stale
         result = print_figure(self, filename, *args, **kwargs)
         if isinstance(filename, (str, os.PathLike)):
             try:
-                _saved_by_code(self.figure, os.fspath(filename), unchanged)
+                path = os.fspath(filename)
+                if not (kwargs.get("format") or os.path.splitext(path)[1].strip(".")):
+                    path = f"{path.rstrip('.')}.{self.get_default_filetype()}"  # as matplotlib does
+                _saved_by_code(self.figure, path, unchanged)
             except Exception:  # noqa: BLE001
                 pass
         return result
@@ -794,7 +815,7 @@ def _save_shown_charts(plt):
             print(f"plt.show() saved {', '.join(names)}", file = sys.stderr)
 
     FigureManagerBase.show, FigureCanvasBase.print_figure = _manager_show, _print_figure
-    plt.show = _show
+    plt.show, plt.gcf = _show, _gcf
     atexit.register(_name_charts)
 
 

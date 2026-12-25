@@ -804,6 +804,7 @@ def _pictures(
             "plt.figure(); plt.plot([1]); plt.figure(); plt.plot([2]); plt.show()",
             ["chart-1.png", "chart-2.png"],
         ),
+        ("plt.figtext(.5, .5, 'Cover'); plt.show()", ["chart-1.png"]),
         ("plt.figure(); plt.show()", []),
         ("plt.show()", []),
     ],
@@ -821,7 +822,21 @@ def test_a_shown_chart_reaches_the_chat(monkeypatch, tmp_path, code, pictures):
         ("plt.plot([1, 2]); plt.gcf().savefig('x.png', dpi=300); plt.show()", ["x.png"]),
         ("plt.plot([1, 2]); plt.show(); plt.savefig('x.png')", ["x.png"]),
         ("plt.plot([1, 2]); plt.show(); plt.savefig('chart-1.png')", ["chart-1.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.gcf().savefig('x.png')", ["x.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.tight_layout(); plt.savefig('x')", ["x.png"]),
         ("plt.plot([1, 2]); plt.savefig('x.pdf'); plt.show()", ["chart-1.png"]),
+        (
+            "plt.plot([1, 2]); f = plt.gcf(); f.show(); f.savefig('x', format='pdf')",
+            ["chart-1.png"],
+        ),
+        (
+            "plt.plot([1, 2]); f = plt.gcf(); f.show(); f.savefig('x', format='png')",
+            ["chart-1.png"],
+        ),
+        (
+            "plt.rcParams['savefig.format'] = 'pdf'; plt.plot([1, 2]); f = plt.gcf(); f.show(); f.savefig('x')",
+            ["chart-1.png"],
+        ),
     ],
 )
 def test_a_chart_the_code_saves_and_shows_appears_once(monkeypatch, tmp_path, code, pictures):
@@ -837,6 +852,35 @@ def test_a_shown_chart_never_replaces_a_file(monkeypatch, tmp_path):
     )
     assert images == ["chart-2.png"]
     assert (folder / "chart-1.png").read_text() == "mine"
+
+
+@pytest.mark.parametrize(
+    "code, own, pictures",
+    [
+        (
+            "plt.plot([1]); plt.show(); f = plt.figure(); f.text(.5, .5, 'Cover')",
+            "own.png",
+            ["chart-1.png", "own.png"],
+        ),
+        ("plt.plot([1]); plt.show(); f = plt.figure()", "own.png", ["chart-1.png", "own.png"]),
+        (
+            "a, ax = plt.subplots(); ax.plot([1]); a.show(); f = plt.figure(); f.add_subplot()",
+            "chart-1.png",
+            ["chart-1.png", "chart-2.png"],
+        ),
+    ],
+)
+def test_a_figure_the_code_saves_itself_keeps_its_picture(
+    monkeypatch, tmp_path, code, own, pictures
+):
+    code += (
+        f"; f.savefig({own!r}); f.savefig('want.data', format='png')"
+        "\nif 'a' in globals(): a.show()"
+        f"\nprint(open({own!r}, 'rb').read() == open('want.data', 'rb').read())"
+    )
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert sorted(images) == pictures
+    assert text.startswith("True")
 
 
 def test_a_chart_that_cannot_be_drawn_leaves_the_code_running(monkeypatch, tmp_path):
