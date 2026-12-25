@@ -63,8 +63,8 @@ class Store:
         self.plan: Optional[list] = None
         self.copied = self.taken = 0
         self.budget: float = math.inf
-        self.stale = False  # a failed attempt's chunks have other sizes: give them back first
-        self.released = False
+        self.stale = False  # the last attempt's chunks may have other sizes: give them back first
+        self.released = self.refused = False
         self.keep_bytes = keep_bytes
         self.entries = entries
         self.stored = 0
@@ -92,6 +92,7 @@ class Store:
     def end_render(self) -> None:
         self.stored, self.kept = 0, False
         self.copied = self.taken = 0
+        self.stale, self.refused = self.stale or self.refused, False
         # the next render takes the same sizes, which torch has kept
         self.chunk = self.plan = None
         self.ahead.close()
@@ -130,8 +131,8 @@ class Store:
             try:
                 return torch.empty(size, dtype = torch.uint8, pin_memory = True)
             except Exception:  # noqa: BLE001
-                pass
-            if not self.released:  # once per edit: later renders reuse what this one locked
+                self.refused = True
+            if not self.released:  # once per edit
                 self.released = True
                 self._release()
                 continue

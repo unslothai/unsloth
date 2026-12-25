@@ -861,6 +861,47 @@ def test_smaller_chunks_do_not_take_more_memory_than_is_free(lock_limit):
     assert sum(mib for mib, locked in lock_limit(store, 10_000) if locked) >= 10_000 - 512
 
 
+def test_prompts_of_one_request_stay_in_the_checked_memory_after_a_refusal(monkeypatch):
+    from core.inference import diffusion_q21_host_prefix as hp
+    from core.inference import host_pinning
+
+    held, cached, plain, empty = [], [], [], torch.empty
+
+    def torch_like(
+        size,
+        *,
+        dtype,
+        pin_memory = False,
+    ):
+        """Freed page-locked chunks stay with torch, which locks 1 GiB in all."""
+        if not pin_memory:
+            plain.append(size)
+        elif size in cached:
+            cached.remove(size)
+            held.append(size)
+        elif sum(held + cached) + size > 1 << 30:
+            raise RuntimeError("CUDA error: out of memory")
+        else:
+            held.append(size)
+        return empty(size, dtype = dtype, device = "meta")
+
+    monkeypatch.setattr(torch, "empty", torch_like)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device: True)
+    monkeypatch.setattr(dm, "release_pinned_host_memory", cached.clear)
+    store, used = hp.Store(0, 32, 129 << 20), []
+    store.budget = sum(store.chunks())
+    for mib in (128, 129, 128):
+        for _ in range(64):
+            store.copy(empty(mib << 20, dtype = torch.uint8, device = "meta"))
+        used.append(sum(held + cached + plain))
+        store.end_render()
+        cached += held
+        held.clear()
+        plain.clear()
+    assert max(used) <= store.budget
+
+
 def test_locked_memory_of_a_failed_attempt_goes_back_before_the_next(lock_limit, monkeypatch):
     from core.inference import diffusion_q21_host_prefix as hp
 
