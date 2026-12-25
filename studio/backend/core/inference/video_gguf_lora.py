@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRAs on the packed (GGUF) denoiser of LTX-2.x. Packed weights cannot take a merge, so each adapted layer computes
-``base(x) + (x @ A.T) @ B.T``: the packed weights, their INT8 multiply and their file mapping stay as they are.
+"""LoRAs on the packed (GGUF) denoisers of LTX-2.x and Wan. Packed weights cannot take a merge, so each adapted layer
+computes ``base(x) + (x @ A.T) @ B.T``: the packed weights, their INT8 multiply and their file mapping stay as they are.
 ``UNSLOTH_VIDEO_GGUF_LORA=0`` refuses LoRAs on a GGUF as before."""
 
 from __future__ import annotations
@@ -12,7 +12,8 @@ from functools import lru_cache
 from typing import Any, Iterable, Optional
 
 GGUF_LORA_ENV = "UNSLOTH_VIDEO_GGUF_LORA"
-FAMILIES = frozenset({"ltx-2", "ltx-2.5"})
+WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b", "wan2.1-t2v-1.3b", "wan2.1-t2v-14b"})
+FAMILIES = frozenset({"ltx-2", "ltx-2.5", *WAN_FAMILIES})
 
 
 def supported(fam: Any, kind: Optional[str]) -> bool:

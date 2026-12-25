@@ -572,10 +572,14 @@ def convert_model_to_float8_training(
     try:
         from torchao.float8 import Float8LinearConfig, convert_to_float8_training
         from torchao.float8.float8_linear import Float8Linear
+        if isinstance(convert_to_float8_training, type):
+            raise ImportError("torchao is a stand-in")
     except Exception as e:
+        from ..import_fixes import require_torchao, torchao_install_hint
+        require_torchao("`float8_training`")
         raise ImportError(
-            "Unsloth: float8_training needs torchao with torchao.float8: `pip install torchao`. "
-            f"({type(e).__name__}: {e})"
+            "Unsloth: the installed torchao has no working torchao.float8, which float8_training needs "
+            f"({type(e).__name__}: {e}). Update it with {torchao_install_hint(upgrade = True)}"
         ) from e
     from dataclasses import replace
 
