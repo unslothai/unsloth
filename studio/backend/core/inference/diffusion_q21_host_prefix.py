@@ -31,8 +31,6 @@ _STREAMED_BLOCKS = 3
 _HOST_RESERVE_MIB = 4096
 # What an edit the request check lets in must leave free to keep its store on the card.
 _CARD_SPARE_MIB = 512
-# What part of the store may stay on the card only beside this much more: it saves time, the edit runs without it.
-_KEEP_SPARE_MIB = 1024
 # torch rounds each page-locked block up to a power of two, so K and V alone would take up to twice their size.
 _CHUNK_BYTES = 512 << 20
 # entry -> its ``Store``; not an attribute: a second card's mirror copies every attribute of an entry
@@ -414,8 +412,9 @@ def admit(
             f"{verdict.message} It would also run with {(need.host + _HOST_RESERVE_MIB) / 1024:.1f} GB of free system "
             f"memory ({free_host / 1024:.1f} GB is free now): closing other applications helps there too."
         )
-    # each share kept on the card is one copy per step less
-    keep = max(0, room - need.card - _KEEP_SPARE_MIB)
+    # Each share kept on the card is one copy per step less. ``room`` already leaves free what an edit with all of the
+    # store on the card must leave.
+    keep = max(0, room - need.card)
     logger.info(
         "diffusion.host_prefix: the input pictures' keys and values (~%d MiB) stay in system memory for this edit, up "
         "to %d MiB of them on the card; ~%d MiB needed on the card, %d MiB usable",

@@ -607,23 +607,29 @@ def test_no_room_for_two_places_takes_the_plain_copy(card, monkeypatch):
 # --- part of the blocks keep their share on the card
 
 
-@pytest.mark.parametrize("card_name, kept", [("12 GB", True), ("8 GB", False)])
+@pytest.mark.parametrize(
+    "card_name, pictures, low, high", [("12 GB", 2, 24, 48), ("8 GB", 2, 6, 12), ("8 GB", 3, 0, 5)]
+)
 def test_room_that_is_left_keeps_part_of_the_store_on_the_card(
-    on_card, monkeypatch, card_name, kept
+    on_card, monkeypatch, card_name, pictures, low, high
 ):
     from core.inference import diffusion_q21_host_prefix as hp
 
     backend, seen = on_card(CARDS[card_name]), []
-    init = hp.Store.__init__
+    init, info = hp.Store.__init__, []
     monkeypatch.setattr(
         hp.Store, "__init__", lambda s, *args: (seen.append(args), init(s, *args))[1]
     )
-    _edit(backend, 2)
+    monkeypatch.setattr(diff.logger, "info", lambda *a, **k: info.append(a), raising = False)
+    _edit(backend, pictures)
     ((keep, entries),) = seen
-    share = 2 * (2_048 << 20) // 32
-    # 8 GB: a block or two at most, never what the plan does not have
-    assert keep // share >= 24 if kept else keep // share <= 4
-    assert entries == 32
+    share = (pictures * 2_048 << 20) // 32
+    assert low <= keep // share <= high and entries == 32
+    # with what the edit itself needs, never more than the plan has room for
+    ((_, _, planned, need, room),) = [
+        a for a in info if str(a[0]).startswith("diffusion.host_prefix")
+    ]
+    assert planned == keep >> 20 and need + planned <= room
 
 
 def test_the_kept_blocks_are_spread_evenly(fast_forward):
