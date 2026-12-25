@@ -105,7 +105,13 @@ def test_pp2_moe_router_loss_of_preference_trainers_matches_one_process(trainer,
 
 
 @pytest.mark.parametrize(
-    "args", [{"label_smoothing_factor": 0.1}, {"loss_type": "dft"}], ids = ["label_smoothing", "dft"]
+    "args",
+    [
+        {"label_smoothing_factor": 0.1},
+        {"label_smoothing_factor": 0.1, "padding_free": True},
+        {"loss_type": "dft"},
+    ],
+    ids = ["label_smoothing", "label_smoothing_packed", "dft"],
 )
 def test_pp2_sft_with_another_loss_matches_one_process(args, tmp_path):
     pytest.importorskip("trl")
@@ -115,6 +121,7 @@ def test_pp2_sft_with_another_loss_matches_one_process(args, tmp_path):
     [one] = train(str(tmp_path), "one", path, **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
     assert two[0]["driver"]["steps"] >= 6, two[0]["driver"]
+    assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"], two[1]["driver"]
     same_training(two, one)
 
 

@@ -195,7 +195,9 @@ def plan_cuts(kwargs, rows, seq, parts):
         if lengths is None or len(lengths) < 2:
             return None
         for name, value in listed:
-            if name not in ("packed_seq_lengths", *_PACKED_AGAIN) and value.shape[-1] != seq:
+            if name in ("packed_seq_lengths", *_PACKED_AGAIN) or value.dim() == 0:
+                continue  # num_items_in_batch reaches the decoder with label smoothing
+            if value.shape[-1] != seq:
                 return None
         cuts = _split_documents(lengths, parts)
         return ("documents", cuts) if len(cuts) > 1 else None
@@ -249,7 +251,7 @@ def cut(kwargs, cuts, rows):
                 piece = lengths[at : at + count]  # shorter by the padding segment in the last one
                 pieces.append(piece if len(piece) else lengths.new_tensor([total]))
                 at += count
-        elif isinstance(value, torch.Tensor):
+        elif isinstance(value, torch.Tensor) and value.dim():
             pieces = value.split(tokens, dim = -1)
         else:
             pieces = [value] * len(sizes)
