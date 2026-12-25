@@ -4946,14 +4946,14 @@ html[data-chat-font] .aui-root {
 			transparent 80%
 		);
 		transform: translateX(-100%);
-		animation: generating-glint 3s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+		/* Sweep once so a long wait for the first token can go idle. */
+		animation: generating-glint 1.8s cubic-bezier(0.37, 0, 0.63, 1);
 	}
 
 	@keyframes generating-glint {
 		0% {
 			transform: translateX(-100%);
 		}
-		60%,
 		100% {
 			transform: translateX(100%);
 		}
