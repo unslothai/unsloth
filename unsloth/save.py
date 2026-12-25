@@ -2659,6 +2659,33 @@ def _llm_compressor_imports_in_subprocess():
         return False
 
 
+def _pillow_version():
+    import importlib.metadata
+    try:
+        importlib.invalidate_caches()
+        return importlib.metadata.version("pillow")
+    except Exception:
+        return None
+
+
+def _put_pillow_back(before, installer):
+    """llm-compressor 0.11.0 and 0.12.0 ask for pillow<=12.2.0, whose image decoders have known security flaws, but run
+    with newer ones. Never raises: the export works with either."""
+    after = _pillow_version()
+    try:
+        from packaging.version import Version
+
+        if before is None or after is None or Version(after) >= Version(before):
+            return
+        print(f"Unsloth: Putting Pillow {before} back (llm-compressor installed {after}).")
+        subprocess.check_call([*installer, "--no-deps", f"pillow=={before}"])
+    except Exception as e:
+        logger.warning(
+            f"Unsloth: llm-compressor replaced Pillow {before} with {after}, which has known security flaws, "
+            f"and it could not be put back ({e}). Run: {' '.join(installer)} --no-deps pillow=={before}"
+        )
+
+
 def install_llm_compressor(install_missing_dependencies: bool = True):
     """Import llm-compressor for FP8/FP4 export, installing a version-pinned copy on first use (pinning the current torch + transformers so pip does not upgrade them). install_missing_dependencies=False or UNSLOTH_DISABLE_LLM_COMPRESSOR_AUTOINSTALL=1 forbids the install and raises with the manual install command instead. Returns (oneshot, QuantizationModifier)."""
     try:
@@ -2702,15 +2729,17 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
     import importlib.util
 
     if importlib.util.find_spec("pip") is not None:
-        cmd = [sys.executable, "-m", "pip", "install", _LLM_COMPRESSOR_SPEC]
+        installer = [sys.executable, "-m", "pip", "install"]
     elif shutil.which("uv") is not None:
-        cmd = ["uv", "pip", "install", "--python", sys.executable, _LLM_COMPRESSOR_SPEC]
+        installer = ["uv", "pip", "install", "--python", sys.executable]
     else:
         raise RuntimeError(
             "Unsloth: cannot install llm-compressor because this environment has neither pip nor "
             f"uv. Install it manually with:\n    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
             "(pin torch and transformers to your current versions to avoid upgrading them)."
         )
+    cmd = [*installer, _LLM_COMPRESSOR_SPEC]
+    pillow = _pillow_version()
     cpath = None
     if constraints:
         with tempfile.NamedTemporaryFile("w", suffix = ".txt", delete = False) as f:
@@ -2733,6 +2762,7 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
                 os.remove(cpath)
             except Exception:
                 pass
+        _put_pillow_back(pillow, installer)
 
     importlib.invalidate_caches()
     try:
