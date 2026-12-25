@@ -1418,9 +1418,7 @@ def renderer_reasoning_flags(target) -> Optional[dict]:
     dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
     if kept is not None and dropped is not None and kept != dropped:
         flags["supports_preserve_thinking"] = True
-        flags["preserve_thinking_default"] = (
-            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
-        )
+        flags["preserve_thinking_default"] = True
     return flags
 
 

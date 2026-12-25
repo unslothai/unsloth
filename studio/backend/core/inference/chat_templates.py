@@ -67,6 +67,14 @@ def load_bundled_chat_template(name: str) -> str:
     return (_ASSETS_DIR / name).read_text(encoding = "utf-8")
 
 
+def is_bundled_chat_template(template: Optional[str]) -> bool:
+    """Studio's own replacement for a GGUF's template, not a text the user chose."""
+    return any(
+        template == load_bundled_chat_template(name)
+        for name in (_GEMMA4_TEMPLATE_FILE, _GEMMA4_EDGE_TEMPLATE_FILE)
+    )
+
+
 def resolve_effective_chat_template_override(
     *,
     model_identifier: Optional[str],

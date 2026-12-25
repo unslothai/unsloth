@@ -4946,6 +4946,12 @@ def _sf_rendered_features(
     ):
         return _detect_safetensors_features(backend, shipped, **kwargs), shipped
     features = _detect_safetensors_features(backend, override, **kwargs)
+    # As for a GGUF, a user's own template takes the default its text renders.
+    if features.get("preserve_thinking_default"):
+        from core.inference.llama_cpp import _template_preserve_thinking_default
+        features["preserve_thinking_default"] = _template_preserve_thinking_default(
+            override, own = True
+        )
     if features.get("supports_tools") or model_info.get("is_vision"):
         return features, override
     fallback = _detect_safetensors_features(backend, shipped, **kwargs)

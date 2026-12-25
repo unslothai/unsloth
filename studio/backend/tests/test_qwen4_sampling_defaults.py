@@ -116,7 +116,7 @@ def test_preserve_thinking_default_follows_the_template_not_the_name():
         for template, on in (
             (PRESERVE_TEMPLATE, True),
             ("{{ bos_token + 'x' + eos_token }}" + PRESERVE_TEMPLATE, True),
-            (drops, False),
+            (drops, True),
             (fixed, False),
         ):
             flags = detect_reasoning_flags(template, model_id)
@@ -289,3 +289,14 @@ def test_nested_template_aliases_do_not_change_request_reasoning():
     assert (request.enable_thinking, request.reasoning_effort) == (False, "none")
     with pytest.raises(ValidationError, match = "reasoning_effort"):
         ChatCompletionRequest(**body, reasoning_effort = "off")
+
+
+def test_preserve_thinking_counts_when_only_tool_turns_keep_their_thought():
+    from core.inference.chat_templates import load_bundled_chat_template
+    from core.inference.llama_cpp import _template_replays_past_thought, detect_reasoning_flags
+
+    template = load_bundled_chat_template("gemma-4.jinja")
+    assert not _template_replays_past_thought(template, True)
+    assert _template_replays_past_thought(template, True, tool_turn = True)
+    flags = detect_reasoning_flags(template, "unsloth/gemma-4-31B-it-GGUF")
+    assert flags["preserve_thinking_default"] is True

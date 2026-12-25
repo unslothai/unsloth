@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A template that keeps every earlier thought gets it on every route."""
+"""A request without preserve_thinking still has the earlier thought in its prompt, on every route."""
 
 import asyncio
 
@@ -17,11 +17,17 @@ from routes import inference as inf
 from studio.backend.tests.test_anthropic_messages import _mock_backend
 
 THOUGHT = "the fault is in line 41"
-# As NemoChonk's, Kimi-K3's or MiniMax-M3's: every earlier thought stays, and there is no switch.
-TEMPLATE = (
-    "{% for m in messages %}{% if m.reasoning_content %}<think>{{ m.reasoning_content }}</think>"
-    "{% endif %}{{ m.content }}{% endfor %}{% if enable_thinking %}<think>{% endif %}"
+_TURNS = (
+    "{% for m in messages %}{% if m.reasoning_content and KEEP %}<think>{{ m.reasoning_content }}"
+    "</think>{% endif %}{{ m.content }}{% endfor %}"
 )
+_SWITCH = _TURNS.replace("KEEP", "preserve_thinking | default(false)")
+# "always keeps" as NemoChonk's, Kimi-K3's or MiniMax-M3's: there is no switch.
+TEMPLATES = {
+    "switch": _SWITCH + "{% if enable_thinking %}<think>{% endif %}",
+    "always thinks": _SWITCH + "<think>",
+    "always keeps": _TURNS.replace("KEEP", "true") + "{% if enable_thinking %}<think>{% endif %}",
+}
 _USER = [{"role": "user", "content": "q1"}, {"role": "user", "content": "q2"}]
 REQUESTS = {
     "/v1/chat/completions": {
@@ -61,12 +67,17 @@ REQUESTS = {
 }
 
 
-def _prompt(monkeypatch, route, request):
-    flags = detect_reasoning_flags(TEMPLATE, "org/model")
+def _prompt(
+    monkeypatch,
+    route,
+    request,
+    template = TEMPLATES["always keeps"],
+):
+    flags = detect_reasoning_flags(template, "org/model")
     seen = {}
 
     def generate(messages = None, **kwargs):
-        seen["messages"] = messages
+        seen.update(messages = messages, preserve = kwargs.get("preserve_thinking"))
         yield "done"
 
     async def switch(*args, **kwargs):
@@ -86,12 +97,26 @@ def _prompt(monkeypatch, route, request):
         response = client.post(route, json = {"model": "m", **request})
     assert response.status_code == 200, response.text
 
-    return render_template_probe(TEMPLATE, messages = seen["messages"], enable_thinking = True)
+    # As llama-server renders it: the launch value unless the request says otherwise.
+    preserve = seen["preserve"]
+    return render_template_probe(
+        template,
+        messages = seen["messages"],
+        enable_thinking = True,
+        preserve_thinking = flags["preserve_thinking_default"] if preserve is None else preserve,
+    )
 
 
+@pytest.mark.parametrize("kind", list(TEMPLATES))
 @pytest.mark.parametrize("route", list(REQUESTS))
-def test_an_earlier_thought_reaches_the_prompt(monkeypatch, route):
-    assert THOUGHT in _prompt(monkeypatch, route, REQUESTS[route])
+@pytest.mark.parametrize("sent", [None, False])
+def test_an_earlier_thought_reaches_the_prompt(monkeypatch, route, kind, sent):
+    field = {} if sent is None else {"preserve_thinking": sent}
+    if route == "/v1/responses":
+        field = {"chat_template_kwargs": field}
+    prompt = _prompt(monkeypatch, route, {**REQUESTS[route], **field}, TEMPLATES[kind])
+    kept = sent is None or (kind == "always keeps" and route != "/v1/messages")
+    assert (THOUGHT in prompt) is kept
 
 
 @pytest.mark.parametrize("signature", [{"signature": "from another server"}, {"signature": ""}, {}])
