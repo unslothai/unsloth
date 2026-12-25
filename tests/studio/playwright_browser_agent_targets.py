@@ -377,6 +377,14 @@ def test_a_card_keeps_the_words_its_label_leaves_out(agent):
     text = run("snapshot")["text"]
     assert 'clickable "Product card"' in text and "Lamp $49" in text and "Only 2 left" in text
     assert text.count("clickable") == 1
+    words = (
+        "A lamp with a very long description that goes on past what a name can hold and then costs "
+    )
+    _page, run, _ref = agent(
+        f"<style>.go{{cursor:pointer}}</style><div class=go>{words}$49</div><h3 class=go>{words}$59</h3>"
+    )
+    text = run("snapshot")["text"]
+    assert "$49" in text and "$59" in text and len(re.findall(r"\[r\d+\]", text)) == 2
 
 
 def test_a_block_too_long_for_the_last_screen_ends_the_scrolling(agent):

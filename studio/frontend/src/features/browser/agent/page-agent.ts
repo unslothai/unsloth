@@ -783,11 +783,15 @@ export function installPageAgent(): PageAgent {
         }
         return;
       }
+      const refHere = () => {
+        elementLine(el, "clickable");
+        return `[${refOf(el)}] `;
+      };
       const heading = /^h([1-6])$/.exec(tag);
       if (heading) {
         flush();
         const text = clean(visibleText(el), 200);
-        const line = handled && !el.querySelector(CONTROL) ? elementLine(el, "clickable") : text;
+        const line = !handled || el.querySelector(CONTROL) ? text : nameOf(el) === text ? elementLine(el, "clickable") : refHere() + text;
         if (shown && text) push(`${"#".repeat(Number(heading[1]))} ${line}`);
         // Its links and buttons still get refs; its words are already out.
         inHeading = true;
@@ -814,13 +818,9 @@ export function installPageAgent(): PageAgent {
       if (alone && !opensCell) {
         flush();
         push(elementLine(el, "clickable"));
-        // An aria-label can stand for less than the card shows: its price, its stock.
-        if (alone === clean(visibleText(el))) return;
+        // An aria-label or a long name cut short can stand for less than the card shows: its price, its stock.
+        if (alone === clean(visibleText(el), Infinity)) return;
       }
-      const refHere = () => {
-        elementLine(el, "clickable");
-        return `[${refOf(el)}] `;
-      };
       if (opensRow) {
         flush();
         rowRef = handled && nameOf(el) ? refHere() : "";
