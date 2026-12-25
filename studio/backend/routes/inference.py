@@ -7178,6 +7178,7 @@ def _computer_use_tool(
 def _browser_points_on_grid(
     payload, encoder: "Optional[str | Callable[[], str]]", sees: bool
 ) -> bool:
+    """Whether this chat's model points on the 0-1000 grid, noted for the browser calls it makes."""
     from core.inference.computer_use import policy
     from state.browser_actions import set_point_grid
     from utils.account_context import current_account_id

@@ -406,6 +406,7 @@ def _grid_tools() -> list[dict]:
 
 
 def browser_tools(grid: bool = False) -> list[dict]:
+    """`grid`: the model names points on a 0-1000 grid rather than in the screenshot's pixels."""
     return _grid_tools() if grid else BROWSER_TOOLS
 
 
@@ -981,6 +982,7 @@ def _fenced(text: str) -> str:
 
 
 def _off_the_grid(request: dict, shot: Optional[tuple[int, int]]) -> dict:
+    """A request whose points are on the 0-1000 grid, in the pixels of the last screenshot."""
     placed = dict(request)
     for key in ("x", "y", "to_x", "to_y"):
         if key not in request:

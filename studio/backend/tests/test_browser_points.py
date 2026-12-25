@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""How a model names a point for browser_click, browser_move_mouse and browser_drag."""
+
 import base64
 import io
 import types
@@ -22,6 +24,7 @@ def _png(width, height):
 
 @pytest.fixture
 def tab(monkeypatch):
+    """execute_browser_tool with a tab that answers at once, and the requests it was sent."""
     sent = []
     state = types.SimpleNamespace(sent = sent, size = (800, 600))
 
