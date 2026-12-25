@@ -93,16 +93,25 @@ def test_the_callers_buffers_are_filled(layer, rows):
     assert got.data_ptr() == out.data_ptr() and torch.equal(got, call(X, bias = bias))
 
 
-def test_only_memory_that_overlaps_keeps_the_old_order(layer):
+def test_the_mlps_buffer(layer):
+    """The MLP's input and output are two halves of one block, with gaps between the rows."""
     call, _ = layer
-    call(_inputs(4, 1)[0])
-    W, _, A, B = U.get_lora_parameters_bias(None)[:4]
-    block = torch.empty((2, 4, 1, 512), device = DEVICE, dtype = torch.bfloat16)
-    X = block[0]
-    assert U._decode_lora_first_ok(X, W, A, B, None)
-    # The MLP: input and output are two halves of one block.
-    assert U._decode_lora_first_ok(X, W, A, B, block[1][:, :, :256])
-    assert not U._decode_lora_first_ok(X, W, A, B, X[:, :, 256:])
+    X = _inputs(4, 1)[0]
+    block = torch.empty((4, 1, 1024), device = DEVICE, dtype = torch.bfloat16)
+    block[:, :, :512] = X
+    out = block[:, :, 512:768]
+    assert call(block[:, :, :512], out = out).data_ptr() == out.data_ptr()
+    assert torch.equal(out, call(X)) and torch.equal(block[:, :, :512], X)
+
+
+def test_another_autocast(layer):
+    call, _ = layer
+    for rows in (1, 4):
+        X = _inputs(rows, 1)[0]
+        with torch.autocast(DEVICE, dtype = torch.float16):
+            got = call(X)
+        assert got.dtype is torch.bfloat16
+        torch.testing.assert_close(got, call(X), rtol = 1e-2, atol = 1e-2)
 
 
 def test_a_gradient_keeps_the_old_order(layer):
@@ -129,7 +138,7 @@ def test_partial_sums_in_bf16_are_off_for_the_product_only(monkeypatch):
     seen = []
 
     class Out:
-        def addmm_(self, X, Wt):
+        def addmm_(self, X, Wt, beta):
             seen.append(flags.allow_bf16_reduced_precision_reduction)
             if X == "breaks":
                 raise ZeroDivisionError
@@ -137,9 +146,9 @@ def test_partial_sums_in_bf16_are_off_for_the_product_only(monkeypatch):
     try:
         for setting in (True, False):
             flags.allow_bf16_reduced_precision_reduction = setting
-            U._add_product(Out(), "X", torch.ones(1, 1))
+            U._add_product(Out().addmm_, "X", None, 2.0)
             with pytest.raises(ZeroDivisionError):
-                U._add_product(Out(), "breaks", torch.ones(1, 1))
+                U._add_product(Out().addmm_, "breaks", None, 2.0)
             assert flags.allow_bf16_reduced_precision_reduction is setting
         assert seen == [False] * 4
     finally:

@@ -2516,57 +2516,41 @@ _DECODE_LORA_FIRST = _DECODE_LORA_FIRST == "all" or (
 )
 
 
-def _add_product(out, X, W):
-    """out += X @ W.T, one rounding. PyTorch lets cuBLAS add partial sums in bf16: on an RTX 5090 the error is then 1.4
-    times as large for some layers, at one row as well as at many, and a small LoRA already in `out` counts up to 2.5
-    times. So that is off for this product."""
+def _add_product(update, a, b, scale):
+    """update = out.addmv_ or out.addmm_: out = scale * out + a @ b, one rounding. PyTorch lets cuBLAS add partial sums in
+    bf16: on an RTX 5090 the error is then 1.4 times as large for some layers, at one row as well as at many, and a small
+    LoRA already in `out` counts up to 2.5 times. So that is off for this product."""
     if torch.version.cuda is None:
-        return out.addmm_(X, W.t())
+        return update(a, b, beta = scale)
     before = torch._C._get_cublas_allow_bf16_reduced_precision_reduction()
     if type(before) is not tuple:
         before = (before,)  # newer torch adds a second value: whether split K is allowed at all
     if not before[0]:
-        return out.addmm_(X, W.t())
+        return update(a, b, beta = scale)
     set_reduction = torch._C._set_cublas_allow_bf16_reduced_precision_reduction
     set_reduction(False, *before[1:])
     try:
-        return out.addmm_(X, W.t())
+        return update(a, b, beta = scale)
     finally:
         set_reduction(*before)
 
 
-def _memory_overlaps(a, b):
-    """Whether the address ranges of two strided tensors meet. The MLP's input and output are two halves of one block."""
-    # [rows, 1, features] each: bytes from the first to the last element
-    a0, b0, size = a.data_ptr(), b.data_ptr(), a.element_size()
-    return (
-        a0 < b0 + ((b.shape[0] - 1) * b.stride(0) + b.shape[2]) * size
-        and b0 < a0 + ((a.shape[0] - 1) * a.stride(0) + a.shape[2]) * size
-    )
-
-
 def _decode_lora_first_ok(X, W, A, B, out):
-    """One token of a plain 16-bit layer, no gradient: the order below may write the LoRA before the base product."""
+    """One token of a plain bf16 layer, no gradient: the LoRA may be written before the base product. Asked for every
+    layer of every token, so it holds only what can differ here."""
     return (
         _DECODE_LORA_FIRST
-        and not _is_compiling()
+        and X.dtype is torch.bfloat16
+        and W.dtype is torch.bfloat16
+        and LORA_FUSED_PASSES
         and not (
             torch.is_grad_enabled() and (X.requires_grad or A.requires_grad or B.requires_grad)
         )
-        and _lora_fused_ok(W, None, X.dtype)
-        and not _shim_autocast_mismatch(X)
+        and not _is_compiling()
         and not _functorch_active()
-        and not _lora_subclass(X, W, A, B, out)
-        and X.stride(-1) == 1  # rows may lie apart: the MLP leaves its result in a wider buffer
-        and (
-            out is None
-            or (
-                out.dtype is X.dtype
-                and out.shape == (X.shape[0], 1, W.shape[0])
-                and out.stride(-1) == 1
-                and not _memory_overlaps(out, X)
-            )
-        )
+        and not _lora_subclass(X, W, A, B)
+        and (out is None or (type(out) is torch_Tensor and out.dtype is torch.bfloat16))
+        and W.layout is torch.strided
     )
 
 
@@ -2669,16 +2653,29 @@ def fast_linear_forward(
             if lora_cast is None:
                 lora_cast = _fast_lora_weights(lora_A, lora_B, X.dtype)
             A, B = lora_cast
-            if out is None:
-                out = torch.empty((bsz, 1, W.shape[0]), dtype = X.dtype, device = X.device)
-            flat, rows = out.view(bsz, -1), X.view(bsz, in_dim)
-            if bsz == 1:
-                temp_lora = torch_mv(A, rows[0], out = temp_lora)
-                flat[0].addmv_(B, temp_lora, alpha = lora_S, beta = 0)
+            # The scale goes into the last step, and nothing is written twice: every torch call here costs CPU time per
+            # layer and token.
+            one = bsz == 1
+            rows = X.view(in_dim) if one else X.view(bsz, in_dim)
+            flat = None if out is None else out.view(-1) if one else out.view(bsz, -1)
+            if one:
+                temp_lora = torch_mv(A, rows, out = temp_lora)
             else:
                 temp_lora = torch_mm(rows, A.t(), out = temp_lora)
-                flat.addmm_(temp_lora, B.t(), alpha = lora_S, beta = 0)
-            _add_product(flat, rows, W)
+            if temp_lora.dtype is not X.dtype:  # another autocast
+                temp_lora = temp_lora.to(X.dtype)
+            if one:
+                flat = torch_mv(B, temp_lora, out = flat)
+            else:
+                flat = torch_mm(temp_lora, B.t(), out = flat)
+            if flat.dtype is not X.dtype:
+                flat = flat.to(X.dtype)
+            if one:
+                _add_product(flat.addmv_, W, rows, lora_S)
+            else:
+                _add_product(flat.addmm_, rows, W.t(), lora_S)
+            if out is None:
+                out = flat.view(bsz, 1, -1)
             lora_added = True
         else:
             out = torch_matmul(X, W.t(), out = out)
