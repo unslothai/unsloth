@@ -8239,6 +8239,34 @@ def _ensure_triton_helper() -> None:
         )
 
 
+_TRITON_HELPER_TRIED_KEY = "triton_helper_tried"
+
+
+def _add_missing_triton_helper() -> None:
+    """For an update that skips the dependency pass. Tried once per version: the wheel may not fit this PC."""
+    global USE_UV
+    if (
+        not IS_WINDOWS
+        or NO_TORCH
+        or _uv_is_offline()
+        or _installed_distribution_version("triton-windows") is None
+        or _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION
+    ):
+        return
+    if (install_manifest.read_manifest() or {}).get(_TRITON_HELPER_TRIED_KEY):
+        _step("triton", f"signed helper not installed ({_FULL_DEPS_ENV}=1 tries again)", _dim)
+        return
+    with install_manifest.pass_lock() as uncontended:
+        if not uncontended:
+            return
+        USE_UV = _bootstrap_uv()
+        _ensure_triton_helper()
+        if _INSTALL_ACTIONS:  # 0: the download was unreachable, not tried
+            install_manifest.update_manifest(**{_TRITON_HELPER_TRIED_KEY: TRITON_HELPER_VERSION})
+    if _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION:
+        _step("triton", "signed helper installed")
+
+
 def _flash_attn_gpu_below_floor() -> bool:
     """Visible CUDA GPU below sm80 (a T4); no visible GPU is False, since image builds install first."""
     return gpu_below_flash_attn_floor()
@@ -13260,6 +13288,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--diffusers-main-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _diffusers_main_needs_dependency_pass() else 1)
+    if sys.argv[1:] == ["--add-missing-triton-helper"]:
+        _add_missing_triton_helper()
+        sys.exit(0)
     if any(_arg.startswith("-") for _arg in sys.argv[1:]):
         # Never let a malformed probe call fall through into a multi-gigabyte install.
         _safe_print(f"Unknown argument: {' '.join(sys.argv[1:])}")
