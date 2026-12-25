@@ -190,6 +190,10 @@ _TOOL_CHOICE_NONE = (
     '(tool_choice is "none").'
 )
 
+_TOOL_ANSWER_PASS = (
+    "Unsloth did not run this call because the model had already been told to answer without tools."
+)
+
 # Card text for a skipped call: the client already drew its card; the long nudge stays in chat.
 _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
@@ -2043,6 +2047,8 @@ async def _stream_with_studio_tools(
             unrun_reason = _TOOL_TRUNCATED
         elif tool_choice == "none":
             unrun_reason = _TOOL_CHOICE_NONE
+        elif controller.force_final_answer:
+            unrun_reason = _TOOL_ANSWER_PASS
         if unrun_reason is not None:
             # Close the relayed card via `calls` (runs nothing; mints ids for id-less calls).
             for raw_call in turn.calls(used_call_ids, painted_card_ids):
@@ -2120,7 +2126,6 @@ async def _stream_with_studio_tools(
         started_fetches.clear()
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
-        told_to_answer = controller.force_final_answer
         controller.begin_batch(calls)
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
@@ -2608,9 +2613,8 @@ async def _stream_with_studio_tools(
             and not controller.refused_unasked
         ):
             fruitless_turns += 1
-            # A model told only now to answer gets the pass for it.
-            told_now = controller.force_final_answer and not told_to_answer
-            if fruitless_turns >= _MAX_FRUITLESS_TURNS and not told_now:
+            # A model told to answer in this round gets one pass for it.
+            if fruitless_turns >= _MAX_FRUITLESS_TURNS and not controller.force_final_answer:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
                 break
         out_of_turns = provider_turns == max_provider_turns - 1

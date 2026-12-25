@@ -109,6 +109,17 @@ def test_the_same_calls_in_every_reply_still_end_the_run(monkeypatch, run, reply
     assert sorted(map(str, ran)) == sorted(set(map(str, reply)))
 
 
+@LOOPS
+@pytest.mark.parametrize("doubled", [False, True])
+def test_new_calls_beside_a_repeat_do_not_keep_the_run_going(monkeypatch, run, doubled):
+    replies = [
+        [*[SEARCH] * (1 + doubled), ("web_search", {"query": f"new {n}"})] for n in range(30)
+    ]
+    ran, requests = run(monkeypatch, replies)
+    # Tools are gone after the third reply: one pass is left, and a call in it does not run.
+    assert (len(ran), requests) == (4, 4)
+
+
 def test_a_repeat_is_counted_once_per_reply():
     controller = ToolLoopController(tools = None)
 
