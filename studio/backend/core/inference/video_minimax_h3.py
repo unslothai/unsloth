@@ -2078,6 +2078,8 @@ _H3_VISION_MAX_CELLS = 12_845_056 // H3_CANVAS_MULTIPLE**2
 def h3_reference_rows(references: Any, num_frames: int) -> int:
     """Rows ``references`` add to the denoiser's packed sequence: their latents, the text rows Qwen3-VL makes of the
     same pictures (one block per second of video), and their sound. Labels and timestamps are left out."""
+    from .video_minimax_h3_sampling import h3_vision_frame_indices
+
     rows = 0
     for image in references.images:
         cells = (image.size[0] // H3_CANVAS_MULTIPLE) * (image.size[1] // H3_CANVAS_MULTIPLE)
@@ -2088,7 +2090,7 @@ def h3_reference_rows(references: Any, num_frames: int) -> int:
             continue
         # 17 frames make 5 latent frames, the first 5 make 2; the conditioner sees 2 frames per second, in pairs.
         latents = (count - 5) // 17 * 5 + 2
-        blocks = math.ceil(math.ceil(count / (H3_FPS / 2)) / 2)
+        blocks = len(h3_vision_frame_indices(count, H3_FPS)[1])
         width, height = frames[0].size
         cells = (width // H3_CANVAS_MULTIPLE) * (height // H3_CANVAS_MULTIPLE)
         rows += cells * (latents + blocks)

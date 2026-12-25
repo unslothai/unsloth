@@ -149,6 +149,18 @@ def test_the_switch_restores_the_old_plan(fake_runtime, monkeypatch):
     assert _plan(monkeypatch, refs)[0] == 39
 
 
+def test_frames_the_encoders_drop_do_not_refuse_a_clip(fake_runtime, monkeypatch):
+    """Of 120 and of 121 frames both encoders read the same first 107."""
+
+    def plan(n):
+        refs = _refs(videos = [_video(n)] * 3)
+        return _plan(monkeypatch, refs, usable_gb = 15.5, residency = _Residency(on_card = 17))
+
+    assert plan(121) == plan(120)
+    with pytest.raises(RuntimeError, match = "with these references"):
+        plan(124)  # the next length both read in full
+
+
 def test_references_no_card_of_this_size_can_hold_are_refused_first(fake_runtime, monkeypatch):
     refs = _refs(videos = [_video(124)] * 2)
     with pytest.raises(
@@ -195,6 +207,8 @@ def test_a_clip_that_may_just_fit_streams_every_block_instead_of_being_refused(
 @pytest.mark.parametrize(
     "size, refs",
     [
+        ((864, 480, 124), dict(videos = [_video(100, (128, 96))])),
+        ((864, 480, 124), dict(videos = [_video(121, (128, 96))])),
         ((864, 480, 124), dict(videos = [_video(124, (640, 352))])),
         ((864, 480, 124), dict(videos = [_video(60, (640, 352), seconds = 4)] * 2)),
         ((864, 480, 243), dict(videos = [_video(243, (352, 640))])),
