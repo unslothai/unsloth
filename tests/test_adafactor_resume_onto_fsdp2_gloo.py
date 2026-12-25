@@ -8,7 +8,6 @@ four rows per step."""
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -51,6 +50,7 @@ def _launch(
     layout,
     resume = "",
 ):
+    from spawned_exit import rank_command
     from tests._rendezvous_port import free_port
 
     sizes = dict(item.split("=") for item in layout.split(",")) if layout else {}
@@ -80,7 +80,7 @@ def _launch(
     for rank in range(world):
         place = {"RANK": str(rank), "LOCAL_RANK": str(rank)} if world > 1 else {}
         log = open(f"{folder}.{rank}.log", "w+")
-        command = [sys.executable, "-c", _PROBE, str(folder), str(resume), str(_ROOT)]
+        command = rank_command("-c", _PROBE, str(folder), str(resume), str(_ROOT))
         process = subprocess.Popen(
             command, env = {**env, **place}, stdout = log, stderr = subprocess.STDOUT, cwd = folder.parent
         )
