@@ -165,8 +165,7 @@ def test_decode_step_on_a_gpu(rows, monkeypatch):
 
     U = pytest.importorskip("unsloth.kernels.utils")
     monkeypatch.setattr(U, "_lora_first_decode", lambda device: True)
-    if rows > U._gemv_rows_cap(torch.device("cuda", 0)):
-        pytest.skip("this GPU decodes through another path")
+    monkeypatch.setattr(U, "_gemv_rows_cap", lambda device: rows)
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
     N, K, r = 1536, 2048, 16
     g = torch.Generator("cuda").manual_seed(0)
