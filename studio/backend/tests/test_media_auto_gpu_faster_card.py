@@ -206,6 +206,19 @@ def test_the_plan_and_the_load_size_the_same_klein(pc):
     assert pc(pair, used, "flux.2-klein") == "5080"
 
 
+def test_the_first_download_check_of_a_switch_plans_for_that_card(pc, monkeypatch):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    cards = []
+    planner = types.SimpleNamespace(download_plan = lambda *_a, **kw: cards.append(kw["gpu_ordinal"]))
+    monkeypatch.setattr(media_locality, "planners_for", lambda *_a: [planner])
+    pc("3090+4090", (0.1, 1.5))
+    repo = FAMILIES["krea-2"].base_repo
+    assert media_locality.missing_download_bytes("diffusion", MediaModelPick(repo, repo)) == 0
+    assert cards == [1]
+
+
 def test_the_model_list_checks_each_pick_on_the_card_it_would_load_on(pc):
     from core.inference.media_locality import catalog_gpu_ranker
     from core.inference.media_model_index import MediaModelPick

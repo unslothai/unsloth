@@ -530,7 +530,7 @@ def missing_download_bytes(
         if local_pipeline:
             return 0
     try:
-        ordinal = plan_gpu_ordinal()
+        ordinal = plan_gpu_ordinal(owner, pick)
         plans = [
             planner.download_plan(
                 target.model_path,
