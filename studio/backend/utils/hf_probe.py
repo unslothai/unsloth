@@ -21,8 +21,7 @@ def hf_file_definitely_absent(
     token: Optional[str] = None,
     commits: Optional[list] = None,
 ) -> bool:
-    """True only if the Hub confirms absence; other failures fall through to existing handling.
-    ``commits`` collects the commit an answer was given for, a 404 included."""
+    """True only if the Hub confirms absence; ``commits`` gets the commit each answer names, a 404 included."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError

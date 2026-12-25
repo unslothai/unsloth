@@ -1362,7 +1362,7 @@ _hub_model_info_scope: ContextVar[Optional[_HubModelInfoScope]] = ContextVar(
 _commit_listings: ContextVar[Optional[Dict[tuple, frozenset]]] = ContextVar(
     "hub_commit_listings", default = None
 )
-# The Hub cuts model_info's file list (at 100,000), so a long one does not prove a file absent. As huggingface_hub does.
+# The Hub cuts model_info's file list at 100,000; only a list up to this cap proves a file absent.
 _MAX_COMPLETE_LISTING = 50_000
 
 
@@ -1427,18 +1427,15 @@ def _hub_model_info(
 
 
 def keep_commit_listings() -> None:
-    """From here on this request's listings answer ``commit_listing``. What a commit holds never changes;
-    which commit is current, and who may read it, is for the caller to ask."""
+    """Keep this request's listings for ``commit_listing``; which commit is current is for the caller to ask."""
     _commit_listings.set({})
 
 
 def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[frozenset]:
-    """The files of *commit*, if this request listed them with the same credential, else None."""
     return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
 
 
 def scoped_paths_info(repo_id: str, hf_token: HfTokenArg, commit: str, paths: list) -> list:
-    """``get_paths_info`` from the open scope's ``model_info`` when that is of *commit* and sizes every path, else []."""
     scope = _hub_model_info_scope.get() or {}
     info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
     if getattr(info, "sha", None) != commit:

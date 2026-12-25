@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cached GGUF's size check reads the listing its request already has for that commit, and asks
-the Hub in every other case."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

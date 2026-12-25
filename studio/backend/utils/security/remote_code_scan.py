@@ -140,8 +140,7 @@ def hub_config_path(
     commits: Optional[list] = None,
 ) -> Optional[str]:
     """Hub config path, None when absent, raises on other failures; probes first so 404s aren't cached.
-    ``commits`` is one list for one pass over a repo's configs: an answer names the current commit and proves
-    the caller may read the repo, and the pass then reads that commit's files from disk."""
+    One ``commits`` list per repo pass: an answer names its commit and proves read access."""
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
     from huggingface_hub.errors import LocalEntryNotFoundError
     from huggingface_hub.utils import EntryNotFoundError

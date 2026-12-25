@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The first config the custom-code check asks for names the repo's current commit; the other configs of
-that commit are read from disk. The verdict must be the one that asking for every file gives, on a small
-Hub over loopback."""
-
 from __future__ import annotations
 
 import contextvars
@@ -93,7 +89,6 @@ class _Hub:
                         "sha": commit,
                         "private": repo in hub.private,
                         "gated": "manual" if repo in hub.gated else False,
-                        # Cut as the real Hub cuts it.
                         "siblings": [
                             {"rfilename": name} for name in (hub.padding + sorted(files))[:100_000]
                         ],
@@ -121,7 +116,6 @@ class _Hub:
         return hashlib.sha1(json.dumps(self.repos[repo], sort_keys = True).encode()).hexdigest()
 
     def requests(self, run):
-        """What *run* returned, and the requests it sent."""
         del self.asked[:]
         result = run()
         return result, list(self.asked)
@@ -180,7 +174,6 @@ def _verdict(
 
 
 def _verdict_file_by_file(repo, token = None):
-    """The check as it was: every config asked for on its own."""
     declared = False
     names = list(rcs.remote_code_config_paths())
     for name in names:
@@ -195,16 +188,11 @@ def _verdict_file_by_file(repo, token = None):
     return declared
 
 
-# How many requests
-
-
 def _files(asked):
     return [path.rpartition("/")[2] for _method, path, _auth in asked]
 
 
 def _in_one_request(run):
-    """As validate and load do: what they list stays at hand until they answer."""
-
     def request():
         model_config.keep_commit_listings()
         run()
@@ -284,9 +272,6 @@ def test_a_repo_not_on_disk_never_costs_more_than_before(hub, on_disk):
     assert counts[0] <= counts[1]
 
 
-# The verdict
-
-
 @pytest.mark.parametrize(
     "config, verdict",
     [(PLAIN, False), (CODE, True), (NESTED, True)],
@@ -329,7 +314,6 @@ def test_an_adapter_and_its_base_each_answer_for_themselves(hub):
 
 
 def test_a_change_between_two_checks_is_seen_with_a_listing_kept(hub):
-    """A load checks before and after it runs; what it listed at the start must not answer for a new commit."""
     _publish(hub, "org/repo", TEXT)
 
     def run():
@@ -398,7 +382,6 @@ def test_a_gated_repo_without_rights_whose_configs_are_all_on_disk(hub, config):
 
 
 def test_a_listing_does_not_speak_for_a_caller_without_rights(hub):
-    """A gated repo's listing is public. The refused file request leaves the check unanswered."""
     hub.gated.add("org/gated")
     _publish(hub, "org/gated", TEXT)
 
