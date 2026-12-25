@@ -7,6 +7,7 @@ block's recompute must follow its own forward, whatever batch ran in between."""
 import copy
 import importlib.util
 import os
+import pickle
 
 import pytest
 
@@ -125,6 +126,42 @@ def test_gradients_match_the_uncompiled_model(kind, warm, pair, monkeypatch):
         torch.testing.assert_close(
             got[name], grad, rtol = 1e-3, atol = 1e-4, msg = f"WRONG GRADIENT {name}"
         )
+
+
+@pytest.mark.parametrize("forwards", [1, 2])
+def test_only_a_second_forward_runs_uncompiled(forwards, monkeypatch, capsys):
+    model, layer_class = _model("qwen3")
+    original, compile_ = layer_class.forward, torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: compile_(fn, backend = "aot_eager"))
+    monkeypatch.setattr(M, "_WARNED_CAUSES", set())
+    traced = []
+    monkeypatch.setattr(
+        M, "_second_forward_runs_stock", _recorded(M._second_forward_runs_stock, traced)
+    )
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    try:
+        M._wrap(layer_class, {})
+        for step in range(3):  # `outputs` of the last step is still alive in the next forward
+            outputs = [model(**_batch(FULL, step + i)) for i in range(forwards)]
+            sum(out.logits.sum() for out in outputs).backward()
+    finally:
+        layer_class.forward = original
+        torch._dynamo.reset()
+    old_torch = M._set_lru_cache is None
+    assert bool(traced) == old_torch
+    assert any(traced) == (old_torch and forwards == 2)
+    assert ("more than once" in capsys.readouterr().out) == any(traced)
+    for layer in model.model.layers:
+        pickle.dumps(layer)
+
+
+def _recorded(function, results):
+    def call(*args):
+        results.append(function(*args))
+        return results[-1]
+
+    return call
 
 
 @pytest.fixture

@@ -347,7 +347,8 @@ def _recompute_runs_stock(layer, forward):
     return piece in call.__dict__.get(_RAN_STOCK, ())
 
 
-_PENDING_FORWARD = "_unsloth_block_pending_forward"
+# Layer: its last forward. Not on the layer, whose pickle a weak reference would break.
+_PENDING_FORWARD = weakref.WeakKeyDictionary()
 _SECOND_FORWARD = "_unsloth_second_forward"
 
 
@@ -360,11 +361,11 @@ def _second_forward_runs_stock(layer):
         return False
     if not recompute and _SECOND_FORWARD not in call.__dict__:
         # torch drops its record of a checkpoint call once its backward ran.
-        pending = layer.__dict__.get(_PENDING_FORWARD)
+        pending = _PENDING_FORWARD.get(layer)
         pending = pending() if pending is not None else None
         call.__dict__[_SECOND_FORWARD] = pending is not None and pending is not call
         if not call.__dict__[_SECOND_FORWARD]:
-            layer.__dict__[_PENDING_FORWARD] = weakref.ref(call)
+            _PENDING_FORWARD[layer] = weakref.ref(call)
         else:
             _warn_second_forward(type(layer).__name__)
     return call.__dict__.get(_SECOND_FORWARD, False)
