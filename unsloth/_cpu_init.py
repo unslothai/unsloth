@@ -989,6 +989,8 @@ try:
 except ImportError:
     pass
 
+_load_by_file("_token_budget", "utils", "token_budget.py").patch_length_grouped_samplers()
+
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
 import unsloth.optimizers.adamw_4bit  # noqa: E402,F401
@@ -1040,6 +1042,9 @@ def _install_cpu_muon(config_cls = _SFTConfig):
     @functools.wraps(original)
     def create_optimizer(self, *args, **kwargs):
         optimizer = original(self, *args, **kwargs)
+        from unsloth.optimizers.bnb_module_overrides import hold_module_overrides_weakly
+
+        hold_module_overrides_weakly()  # UNSLOTH_CPU_8BIT_OPTIMIZER=1 imports bitsandbytes only now
         inner, seen = optimizer, set()
         while hasattr(getattr(inner, "optimizer", None), "param_groups") and id(inner) not in seen:
             seen.add(id(inner))
@@ -1632,6 +1637,26 @@ for _kind in ("GRPO", "RLOO"):
 del _kind, _module
 
 
+@contextlib.contextmanager
+def _plain_cpu_device(args):
+    """transformers 4.x loads the optimizer of a multi-process run to args.device, here "cpu:0", which torch cannot."""
+    device = getattr(args, "device", None)
+    if getattr(device, "type", None) != "cpu" or device.index is None:
+        yield
+        return
+    # The second name is the cache of transformers' own cached_property, used before 4.57.
+    names = ("_setup_devices", "__cached__setup_devices")
+    cached = next((name for name in names if name in vars(args)), None)
+    if cached is None:
+        yield
+        return
+    vars(args)[cached] = torch.device("cpu")
+    try:
+        yield
+    finally:
+        vars(args)[cached] = device
+
+
 def _install_cpu_parallel_resume_guard():
     # CPU twin of install_portable_resume's refusal: without it the stock Trainer finds no optimizer.pt
     # beside unsloth_tp/ or unsloth_ep/ shards and silently restarts AdamW. Parallel trainers override
@@ -1681,7 +1706,8 @@ def _install_cpu_parallel_resume_guard():
                 installed = False
             if installed:
                 return self._load_optimizer_and_scheduler(checkpoint, *args, **kwargs)
-        return original(self, checkpoint, *args, **kwargs)
+        with _plain_cpu_device(self.args):
+            return original(self, checkpoint, *args, **kwargs)
 
     _load_optimizer_and_scheduler._unsloth_cpu_resume_guard = True
     Trainer._load_optimizer_and_scheduler = _load_optimizer_and_scheduler

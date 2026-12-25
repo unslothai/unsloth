@@ -104,6 +104,63 @@ export function compressSeries<T>(data: T[], maxPoints: number): T[] {
   );
 }
 
+/** `rows`, or past MAX_RENDER_POINTS the lowest and highest value of each stretch, so no peak is lost. */
+function keepExtremes(
+  rows: Record<string, number>[],
+  key: string,
+): Record<string, number>[] {
+  if (rows.length <= MAX_RENDER_POINTS) {
+    return rows;
+  }
+  const kept = [rows[0], rows[rows.length - 1]];
+  const size = Math.ceil(rows.length / (MAX_RENDER_POINTS / 4));
+  for (let from = 0; from < rows.length; from += size) {
+    let low = rows[from];
+    let high = low;
+    for (const row of rows.slice(from, from + size)) {
+      if (row[key] < low[key]) low = row;
+      if (row[key] > high[key]) high = row;
+    }
+    kept.push(low, high);
+  }
+  return kept;
+}
+
+/**
+ * The rows an RL chart draws: the steps the loss charts keep (their synced tooltips look a step up by value), and in
+ * the visible window, up to the point past each edge, every value of a short line and every peak of a long one.
+ */
+export function compressRlRows(
+  rows: Record<string, number>[],
+  [start, end]: [number, number],
+): Record<string, number>[] {
+  if (rows.length <= MAX_RENDER_POINTS) {
+    return rows;
+  }
+
+  const lines = new Map<string, Record<string, number>[]>();
+  for (const row of rows) {
+    for (const key in row) {
+      if (key === "step") continue;
+      const line = lines.get(key);
+      if (line) line.push(row);
+      else lines.set(key, [row]);
+    }
+  }
+  const kept = new Set(compressSeries(rows, MAX_RENDER_POINTS));
+  for (const [key, line] of lines) {
+    const first = line.findIndex((row) => row.step >= start);
+    if (first < 0) continue;
+    const past = line.findIndex((row) => row.step > end);
+    const shown = line.slice(
+      Math.max(0, first - 1),
+      past < 0 ? line.length : past + 1,
+    );
+    for (const row of keepExtremes(shown, key)) kept.add(row);
+  }
+  return rows.filter((row) => kept.has(row));
+}
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -143,8 +200,9 @@ export function buildYDomain(
     return [floor ?? 0, (floor ?? 0) + 1];
   }
 
-  const min = Math.min(...finiteValues);
-  const max = Math.max(...finiteValues);
+  // Not Math.min(...finiteValues): a long run has more values than a call takes.
+  const min = finiteValues.reduce((low, value) => Math.min(low, value));
+  const max = finiteValues.reduce((high, value) => Math.max(high, value));
   const atFloor = (low: number): number =>
     floor !== undefined && min >= floor ? Math.max(floor, low) : low;
 

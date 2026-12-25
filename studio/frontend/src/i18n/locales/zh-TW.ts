@@ -2471,6 +2471,7 @@ export const zhTW = {
       levelHigh: "高",
       levelLow: "低",
       levelHighShort: "為 Python 與終端機加上作業系統隔離",
+      levelHighFolderShort: "在此專案的資料夾中已關閉。可在專案設定中開啟",
       editorMcpWarning: "即使沙箱層級設為高，{name} MCP 也會在 Unsloth 沙箱之外使用該應用程式的權限執行程式碼。這些程式碼可以存取專案以外的檔案。",
       levelLowShort: "僅限軟體。有風險的程式碼會先詢問",
       levelFullAccessNote:
@@ -9838,7 +9839,7 @@ export const zhTW = {
       instructionsHint: "隨此專案中的每個聊天傳送，位於對話之前。",
       instructionsPlaceholder: "模型在此專案中應如何回答？",
       sandboxLabel: "在此資料夾中保持沙盒開啟",
-      sandboxHint: "當沙盒設為高時，Python 和終端機只能修改此資料夾中的檔案，且無法讀取你的其他檔案。需要此資料夾以外目錄的建置可能會失敗。",
+      sandboxHint: "當沙盒設為高時，Python 和終端機只能修改此資料夾中的檔案，且無法讀取你的其他檔案。需要此資料夾以外目錄的建置可能會失敗。關閉時，它們會在作業系統沙盒之外執行，僅有軟體防護。",
       mcpLoadFailed: "無法載入 MCP 伺服器。",
       saveFailed: "無法儲存專案",
     },

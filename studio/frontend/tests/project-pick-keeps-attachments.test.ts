@@ -26,6 +26,7 @@ function chat(search: Search, detached = false) {
   const projects: string[] = [];
   let request = async (_to: string) => {};
   let folder = async () => {};
+  let filesMoved = 0;
   let activeProject: string | null = null;
   let chooseFolder: (selection: object) => Promise<void>;
   const run = (effect: () => void) => effect();
@@ -88,7 +89,7 @@ function chat(search: Search, detached = false) {
     await render(`new-${landings}`, next.project);
   };
   const { useStartInProject, ChooseFolder } = loadWithStubs<{
-    useStartInProject: () => (id: string) => Promise<void>;
+    useStartInProject: () => (id: string, chat?: undefined, onUnsentMoved?: () => void) => Promise<void>;
     ChooseFolder: (props: { onChosen: () => void }) => unknown;
   }>(new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url), {
     ...Object.fromEntries(
@@ -144,7 +145,7 @@ function chat(search: Search, detached = false) {
   return {
     pick: async (project: string) => {
       locate();
-      await start(project);
+      await start(project, undefined, () => void (filesMoved += 1));
     },
     chooseFolder: async () => {
       locate();
@@ -152,6 +153,7 @@ function chat(search: Search, detached = false) {
     },
     open,
     files: () => files,
+    filesMoved: () => filesMoved,
     search: () => search,
     attach: () => void (files = 2),
     addDocument: (id = "saved") => void (savedId = id),
@@ -354,4 +356,21 @@ test("a chat left while it moves does not change the project on screen", async (
   await c.pick("p1");
   assert.equal(c.activeProject(), null);
   assert.deepEqual(c.search(), { new: "other" });
+});
+
+test("files are told of a move only when their unsent chat made it", async () => {
+  for (const [unsent, saved, change, moved] of [
+    [{ new: "draft" }, false, () => {}, 1],
+    [{ new: "query-1" }, false, () => {}, 1],
+    [{ project: "p1" }, false, () => {}, 0],
+    [{ new: "draft" }, false, (c) => c.send(), 0],
+    [{ new: "draft" }, true, () => {}, 1],
+    [{ new: "draft" }, true, (c) => c.onMove(async () => Promise.reject(new Error("refused"))), 0],
+  ] satisfies [Search, boolean, (c: ReturnType<typeof chat>) => void, number][]) {
+    const c = chat(unsent);
+    if (saved) c.addDocument();
+    change(c);
+    await c.pick("p1");
+    assert.equal(c.filesMoved(), moved, JSON.stringify([unsent, saved]));
+  }
 });

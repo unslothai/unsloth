@@ -19,6 +19,27 @@ export function splitProjectPath(path: string): { dir: string; name: string } {
     : { dir: trimmed.slice(0, slash), name: trimmed.slice(slash + 1) };
 }
 
+export type ProjectPlace = { sessionId: string; file: string };
+
+const places = new WeakMap<File, ProjectPlace>();
+
+export function projectPlaceOf(file: File | undefined): ProjectPlace | undefined {
+  return file && places.get(file);
+}
+
+export function withProjectPlace(file: File, place: ProjectPlace | undefined): File {
+  if (place) places.set(file, place);
+  return file;
+}
+
+export function isAttachedAs(held: File | undefined, file: File | undefined): boolean {
+  if (held?.name !== file?.name || held?.size !== file?.size) return false;
+  // A file opened from its own card carries no place.
+  const place = projectPlaceOf(file);
+  const own = projectPlaceOf(held);
+  return !place || (own?.sessionId === place.sessionId && own.file === place.file);
+}
+
 export function addToChatText(path: string): string {
   return `File: ${path}`;
 }

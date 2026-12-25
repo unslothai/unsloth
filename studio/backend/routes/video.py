@@ -96,10 +96,10 @@ router = APIRouter()
 openai_router = APIRouter()
 
 
-def _selected_gpu_ordinal(gpu_ids, *, allow_ranking: bool = True):
+def _selected_gpu_ordinal(gpu_ids, **kwargs):
     """The images route's resolver, shared so both media routes apply one rule."""
     from routes.inference import _selected_gpu_ordinal as _resolve
-    return _resolve(gpu_ids, allow_ranking = allow_ranking)
+    return _resolve(gpu_ids, **kwargs)
 
 
 def _training_is_active() -> bool:
@@ -254,7 +254,9 @@ async def video_download_plan(
         gpu_ordinal = None
         training = fam is not None and await asyncio.to_thread(_training_is_active)
         if fam is not None:
-            gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
+            gpu_ordinal = await _selected_gpu_ordinal(
+                request.gpu_ids, allow_ranking = not training, request = request, fam = fam
+            )
         if fam is not None and not training:
             from core.inference.video_ltx2 import ltx23_identity_without_hashing
             def _plan_precision_check(*args, **kwargs):
@@ -526,7 +528,7 @@ async def load_video_model_gated(
         # Refuse while training runs, BEFORE the precision check, whose GPU probe opens a CUDA context.
         _guard_video_load_against_training()
         # begin_load repeats this check, but inside acquire_for after chat is evicted. `auto` never refused.
-        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids)
+        gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, request = request, fam = fam)
         await asyncio.to_thread(
             assert_video_precision_available,
             fam,
@@ -1180,6 +1182,15 @@ async def _start_page_video(
         reset_media_generation_progress("video")
 
 
+def _generate_progress_response(progress: dict) -> VideoGenerateProgressResponse:
+    from core.inference import video_gallery
+
+    video = progress.get("video")
+    if video and video_gallery.is_held(video["id"]):
+        progress = {**progress, "video": None}
+    return VideoGenerateProgressResponse(**progress)
+
+
 @router.get("/video/generate-progress", response_model = VideoGenerateProgressResponse)
 async def video_generate_progress(
     current_subject: str = Depends(get_current_subject),
@@ -1196,14 +1207,14 @@ async def video_generate_progress(
     if video_id and callable(outcome_of):
         outcome = outcome_of(video_id, current_account_id())
         if outcome is not None:
-            return VideoGenerateProgressResponse(**outcome)
+            return _generate_progress_response(outcome)
     # A clip riding the running job's batch answers its own account, never the job's owner's view.
     member_of = getattr(backend, "member_progress", None)
     if callable(member_of):
         member = member_of(video_id, current_account_id())
         if member is not None:
             log_media_generation_progress("video", member)
-            return VideoGenerateProgressResponse(**member)
+            return _generate_progress_response(member)
     # The backend rechecks the owner under its lock; a successor can reserve mid-poll.
     reserved = _reserved_generation_account(backend)
     if reserved is not None:
@@ -1221,7 +1232,7 @@ async def video_generate_progress(
         from core.inference.diffusion_preview import note_preview_watch
         note_preview_watch("video")
     log_media_generation_progress("video", progress)
-    return VideoGenerateProgressResponse(**progress)
+    return _generate_progress_response(progress)
 
 
 @router.get("/video/queue", response_model = VideoQueueResponse)
@@ -3629,7 +3640,11 @@ async def _create_or_queue_openai_video(
     hf_token: Optional[str],
     kind: str = "api",
 ) -> VideoJob:
+    from core.inference import temporary_media, video_gallery
+
     video_id = _new_video_id()
+    if temporary_media.temporary_chat.get() is not None:
+        await asyncio.to_thread(temporary_media.hold, video_gallery.gallery_dir(), video_id)
     seed = _video_seed(body)
     arrival = next(_arrivals)
     started, job = await _start_now(

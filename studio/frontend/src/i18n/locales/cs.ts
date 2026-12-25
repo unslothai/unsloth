@@ -2578,6 +2578,7 @@ export const cs = {
       levelLow: "Nízká",
       levelHighShort:
         "Přidává izolaci operačního systému pro Python a Terminál",
+      levelHighFolderShort: "Ve složce tohoto projektu vypnuto. Zapnete v nastavení projektu",
       editorMcpWarning: "{name} MCP spouští kód s oprávněními této aplikace mimo sandbox Unsloth, i když je úroveň sandboxu vysoká. Kód může přistupovat k souborům mimo váš projekt.",
       levelLowShort: "Pouze software. Rizikový kód se nejprve zeptá",
       levelFullAccessNote:
@@ -10256,7 +10257,7 @@ export const cs = {
       instructionsHint: "Odesílají se s každým chatem v tomto projektu, před konverzací.",
       instructionsPlaceholder: "Jak má model v tomto projektu odpovídat?",
       sandboxLabel: "Ponechat v této složce sandbox zapnutý",
-      sandboxHint: "Když je sandbox na úrovni Vysoká, Python a Terminal mohou měnit soubory jen v této složce a nemohou číst vaše ostatní soubory. Sestavení, která potřebují složky mimo ni, mohou selhat.",
+      sandboxHint: "Když je sandbox na úrovni Vysoká, Python a Terminal mohou měnit soubory jen v této složce a nemohou číst vaše ostatní soubory. Sestavení, která potřebují složky mimo ni, mohou selhat. Když je to vypnuté, běží mimo sandbox operačního systému, jen se softwarovou ochranou.",
       mcpLoadFailed: "Servery MCP se nepodařilo načíst.",
       saveFailed: "Projekt se nepodařilo uložit",
     },
