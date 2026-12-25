@@ -4591,6 +4591,30 @@ _NATIVE_FP8_SCALE_NAMES = (
 )
 
 
+def _become_dense_linear(module, weight):
+    if not hasattr(module, "_hf_hook"):
+        module.__dict__.pop("forward", None)
+    old = module.__dict__.get("_old_forward")
+    hooked = old is not None and getattr(old, "__func__", None) is type(module).forward
+    module.__class__ = torch.nn.Linear
+    if hooked:
+        module._old_forward = types.MethodType(torch.nn.Linear.forward, module)
+    module.weight = torch.nn.Parameter(weight, requires_grad = False)
+
+
+def _dequantize_bnb_linear_(module):
+    """Turn a bitsandbytes 4-bit / 8-bit linear into a plain nn.Linear in the dtype it computed in. It still takes any
+    floating dtype and answers in it, as the bitsandbytes layer did."""
+    from peft.utils.integrations import dequantize_module_weight
+    from .llama import _keep_input_dtype
+
+    weight, bias = module.weight, module.bias
+    dtype = bias.dtype if bias is not None else getattr(module, "compute_dtype", None)
+    dense = weight.data if weight.is_floating_point() else dequantize_module_weight(module).data
+    _become_dense_linear(module, dense.to(dtype or torch.float32))
+    _keep_input_dtype(module)
+
+
 def _densify_packed_for_modules_to_save(module):
     """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
@@ -4624,16 +4648,15 @@ def _densify_packed_for_modules_to_save(module):
                 for name in _NATIVE_FP8_SCALE_NAMES:
                     sub._parameters.pop(name, None)
                     sub._buffers.pop(name, None)
-                if not hasattr(sub, "_hf_hook"):
-                    sub.__dict__.pop("forward", None)
-                old = sub.__dict__.get("_old_forward")
-                hooked = old is not None and getattr(old, "__func__", None) is type(sub).forward
-                sub.__class__ = torch.nn.Linear
-                if hooked:
-                    sub._old_forward = types.MethodType(torch.nn.Linear.forward, sub)
-                sub.weight = torch.nn.Parameter(dense, requires_grad = False)
+                _become_dense_linear(sub, dense)
                 count += 1
                 continue
+        if type(weight).__name__ in ("Params4bit", "Int8Params") and isinstance(
+            sub, torch.nn.Linear
+        ):
+            _dequantize_bnb_linear_(sub)
+            count += 1
+            continue
         for name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
                 dtype = param.packed_dtype

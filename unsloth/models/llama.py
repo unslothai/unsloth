@@ -443,6 +443,7 @@ def _offload_frozen_module_for_training(
 
 
 def _cast_inputs_to_weight_dtype(module, args):
+    module.__dict__["_unsloth_input_dtype"] = None
     if not args or torch.is_autocast_enabled():
         return None
     x, weight = args[0], next(module.parameters(), None)
@@ -454,7 +455,21 @@ def _cast_inputs_to_weight_dtype(module, args):
         or x.dtype == weight.dtype
     ):
         return None
+    module.__dict__["_unsloth_input_dtype"] = x.dtype
     return (x.to(weight.dtype), *args[1:])
+
+
+def _cast_output_to_input_dtype(module, args, output):
+    dtype = module.__dict__.get("_unsloth_input_dtype")
+    return output.to(dtype) if dtype is not None and isinstance(output, torch.Tensor) else None
+
+
+def _keep_input_dtype(module) -> None:
+    """`module` takes any floating dtype and answers in it, for the layers after it."""
+    if _cast_inputs_to_weight_dtype not in module._forward_pre_hooks.values():
+        module.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
+    if _cast_output_to_input_dtype not in module._forward_hooks.values():
+        module.register_forward_hook(_cast_output_to_input_dtype)
 
 
 def _match_promoted_copies(model) -> None:

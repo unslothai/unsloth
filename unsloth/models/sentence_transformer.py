@@ -688,11 +688,17 @@ def _apply_lean_lora(peft_model):
 
 def _prepare_encoder_lora(peft_model):
     from ._utils import _mark_unsloth_disable_data_parallel
-    from .llama import _unfreeze_modules_to_save
+    from .llama import ModulesToSaveWrapper, _keep_input_dtype, _unfreeze_modules_to_save
 
     _apply_lean_lora(peft_model)
     # float16 modules_to_save copies must train in float32 or GradScaler refuses to unscale them (#1200).
     _unfreeze_modules_to_save(peft_model)
+    # encode() runs without autocast, and an encoder has float16 layers behind such a copy.
+    for module in peft_model.modules():
+        if isinstance(module, ModulesToSaveWrapper):
+            for copy in module.modules_to_save.values():
+                if not isinstance(copy, torch.nn.Embedding):
+                    _keep_input_dtype(copy)
     _mark_unsloth_disable_data_parallel(peft_model)
 
 
