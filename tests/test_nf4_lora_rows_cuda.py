@@ -453,6 +453,31 @@ def test_other_adapters_write_to_the_same_scratch(card, before):
     assert [v[2] for name, v in card if name == "nf4_lora_low"] == [main[0][11]] * 3 * before
 
 
+def test_another_stream_waits_for_the_scratch(card, before, monkeypatch):
+    w, state = _layer(128, 128)
+    A, B = _adapters(128, 128)
+    waits = []
+
+    class Stream:
+        def __init__(self, cuda_stream):
+            self.cuda_stream = cuda_stream
+
+        def wait_stream(self, other):
+            waits.append((self.cuda_stream, other.cuda_stream, len(card)))
+
+    for number, adapters in (
+        (7, (A, B)),
+        (7, (A, B)),
+        (8, _adapters(128, 128)),
+        (8, (A, B)),
+        (7, (A, B)),
+    ):
+        stream = Stream(number)
+        monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
+        L.nf4_lora_linear(_on_card(8, 1, 128), w, state, *adapters, 0.5)
+    assert waits == ([(8, 7, 4), (7, 8, 8)] if before else [])
+
+
 def test_two_threads_do_not_mix_their_launches(card, before):
     w, state = _layer(128, 128)
     A, B = _adapters(128, 128)
@@ -505,3 +530,32 @@ def test_a_trainable_bias_or_lora_leaves_the_peft_layer_to_autograd(card, monkey
     assert (D._with_lora(layer, x) is None) == (trainable is not None)
     with torch.no_grad():
         assert D._with_lora(layer, x) is not None
+
+
+@pytest.mark.parametrize("trainable", [False, True])
+def test_a_trainable_bias_keeps_fast_linear_forward_off_the_kernel(monkeypatch, trainable):
+    class Taken(Exception):
+        pass
+
+    def kernel(*args):
+        raise Taken
+
+    w, state = _layer(128, 128)
+    A, B, bias = *_adapters(128, 128), _on_card(128).requires_grad_(trainable)
+    monkeypatch.setattr(U, "_nf4_lora_linear", kernel)
+    monkeypatch.setattr(U, "_nf4_lora_takes", lambda *args: True)
+    monkeypatch.setattr(U._dequant_cache, "_is_bnb_nf4", lambda state: True)
+    monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: (w, state, A, B, 0.5, bias))
+    monkeypatch.setattr(U, "_lora_first_decode", lambda device: False)
+
+    def call():
+        try:
+            U.fast_linear_forward(torch.nn.Linear(1, 1), _on_card(8, 1, 128))
+        except Taken:
+            return True
+        except Exception:  # the other routes need a card
+            return False
+
+    assert bool(call()) == (not trainable)
+    with torch.no_grad():
+        assert call()

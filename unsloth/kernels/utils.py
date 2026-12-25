@@ -2711,6 +2711,7 @@ def fast_linear_forward(
             torch.is_grad_enabled()
             and (
                 X.requires_grad
+                or (bias is not None and bias.requires_grad)
                 or (lora_A is not None and (lora_A.requires_grad or lora_B.requires_grad))
             )
         )

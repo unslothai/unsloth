@@ -393,10 +393,15 @@ class _Launch:
         self.main, self.low, self.scratch = main, low, scratch
 
     def __call__(self, x, out, stride, step, M, blocks):
-        stream = torch.cuda.current_stream().cuda_stream
+        current = torch.cuda.current_stream()
+        stream = current.cuda_stream
         low, slots = self.low, self.main.slots
         with _LAUNCHING:
             if low is not None:
+                last = getattr(self.scratch, "_unsloth_stream", current)
+                if last.cuda_stream != stream:
+                    current.wait_stream(last)  # its launch may still read the scratch
+                self.scratch._unsloth_stream = current
                 low.slots[0].value, low.slots[3].value, low.slots[6].value = x, M, step
                 low.rows = blocks
                 low(stream)
