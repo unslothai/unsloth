@@ -3267,7 +3267,6 @@ _pacman_lists_missing() {
 
 # The command that installs bubblewrap here; keep in step with os_sandbox._BWRAP_INSTALL_COMMANDS.
 _bwrap_install_command() {
-    # A fresh WSL, cloud or container image has no package lists yet; a failing extra repository must not stop it.
     if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get update; sudo apt-get install -y bubblewrap"
     elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install -y bubblewrap"
     elif command -v pacman >/dev/null 2>&1 && _pacman_lists_missing; then echo "sudo pacman -Sy --needed bubblewrap"
@@ -3277,7 +3276,6 @@ _bwrap_install_command() {
     fi
 }
 
-# Already root (a container, a root login): the package needs no prompt. apt-get is handled by _smart_apt_install.
 _bwrap_install_as_root() {
     [ "$(id -u 2>/dev/null)" = 0 ] || return 1
     if command -v dnf >/dev/null 2>&1; then dnf install -y bubblewrap

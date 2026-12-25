@@ -217,7 +217,7 @@ def _run(
             and not job.note
             and sandbox_setup_plan.refreshes_package_lists(argv)
         ):
-            state = "succeeded"  # the install decides
+            state = "succeeded"
         if state != "succeeded":
             break
     job.output_tail = list(tail)

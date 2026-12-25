@@ -95,7 +95,6 @@ def test_apt_host_with_the_apparmor_restriction_gets_bwrap_and_the_profile(linux
     # A stale package list failed the install on a real Ubuntu 24.04 host: update first.
     assert plan.steps == (UPDATE, (*APT, "bubblewrap"), *_profile_steps(linux["profile"]))
     update, *rest = ("sudo " + " ".join(step) for step in plan.steps)
-    # ";": one broken extra repository fails the update, never the install after it.
     assert plan.manual_command == f"{update}; " + " && ".join(rest)
 
 

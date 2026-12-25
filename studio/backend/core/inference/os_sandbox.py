@@ -1135,7 +1135,6 @@ _BWRAP_APPARMOR_FIX = (
 
 # First match wins: an apt host with dnf also on PATH is still apt-managed.
 _BWRAP_INSTALL_COMMANDS = (
-    # A fresh WSL, cloud or container image has no package lists yet; a failing extra repository must not stop it.
     ("apt-get", "sudo apt-get update; sudo apt-get install -y bubblewrap"),
     ("dnf", "sudo dnf install -y bubblewrap"),
     ("pacman", "sudo pacman -S --needed bubblewrap"),
@@ -1148,7 +1147,6 @@ _PACMAN_ROOT = "/var/lib/pacman"
 
 
 def pacman_lists_missing() -> bool:
-    """Arch's own image ships no package databases; with any present, -Sy would be a partial upgrade."""
     root = Path(_PACMAN_ROOT)
     return root.is_dir() and not any(root.glob("sync/*.db"))
 
@@ -1195,7 +1193,6 @@ def linux_unavailable_remediation() -> str:
             f"it up within a minute, no restart needed. {_FALLBACK_NOTE}"
         )
     if _linux_userns_blocked_by_apparmor():
-        # Without apt-get this is another distribution in a container on an Ubuntu host.
         fix = (
             "Load Ubuntu's own bwrap profile, which covers only /usr/bin/bwrap: "
             f"`sudo apt-get update; {_BWRAP_APPARMOR_FIX}`. "
