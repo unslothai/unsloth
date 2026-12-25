@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the page agent offers as a target, and that an action reaches the thing the model read about."""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +46,6 @@ def agent(browser, source):
                 answer = page.evaluate(
                     "(c) => window[Symbol.for('unsloth.agent')].run(c)", {"op": op, **args}
                 )
-                # An error the panel does not know reaches the model as a generic one.
                 assert answer["ok"] or any(p.search(answer["error"]) for p in allowed), answer
                 return answer
 
@@ -76,7 +73,6 @@ def test_a_reused_row_is_not_taken_for_the_record_the_model_read(agent):
     assert not refused["ok"] and "browser_snapshot" in refused["error"]
     assert not run("describe", ref = bob)["ok"]
     assert page.evaluate("window.hit") is None
-    # Read again, the ref stands for what is there now; a clock ticking beside it is no other record.
     run("snapshot")
     page.evaluate("draw(['Zed now', 'Alice 7 min ago', 'Bob 8 min ago'])")
     assert run("click", ref = bob)["ok"]
@@ -154,7 +150,6 @@ def test_a_field_keeps_its_ref_whatever_is_typed_in_it(agent):
         "document.querySelector('[contenteditable]').textContent = 'Someone else entirely'"
     )
     assert run("type", ref = to, text = "Bob")["ok"]
-    # The gate reads what is written in an editor; Always allow is kept by its label, which typing never changes.
     page.evaluate("e.focus()")
     info = run("describe", ref = "")["info"]
     assert (info["name"], info["label"]) == ("hello", "")
@@ -172,7 +167,6 @@ def test_options_drawn_by_their_label_can_be_read_and_chosen(agent):
     assert run("click", ref = ref("Updates"))["ok"]
     assert page.evaluate("[...document.querySelectorAll(':checked')].length") == 2
     assert 'radio "Pro" checked' in run("snapshot")["text"]
-    # The gate still sees the file field behind the label.
     assert run("describe", ref = ref("Upload"))["info"]["type"] == "file"
 
 
@@ -215,7 +209,6 @@ def test_scrolling_a_dense_page_skips_nothing(agent):
         if "bottom" in run("scroll", direction = "down").get("note", ""):
             break
     assert sorted(seen) == list(range(400))
-    # Scrolled to its end: the last screen is itself too long, so a view goes on where the one before was cut.
     assert page.evaluate("scrollY + innerHeight >= document.documentElement.scrollHeight")
 
 
@@ -236,7 +229,6 @@ def test_controls_in_a_web_component_can_be_found_clicked_and_typed_in(agent):
     assert run("describe", ref = "")["info"]["name"] == "Ask"
     run("press", key = "Enter")
     assert page.evaluate("window.sent") == "hello"
-    # A real overlay is still one.
     page.evaluate(
         "document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0;background:#000\"></div>')"
     )
@@ -257,7 +249,6 @@ def test_a_button_inside_a_link_runs_before_the_link_is_followed(agent, handler,
     page, run, ref = agent(
         f"<a href='https://example.com/item' target=_blank>Lamp <button onclick='{handler}'>Save</button></a>"
     )
-    # The link stays in what the panel checks: a browser follows it unless the button's handler says no.
     assert run("describe", ref = ref('"Save"'))["info"]["href"] == "https://example.com/item"
     went = run("click", ref = ref('"Save"'), directLinks = True).get("navigate")
     assert page.evaluate("window.hit") == 1
@@ -347,7 +338,6 @@ def test_a_panel_scrolls_by_a_ref_inside_it_and_says_how_much_there_is(agent):
     chat = ref('"Chat 1"')
     assert run("scroll", ref = chat, direction = "down", within = True)["ok"]
     assert page.evaluate("side.scrollTop") > 300
-    # Off screen now: the ref comes into view first, as without a direction.
     assert run("scroll", ref = chat, direction = "down", within = True)["ok"]
     assert page.evaluate("side.scrollTop") < 100
 
@@ -362,7 +352,6 @@ def test_a_framed_pages_confirm_is_no_and_the_model_hears_it(agent):
     assert page.evaluate("[window.gone, window.ran]") == [None, 1]
     sent = run("press", key = "Enter", ref = ref("Name"), framed = True)["note"]
     assert "Send it?" in sent and "Submitted" not in sent
-    # A native view shows the user the page's own dialog.
     shown = []
     page.on("dialog", lambda dialog: (shown.append(dialog.message), dialog.accept()))
     run("click", ref = ref('"Delete"'))

@@ -212,7 +212,6 @@ export function installPageAgent(): PageAgent {
     style.visibility === "collapse" ||
     (style.opacity === "0" && !toggle(el));
   const sized = (rect: DOMRect) => rect.width > 1 && rect.height > 1;
-  // A link with display: contents, or whose one child is absolutely placed, is drawn only by its children.
   const boxed = (el: Element): DOMRect => {
     const own = el.getBoundingClientRect();
     if (sized(own) || el.childElementCount === 0) return own;
@@ -230,15 +229,12 @@ export function installPageAgent(): PageAgent {
     node.assignedSlot ?? node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
   const onScreen = (rect: DOMRect) =>
     rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
-
-  // Card-style options and upload buttons hide the native box with display: none and draw its label instead.
   const boxOf = (el: Element): HTMLInputElement | null => {
     const box = el instanceof HTMLLabelElement ? el.control : null;
     if (!(box instanceof HTMLInputElement) || !(toggle(box) || box.type === "file")) return null;
     if (box.getClientRects().length > 0 && getComputedStyle(box).visibility !== "hidden") return null;
     return el.querySelector("[role=checkbox], [role=radio], [role=switch]") ? null : box;
   };
-  // What only a script makes clickable: the outermost element the pointer turns into a hand over (it is inherited).
   const clickable = (el: Element, style: CSSStyleDeclaration): boolean => {
     if (el === document.body || el === document.documentElement || el instanceof HTMLLabelElement) return false;
     if (el.hasAttribute("onclick")) return true;
@@ -316,7 +312,6 @@ export function installPageAgent(): PageAgent {
       if (text.trim()) return clean(text, max);
     }
     const field = el as HTMLInputElement;
-    // Asking for labels searches the whole page, for every button of a long table: only where there can be one.
     const labels = el.id || el.closest("label") ? field.labels : null;
     if (labels?.length) {
       const text = Array.from(labels)
@@ -423,7 +418,6 @@ export function installPageAgent(): PageAgent {
     const listed: string[] = [];
     let chars = 0;
     for (const option of ordered) {
-      // Past the first few only when the dropdown itself is being read, as far as there is room.
       if (listed.length >= LISTED_OPTIONS && (max <= FIELD_CHARS || chars + option.length + 3 > max)) break;
       listed.push(option);
       chars += option.length + 3;
@@ -472,12 +466,9 @@ export function installPageAgent(): PageAgent {
     return parts;
   };
 
-  // Lists reuse a row's elements for other records, so a ref is held to the words the model saw with it. A page
-  // is alive, though: counters, clocks and status words change around a control that is still the same one.
+  // Lists reuse rows for other records, so a ref is held to the words the model saw with it, not to live counters and clocks.
   type Words = { role: string; name: string[]; row: string[]; twin: boolean };
   const seen = new WeakMap<Element, Words>();
-  // Chinese and Japanese put no spaces between words, so there each character counts. Of numbers only what
-  // reads as an id counts (four digits, or letters and digits together): "Order 1042", "5M", not "3 new".
   const WORD = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]{2,}/gu;
   const CLOCK = /^(just|now|ago|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|today|yesterday|\d{1,3}|\d{1,2}(s|m|h|d|am|pm))$/;
   const ID = /\d/;
@@ -495,7 +486,6 @@ export function installPageAgent(): PageAgent {
     const name = wordsOf(called);
     for (let up = drawnParent(el), hops = 0; up && up !== document.body && hops < 4; up = drawnParent(up), hops++) {
       const text = textUpTo(up, 300);
-      // Too much text for a row: it says nothing about which record this is.
       if (text === null) break;
       const row = wordsOf(text).filter((word) => !name.includes(word));
       if (row.length > 0) return { role, name, row, twin: false };
@@ -525,14 +515,13 @@ export function installPageAgent(): PageAgent {
   };
   const replaced = (el: Element, was: Words): boolean => {
     const now = wordsAt(el, was.role, nameOf(el, Infinity));
-    // What a button does is in its few words; a link's or a card's are the page's own text, with badges and counts.
+    // A button's name is its few words; a link's or card's is page text, with badges and counts.
     const text = was.name.length > 5 || was.role === "link" || was.role === "clickable" || was.role === "text" || was.role === "image";
     if (text ? 2 * kept(was.name, now.name) < was.name.length : !same(was.name, now.name)) return true;
     if (!was.twin || was.row.length === 0 || same(was.row, now.row)) return false;
     if (kept(was.row, now.row) === 0 || was.row.some((word) => ID.test(word) && !now.row.includes(word))) return true;
     return movedAway(el, was);
   };
-  /** The element an action is for, refused if the page has since put something else in its place. */
   const target = (ref: string): Element => {
     const el = lookup(ref);
     const was = seen.get(el);
@@ -708,13 +697,11 @@ export function installPageAgent(): PageAgent {
     };
     const walk = (el: Element) => {
       visit(el);
-      // The innermost element unwinds first: the one whose words no longer fit.
       if (cut || overflow) cutAt ??= el;
     };
     const visit = (el: Element) => {
       if (cut || el === skip) return;
       if (el === from) started = true;
-      // Only what holds the starting point is opened until it is reached.
       if (!started && !lineage(from ?? null).includes(el)) return;
       const tag = el.tagName.toLowerCase();
       if (SKIP.has(tag)) return;
@@ -813,12 +800,10 @@ export function installPageAgent(): PageAgent {
           "table, pre, h1, h2, h3, h4, h5, h6, ul, ol, dl, blockquote, p ~ p, [role=table], [role=grid], [role=treegrid], [role=row], [role=heading], [role=list]",
         );
       const opensCell = Boolean(row) && !cell && (tag === "td" || tag === "th" || CELL_ROLES.has(ariaRole));
-      // Past a card's length of text it is a region of the page, not a thing to press.
       const alone = handled && !opensRow && !el.querySelector(CONTROL) && textUpTo(el, 200) !== null ? nameOf(el) : "";
       if (alone && !opensCell) {
         flush();
         push(elementLine(el, "clickable"));
-        // An aria-label or a long name cut short can stand for less than the card shows: its price, its stock.
         if (alone === clean(visibleText(el), Infinity)) return;
       }
       if (opensRow) {
@@ -903,7 +888,6 @@ export function installPageAgent(): PageAgent {
     for (let node = from; node && node !== document.body && node !== scroller(); node = drawnParent(node)) if (scrolls(node)) return node;
     return null;
   };
-  /** What browser_scroll moves: the page, or in an app whose page is fixed, the panel under the middle of the screen. */
   const scrolled = (): Element => {
     const page = scroller();
     const panel = panelAround(deepAt(window.innerWidth / 2, window.innerHeight / 2));
@@ -925,8 +909,6 @@ export function installPageAgent(): PageAgent {
     const bottom = Math.min(height, top + window.innerHeight);
     return `Showing ${top}-${bottom}px of ${height}px; scroll for more.`;
   };
-
-  // Many sites keep their dialogs in the page, hidden until needed.
   const drawn = (el: Element): boolean => {
     const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
     if (check) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
@@ -937,7 +919,6 @@ export function installPageAgent(): PageAgent {
 
   // Where the last view was cut, so scrolling down goes there and not past what was never shown.
   let leftOff: WeakRef<Element> | null = null;
-  // Set when the page can scroll no further yet its last view was cut: the next view goes on from there.
   let resume: WeakRef<Element> | null = null;
   const snapshot = (fullPage: boolean, ref?: string): Record<string, unknown> => {
     named = new Map();
@@ -947,7 +928,6 @@ export function installPageAgent(): PageAgent {
     resume = null;
     let { text, links, cut, cutAt } = read(root, fullPage || Boolean(ref), limit, undefined, from?.isConnected ? from : undefined);
     const dialog = openDialog();
-    // Dialogs sit at the end of the page, where the cut falls: the one in front is read first then.
     if (cut && dialog && !ref && !from) {
       const front = read(dialog, fullPage, limit);
       if (front.text) {
@@ -1129,7 +1109,6 @@ export function installPageAgent(): PageAgent {
           const open = document.querySelectorAll(selector);
           if (open.length > 0) top = open[open.length - 1];
         } catch {
-          // Unknown selector.
         }
       }
       return top && !/^(video|img|canvas|iframe|input|textarea|select)$/i.test(top.tagName) ? top : document.documentElement;
@@ -1337,8 +1316,7 @@ export function installPageAgent(): PageAgent {
   const linkOf = (el: Element): HTMLAnchorElement | null =>
     lineage(el).find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement && node.hasAttribute("href")) ?? null;
   const INNER = "button, input, select, textarea, summary, [role=button], [role=checkbox], [role=switch]";
-  /** A button inside a link: its own handler runs, and the link is followed only if that lets it be. The link is
-   *  disarmed at the last moment, so the page's handlers still see it whole. */
+  /** A button inside a link: the link is followed only if its handler lets it be, and is disarmed late so the page's handlers see it whole. */
   const linkAfter = (el: Element, act: () => void): string | null => {
     const anchor = linkOf(el);
     const href = anchor?.getAttribute("href");
@@ -1604,7 +1582,6 @@ export function installPageAgent(): PageAgent {
 
   const click = (ref: string, directLinks: boolean): Record<string, unknown> => {
     const el = target(ref);
-    // As a real click: a disabled control takes none.
     if ((boxOf(el) ?? el.closest("button, input, select, textarea") ?? el).matches(":disabled")) {
       return { ok: false, error: `${ref} is disabled or read-only.` };
     }
@@ -1942,8 +1919,6 @@ export function installPageAgent(): PageAgent {
     }
     return { ok: false, error: `${ref} is not a dropdown or checkbox; click it, then click the option.` };
   };
-
-  /** `within`: the model gave a direction with the ref, so the panel around it moves once it is on screen. */
   const scrollPage = (direction: string, ref: string | undefined, within: boolean): Record<string, unknown> => {
     const el = ref ? lookup(ref) : null;
     const panel = el && within && onScreen(el.getBoundingClientRect()) && !clipped(el, el.getBoundingClientRect()) ? panelAround(el) : null;
@@ -1969,9 +1944,6 @@ export function installPageAgent(): PageAgent {
     if (target.scrollTop === before) return { ok: true, note: `Already at the ${direction === "up" ? "top" : "bottom"}.` };
     return { ok: true };
   };
-
-  // The framed page's sandbox shows no dialogs: alert() is dropped and confirm() is always no, without a word. The
-  // model is told, since "ok" there reads as done. Native views show the user the real dialog, so they are left alone.
   const answering = (command: Record<string, unknown>, act: () => Record<string, unknown>): Record<string, unknown> => {
     if (command.framed !== true) return act();
     const own = { alert: window.alert, confirm: window.confirm };

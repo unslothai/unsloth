@@ -243,8 +243,7 @@ export function gateElement(
   if (submits && (info.formHasPassword || info.formMethod === "post")) {
     return { kind: "ask", ask: "submit", host, name: "", grant, prompt: `Submit this form on ${host}?`, detail: describe(info) };
   }
-  // Links count fewer verbs, unless they lead nowhere and so act as buttons; Enter in a field counts the
-  // form's default button as a click.
+  // Links count fewer verbs, unless they lead nowhere and so act as buttons.
   const label = action === "submit" && info.submitter ? info.submitter : info.name;
   const leads = info.role === "link" && !/^javascript:/i.test(info.href) && !(/#!?$/.test(info.href) && samePage(info.href, pageUrl));
   const consequential = (leads ? CONSEQUENTIAL_LINK : CONSEQUENTIAL).test(label) || LOCALIZED.test(label);
@@ -260,8 +259,7 @@ const samePage = (a: string, b: string) => a.split("#")[0] === b.split("#")[0];
 
 const MESSAGE = /\b(message|chat|write|say something|ask)\b/i;
 
-/** Enter where no named button says what it does: chat apps send on it, so it asks as a Send button does. A plain
- *  one-line field asks only if it reads like a message box; most are searches and filters. */
+/** Enter with no named button asks as Send does (chat apps send on it), but a plain one-line field only when it reads like a message box. */
 export function gateEnter(info: ElementInfo, pageUrl: string, permissions: AgentPermissions): Gate {
   if (ruleFor(pageUrl, permissions).rule.actions === "allow") return ALLOW;
   if (info.submitter || (info.tag === "input" && !MESSAGE.test(info.name) && !CONSEQUENTIAL.test(info.name) && !LOCALIZED.test(info.name))) return ALLOW;

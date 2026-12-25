@@ -38,7 +38,6 @@ globals.__frameAgent = async (_tabId: string, op: Record<string, unknown>) => {
 };
 
 let count = 0;
-/** One action; `answers` meets each question in turn, a further one is refused. */
 async function act(action: Record<string, unknown>, answers: ("allow" | "always" | "deny" | (() => void))[] = []) {
   sent = [];
   const asked: string[] = [];
@@ -84,13 +83,11 @@ test("Enter in a message box outside a form asks as its Send button does; a sear
   assert.deepEqual((await act({ op: "type", ref: "r2", text: "draft" })).asked, []);
   page.info = { ...plain, role: "textbox", tag: "input", type: "text", name: "Type a message" };
   assert.equal((await act({ op: "type", ref: "r2", text: "I quit", submit: true }, ["deny"])).asked.length, 1);
-  // An editor without a label: Always allow outlives its text, and pressing on "Pay $900" written in one still asks.
   page.info = { ...plain, role: "textbox", tag: "div", name: "hi", label: "" };
   assert.equal((await act({ op: "press", key: "Enter" }, ["always"])).asked.length, 1);
   page.info = { ...page.info, name: "Pay $900" };
   assert.deepEqual((await act({ op: "press", key: "Enter" })).asked, []);
   assert.equal((await act({ op: "click", ref: "r2" }, ["deny"])).asked.length, 1);
-  // An editor in a form whose send button has no name, and Enter on such a button.
   page.info = { ...plain, role: "textbox", tag: "div", name: "Reply", formAction: "https://shop.example.com/", submitter: "" };
   assert.equal((await act({ op: "type", ref: "r2", text: "ok", submit: true }, ["deny"])).asked.length, 1);
   page.info = { ...plain, role: "textbox", tag: "input", type: "text", name: "Filter orders by name", formAction: "https://shop.example.com/", submitter: "" };
@@ -105,7 +102,6 @@ test("a link that leads nowhere and an icon button without a name ask like butto
   assert.equal((await act({ op: "click", ref: "r2" }, ["deny"])).asked.length, 1);
   page.info = { ...plain, role: "link", tag: "a", name: "Install", href: "https://shop.example.com/#install" };
   assert.deepEqual((await act({ op: "click", ref: "r2" })).asked, []);
-  // A menu item that is only a list item to the browser.
   page.info = { ...plain, role: "element", tag: "li", name: "Send" };
   assert.equal((await act({ op: "click", ref: "r2" }, ["deny"])).asked.length, 1);
   page.info = { ...plain, role: "link", tag: "a", name: "Send feedback", href: "https://shop.example.com/feedback" };
@@ -172,7 +168,6 @@ test("the last page is not read or used as a slow site's while it shows under it
     const click = await act({ op: "click", ref: "r2" });
     assert.match(click.result.error ?? "", /not answered yet/);
     assert.ok(!click.ops.includes("click"));
-    // Its own document arrived, still loading: that one is read.
     page.doc = "r900";
     assert.equal((await act({ op: "snapshot" })).result.ok, true);
     useBrowserStore.getState().updateTab(agentChat("new").tabId ?? "", { loading: false });

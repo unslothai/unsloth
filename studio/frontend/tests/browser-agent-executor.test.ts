@@ -24,7 +24,6 @@ async function navigate(id: string, url: string, onStatus: (tabId: string, call:
     return new Response(null, { status: 200 });
   };
   let calls = 0;
-  // The first load reports in, as the frame's does; one the page starts later stays open.
   const stopLoading = useBrowserStore.subscribe((state) => {
     for (const tab of state.tabs) if (tab.loading && calls === 0) useBrowserStore.getState().updateTab(tab.id, { loading: false });
   });
@@ -144,7 +143,6 @@ test("Stop pressed while a field takes focus types nothing", async () => {
     { id: "a7", sessionId: "s", op: "type", ref: "r5", text: "hi", submit: true, direction: "down", policy },
     { ...run, signal: stop.signal },
   );
-  // Enter in a message box asks as its Send button would.
   let question = agentChat("new").question;
   for (let i = 0; !question && i < 200; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));

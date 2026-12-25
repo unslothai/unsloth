@@ -46,7 +46,6 @@ export type BrowserAction = {
   submit?: boolean;
   value?: string;
   direction?: "up" | "down";
-  /** The model gave a direction with a ref: scroll the panel around it. */
   within?: boolean;
   key?: string;
   x?: number;
@@ -175,7 +174,6 @@ type Session = {
   at: number;
   // A chat never saw another's screenshots: its x and y are CSS pixels until it takes one.
   pointScale: Map<string, ShotView & { scaleX: number; scaleY: number }>;
-  // The view the model last got of each tab, and the document it was read from.
   shown: Map<string, string>;
   docs: Map<string, { doc: string; url: string }>;
   queue: Promise<void>;
@@ -359,13 +357,13 @@ function showTab(tab: BrowserTab, context: Run): void {
   if (context.session.chat !== store.chat || browserPanelAvailable()) store.revealIn(context.session.chat, tab.id);
 }
 
-// Tabs whose load outlasted a whole wait, by address: the next action there does not wait it out again.
+// Tabs whose load outlasted a full wait, by address: a further action there waits only a second.
 const stalledAt = new Map<string, string>();
 const STALLED_WAIT_MS = 1_000;
 
 const NOT_ARRIVED = "that site has not answered yet and the last page is still showing; try again later, or browser_navigate somewhere else.";
 
-/** Until a slow site answers, a native view keeps the last page up under the new address: nobody may read or use it as that site. */
+/** A slow site's native view keeps the last page up under the new address: it may not be read or used as that site. */
 function behind(tab: BrowserTab, session: Session, doc: string | undefined): boolean {
   const last = session.docs.get(tab.id);
   return last !== undefined && last.url !== tabUrl(tab) && (!doc || doc === last.doc);
@@ -635,7 +633,6 @@ function notifyOffScreenQuestion(chat: string): void {
 async function askInPanel(question: Question, context: Run, remember = true, offerAlways = false): Promise<Answer> {
   // As askUser does: a stopped action isn't answered, even by Always allow.
   if (context.signal?.aborted) return false;
-  // Always allow covers the button that was asked about, by its label, not every risky one.
   const key = [question.ask, question.host, question.grant ?? (question.ask === "click" ? question.name : "")].join("\n");
   // A "__default" first turn resolves to whichever chat is on screen, which may not be its own.
   const keep = remember && question.ask !== "script" && Boolean(context.chat || (context.scope && context.scope !== "__default"));
@@ -674,7 +671,6 @@ async function observe(
   if (!answer.ok) return { ok: false, error: answer.error ?? "the page could not be read." };
   const fresh = findTab(tab.id) ?? tab;
   // A page that moved during the read is one nobody checked: its words and links stay out.
-  // One that never finishes (a hung tracker, a stream) is read as it stands once a full wait has passed.
   const stalled = fresh.loading && stalledAt.get(fresh.id) === tabUrl(fresh) && currentEntry(fresh) === entry;
   if (stalled && behind(fresh, context.session, answer.doc)) return { ok: false, error: NOT_ARRIVED };
   if ((fresh.loading && !stalled) || tabUrl(fresh) !== tabUrl(tab)) {
@@ -686,7 +682,6 @@ async function observe(
   if (op.op === "snapshot" || op.op === "find") context.session.pageLinks = new Set(context.fullAccess === true ? [] : linkedPages(answer.links ?? []));
   if (answer.doc) context.session.docs.set(tab.id, { doc: answer.doc, url: tabUrl(fresh) });
   const view = op.op === "snapshot" && !op.ref && !op.fullPage ? `${tabUrl(fresh)}\n${answer.text}` : "";
-  // Said outright, or a small model takes "ok" for success. Not as a failure: a colour or a hidden part may have changed.
   const same = acted && view !== "" && context.session.shown.get(tab.id) === view;
   if (view) context.session.shown.set(tab.id, view);
   return {
@@ -865,7 +860,6 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   const front = owner ? null : frontTab(chat);
   if (front && currentEntry(front).kind === "file" && agentChat(chat).tabId !== front.id) moveRun(context, front.id);
   patchAgentChat(chat, { working: true, runKey: context.runKey, step: stepOf(action) });
-  // A new load gets its whole wait.
   if (LOADS.has(action.op)) stalledAt.delete(agentChat(chat).tabId ?? "");
 
   if (action.op === "navigate") return navigateTo(action.url ?? "", action, context);
@@ -1080,7 +1074,6 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   }
   if (signal?.aborted) return { ok: false, error: STOPPED };
   if (opaque) session.opaqueHosts.add(opaque.host);
-  // A control can be relabelled or rewired while the user decides, under a point or behind a ref.
   let sig = described.sig ?? "";
   if (gates.some((gate) => gate.kind === "ask")) {
     const again = await unchanged(ready, describing, described.hit ?? "", info, describedAt);
@@ -1095,7 +1088,6 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
   // Before the action goes out, after any question: a request its handler starts at once is the action's too.
   const since = Date.now();
   let note: string | undefined;
-  // A page in a frame, not a native view: it can open no dialogs, and its links are followed for it.
   const framed = context.inFile === true || !useNativeBrowser.getState().enabled;
   const tabsBefore = new Set(useBrowserStore.getState().tabs.map((tab) => tab.id));
   if (action.op === "click") {
@@ -1608,8 +1600,7 @@ function opaqueGate(info: ElementInfo, pageUrl: string, context: Run): (Gate & {
 const CHANGED_UNDER_POINT = "the page changed under that point; take a screenshot to see it again.";
 
 const CHANGED_WHILE_ASKED = "the page changed while the user was asked, so nothing was done; take a snapshot and look again.";
-// A countdown on the button ("Pay now 4:32", "Resend in 9 s") runs down while the user reads. Nothing else may differ:
-// not an amount, not a time that went up or fell by more than the time that passed.
+// Only a countdown on the button may tick while the user reads; an amount or a time running any other way is a change.
 const COUNTDOWN = /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b|\b(\d{1,3}) ?(s|sec|secs|seconds?|min|mins|minutes?)\b/g;
 function sameOrTicking(before: string, now: string, elapsedMs: number): boolean {
   if (before === now) return true;
@@ -1623,8 +1614,6 @@ function sameOrTicking(before: string, now: string, elapsedMs: number): boolean 
   const [was, is] = [times(before), times(now)];
   return was.length === is.length && was.every(({ left, step }, i) => left >= is[i].left && left - is[i].left <= elapsedMs / 1000 + step + 1);
 }
-
-/** What `describing` finds now, if it is still what the user was asked about. */
 async function unchanged(
   tab: BrowserTab,
   describing: Record<string, unknown>,
