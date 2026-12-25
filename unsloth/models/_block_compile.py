@@ -2544,6 +2544,43 @@ def _graphs_unsafe_int8(layer, note = True):
     return int8
 
 
+def _packed_base(module):
+    """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
+    MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
+    base = module._modules.get("base_layer")
+    weight = getattr(base, "_parameters", {}).get("weight")
+    return (
+        weight is None
+        or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+        or getattr(weight, "quant_state", None) is not None
+        or "_unsloth_fp8_lora" in base.__dict__
+    )
+
+
+def _graphs_unsafe_dora(layer, note = True):
+    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
+    pipeline and FSDP2 runs); 16-bit DoRA and 4-bit LoRA were right. Other packed formats are untested with graphs."""
+    d = layer.__dict__
+    _watch_registrations()
+    gen = _PARAMS_GEN[0]
+    gen_seen, modules = d.get("_unsloth_block_lora_modules", (None, None))
+    if modules is None or gen is False or gen_seen != gen:  # adapters can still be added
+        modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
+        d["_unsloth_block_lora_modules"] = (gen, modules)
+    dora = any(
+        any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
+        and _packed_base(m)
+        for m in modules
+    )
+    if dora and note:
+        _rank0_note(
+            "dora",
+            "Unsloth: block CUDA graphs do not support DoRA on 4-bit and other packed weights "
+            "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
+        )
+    return dora
+
+
 def _flex_block_mask_call(
     args,
     kwargs,
@@ -3755,6 +3792,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
+    if _graphs_unsafe_dora(layer, note = False):
+        return "DoRA on packed weights"
     if _graphs_unsafe_tensor_parallel(layer, note = False):
         return "tensor parallel"
     if (
@@ -6957,6 +6996,7 @@ def _wrap(
                     or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
+                    or _graphs_unsafe_dora(self)
                     or _graphs_unsafe_tensor_parallel(self)
                     or flex
                     or side
