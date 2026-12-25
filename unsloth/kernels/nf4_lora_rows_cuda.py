@@ -5,8 +5,9 @@ out[M, N] = X[M, K] @ dequant(W).T + scale * (X @ A[R, K].T) @ B[N, R].T (+ bias
 
 Base and LoRA one by one are three launches and more per layer, and at a few rows a launch costs more than the
 arithmetic. One pass over K multiplies the packed weight and sums X @ A; the LoRA part joins the fp32 sum before the one
-rounding. The 16-bit NF4 levels enter the products unscaled and each block's scale multiplies its fp32 sum, so the weight
-is never rounded after scaling. UNSLOTH_NF4_LORA_ROWS_CUDA=0 turns it off."""
+rounding. The 16-bit NF4 levels enter the products without the block's scale, which multiplies the fp32 sum. They are
+stored times LEVEL, the factor in 1 to 2 for which the 16-bit levels are closest to the exact ones: 0.4 of the error of
+the plain ones in fp16, 0.6 in bf16. UNSLOTH_NF4_LORA_ROWS_CUDA=0 turns it off."""
 
 import ctypes
 import os
@@ -29,6 +30,7 @@ _KERNELS = {}
 _TAKES = {}
 
 _BODY = r"""
+#define LEVEL (BF16 ? 1.4367135f : 1.3661925f)
 struct Loaded { uint2 w[WN][2]; float s[WN][2]; uint4 x[2]; uint4 l[RT + 1][2][2]; };
 
 __device__ __forceinline__ u32 word(const uint4* v, int j) {
@@ -53,7 +55,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 #endif
   const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, g = lane >> 2, t = lane & 3;
   for (int i = threadIdx.x; i < 256; i += SPLIT * 32) {
-    lut[i] = (u32)round16(levels[i >> 4]) | ((u32)round16(levels[i & 15]) << 16);
+    lut[i] = (u32)round16(LEVEL * levels[i >> 4]) | ((u32)round16(LEVEL * levels[i & 15]) << 16);
     if (nested) scale2[i] = code2[i];
   }
   const float off = nested ? *offset : 0.0f;
@@ -157,6 +159,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     float sum = 0.0f;
 #pragma unroll
     for (int w = 0; w < SPLIT; w++) sum += part[w][n][m];
+    sum *= 1.0f / LEVEL;
 #if RT > 0
     float lora = 0.0f;
     const u16* b = B + (size_t)c * R;
@@ -212,10 +215,16 @@ _FORCED = None  # (column tiles, splits of K, read ahead, X @ A in a launch befo
 def _config(N, K, capability):
     if _FORCED is not None:
         return _FORCED
-    units, split = K // 64, 8
-    while split > 1 and units < 2 * split:
+    # T4, CUDA graph replay, 1 to 8 rows, Gemma 4 E2B / E4B and Llama 8B shapes.
+    if N <= 512:
+        tiles, split, ahead = 1, 8, 1
+    elif K <= 4096 and N * K >= 1 << 24:
+        tiles, split, ahead = 4, 4, 0
+    else:
+        tiles, split, ahead = 4, 8, 0
+    while split > 1 and K // 64 < 2 * split:
         split //= 2
-    return (2, split, 1, 0)
+    return (tiles, split, ahead, 0)
 
 
 def _function(name, index, bf16, config, rank_tiles):
