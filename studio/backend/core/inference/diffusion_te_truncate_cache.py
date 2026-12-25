@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import marshal
 import os
 import sys
 import threading
@@ -32,6 +31,7 @@ _MAX_ENTRIES = 64
 _SOURCES = (
     "diffusion_te_truncate.py",
     "diffusion_te_truncate_cache.py",
+    "diffusion_code_digest.py",
     "diffusion_text_encoder_trim.py",
     "diffusion_te_preload.py",
 )
@@ -82,8 +82,10 @@ class _Unkeyable(Exception):
 
 
 def _code_digest(code: types.CodeType, h: Any) -> None:
-    # marshal covers bytecode, constants (nested code included), names and the file / line table.
-    h.update(marshal.dumps(code))
+    # Not marshal.dumps: its bytes follow the reference counts, so the next process got another key and probed again.
+    # A constant it cannot identify raises TypeError: no fingerprint at all (see fingerprint), never a guess.
+    from .diffusion_code_digest import code_digest
+    h.update(code_digest(code).encode())
 
 
 def _callable_digest(
@@ -127,7 +129,13 @@ def _callable_digest(
     if isinstance(
         fn, (types.BuiltinFunctionType, types.MethodWrapperType, types.WrapperDescriptorType)
     ):
-        h.update(repr(fn).encode())
+        # Not repr: a bound builtin's holds the address of its object.
+        owner = getattr(fn, "__self__", None)
+        if not isinstance(owner, (type(None), types.ModuleType, type)):
+            raise _Unkeyable(f"builtin bound to a {type(owner).__name__}")
+        h.update(
+            f"{type(fn).__name__}:{getattr(fn, '__module__', None)}:{fn.__qualname__}".encode()
+        )
         return
     if isinstance(fn, type):
         h.update(f"{fn.__module__}.{fn.__qualname__}".encode())
