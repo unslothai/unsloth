@@ -246,8 +246,7 @@ PERSIST_SOURCES = (
     "diffusion_qwenimage21_attn.py",
     "diffusion_race_timing.py",
 )
-# The check, the race and what they race against. Kernels, configs and the timing rule are reached from here; card and
-# model lists, routing and logging are not, so an update of those keeps the stored answers.
+# The check, the race and what they race against; kernels, configs and the timing rule are reached from here.
 PERSIST_ROOTS: dict = {
     "diffusion_int8_attention.py": ("verdict", "_sdpa_incumbent"),
     "diffusion_int8_attention_dispatch.py": ("_race_wins", "_incumbent_call", "original_dispatch"),

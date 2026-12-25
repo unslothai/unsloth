@@ -119,8 +119,8 @@ def _without_docstrings(node: ast.AST) -> ast.AST:
 
 @lru_cache(maxsize = None)
 def _definitions(file: str) -> dict:
-    """name -> (digest, names it uses, names it may use of another file) for the top level of a file in this folder.
-    Comments, docstrings and line numbers are not part of a digest."""
+    """name -> (digest, names it uses, names it may use of another file) for a file's top level, blind to
+    comments, docstrings and line numbers."""
     found: dict = {}
 
     def add(name: str, code: str, node: ast.AST) -> None:
@@ -145,7 +145,7 @@ def _definitions(file: str) -> dict:
                 add((a.asname or a.name).split(".")[0], f"{origin} {a.name} {a.asname}", one)
             continue
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            continue  # the file's docstring
+            continue
         node = _without_docstrings(node)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names = {node.name}
@@ -161,8 +161,8 @@ def _definitions(file: str) -> dict:
 
 
 def reached_code(files: tuple, roots: dict) -> dict:
-    """{(file, name): digest} of what ``roots`` ({file: names}) use inside ``files``. A name is followed wherever it
-    could lead: too much is followed rather than too little. Raises if a file cannot be read or a root is gone."""
+    """{(file, name): digest} of what ``roots`` ({file: names}) use inside ``files``, followed too far rather
+    than too little. Raises if a file cannot be read or a root is gone."""
     tables = {file: _definitions(file) for file in files}
     todo = [(file, name) for file, names in roots.items() for name in names]
     for file, name in todo:
@@ -181,7 +181,6 @@ def reached_code(files: tuple, roots: dict) -> dict:
 
 
 def code_digest(files: tuple, roots: dict) -> str:
-    """One digest of ``reached_code``: an update that edits other parts of these files, or a comment, keeps it."""
     found = sorted(reached_code(files, roots).items())
     return hashlib.sha256(json.dumps(found).encode()).hexdigest()
 
