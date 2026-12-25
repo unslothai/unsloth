@@ -5686,9 +5686,8 @@ def _normalise_padding(layer, hidden_states, kwargs):
             layer.__dict__[_PADDING_SPEC] = _mask_layout(mask, hidden_states.shape[1])
         return kwargs
     layout = layer.__dict__.get(_PADDING_SPEC)
-    if (
-        torch._C._current_graph_task_id() != -1
-    ):  # a recompute: as its forward, whatever came in between
+    # A recompute follows its forward, whatever batch came in between.
+    if torch._C._current_graph_task_id() != -1:
         layout = _forward_record(layer, hidden_states).get(_PADDING_REPLAY, (layout,))[0]
     elif torch.is_grad_enabled() and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint():
         _forward_record(layer, hidden_states)[_PADDING_REPLAY] = (layout,)
@@ -6797,8 +6796,7 @@ def _wrap(
                 _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
         if hidden_states.requires_grad and not torch.is_grad_enabled():
-            # Nothing is recorded here, but dynamo guards on the flag: only the first layer's input has it
-            # (embedding hook), so the reference pass of DPO / KTO built the same graph twice.
+            # Dynamo guards on the flag, which the embedding hook sets for the first layer only (DPO / KTO reference pass).
             hidden_states = hidden_states.detach()
         if _experts_decision_stale(self):
             _experts_outside(self, hidden_states)

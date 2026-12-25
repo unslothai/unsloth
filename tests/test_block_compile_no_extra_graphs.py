@@ -88,7 +88,6 @@ def test_padding_stays_none_until_seen_and_on_packed_rows():
 
 
 def test_both_masks_of_a_layer_are_kept():
-    """A layer that takes a 4D and a 2D mask must not rebuild one of them on every call."""
     layer, hidden = _PaddingDecoderLayer().train(), torch.zeros(2, 6, 8)
     causal = torch.ones(6, 6, dtype = torch.bool).tril()[None, None].repeat(2, 1, 1, 1)
     layer.is_causal = True
@@ -108,8 +107,7 @@ def test_both_masks_of_a_layer_are_kept():
 
 
 def test_a_pass_without_autograd_builds_one_graph(frames):
-    """The reference pass of DPO / KTO: the embedding hook marks the first layer's input as requiring a gradient,
-    the other layers get the plain output of the layer before them."""
+    """DPO / KTO reference pass: the embedding hook marks only the first layer's input as requiring a gradient."""
     first, second = _PaddingDecoderLayer().train(), _PaddingDecoderLayer().train()
     x = torch.randn(2, 16, 8)
     second(first(x.clone().requires_grad_())).sum().backward()
@@ -126,8 +124,7 @@ def test_a_pass_without_autograd_builds_one_graph(frames):
 
 
 def test_a_recompute_sees_the_padding_its_forward_saw(frames):
-    """Two micro-batches before the first backward (pipeline stages): the second one brings the first padding mask,
-    and the recompute of the first must still run without one, or the checkpoint finds other saved tensors."""
+    """Two forwards before the first backward (pipeline stages): only the second one has a padding mask."""
     from torch.utils.checkpoint import checkpoint
 
     layer, reference = _PaddingDecoderLayer().train(), _PaddingDecoderLayer().train()
