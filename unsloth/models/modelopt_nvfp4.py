@@ -161,9 +161,21 @@ def _variants(name, renames) -> list:
     return list(dict.fromkeys(out))
 
 
-def _one_name_for_all_experts(names) -> list:
-    """`x.experts.0.up_proj` ... `x.experts.511.up_proj` as `x.experts.*.up_proj`, if none is left out: 49,000 names
-    of a 550B model would make a pattern of 8 MB."""
+def _globs_below(n) -> list:
+    """Globs that together match exactly the numbers 0 to n - 1, as `12` -> `[0-9]`, `1[0-1]`."""
+    last = str(n - 1)
+    out = ["[0-9]" if k == 1 else "[1-9]" + "[0-9]" * (k - 1) for k in range(1, len(last))]
+    for i, digit in enumerate(last):
+        low = 1 if i == 0 and len(last) > 1 else 0
+        high = int(digit) - (i < len(last) - 1)
+        if low <= high:
+            out.append(f"{last[:i]}[{low}-{high}]" + "[0-9]" * (len(last) - i - 1))
+    return out
+
+
+def _few_names_for_all_experts(names) -> list:
+    """`x.experts.0.up_proj` ... `x.experts.511.up_proj` as five globs, if none is left out: 49,000 names of a 550B
+    model would make a pattern of 8 MB. An expert past the last one listed is still not matched."""
     groups, out = {}, []
     for name in names:
         m = re.fullmatch(r"(.*\.experts\.)(\d+)(\..*)", str(name))
@@ -173,7 +185,7 @@ def _one_name_for_all_experts(names) -> list:
             out.append(name)
     for (head, tail), found in groups.items():
         whole = len(found) == max(found) + 1
-        out += [f"{head}*{tail}"] if whole else found.values()
+        out += [head + i + tail for i in _globs_below(len(found))] if whole else found.values()
     return out
 
 
@@ -183,7 +195,7 @@ def _only_these_linears(names, config) -> str:
 
     renames = _checkpoint_renames(config)
     keep = []
-    for name in _one_name_for_all_experts(names):
+    for name in _few_names_for_all_experts(names):
         for v in _variants(name, renames):
             if any(c in v for c in "*?["):
                 # fnmatch.translate gives "(?s:...)\\Z" (Python 3.14: "\\z"); keep the body so the alternation can be prefixed.
