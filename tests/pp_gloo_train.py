@@ -384,7 +384,10 @@ def train(
         text = []
         for log in logs:
             log.seek(0)
-            text.append(log.read()[-6000:])
+            whole = log.read()
+            first = whole.find("Traceback (most recent call last)")
+            # The first error, which others are raised from, and how the run ended.
+            text.append((whole[first:][:5000] + "\n...\n" if first >= 0 else "") + whole[-6000:])
             log.close()
     written = [os.path.exists(f"{out}.{rank}") for rank in range(world)]
     assert codes == [0] * world, f"{codes}, results written {written}\n" + "\n=== next rank\n".join(
