@@ -34,7 +34,8 @@ from core.inference.tool_call_parser import TOOL_XML_SIGNALS, continue_after_len
 _OPEN, _CLOSE = "<think>", "</think>"
 _THOUGHTS = re.compile(r"(?:\s*<think>.*?</think>)+", re.S)
 _QUOTE = '<|"|>'
-_IN_A_TAG = re.compile(r"<[a-z][\w:]*(?:[= ][^<>\n]*)?\Z")
+# Also behind the name of an argument that has no value yet.
+_IN_A_TAG = re.compile(r"(?:<[a-z][\w:]*(?:[= ][^<>\n]*)?|<arg_key>[^<]*(?:</[^<]*)?<?)\Z")
 _VALUE = re.compile(r'"\w+"\s*:\s*\[?\s*"')
 _JSON = re.compile(r"\[\s*\{|\{|(?<=\w)\(")
 _SIGNS = re.compile(r"\\.|[\"'()\[\]{}]", re.DOTALL)

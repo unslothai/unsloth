@@ -635,6 +635,15 @@ def test_a_call_the_model_leaves_half_written_does_not_run(monkeypatch, style, w
     assert writer.prompts[-1][-1]["content"].startswith("This call did not run")
 
 
+@pytest.mark.parametrize("ends", ["<arg_key>pa", "<arg_key>path</arg", "<arg_key>path</arg_key>\n"])
+def test_a_call_that_ends_at_the_name_of_an_argument_does_not_run(monkeypatch, ends):
+    call = _call("keys", _PAGE).replace("</tool_call>", ends)
+    writer = _Writer([call, "", "Finished."], 2048)
+    ran, shown = writer.run(monkeypatch)
+    assert ran == [] and shown[-1] == "Finished."
+    assert writer.prompts[-1][-1]["content"].startswith("This call did not run")
+
+
 # Of two calls in full-width marks the parser reads the first.
 @pytest.mark.parametrize("style", [style for style in _MARKED if style != "fullwidth"])
 def test_only_a_call_with_an_open_value_is_half_written(style):
@@ -647,9 +656,9 @@ def test_only_a_call_with_an_open_value_is_half_written(style):
         for end in range(first, first + len(text)):
             assert _half_written((ahead + call)[:end], _calls_in)
         if style in _TAGGED:
-            # Inside the tag that opens the next value.
+            # From inside the tag that opens the next value up to the value.
             name = len(ahead) + call.index("edits")
-            for end in range((ahead + call).rindex("<", 0, name) + 2, name):
+            for end in range((ahead + call).rindex("<", 0, name) + 2, first):
                 assert _half_written((ahead + call)[:end], _calls_in), (ahead + call)[:end]
 
 
