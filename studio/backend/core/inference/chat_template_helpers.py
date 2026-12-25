@@ -3293,11 +3293,11 @@ def turns_the_template_takes(messages: list, template: Optional[str]) -> list:
 
     if takes(messages) is not None:
         return messages
-    if takes(joined):
-        return joined
     parted = _with_joined_replies(messages, into_calls = False)
-    for chats in (parted, joined), map(_with_parted_users, (parted, joined)):
-        chat = next((chat for chat in chats if takes(chat) is not None), None)
+    for whole, split in ((joined, parted), map(_with_parted_users, (joined, parted))):
+        if takes(whole):
+            return whole
+        chat = next((chat for chat in (split, whole) if takes(chat) is not None), None)
         if chat is not None:
             return chat
     return messages

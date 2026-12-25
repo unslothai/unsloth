@@ -228,12 +228,13 @@ def test_a_user_turn_that_follows_no_reply(family, chat):
     assert turns_the_template_takes(sent, template) is sent
 
 
+@pytest.mark.parametrize("run", [_RUN, [_user("Q1"), _reply("A1"), _reply("A2"), *_RUN[1:]]])
 @pytest.mark.parametrize("family", _REFUSED["after a tool result"])
-def test_a_tool_run_goes_on_from_the_same_prompt(family):
+def test_a_tool_run_goes_on_from_the_same_prompt(family, run):
     template = _FAMILIES[family]
     before, prompt, after = (
         _render(template, turns_the_template_takes(messages, template))
-        for messages in (_RUN, [*_RUN, _user("NOTE")], [*_RUN, _user("NOTE"), *_RUN[1:]])
+        for messages in (run, [*run, _user("NOTE")], [*run, _user("NOTE"), *_RUN[1:]])
     )
     assert prompt.startswith(before) and after.startswith(prompt)
 
