@@ -1125,6 +1125,10 @@ function hasPickedApps(state: ChatRuntimeStore): boolean {
 /** Pills clicked in a temporary chat: settings still loading must not undo them on screen. */
 const temporaryPillEdits = new Set<string>();
 
+function temporaryChatHoldsPill(state: ChatRuntimeStore, key: string): boolean {
+  return state.incognito && temporaryPillEdits.has(key);
+}
+
 /** New chats start with the MCP choice last made in any chat but a temporary one. */
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
   const { incognito, mcpEnabledForChat, deepResearchEnabled, params } = useChatRuntimeStore.getState();
@@ -4950,8 +4954,7 @@ function getHydratedSettingsState(
       }
       continue;
     }
-    if (appSelectionOwnsPill(state, key)) continue;
-    if (state.incognito && temporaryPillEdits.has(key)) continue;
+    if (appSelectionOwnsPill(state, key) || temporaryChatHoldsPill(state, key)) continue;
     if (key === "mcpChatServerIds") {
       if (
         value !== undefined &&
@@ -8647,7 +8650,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
-    if (appSelectionOwnsPill(state, key)) continue;
+    if (appSelectionOwnsPill(state, key) || temporaryChatHoldsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
       remembered?.[key] ??
