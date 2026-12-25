@@ -34,9 +34,11 @@ def test_only_widths_that_fit_the_blocks_become_fp8(
     tmp_path, monkeypatch, intermediate, sixteen_bit
 ):
     import torchao.float8.inference as hardware
+    import torchao.quantization.quant_api as quant_api
     import transformers
 
-    monkeypatch.setattr(hardware, "is_sm_at_least_89", lambda: True)
+    for module in (hardware, quant_api):
+        monkeypatch.setattr(module, "is_sm_at_least_89", lambda: True)
     source = tmp_path / "source"
     _save(source, intermediate)
     monkeypatch.setattr(loader_utils, "_private_fp8_cache_dir", lambda: str(tmp_path))

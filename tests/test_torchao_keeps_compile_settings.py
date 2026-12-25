@@ -94,11 +94,13 @@ def _save(folder):
 @pytest.mark.parametrize("mode", ["row", "block"])
 def test_load_in_fp8_leaves_the_tuner_off(tmp_path, monkeypatch, mode):
     import torchao.float8.inference as hardware
+    import torchao.quantization.quant_api as quant_api
     import transformers
     from unsloth_zoo.vllm_utils import _get_torchao_fp8_config
 
     for gate in ("is_sm_at_least_89", "is_MI300"):
-        monkeypatch.setattr(hardware, gate, lambda: True, raising = False)
+        for module in (hardware, quant_api):
+            monkeypatch.setattr(module, gate, lambda: True, raising = False)
     _save(tmp_path / "source")
     monkeypatch.setattr(loader_utils, "_private_fp8_cache_dir", lambda: str(tmp_path))
     config = _get_torchao_fp8_config(mode)
