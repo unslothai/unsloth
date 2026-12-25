@@ -3106,7 +3106,7 @@ def _lora_fused_ok(
         return W_quant.dtype == dtype
     if type(W_quant) is Int4QuantState:
         # Training decodes the weight for a 16-bit GEMM anyway; outside it a few rows run on the packed weight.
-        return W_quant.training and W_quant.dtype == dtype
+        return getattr(W_quant, "training", False) and getattr(W_quant, "dtype", None) == dtype
     if _is_packed_state(W_quant):
         return False
     if W_quant is None:

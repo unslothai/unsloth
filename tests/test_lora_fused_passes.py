@@ -276,12 +276,16 @@ def test_fused_eligibility_is_one_rule(monkeypatch):
     assert ok(u8, SimpleNamespace(dtype = torch.bfloat16), torch.bfloat16)
     assert not ok(u8, SimpleNamespace(dtype = torch.float16), torch.bfloat16)
     assert not ok(u8, [None, None, torch.float16], torch.bfloat16)
-    assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16)
+    assert ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16)  # the sum is float32
+    assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.float32)
     int4 = object.__new__(Int4QuantState)
     w = torch.empty(8, 4, dtype = torch.int8)
     assert not ok(w, int4, torch.bfloat16) and not ok(
         w.t(), int4, torch.bfloat16
     )  # either orientation
+    # Training decodes the weight anyway, for a product that can start from the LoRA term.
+    int4.training, int4.dtype = True, torch.bfloat16
+    assert ok(w, int4, torch.bfloat16) and not ok(w, int4, torch.float32)
     packed = type("Packed", (), {"_unsloth_packed_weight_state": True, "dtype": torch.bfloat16})()
     assert not ok(u8, packed, torch.bfloat16)
 
