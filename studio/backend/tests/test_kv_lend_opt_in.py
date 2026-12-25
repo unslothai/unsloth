@@ -7,6 +7,7 @@ NemoChonk on one 24 GB class CUDA card and Qwen4 UD-Q4_K_XL on one 16 GB class R
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -606,7 +607,6 @@ def test_forced_lending_prefers_the_row_measured_on_this_card(tmp_path, monkeypa
 
 PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
 DRAFTER = ["--spec-type", "draft-mtp", "--model-draft", "d.gguf"]
-# Every kind of launch that keeps the MoE cache while the KV grows.
 KEEP_LAUNCHES = {
     "gemma 8 GB": ([*G12, *DRAFTER, "--load-mode", "none"], {"free": (7841,)}),
     "gemma 10 GB, no drafter": (G10, RTX3080),
@@ -626,7 +626,6 @@ def _repaired(binary: str) -> str:
 
 @pytest.mark.parametrize("name", KEEP_LAUNCHES)
 def test_kept_cache_leaves_the_logits_save_out_until_the_build_is_repaired(tmp_path, linux, name):
-    # RTX 3060, Gemma 4 at temperature 1: a long prompt after a normal reply ended the server on 8, 10 and 12 GB.
     args, kw = KEEP_LAUNCHES[name]
     binary = _build(tmp_path, kept = True)
     env = _run(binary, args, **kw)[1]
@@ -639,7 +638,6 @@ def test_kept_cache_leaves_the_logits_save_out_until_the_build_is_repaired(tmp_p
 
 
 def test_shared_compute_buffers_lose_the_kept_cache_instead(tmp_path, monkeypatch):
-    # There the logits must be saved, so the KV grows the way that empties the cache.
     cmd = [_build(tmp_path, kept = True), "-m", "m.gguf", *G12]
     env = {ENV: "8192", f"{ENV}_KEEP": "2", f"{ENV}_STEP": "8192"}
     for share in ({}, {SHARE: "1"}):
@@ -663,6 +661,22 @@ def test_launches_without_the_kept_cache_are_left_alone(tmp_path):
         {ENV: "x", f"{ENV}_KEEP": "2", SHARE: "0"},
     ):
         assert lc._kv_lend_logits_env(cmd, env) is None, env
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the stand-in server is a shell script")
+def test_a_retried_launch_gets_it_too(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    binary, seen = _build(tmp_path, kept = True), tmp_path / "seen"
+    Path(binary).write_text(f'#!/bin/sh\necho "${PRESERVE}" > "{seen}"\n')
+    Path(binary).chmod(0o755)
+    env = {**os.environ, ENV: "8192", f"{ENV}_KEEP": "2", SHARE: "0"}
+    b = lc.LlamaCppBackend()
+    try:
+        assert b._start_llama_process([binary, "-m", "m.gguf"], env, child_gpu_physical_ids = None)
+        b._process.wait(30)
+    finally:
+        b._kill_process()
+    assert seen.read_text().strip() == "0"
 
 
 def test_stored_launches_with_the_kept_cache_carry_it():

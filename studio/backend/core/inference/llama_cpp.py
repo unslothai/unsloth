@@ -14024,9 +14024,8 @@ _LOGITS_PRESERVE_ENV = "LLAMA_SHARED_LOGITS_PRESERVE"
 
 
 def _kv_lend_logits_env(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[dict]:
-    """``env`` for a build whose KV growth ends the server, else None. With LLAMA_KV_LEND_KEEP, b13656-mix-d67e382 and
-    -852f67f free the buffer with the last reply's logits and then save them (temperature > 0). Only shared compute
-    buffers need them saved: without sharing the save is left out, with sharing KEEP is. A user value wins."""
+    """``env`` for a build that frees the last reply's logits before saving them when the KV is resized, else None.
+    Only shared compute buffers need the save: without sharing it is left out, with sharing KEEP is."""
     try:
         keeps = all(int(env.get(name) or 0) > 0 for name in ("LLAMA_KV_LEND", _KV_LEND_KEEP_ENV))
     except ValueError:
@@ -16520,8 +16519,7 @@ _QWEN4_ARCHS = frozenset({"qwen4exp"})
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
 _KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
 _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
-# First public in b13656-mix-4a00bd3, which reads sampled logits before a changing KV cache frees them (unslothai/llama.cpp#929).
-# b13656-mix-18f8fd8 and -fe86498 carry the text without that repair; neither was published.
+# First public in b13656-mix-4a00bd3, the first build that saves the logits before it frees them (unslothai/llama.cpp#929).
 _KV_LEND_SAMPLED_MARKER = b"LLAMA_KV_LEND_DRAFT"
 _KV_LEND_KEEP_CELLS = 8192
 _KV_LEND_KEEP_SETS = (
@@ -16534,7 +16532,6 @@ _KV_LEND_KEEP_SETS = (
 
 
 def _kv_lend_saves_logits_first(lib_dir: Optional[Path]) -> bool:
-    """Whether a growing KV cache with LLAMA_KV_LEND_KEEP is safe after a reply at temperature > 0."""
     return _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_SAMPLED_MARKER)
 
 
