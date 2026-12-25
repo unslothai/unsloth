@@ -8734,6 +8734,17 @@ export const tr = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "“{effort}” çaba düzeyi sonraki yanıtı geciktirebilir",
+      thinkingOn: "Düşünmeyi açmak sonraki yanıtı geciktirebilir",
+      thinkingOff: "Düşünmeyi kapatmak sonraki yanıtı geciktirebilir",
+      preserve: "“Düşünmeyi koru” ayarını değiştirmek sonraki yanıtı geciktirebilir",
+      body: "Modelin bu sohbetin yaklaşık {tokens} tokenini yeniden işlemesi gerekebilir.",
+      restore: "“{effort}” düzeyine dön",
+      restoreOn: "Düşünmeyi tekrar aç",
+      restoreOff: "Düşünmeyi tekrar kapat",
+      restorePreserve: "Değişikliği geri al",
+    },
     newChat: "Yeni sohbet",
     projectLocation: "Proje konumu",
     projectFallback: "Proje",

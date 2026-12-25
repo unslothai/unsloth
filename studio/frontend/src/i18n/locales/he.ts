@@ -8407,6 +8407,17 @@ export const he = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "רמת המאמץ ״{effort}״ עלולה לעכב את התשובה הבאה",
+      thinkingOn: "הפעלת החשיבה עלולה לעכב את התשובה הבאה",
+      thinkingOff: "כיבוי החשיבה עלול לעכב את התשובה הבאה",
+      preserve: "שינוי ההגדרה ״שמור את החשיבה״ עלול לעכב את התשובה הבאה",
+      body: "ייתכן שהמודל יצטרך לעבד מחדש כ-{tokens} טוקנים מהצ׳אט הזה.",
+      restore: "שחזור ״{effort}״",
+      restoreOn: "הפעלת החשיבה מחדש",
+      restoreOff: "כיבוי החשיבה שוב",
+      restorePreserve: "ביטול השינוי",
+    },
     newChat: "צ'אט חדש",
     projectLocation: "מיקום הפרויקט",
     projectFallback: "פרויקט",

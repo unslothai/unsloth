@@ -8584,6 +8584,17 @@ export const sv = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "Ansträngningsnivån ”{effort}” kan fördröja nästa svar",
+      thinkingOn: "Att slå på tänkande kan fördröja nästa svar",
+      thinkingOff: "Att stänga av tänkande kan fördröja nästa svar",
+      preserve: "Att ändra ”Behåll tänkande” kan fördröja nästa svar",
+      body: "Modellen kan behöva bearbeta cirka {tokens} token av chatten igen.",
+      restore: "Återställ ”{effort}”",
+      restoreOn: "Slå på tänkande igen",
+      restoreOff: "Stäng av tänkande igen",
+      restorePreserve: "Ångra ändringen",
+    },
     newChat: "Ny chatt",
     projectLocation: "Projektplats",
     projectFallback: "Projekt",

@@ -8375,6 +8375,17 @@ export const ptBR = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "O nível de esforço “{effort}” pode atrasar a próxima resposta",
+      thinkingOn: "Ativar o raciocínio pode atrasar a próxima resposta",
+      thinkingOff: "Desativar o raciocínio pode atrasar a próxima resposta",
+      preserve: "Alterar “Preservar raciocínio” pode atrasar a próxima resposta",
+      body: "O modelo pode precisar processar novamente cerca de {tokens} tokens desta conversa.",
+      restore: "Restaurar “{effort}”",
+      restoreOn: "Reativar o raciocínio",
+      restoreOff: "Desativar o raciocínio novamente",
+      restorePreserve: "Desfazer alteração",
+    },
     newChat: "Novo chat",
     projectLocation: "Local do projeto",
     projectFallback: "Projeto",

@@ -8840,6 +8840,17 @@ export const es419 = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "El nivel de esfuerzo «{effort}» puede retrasar la próxima respuesta",
+      thinkingOn: "Activar el razonamiento puede retrasar la próxima respuesta",
+      thinkingOff: "Desactivar el razonamiento puede retrasar la próxima respuesta",
+      preserve: "Cambiar «Conservar el razonamiento» puede retrasar la próxima respuesta",
+      body: "Es posible que el modelo tenga que volver a procesar unos {tokens} tokens de este chat.",
+      restore: "Restaurar «{effort}»",
+      restoreOn: "Reactivar el razonamiento",
+      restoreOff: "Volver a desactivar el razonamiento",
+      restorePreserve: "Deshacer el cambio",
+    },
     newChat: "Nuevo chat",
     projectLocation: "Ubicación del proyecto",
     projectFallback: "Proyecto",

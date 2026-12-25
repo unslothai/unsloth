@@ -8272,6 +8272,17 @@ export const ko = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "추론 수준을 ‘{effort}’으로 설정하면 다음 답변이 늦어질 수 있습니다",
+      thinkingOn: "생각을 켜면 다음 답변이 늦어질 수 있습니다",
+      thinkingOff: "생각을 끄면 다음 답변이 늦어질 수 있습니다",
+      preserve: "‘생각 과정 유지’를 변경하면 다음 답변이 늦어질 수 있습니다",
+      body: "모델이 이 채팅의 약 {tokens}개 토큰을 다시 처리해야 할 수 있습니다.",
+      restore: "‘{effort}’ 복원",
+      restoreOn: "생각 다시 켜기",
+      restoreOff: "생각 다시 끄기",
+      restorePreserve: "변경 취소",
+    },
     newChat: "새 채팅",
     projectLocation: "프로젝트 위치",
     projectFallback: "프로젝트",

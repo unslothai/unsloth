@@ -8324,6 +8324,17 @@ export const ar = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "قد يؤدي مستوى الاستدلال «{effort}» إلى تأخير الرد التالي",
+      thinkingOn: "قد يؤدي تشغيل التفكير إلى تأخير الرد التالي",
+      thinkingOff: "قد يؤدي إيقاف التفكير إلى تأخير الرد التالي",
+      preserve: "قد يؤدي تغيير «الاحتفاظ بالتفكير» إلى تأخير الرد التالي",
+      body: "قد يحتاج النموذج إلى إعادة معالجة نحو {tokens} رمز من هذه المحادثة.",
+      restore: "استعادة «{effort}»",
+      restoreOn: "إعادة تشغيل التفكير",
+      restoreOff: "إيقاف التفكير مجددًا",
+      restorePreserve: "التراجع عن التغيير",
+    },
     newChat: "محادثة جديدة",
     projectLocation: "موقع المشروع",
     projectFallback: "مشروع",

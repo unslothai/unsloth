@@ -8743,6 +8743,17 @@ export const id = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "Tingkat upaya “{effort}” dapat memperlambat balasan berikutnya",
+      thinkingOn: "Mengaktifkan mode Berpikir dapat memperlambat balasan berikutnya",
+      thinkingOff: "Menonaktifkan mode Berpikir dapat memperlambat balasan berikutnya",
+      preserve: "Mengubah “Pertahankan pemikiran” dapat memperlambat balasan berikutnya",
+      body: "Model mungkin perlu memproses ulang sekitar {tokens} token dari chat ini.",
+      restore: "Kembali ke “{effort}”",
+      restoreOn: "Aktifkan lagi mode Berpikir",
+      restoreOff: "Nonaktifkan lagi mode Berpikir",
+      restorePreserve: "Urungkan perubahan",
+    },
     newChat: "Chat baru",
     projectLocation: "Lokasi proyek",
     projectFallback: "Proyek",

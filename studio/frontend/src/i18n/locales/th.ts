@@ -8440,6 +8440,17 @@ export const th = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "ระดับความพยายาม “{effort}” อาจทำให้คำตอบถัดไปช้าลง",
+      thinkingOn: "การเปิดใช้การคิดอาจทำให้คำตอบถัดไปช้าลง",
+      thinkingOff: "การปิดการคิดอาจทำให้คำตอบถัดไปช้าลง",
+      preserve: "การเปลี่ยน “เก็บการคิดไว้” อาจทำให้คำตอบถัดไปช้าลง",
+      body: "โมเดลอาจต้องประมวลผลแชตนี้ใหม่ประมาณ {tokens} โทเค็น",
+      restore: "กลับไปใช้ “{effort}”",
+      restoreOn: "เปิดการคิดอีกครั้ง",
+      restoreOff: "ปิดการคิดอีกครั้ง",
+      restorePreserve: "เลิกทำการเปลี่ยนแปลง",
+    },
     newChat: "แชทใหม่",
     projectLocation: "ตำแหน่งโปรเจกต์",
     projectFallback: "โปรเจกต์",

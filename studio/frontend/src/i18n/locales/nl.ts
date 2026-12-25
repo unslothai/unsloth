@@ -8809,6 +8809,17 @@ export const nl = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "Het inspanningsniveau ‘{effort}’ kan het volgende antwoord vertragen",
+      thinkingOn: "Denken inschakelen kan het volgende antwoord vertragen",
+      thinkingOff: "Denken uitschakelen kan het volgende antwoord vertragen",
+      preserve: "‘Denkwerk behouden’ wijzigen kan het volgende antwoord vertragen",
+      body: "Het model moet mogelijk ongeveer {tokens} tokens van deze chat opnieuw verwerken.",
+      restore: "‘{effort}’ herstellen",
+      restoreOn: "Denken weer inschakelen",
+      restoreOff: "Denken weer uitschakelen",
+      restorePreserve: "Wijziging ongedaan maken",
+    },
     newChat: "Nieuwe chat",
     projectLocation: "Projectlocatie",
     projectFallback: "Project",

@@ -4098,6 +4098,12 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
         description = "Include available_output_tokens and fits_context for this reply budget, "
         "including reasoning. Checks the rendered prompt without generating.",
     )
+    previous_reasoning: Optional[ReasoningControlsRequest] = Field(
+        None,
+        description = "[x-unsloth] Reasoning controls the last reply ran with. Adds reprocess_tokens "
+        "on llama.cpp models: how many more tokens the next turn has to process because of the "
+        "change to this request's controls.",
+    )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = None
     context_policy: Optional[Literal["checkpoint", "rolling"]] = None
     compaction_headroom_ratio: Optional[float] = Field(None, ge = 0.0, le = 0.9)
