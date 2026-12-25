@@ -2720,7 +2720,7 @@ def run_server(
     request's own ``enable_tools: false``. ``ssl_certfile`` + ``ssl_keyfile`` serve HTTPS from that pair.
 
     Signal handlers are NOT registered here, so embedders keep their own interrupt semantics;
-    standalone callers register them afterwards.
+    standalone callers register them afterwards. Only the Windows handler for a closed console is.
     """
     global _server, _server_thread, _shutdown_event, _url_scheme
 
