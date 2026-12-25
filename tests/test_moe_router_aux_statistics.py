@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """The statistics form of the MoE load-balancing loss equals transformers' own form (value and router gradients, with
-and without a padding mask), never allocates a [layers * tokens, top_k, E] tensor, keeps nothing for the backward but the
-router logits, and is never compiled."""
+and without a padding mask), never allocates a [layers * tokens, top_k, E] tensor, and is never compiled."""
 
 import importlib
 
@@ -68,11 +67,9 @@ def _logits(
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("masked", [False, True])
-@pytest.mark.parametrize("layers_at_once", [1, 2, 99])
-def test_statistics_form_matches_each_family(monkeypatch, dtype, masked, layers_at_once):
+def test_statistics_form_matches_each_family(dtype, masked):
     families = _families()
     E, k, B, S, L = 16, 4, 3, 7, 5
-    monkeypatch.setattr(moe_router_aux, "_CHUNK_ELEMENTS", layers_at_once * B * S * E)
     mask = None
     if masked:
         mask = torch.ones(B, S, dtype = torch.long)
@@ -149,37 +146,23 @@ def test_statistics_form_allocates_per_layer_only(masked):
         sizes.append(probe.largest)
     one_hot = L * rows * k * E * 8
     assert sizes[0] >= one_hot, sizes
-    # The float32 [layers, rows, E] probabilities is the largest tensor the statistics form makes.
-    assert sizes[1] <= L * rows * E * 4, sizes
+    # One layer's float32 [rows, E] probabilities is the largest tensor the statistics form makes.
+    assert sizes[1] <= rows * E * 4, sizes
 
 
-def test_layers_at_once_are_bounded(monkeypatch):
-    E, rows, L = 64, 256, 12
-    monkeypatch.setattr(moe_router_aux, "_CHUNK_ELEMENTS", 3 * rows * E)
-    with _Largest() as probe:
-        _statistics_load_balancing_loss(lambda *a: None)(
-            tuple(_logits(L, rows, E, torch.bfloat16)), E, 8, None
-        ).backward()
-    assert probe.largest <= 3 * rows * E * 4
-
-
-def test_keeps_only_the_router_logits():
-    E, L = 16, 4
-    logits = _logits(L, 32, E, torch.bfloat16)
-    kept = []
-    with torch.autograd.graph.saved_tensors_hooks(lambda t: kept.append(t) or t, lambda t: t):
-        _statistics_load_balancing_loss(lambda *a: None)(tuple(logits), E, 4, None)
-    big = {t.data_ptr() for t in kept if t.numel() >= 32 * E}
-    assert big == {t.data_ptr() for t in logits}
-
-
-def test_layers_on_several_devices_or_shapes_still_match():
-    """Layers of different dtypes cannot be stacked: summed one by one, same loss."""
-    E, k = 16, 4
-    logits = [x.detach() for x in _logits(4, 21, E, torch.float32)]
-    fn = _statistics_load_balancing_loss(lambda *a: None)
-    mixed = tuple(x.double() if i == 2 else x for i, x in enumerate(logits))
-    torch.testing.assert_close(fn(mixed, E, k), fn(tuple(logits), E, k), rtol = 1e-5, atol = 0)
+def test_bfloat16_router_gradients_of_a_balanced_model_are_right():
+    """A balanced router gives every expert nearly the same share: its gradient is a small difference of large numbers."""
+    E, k, rows, L = 256, 8, 8192, 1
+    logits = [x.detach() for x in _logits(L, rows, E, torch.bfloat16)]
+    loss = _statistics_load_balancing_loss(lambda *a: None)
+    grads = []
+    for dtype in (torch.float32, torch.bfloat16):
+        leaves = [x.to(dtype).requires_grad_(True) for x in logits]
+        loss(tuple(leaves), E, k, None).backward()
+        grads.append(torch.stack([x.grad.float() for x in leaves]))
+    assert (grads[1] - grads[0]).norm() / grads[
+        0
+    ].norm() < 0.03  # 0.022; 0.041 without the mean taken out
 
 
 def test_compiled_loss_is_replaced_without_compiling(monkeypatch):
