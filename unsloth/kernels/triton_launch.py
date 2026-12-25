@@ -3,7 +3,8 @@
 
 # Low overhead eager launches: the first call per specialization goes through Triton, later ones
 # launch the compiled kernel directly, skipping JITFunction's per-call argument binding. The key
-# covers what Triton specializes on: dtypes, 16 byte alignment, ints == 1 / % 16 / > int32, options.
+# covers what Triton specializes on: dtypes, 16 byte alignment, ints == 1 / % 16 / > int32, options,
+# and on ROCm whether a tensor's storage is below 2 GiB (its kernels then use 32 bit offsets).
 
 import hashlib
 import os
@@ -33,9 +34,21 @@ __all__ = [
 
 # CPU-only torch builds have no CUDA stream binding.
 _raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_HIP = is_rocm_torch(torch)
+_INT32 = 1 << 31
+
+
+def _launcher_known():
+    # The ROCm launchers of Triton 3.6 and newer take the arguments used here.
+    try:
+        return tuple(int(part) for part in triton.__version__.split(".")[:2]) >= (3, 6)
+    except Exception:
+        return False
+
+
 _ENABLED = (
     _raw_stream is not None
-    and not is_rocm_torch(torch)
+    and (not _HIP or _launcher_known())
     and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
 )
 _CACHE = {}
@@ -58,10 +71,19 @@ def _hooks_set():
     )
 
 
+def _tensor_key(arg):
+    if not _HIP:
+        return arg.dtype, arg.data_ptr() & 15
+    # Triton up to 3.9 compares the storage with 2**31 - 1, newer ones with 2**31 - 2.
+    size = arg.untyped_storage().nbytes()
+    return arg.dtype, arg.data_ptr() & 15, (size < _INT32 - 1) + (size < _INT32)
+
+
 def relaunch(entry, grid, device_index, args):
     """Re-runs the cache entry from launch() on device_index (the current device); args must match
-    its dtypes, 16 byte alignment and integer specialization; False means use launch()."""
-    if not _ENABLED or _hooks_set():
+    its dtypes, 16 byte alignment and integer specialization; False means use launch() (always on ROCm,
+    where the size of each tensor's storage has to be looked at too)."""
+    if not _ENABLED or _HIP or _hooks_set():
         return False
     compiled, tail = entry
     compiled.run(
@@ -91,7 +113,7 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
             device_index,
             tuple(constexprs.values()),
             tuple(options.values()),
-            tuple([(arg.dtype, arg.data_ptr() & 15) for arg in args[:n_tensors]]),
+            tuple(map(_tensor_key, args[:n_tensors])),
             tuple(
                 [
                     (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
