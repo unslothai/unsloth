@@ -75,6 +75,16 @@ _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world),
 _EP_LORA_B = "_unsloth_ep_lora_b_layout"  # on each sharded expert lora_B: the UNSLOTH_MOE_LORA_B_LAYOUT it was cut by
 
 
+def fsdp2_offload_hint(model):
+    ep = ep_env_size()
+    if ep <= 1 or not getattr(model, "peft_config", None):
+        return None
+    return (
+        f'Unsloth: on GPUs linked by PCIe, UNSLOTH_PARALLEL="ep={ep}" with offload_layers = N in from_pretrained saves '
+        "about as much GPU memory as fsdp=1 and takes less time per step, if the system RAM holds those layers."
+    )
+
+
 def ep_env_size():
     try:
         return int(os.environ.get(_EP_ENV, "1") or 1)

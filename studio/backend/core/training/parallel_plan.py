@@ -67,10 +67,10 @@ class ParallelPlanError(ValueError):
 # --------------------------------------------------------------------------------------------- host
 
 
-def _core_file(*parts: str) -> Optional[str]:
-    """Found without importing unsloth (that patches torch)."""
+def _package_file(package: str, *parts: str) -> Optional[str]:
+    """Found without importing the package (that patches torch)."""
     try:
-        spec = importlib.util.find_spec("unsloth")
+        spec = importlib.util.find_spec(package)
     except (ImportError, ValueError):
         return None
     if spec is None or not spec.submodule_search_locations:
@@ -82,14 +82,19 @@ def _core_file(*parts: str) -> Optional[str]:
     return None
 
 
+def _core_file(*parts: str) -> Optional[str]:
+    return _package_file("unsloth", *parts)
+
+
 _CORE_MODULES: dict = {}
 
 
-def _core_module(name: str):
+def _core_module(name: str, package: str = "unsloth"):
     if name in _CORE_MODULES:
         return _CORE_MODULES[name]
     module = None
-    path = _core_file(f"{name}.py")
+    file = f"{name}.py"
+    path = _core_file(file) if package == "unsloth" else _package_file(package, file)
     if path is not None:
         try:
             spec = importlib.util.spec_from_file_location(f"_studio_unsloth_{name}", path)
@@ -370,10 +375,11 @@ def model_facts(
         facts["family"] = str(getattr(config, "model_type", "") or "")
         facts["multimodal"] = getattr(config, "vision_config", None) is not None
         facts.update(_config_traits(config))
+        # The estimate reads the raw config.json as a namespace: a multimodal MoE keeps its counts in text_config.
         text = (
             config.get_text_config()
             if callable(getattr(config, "get_text_config", None))
-            else config
+            else getattr(config, "text_config", None) or config
         )
         experts = next(
             (
@@ -661,6 +667,13 @@ def gguf_required_gb(
 @functools.lru_cache(maxsize = 1)
 def _zoo_training_reserve():
     """unsloth_zoo's reserve estimate, as offload_layers = "auto" plans with, so the GGUF price matches the planner."""
+    alone = (
+        getattr(_core_module("block_swap", "unsloth_zoo"), "estimate_training_reserve_bytes", None),
+        getattr(_core_module("device_map_planner", "unsloth_zoo"), "_lora_training_bytes", None),
+    )
+    if all(alone):
+        return alone
+    # A zoo whose files do not load on their own: import it.
     previous = os.environ.get("UNSLOTH_IS_PRESENT")
     os.environ["UNSLOTH_IS_PRESENT"] = "1"
     try:

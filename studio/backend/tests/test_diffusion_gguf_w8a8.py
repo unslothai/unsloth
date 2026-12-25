@@ -353,7 +353,7 @@ def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format()
     env = {
         **os.environ,
         "TRITON_INTERPRET": "1",
-        "PYTHONPATH": str(backend),
+        "PYTHONPATH": os.pathsep.join([str(backend), *sys.path]),
         "CUDA_VISIBLE_DEVICES": "",
     }
     run = subprocess.run(
