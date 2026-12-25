@@ -85,6 +85,28 @@ def test_decimal_commas_do_not_hide_the_semicolons(passage_with):
     assert "Haus: Haus 150, Nord; Miete: 150,5; Strom: 150,25; Wasser: 150,75" in passage
 
 
+def test_marks_that_split_a_csv_equally_give_no_names(passage_with):
+    heading = "Car;Engine, L;Power, kW;Weight, kg"
+    rows = [f"model{i};2,8;132,0;{i},0" for i in range(200)]
+    text = "\n".join([heading, *rows])
+    assert rows[150] in passage_with("model150", "Power of model150?", "cars.csv", text)
+    whole = [f"model{i};2;132;{i}" for i in range(200)]
+    passage = passage_with(
+        "model150", "Power of model150?", "cars.csv", "\n".join([heading, *whole])
+    )
+    assert "Car: model150; Engine, L: 2; Power, kW: 132; Weight, kg: 150" in passage
+
+
+@pytest.mark.parametrize("first", ["n/a | n/a", "closed | pending"])
+def test_a_first_row_without_numbers_is_not_a_second_heading_line(passage_with, first):
+    rows = "\n".join(f"shop{i} | North | {i} | {i * 2}" for i in range(200))
+    text = f"Sheet: Shops\nShop |  | Orders | Returns\nBlue Garage | North | {first}\n{rows}"
+    passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
+    assert "Blue Garage" not in passage
+    if first == "n/a | n/a":
+        assert "Shop: shop150; North; Orders: 150; Returns: 300" in passage
+
+
 def test_a_heading_of_two_lines_under_a_title_names_every_column(passage_with):
     heading = (
         "Sheet: Houses\nDamage report\nTown |  | Displaced |  | Houses\n"

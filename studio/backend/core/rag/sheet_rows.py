@@ -18,7 +18,7 @@ _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*[$€£¥]?\s*\d[\d.,\s]*[%$€£¥]?\)?")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _MISSING = frozenset(
-    ("n/a", "na", "nan", "none", "null", "unknown", "tbd", "-", "--", "–", "—", "?")
+    "n/a na nan none null unknown tbd - -- – — ? #n/a #null! #num! #name? #ref! #div/0! #value!".split()
 )
 _HEADING_LINES = 40
 _MAX_HEADING_CHARS = 800
@@ -76,6 +76,9 @@ def _heading(
             for cell, value in zip(row, later)
         ):
             break
+        # A second heading line leaves the first column to the line above; a row of the table fills it.
+        if (names[0] and row[0]) or any(cell.lower() in _MISSING for cell in row):
+            break
         merged, group, fills = [], "", False
         for name, cell in zip_longest(names, row, fillvalue = ""):
             fills = fills or bool(group and cell and not name)
@@ -108,8 +111,22 @@ def _names_numbers(row: list[str], below: list[str], titled: bool) -> bool:
     return (
         len(named) >= (1 if titled else 2)
         and len(set(named)) == len(named)
-        and not any(cell in _MISSING or cell.startswith("#") for cell in named)
+        and not any(cell in _MISSING for cell in named)
     )
+
+
+def _delimiter(lines: list[str], marks: str) -> str | None:
+    # The first line with a mark decides: rows can hold more decimal commas than semicolons.
+    first = next((i for i, line in enumerate(lines) if set(line) & set(marks)), None)
+    if first is None:
+        return None
+    held = [mark for mark in marks if mark in lines[first]]
+    if len(held) > 1:
+        sample = [line for line in lines[first : first + _HEADING_LINES] if line]
+        widths = {mark: [len(_cells(line, mark)) for line in sample] for mark in held}
+        held = [mark for mark in held if widths[mark].count(widths[mark][0]) * 2 > len(sample)]
+    # "Power, kW;Weight, kg" over "132,0;2910,0" splits evenly at both marks.
+    return held[0] if len(held) == 1 else None
 
 
 class _Sheet:
@@ -117,9 +134,11 @@ class _Sheet:
         self.tables: list[_Table] = []
         self.lines = text.split("\n")
         self.starts = [0, *accumulate(len(line) + 1 for line in self.lines)]
-        # The first line with a mark decides: rows can hold more decimal commas than semicolons.
-        marked = next((line for line in self.lines if set(line) & set(marks or "")), "")
-        self.delimiter = marks and max(marks, key = marked.count)
+        self.delimiter = None
+        if marks:
+            self.delimiter = _delimiter(self.lines, marks)
+            if not self.delimiter:
+                return
         self.broken = self._broken_lines()
         if not self._add_table(0):
             return
