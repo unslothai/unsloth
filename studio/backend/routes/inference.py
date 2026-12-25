@@ -2760,6 +2760,14 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     )
 
 
+def _with_thoughts_that_fit(llama_backend, payload, body: dict) -> dict:
+    """``body`` as generation sends it when no fit has made room for the earlier thoughts."""
+    rule = getattr(llama_backend, "_with_thoughts_that_fit", None)
+    if rule is None or payload.preserve_thinking is not None:
+        return body
+    return rule(body)
+
+
 def _without_promoted_thought_echo(llama_backend, payload, messages):
     """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
     strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
@@ -2803,6 +2811,16 @@ def _count_gguf_admission_prompt(
                 _continue_final_message(payload, thought = True)
                 and trailing_assistant_resume_kind(messages) is not None
             )
+            if _rolling_context_policy(payload) is None:
+                template_kwargs = _with_thoughts_that_fit(
+                    llama_backend,
+                    payload,
+                    {
+                        "messages": text_messages,
+                        "tools": tools,
+                        "chat_template_kwargs": template_kwargs,
+                    },
+                )["chat_template_kwargs"]
         else:
             template_kwargs = prepared_body.get("chat_template_kwargs")
             continue_final = bool(prepared_body.get("continue_final_message"))
@@ -42722,7 +42740,10 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
-        _fill_preserve_thinking(payload, _sf_model_info.get("reasoning_flags"))
+        flags = _sf_model_info.get("reasoning_flags") or {}
+        # The engine refuses a prompt over its window, so without a fit none grows by Studio's default.
+        if _rolling_context_policy(payload) or not flags.get("adds_earlier_thoughts"):
+            _fill_preserve_thinking(payload, flags)
 
         response = await managed_tool_chat(
             payload,
@@ -52925,10 +52946,6 @@ async def chat_count_tokens(
     # Omitted keys fall back to load-time --chat-template-kwargs, so omitting prices the LOADED mode.
     _normalize_chat_reasoning_controls(payload)
     # After normalising, so a nested preserve_thinking decides as it does for generation.
-    if _takes_passthrough and not await asyncio.to_thread(
-        _thoughts_leave_room, llama_backend, payload, openai_messages
-    ):
-        payload = payload.model_copy(update = {"preserve_thinking": False})
     openai_messages = await asyncio.to_thread(
         _without_promoted_thought_echo, llama_backend, payload, openai_messages
     )
@@ -52939,6 +52956,14 @@ async def chat_count_tokens(
         await asyncio.to_thread(_replay_preserve_thinking, llama_backend, payload, openai_messages),
     )
     _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
+    if _takes_passthrough or _rolling_context_policy(payload) is None:
+        _priced = {
+            "messages": openai_messages,
+            "tools": openai_tools,
+            "chat_template_kwargs": _template_kwargs,
+        }
+        _priced = await asyncio.to_thread(_with_thoughts_that_fit, llama_backend, payload, _priced)
+        _template_kwargs = _priced["chat_template_kwargs"]
 
     # Another tab's load can swap the tokenizer unseen by the caller's guard, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
@@ -57462,33 +57487,6 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
-def _thoughts_leave_room(llama_backend, payload, messages) -> bool:
-    """False where a request that goes out without a fit is too long for the thoughts Studio keeps by
-    default. Its line is that of _anthropic_messages_that_fit."""
-    window = getattr(llama_backend, "context_length", None)
-    if not (
-        window
-        and payload.preserve_thinking is None
-        and getattr(llama_backend, "_adds_earlier_thoughts", False)
-        and any(message.get("reasoning_content") for message in messages)
-    ):
-        return True
-    tools = _passthrough_client_tools(payload)
-    room = window - min(_effective_openai_max_tokens(payload) or window, window // 2)
-    # No token is shorter than a character of this, so a short request is not counted.
-    if len(json.dumps([messages, tools])) <= room:
-        return True
-    try:
-        kwargs = llama_backend._request_reasoning_kwargs(
-            payload.enable_thinking, payload.reasoning_effort, True
-        )
-        kwargs = _with_extra_chat_template_kwargs(payload, kwargs)
-        return llama_backend._count_prompt(messages, tools, kwargs) <= room
-    except Exception:
-        logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)
-        return False
-
-
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -57507,8 +57505,6 @@ def _build_openai_passthrough_body(
         system_prompt = _resident_ollama_system_prompt(llama_backend)
     messages = _place_system_prompt(messages, system_prompt, keep_late)
     if llama_backend is not None:
-        if not _thoughts_leave_room(llama_backend, payload, messages):
-            payload = payload.model_copy(update = {"preserve_thinking": False})
         messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Markup is broken in _build_passthrough_payload, shared with both /v1/messages (#7066).
     tool_choice = payload.tool_choice if payload.tool_choice is not None else "auto"
@@ -57558,7 +57554,7 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
-    return body
+    return _with_thoughts_that_fit(llama_backend, payload, body)
 
 
 def _thought_budget_applies(body: dict, llama_backend) -> bool:

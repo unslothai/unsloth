@@ -4930,9 +4930,10 @@ def detect_reasoning_flags(
     # On wherever it works: a model that cannot see its earlier thoughts works them out again.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
-        flags["preserve_thinking_default"] = isinstance(
-            tpl, str
-        ) and _template_preserve_thinking_default(tpl)
+        on = isinstance(tpl, str) and _template_preserve_thinking_default(tpl)
+        flags["preserve_thinking_default"] = on
+        if on and not _template_preserve_thinking_default(tpl, own = True):
+            flags["adds_earlier_thoughts"] = True
         _log(f"{prefix}model supports preserve_thinking")
 
     from core.inference.template_capabilities import template_supports_tools
@@ -21520,6 +21521,9 @@ class LlamaCppBackend:
         )
         if not (getattr(self, "_supports_preserve_thinking", False) and replays):
             return messages
+        if preserve_thinking is None and getattr(self, "_adds_earlier_thoughts", False):
+            # Not known before _with_thoughts_that_fit.
+            return messages
         template = getattr(self, "_chat_template_override", None) or getattr(
             self, "_chat_template", None
         )
@@ -21567,6 +21571,32 @@ class LlamaCppBackend:
         if not answered:
             return preserve_thinking
         return True if self._empty_think_replays_with_preserve() else preserve_thinking
+
+    def _with_thoughts_that_fit(self, payload: dict) -> dict:
+        """What Studio adds may not make a prompt too long. A request that says nothing about earlier
+        thoughts and went through no fit keeps them while half of the window stays free, then goes out as
+        if they were off."""
+        kwargs = payload.get("chat_template_kwargs") or {}
+        window = self._effective_context_length
+        messages = payload["messages"]
+        if (
+            not getattr(self, "_adds_earlier_thoughts", False)
+            or "preserve_thinking" in kwargs
+            or not window
+            or not any(message.get("reasoning_content") for message in messages)
+        ):
+            return payload
+        kept, tools = {**kwargs, "preserve_thinking": True}, payload.get("tools")
+        # No token is shorter than a character of this, so a short request is not counted.
+        fits = len(json.dumps([messages, tools])) <= window // 2
+        try:
+            fits = fits or self._count_prompt(messages, tools, kept) <= window // 2
+        except Exception:
+            logger.debug("Counting a prompt with its earlier thoughts failed", exc_info = True)
+        if fits:
+            messages = self._without_promoted_thought_echo(messages, True)
+            return {**payload, "messages": messages, "chat_template_kwargs": kept}
+        return {**payload, "chat_template_kwargs": {**kwargs, "preserve_thinking": False}}
 
     def _empty_think_probe_key(self) -> tuple:
         return (
@@ -67569,6 +67599,7 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import turns_the_template_takes
 
         if "messages" in payload:
+            payload = self._with_thoughts_that_fit(payload)
             template = getattr(self, "_chat_template_override", None) or getattr(
                 self, "_chat_template", None
             )
@@ -68908,6 +68939,13 @@ class LlamaCppBackend:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
             raise RuntimeError("llama-server is not loaded")
+        if (
+            preserve_thinking is None
+            and context_overflow == "truncate_oldest"
+            and getattr(self, "_adds_earlier_thoughts", False)
+        ):
+            # The fit below makes room for them.
+            preserve_thinking = True
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -69875,6 +69913,13 @@ class LlamaCppBackend:
         if _incoming_digests is not None:
             messages = _splice_live_tool_turns(thread_id, messages, _incoming_digests, _model_key)
         _caller_promote_reasoning_only = promote_reasoning_only
+        if (
+            preserve_thinking is None
+            and context_overflow == "truncate_oldest"
+            and getattr(self, "_adds_earlier_thoughts", False)
+        ):
+            # The fit below makes room for them.
+            preserve_thinking = True
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -75511,6 +75556,9 @@ class LlamaCppBackend:
         cancel_event = None,
     ) -> int:
         """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
+        reasoning_kw = self._with_thoughts_that_fit(
+            {"messages": messages, "tools": tools, "chat_template_kwargs": reasoning_kw}
+        )["chat_template_kwargs"]
         return self.count_chat_tokens(
             self._countable_messages(messages),
             None,
