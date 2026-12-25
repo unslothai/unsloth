@@ -2824,8 +2824,7 @@ def run_server(
         from main import app, setup_frontend, _desktop_owner, _IS_COLAB
     finally:
         gc.set_threshold(*_gc_threshold)
-    # Modules and routes only, never garbage: out of full collections, which stop every reply for ~0.4 s.
-    # Not in a notebook: its models would freeze too (gc_thawed() refreezes them), and one in a cycle never frees.
+    # Not in a notebook: its models would freeze too, and frozen cycles never free.
     if not _shared_process:
         gc.freeze()
 

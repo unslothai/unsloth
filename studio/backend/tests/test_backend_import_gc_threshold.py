@@ -50,7 +50,6 @@ def test_the_threshold_is_raised_before_the_import_and_only_when_gc_runs():
     "loaded, frozen", [(None, True), ("torch", False), ("mlx", False), ("IPython", False)]
 )
 def test_what_the_import_built_is_frozen_only_in_studios_own_process(monkeypatch, loaded, frozen):
-    """A full collection over the imported app stops every reply; a notebook's own models must stay collectable."""
     body = next(
         node.body
         for node in ast.walk(_run_server())
