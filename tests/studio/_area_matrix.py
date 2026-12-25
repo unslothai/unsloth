@@ -373,7 +373,6 @@ PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close br
 
 
 def surface_title(key: str) -> str:
-    """The English title of a side panel tab, from the app's own strings."""
     surfaces = re.search(
         r"^    surfaces: \{$(.*?)^    \},$", EN_TS.read_text(encoding = "utf-8"), re.M | re.S
     )
