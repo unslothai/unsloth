@@ -176,7 +176,9 @@ def context(
             fact = dict(scope = scope, key = key, value = entry["value"])
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-            line = f'{scope}.{key}: {json.dumps(fact["value"], ensure_ascii=False)}\n'
+            # Escaped, the same JSON: a fact cannot close the block it stands in.
+            value = json.dumps(fact["value"], ensure_ascii = False).replace("</", "<\\/")
+            line = f"{scope}.{key}: {value}\n"
             pool.append((fact, line))
         pools.append(pool)
     allowances = [room // len(pools)] * len(pools)
