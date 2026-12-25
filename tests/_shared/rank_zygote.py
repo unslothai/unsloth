@@ -83,6 +83,7 @@ _PREFIX_SCANS = {
     "networkx/utils/backends.py:_set_configs_from_environment": "NETWORKX_",
     "fsspec/config.py:set_conf_env": "FSSPEC_",
     "unsloth/parallel_env.py:apply_parallel_env": "UNSLOTH_",
+    "unsloth_zoo/patching_utils.py:allow_sdpa_guards_in_aot_cache": "UNSLOTH_",
 }
 
 
@@ -635,7 +636,8 @@ class _EnvRecorder:
         sites = []
         while f is not None and len(sites) < 2:
             name = f.f_code.co_filename
-            if not any(s in name for s in skip):
+            # A generator expression counts as the function that runs it: its own name says nothing.
+            if f.f_code.co_name != "<genexpr>" and not any(s in name for s in skip):
                 sites.append(f"{_short(name)}:{f.f_code.co_name}")
             f = f.f_back
         while len(sites) < 2:
