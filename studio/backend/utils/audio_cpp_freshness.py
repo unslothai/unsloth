@@ -140,6 +140,21 @@ def is_behind(installed: Optional[str], latest: Optional[str]) -> bool:
     return latest_key > installed_key
 
 
+def is_withdrawn(record: dict, installed: Optional[str], latest: Optional[str]) -> bool:
+    """Whether the installed release was taken back and ``latest`` replaces it. UNSLOTH_AUDIO_CPP_TAG is the caller's to check: a pin never gets here."""
+    return _flow.is_withdrawn(record, installed, latest)
+
+
+def latest_is_confirmed(repo: str) -> bool:
+    """Whether GitHub answered the last lookup; False when the known "latest" is only a cached one."""
+    return repo not in _release_failed_at
+
+
+def sizes_known(repo: str) -> bool:
+    """Whether the newest release's asset sizes are in memory, so reading them asks GitHub nothing."""
+    return repo in _assets_memo
+
+
 def reset_caches(*, drop_disk: bool = False) -> None:
     """Drop the in-memory freshness caches. The no-arg form is test-only. With ``drop_disk = True`` also delete the on-disk 24h release cache, used after an install: clearing memory alone leaves the old value on disk, so an offline refresh would replay it and the offer could point at the build just replaced."""
     _flow.reset_caches(

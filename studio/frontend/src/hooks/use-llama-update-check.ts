@@ -45,6 +45,8 @@ export interface ComponentOffer {
   installed_tag: string | null;
   latest_tag: string | null;
   update_size_bytes: number | null;
+  /** The installed release was taken back, so latest_tag is the older one to return to. */
+  withdrawn?: boolean;
 }
 
 export interface LlamaUpdateStatus {
@@ -141,6 +143,7 @@ function parseOffer(offer: Record<string, unknown>): ComponentOffer {
       typeof offer.update_size_bytes === "number"
         ? offer.update_size_bytes
         : null,
+    withdrawn: offer.withdrawn === true,
   };
 }
 
@@ -193,6 +196,7 @@ function parseStatus(value: unknown): LlamaUpdateStatus | null {
       latest_tag: typeof s.latest_tag === "string" ? s.latest_tag : null,
       update_size_bytes:
         typeof s.update_size_bytes === "number" ? s.update_size_bytes : null,
+      withdrawn: s.withdrawn === true,
     },
     whisper: whisper ? parseOffer(whisper) : null,
     audio: audio ? parseOffer(audio) : null,

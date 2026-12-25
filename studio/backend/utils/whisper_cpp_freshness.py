@@ -25,6 +25,8 @@ _INSTALL_MARKER_NAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
 _marker_cache: dict[str, Optional[dict]] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 _release_failed_at: dict[str, tuple[float, float]] = {}
+# Set when the user picked the build himself, so it is never moved to an older one.
+PIN_VARS = ("UNSLOTH_WHISPER_RELEASE_TAG", "WHISPER_SERVER_PATH")
 _OWNER = "whisper.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
@@ -64,10 +66,16 @@ def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
     )
 
 
-def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
+def latest_published_release(
+    repo: str,
+    *,
+    force_refresh: bool = False,
+    not_before: float = 0.0,
+) -> Optional[str]:
     return _flow.latest_published_release(
         repo,
         force_refresh = force_refresh,
+        not_before = not_before,
         memo = _release_memo,
         failed_at = _release_failed_at,
         cache_dir = lambda: _cache_dir(),
@@ -187,11 +195,17 @@ def check_prebuilt_freshness(
         threshold_days = threshold_days,
         now = now,
         read_marker = lambda p: read_install_marker(p),
-        latest_release = lambda repo: latest_published_release(repo),
+        latest_release = lambda repo, since: latest_published_release(repo, not_before = since),
         behind = lambda installed, latest: is_behind(installed, latest),
         display_tag = lambda marker: marker.get("release_tag"),
         compare_tag = lambda marker: marker.get("release_tag"),
+        pin_vars = PIN_VARS,
     )
+
+
+def sizes_known(repo: str) -> bool:
+    """Whether the newest release's asset sizes are in memory, so reading them asks GitHub nothing."""
+    return repo in _assets_memo
 
 
 def reset_caches(*, drop_disk: bool = False) -> None:
