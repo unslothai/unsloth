@@ -46,6 +46,9 @@ dependencies = [
     # CA trust store floor: 2026.10.19 removes the distrusted emSign ECC Root CA - G3, and an
     # existing older certifi is upgraded in place by pip install unsloth.
     "certifi>=2026.10.19",
+    # Needed by datasets. Smart App Control can refuse pyarrow 27's parquet.dll; Studio pins 23 too. This holds
+    # datasets below 5.1, which needs 24+. Not on ARM64: PyPI has no wheel, install.ps1 brings one.
+    "pyarrow<24 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
 ]
 
 [project.scripts]
