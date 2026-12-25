@@ -8184,7 +8184,6 @@ export function createOpenAIStreamAdapter(
               runtime.setLiveStarting(liveThreadKey(serverCancel), true);
             }
 
-            // The first check on a slow PC takes many seconds, and the reply cannot start before it.
             if (
               requestPayload.sandbox_level === "high" &&
               !requestPayload.bypass_permissions &&

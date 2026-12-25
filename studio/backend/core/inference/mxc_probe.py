@@ -21,14 +21,13 @@ from .sandbox_probe import UndecidedReason
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
-# No TTL for a verdict, as sandbox_probe: the key and invalidate_cache() decide; a timer only re-ran the container.
+# No TTL, as in sandbox_probe: the key and invalidate_cache() decide; a timer only re-ran the container.
 _cache: dict[tuple, tuple[bool, str]] = {}
-# An UncleanProbe is no verdict: (checked again from this time on, how many in a row).
 _recheck: dict[tuple, tuple[float, int]] = {}
 _RECHECK_SECONDS = (60.0, 120.0, 300.0, 900.0)
-# The first start of a new Python is slow: a virus scanner reads every DLL and no .pyc exists yet.
+# A new Python's first start is slow: a virus scanner reads every DLL, and no .pyc exists yet.
 PROBE_SECONDS = 60
-_DLL_INIT_FAILED = 0xC0000142  # STATUS_DLL_INIT_FAILED
+_DLL_INIT_FAILED = 0xC0000142
 _inflight: dict[tuple, threading.Event] = {}
 MSYS_NAMESPACE_REASON = (
     "Git Bash (MSYS2) cannot start in the MXC container, which denies the global named-object "
@@ -44,8 +43,6 @@ NO_DESKTOP_REASON = (
 
 
 class UncleanProbe(UndecidedReason):
-    """The check ended without an answer (a time limit, a crash): kept for a while only, then asked again."""
-
     slow = False
 
 
@@ -63,7 +60,7 @@ def _unclean(
 
 
 def _has_desktop() -> bool:
-    """Whether this process runs on a visible window station (WSF_VISIBLE), which a service does not."""
+    """Whether the window station is visible (WSF_VISIBLE); a service's is not."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -292,7 +289,6 @@ def _probe(
         env["HOME"] = str(workdir)
         env["TEMP"] = str(workdir)
         env["TMP"] = str(workdir)
-        # The DACL tier also re-ACLs every granted tree per launch: 10-24s measured on a 24H2 runner.
         timeout = PROBE_SECONDS
 
         probe_plan = SimpleNamespace(
@@ -515,7 +511,6 @@ def probe(
                     _recheck[key] = (time.monotonic() + wait, misses + 1)
                 else:
                     _recheck.pop(key, None)
-        # The shell a chat is told about follows the shell that now runs.
         tools = sys.modules.get(f"{__package__}.tools") if moved else None
         if tools is not None:
             tools.reset_terminal_profile_cache()

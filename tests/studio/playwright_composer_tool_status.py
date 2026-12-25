@@ -290,7 +290,6 @@ def show(
 
 
 def sandbox_check(page, server):
-    """The first check of a slow PC holds the reply back: the chat says so until it ends."""
     checking = "Checking the sandbox on this computer…"
     run = start(page, server, "Is the sandbox ready?")
     assert "terminal" in (run.body.get("enabled_tools") or []), run.body

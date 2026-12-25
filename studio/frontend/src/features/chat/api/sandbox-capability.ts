@@ -184,8 +184,7 @@ export function loadSandboxCapability({
   return request;
 }
 
-/** Tells ``show`` while the backend's sandbox check, which a chat with code tools waits for, takes
- *  longer than ``delayMs``. Returns a stop function. */
+/** Calls ``show(true)`` once the sandbox check, which chat replies wait for, outlasts ``delayMs``. */
 export function watchSandboxCheck(
   show: (checking: boolean) => void,
   delayMs = 1000,

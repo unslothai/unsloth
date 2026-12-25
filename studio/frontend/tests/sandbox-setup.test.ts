@@ -147,7 +147,6 @@ test("a chat says that the sandbox is being checked only while a slow check runs
   api.watchSandboxCheck(show, 5);
   await wait(40);
   assert.deepEqual(seen, [true, false]);
-  // The run ended first.
   api.forgetSandboxCapability();
   api.watchSandboxCheck(show, 5)();
   await wait(40);

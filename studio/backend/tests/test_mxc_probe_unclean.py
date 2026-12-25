@@ -25,7 +25,6 @@ def _fresh():
 
 @pytest.fixture
 def host(monkeypatch):
-    """A clock that moves on request, and a scripted live check: one (available, reason) per call."""
     state = SimpleNamespace(now = 1000.0, answers = [], calls = 0)
     monkeypatch.setattr(
         mxc_probe, "time", SimpleNamespace(monotonic = lambda: state.now, sleep = time.sleep)
@@ -51,14 +50,14 @@ def test_an_unclean_check_is_asked_again_after_a_minute(host, tmp_path):
     assert mxc_probe.probe(python) == (False, "crashed") and host.calls == 1
     host.now += 2
     assert mxc_probe.probe(python) == OK and host.calls == 2
-    host.now += 10**6  # a verdict stays
+    host.now += 10**6
     assert mxc_probe.probe(python) == OK and host.calls == 2
 
 
 def test_a_check_that_never_answers_is_asked_less_and_less(host, tmp_path):
     python = str(tmp_path / "python.exe")
     host.answers = [(False, mxc_probe._unclean("crashed")) for _ in range(20)]
-    for _ in range(3600):  # one hour of calls, one a second
+    for _ in range(3600):
         mxc_probe.probe(python)
         host.now += 1
     assert host.calls == 7  # 0, 60, 180, 480, 1380, 2280 and 3180 s
@@ -88,7 +87,7 @@ def test_nobody_waits_twice_for_the_whole_time_limit(host, tmp_path, monkeypatch
         return OK
 
     monkeypatch.setattr(mxc_probe, "_probe", slow)
-    for _ in range(3):  # the old answer at once, one check in the background
+    for _ in range(3):
         assert mxc_probe.probe(python) == (False, "no answer")
     assert entered.wait(10) and host.calls == 2
     release.set()
@@ -99,7 +98,6 @@ def test_nobody_waits_twice_for_the_whole_time_limit(host, tmp_path, monkeypatch
 
 
 def test_a_chat_is_told_the_shell_that_runs_after_a_later_check(host, tmp_path, monkeypatch):
-    """Git Bash cannot start in the sandbox; cmd can, but its first check got no answer."""
     bash, cmd = str(tmp_path / "bash.exe"), str(tmp_path / "cmd.exe")
     monkeypatch.setattr(tools.sys, "platform", "win32")
     monkeypatch.delenv("UNSLOTH_MXC_TERMINAL_CMD", raising = False)
@@ -124,7 +122,7 @@ def test_a_chat_is_told_the_shell_that_runs_after_a_later_check(host, tmp_path, 
 
 
 def test_the_settings_page_asks_again_too(monkeypatch):
-    """An unclean answer has no host key, so the next read starts a check instead of showing it for good."""
+    """An unclean answer has no host key, so the next read checks again instead of keeping it."""
     os_sandbox.forget_tool_isolation()
     os_sandbox.note_tool_isolation("python", False, reason = mxc_probe._unclean("crashed"))
     try:
