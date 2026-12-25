@@ -8181,6 +8181,7 @@ export function createOpenAIStreamAdapter(
                       savedReply = await getSettledReply(
                         resolvedThreadId!,
                         generationRun.assistantMessageId,
+                        runSignal,
                       );
                       if (savedReply) return;
                     }

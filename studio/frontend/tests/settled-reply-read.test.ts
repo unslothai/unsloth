@@ -8,7 +8,11 @@ import type { MessageRecord } from "../src/features/chat/types";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Storage = {
-  getSettledReply: (threadId: string, messageId: string) => Promise<MessageRecord | undefined>;
+  getSettledReply: (
+    threadId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ) => Promise<MessageRecord | undefined>;
 };
 
 const reply = (generationSettled: boolean): MessageRecord => ({
@@ -20,9 +24,16 @@ const reply = (generationSettled: boolean): MessageRecord => ({
   createdAt: 1,
 });
 
-function load(t: test.TestContext, failures: number, settled = true): Storage {
-  t.mock.method(globalThis, "setTimeout", (run: () => void) => {
-    queueMicrotask(run);
+const hung = () => new Promise<never>(() => {});
+
+/** Pauses between tries pass at once; the read's own time limit passes only when `expire` is set. */
+function load(
+  t: test.TestContext,
+  read: (call: number) => Promise<MessageRecord>,
+  expire = false,
+): Storage {
+  t.mock.method(globalThis, "setTimeout", (run: () => void, ms: number) => {
+    if (ms < 10_000 || expire) queueMicrotask(run);
     return 0;
   });
   let calls = 0;
@@ -30,11 +41,7 @@ function load(t: test.TestContext, failures: number, settled = true): Storage {
     new URL("../src/features/chat/utils/chat-history-storage.ts", import.meta.url),
     {
       "../api/chat-api": {
-        getChatMessage: async () => {
-          calls += 1;
-          if (calls <= failures) throw new TypeError("Failed to fetch");
-          return reply(settled);
-        },
+        getChatMessage: () => read((calls += 1)),
       },
       "../db": { DEXIE_DB_NAME: "test", db: { messages: { get: async () => undefined } } },
       "./chat-thread-tombstones": { isChatThreadDeleted: () => false },
@@ -44,17 +51,30 @@ function load(t: test.TestContext, failures: number, settled = true): Storage {
   );
 }
 
+const failed = () => Promise.reject(new TypeError("Failed to fetch"));
+
 test("a read that fails while the network comes back is tried again", async (t) => {
-  const saved = await load(t, 2).getSettledReply("thread-1", "assistant-1");
+  const storage = load(t, (call) => (call <= 2 ? failed() : Promise.resolve(reply(true))));
+  const saved = await storage.getSettledReply("thread-1", "assistant-1");
   assert.deepEqual(saved?.content, reply(true).content);
 });
 
 test("a read that keeps failing throws instead of reporting an unsaved reply", async (t) => {
-  await assert.rejects(
-    load(t, Number.POSITIVE_INFINITY).getSettledReply("thread-1", "assistant-1"),
-  );
+  await assert.rejects(load(t, failed).getSettledReply("thread-1", "assistant-1"), /Failed to fetch/);
+});
+
+test("a read that hangs is given up on", async (t) => {
+  await assert.rejects(load(t, hung, true).getSettledReply("thread-1", "assistant-1"), /Timed out/);
+});
+
+test("Stop ends a read that hangs", async (t) => {
+  const stop = new AbortController();
+  const read = load(t, hung).getSettledReply("thread-1", "assistant-1", stop.signal);
+  setImmediate(() => stop.abort(new Error("stopped")));
+  await assert.rejects(read, /stopped/);
 });
 
 test("a reply no client has finished saving is not taken", async (t) => {
-  assert.equal(await load(t, 0, false).getSettledReply("thread-1", "assistant-1"), undefined);
+  const storage = load(t, () => Promise.resolve(reply(false)));
+  assert.equal(await storage.getSettledReply("thread-1", "assistant-1"), undefined);
 });
