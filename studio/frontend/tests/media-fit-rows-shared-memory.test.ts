@@ -51,12 +51,15 @@ test("a Ryzen AI Max with 128 GB is offered the rows it was run on", () => {
   assert.equal(status(budget(108)), null); // Linux
 });
 
-test("the full MiniMax rows are Fast and lead, every GGUF row is Slow and trails", () => {
+test("the full MiniMax rows are Fast and lead, their GGUF rows are Slow and trail", () => {
   const label = (id: string, catalog: typeof VIDEO_CATALOG) => curatedRowLabelFor(id, catalog, "accelerated")?.name;
   assert.equal(label(H3, VIDEO_CATALOG), "MiniMax H3 (Fast)");
   assert.equal(label("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG), "MiniMax-H3-GGUF (Slow)");
   assert.equal(label(LTX, VIDEO_CATALOG), "LTX 2.5 distilled (Diffusers)");
-  assert.equal(label("unsloth/LTX-2.5-GGUF", VIDEO_CATALOG), "LTX-2.5-GGUF (Slow)");
+  const ltxGguf = "unsloth/LTX-2.5-GGUF";
+  // media_row_speed.py: about as fast as the full row on this chip.
+  const slowRows = { [ltxGguf.toLowerCase()]: false };
+  assert.equal(curatedRowLabelFor(ltxGguf, VIDEO_CATALOG, "accelerated", [], slowRows)?.name, "LTX-2.5-GGUF");
   assert.equal(label("unsloth/MiniMax-H3-Image-GGUF", IMAGE_CATALOG), "MiniMax-H3-Image-GGUF (Slow)");
   const tier = videoRecommendedTierFor(VIDEO_CATALOG, "accelerated");
   assert.equal(tier?.({ id: H3 }), "lead");
