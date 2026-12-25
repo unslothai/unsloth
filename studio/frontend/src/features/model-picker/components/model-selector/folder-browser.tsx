@@ -260,11 +260,12 @@ export function FolderBrowser({
     [listing, lookup, query],
   );
   const newFolderName = (lookup ? lookup.leaf : query).trim();
-  let target: string | undefined = lookup ? undefined : current;
-  if (lookup && typedData) {
-    const named = namedEntry(typedData.entries, lookup.leaf);
-    if (!lookup.leaf) target = typedData.current;
-    else if (named) target = joinChild(typedData.current, named.name);
+  let target = newFolderName ? undefined : listing?.current;
+  if (listing && newFolderName) {
+    const named =
+      namedEntry(listing.entries, newFolderName) ??
+      (!lookup && visible.length === 1 ? visible[0] : undefined);
+    if (named) target = joinChild(listing.current, named.name);
   }
   const handleConfirm = useCallback(async () => {
     if (!target || confirming) return;
@@ -285,6 +286,8 @@ export function FolderBrowser({
     onOpenChange(false);
   }, [confirming, onSelect, onOpenChange, target]);
   const shownFolder = typedData?.current ?? current;
+  const modelFiles =
+    showModelHints && !newFolderName ? (listing?.model_files_here ?? 0) : 0;
   const crumbs = useMemo(
     () => collapseCrumbs(shownFolder ? splitBreadcrumb(shownFolder) : []),
     [shownFolder],
@@ -723,10 +726,7 @@ export function FolderBrowser({
                     )}
                   >
                     {visible.length === 0 &&
-                      (!showModelHints ||
-                        !(
-                          data.model_files_here && data.model_files_here > 0
-                        )) && (
+                      modelFiles === 0 && (
                         <div className="px-2.5 py-6 text-center text-ui-13 text-muted-foreground">
                           {!listing
                             ? t("folderBrowser.pressEnter")
@@ -764,25 +764,23 @@ export function FolderBrowser({
                           ) : null}
                         </div>
                       )}
-                    {showModelHints &&
-                      data.model_files_here !== undefined &&
-                      data.model_files_here > 0 && (
-                        <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground">
-                          {t(
-                            data.model_files_here === 1
-                              ? "folderBrowser.modelFileOne"
-                              : "folderBrowser.modelFileOther",
-                            {
-                              count: data.model_files_here,
-                              action: confirmLabel,
-                            },
-                          )}
-                        </div>
-                      )}
-                    {data.truncated === true && (
+                    {modelFiles > 0 && (
+                      <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground">
+                        {t(
+                          modelFiles === 1
+                            ? "folderBrowser.modelFileOne"
+                            : "folderBrowser.modelFileOther",
+                          {
+                            count: modelFiles,
+                            action: confirmLabel,
+                          },
+                        )}
+                      </div>
+                    )}
+                    {listing?.truncated === true && (
                       <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground/80">
                         {t("folderBrowser.firstFolders", {
-                          count: data.entries.length,
+                          count: listing.entries.length,
                         })}
                       </div>
                     )}
@@ -842,7 +840,7 @@ export function FolderBrowser({
                 )}
               </div>
             </div>
-            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border py-3 pr-4 pl-5">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border py-3 pr-4 pl-5">
               <label
                 htmlFor="folder-browser-show-hidden"
                 className="flex shrink-0 cursor-pointer items-center gap-2 text-ui-13 text-muted-foreground"
@@ -859,7 +857,7 @@ export function FolderBrowser({
                 />
                 {t("folderBrowser.showHidden")}
               </label>
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="ms-auto flex min-w-0 items-center gap-2">
                 <DialogClose asChild={true}>
                   <Button type="button" variant="ghost">
                     {t("common.cancel")}
@@ -873,6 +871,14 @@ export function FolderBrowser({
                   title={target}
                 >
                   {confirmLabel}
+                  {target && target !== shownFolder && (
+                    <>
+                      <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} />
+                      <span className="max-w-40 truncate">
+                        {folderName(target)}
+                      </span>
+                    </>
+                  )}
                 </Button>
               </div>
             </div>

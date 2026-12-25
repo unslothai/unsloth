@@ -64,6 +64,7 @@ _DELTA_ONLY_EVENTS = {
     "phase.started",
     "phase.ended",
 }
+_TERMINAL_EVENTS = {"run.completed", "run.failed", "run.cancelled"}
 # blocking event waits use a dedicated executor so open streams cannot exhaust the default.
 _EVENT_WAIT_EXECUTOR = ThreadPoolExecutor(max_workers = 32, thread_name_prefix = "research-events")
 
@@ -814,12 +815,18 @@ async def research_events(
             snapshot = await asyncio.to_thread(db.get_run, run_id)
             if snapshot is None:
                 return
+            # Once per batch: a reader keeps the last run it got, and a replay sent the same one, all sources
+            # and steps included, with every event.
+            run_sent = False
             for event in events:
                 cursor = int(event["seq"])
                 event_data = dict(event["data"])
                 event_data["createdAt"] = event["createdAt"]
-                if event["type"] not in _DELTA_ONLY_EVENTS:
+                if event["type"] not in _DELTA_ONLY_EVENTS and (
+                    not run_sent or event["type"] in _TERMINAL_EVENTS
+                ):
                     event_data["run"] = snapshot
+                    run_sent = True
                 data = json.dumps(event_data, separators = (",", ":"), ensure_ascii = False)
                 yield f"id: {cursor}\nevent: {event['type']}\ndata: {data}\n\n"
             if snapshot["status"] in db.TERMINAL_STATUSES and cursor >= int(

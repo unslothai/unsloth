@@ -537,6 +537,50 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);
 });
 
+test("pptx slides keep the deck's numbers in the viewer and in the text", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const deck = (slides: (string | null)[]) => {
+    const each = (item: (n: number) => string) => slides.map((_, i) => item(i + 1)).join("");
+    return zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst>${each((n) => `<p:sldId id="${255 + n}" r:id="rId${n}"/>`)}</p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": rels(
+        each((n) => `<Relationship Id="rId${n}" Type="${REL}/slide" Target="slides/slide${n}.xml"/>`),
+      ),
+      ...Object.fromEntries(
+        slides.flatMap((show, i) =>
+          show === null
+            ? []
+            : [[
+                `ppt/slides/slide${i + 1}.xml`,
+                strToU8(
+                  `<p:sld xmlns:p="${P}" xmlns:a="${A}"${show}><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>text ${i + 1}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+                ),
+              ]],
+        ),
+      ),
+    });
+  };
+  const [shown, hidden] = ["", ' show="0"'];
+  const viewer = (zip: Uint8Array, options = {}) => readPptx(zip, options).slides.map(({ number }) => number);
+  const text = async (zip: Uint8Array) =>
+    (await extractOfficeAttachmentText(new File([zip as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX")).split("\n\n");
+
+  const second = deck([shown, hidden, shown, shown, shown]);
+  assert.deepEqual(viewer(second), [1, 3, 4, 5]);
+  assert.deepEqual(await text(second), [1, 2, 3, 4, 5].map((n) => `Slide ${n}\ntext ${n}`));
+  assert.deepEqual(viewer(deck([hidden, shown, shown])), [2, 3]);
+  assert.deepEqual(viewer(deck([hidden, shown, shown]), { maxSlides: 1 }), [2]);
+  assert.deepEqual(viewer(deck([hidden, hidden, shown, hidden, shown])), [3, 5]);
+  assert.deepEqual(viewer(deck([shown, shown, shown])), [1, 2, 3]);
+  const damaged = deck([shown, null, shown]);
+  assert.deepEqual(viewer(damaged), [1, 3]);
+  assert.deepEqual(await text(damaged), ["Slide 1\ntext 1", "Slide 3\ntext 3"]);
+});
+
 test("sheet limits cap rows, columns and parsed sheets", () => {
   const cells = (r: number) => Array.from({ length: 5 }, (_, c) => `<c r="${"ABCDE"[c]}${r}"><v>${r}</v></c>`).join("");
   const rows = Array.from({ length: 10 }, (_, i) => `<row r="${i + 1}">${cells(i + 1)}</row>`).join("");
@@ -581,4 +625,57 @@ test("a marked column includes the rows not drawn, and says what it leaves out",
   const sheet = readDelimited(Array.from({ length: 4000 }, (_, row) => `x,${1000 + row}`).join("\n"), ",", "a.csv");
   assert.equal(cellsText(sheet, [2, 3], null), "x\t1001\nx\t1002");
   assert.match(cellsText(sheet, null, ["B", "B"]), /^1000\n[\d\n]+\n\[\d+ more rows not included\]$/);
+});
+
+const DATES = workbook(
+  `<worksheet xmlns="${MAIN}"><sheetData><row r="1">${[46089, 46089.5, 46089, 46089, 46089]
+    .map((serial, index) => `<c r="${"ABCDE"[index]}1" s="${index + 1}"><v>${serial}</v></c>`)
+    .join("")}</row></sheetData></worksheet>`,
+  {
+    "xl/styles.xml": strToU8(`<styleSheet xmlns="${MAIN}">
+      <numFmts count="1"><numFmt numFmtId="164" formatCode="dd\\.mm\\.yyyy"/></numFmts>
+      <cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="22"/><xf numFmtId="31"/><xf numFmtId="164"/><xf numFmtId="15"/></cellXfs>
+    </styleSheet>`),
+  },
+);
+
+test("xlsx: dates without an order of their own reach the model as yyyy-mm-dd", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const line = "2026-03-08\t2026-03-08 12:00\t2026-03-08\t08.03.2026\t8-Mar-26";
+  assert.equal(await extractOfficeAttachmentText(new File([new Uint8Array(DATES)], "dates.xlsx"), "XLSX"), `Sheet: One\n${line}`);
+  assert.equal(cellsText(readXlsx(DATES)[0]!, [1, 1], null), line);
+});
+
+test("xlsx: the viewer writes those dates the way the reader's region does", () => {
+  const { DateTimeFormat } = Intl;
+  const shown = (region: string) => {
+    Intl.DateTimeFormat = function (locale?: string, options?: Intl.DateTimeFormatOptions) {
+      return new DateTimeFormat(locale ?? region, options);
+    } as typeof Intl.DateTimeFormat;
+    try {
+      return readXlsx(DATES)[0]!.rows[0]!.map((cell) => cell?.text);
+    } finally {
+      Intl.DateTimeFormat = DateTimeFormat;
+    }
+  };
+  for (const [region, date] of [
+    ["en-US", "3/8/2026"],
+    ["en-GB", "08/03/2026"],
+    ["de-DE", "08.03.2026"],
+    ["fr-FR", "08/03/2026"],
+    ["ja-JP", "2026/03/08"],
+    ["th-TH", "8/3/2026"],
+    ["fa-IR", "2026/3/8"],
+    ["ar-EG", "8/3/2026"],
+  ] as const) {
+    assert.deepEqual(shown(region), [date, `${date} 12:00`, date, "08.03.2026", "8-Mar-26"], region);
+  }
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => '["en-GB"]' } });
+  try {
+    assert.equal(shown("en-US")[0], "08/03/2026");
+  } finally {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
 });

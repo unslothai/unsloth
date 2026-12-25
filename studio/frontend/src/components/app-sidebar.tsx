@@ -48,6 +48,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { ProgressiveRows } from "@/components/progressive-rows";
 import {
@@ -103,7 +104,9 @@ import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
-import { useWebUpdateCheck } from "@/hooks/use-web-update-check";
+import { SidebarUpdateButton } from "@/components/sidebar-update-button";
+import { useTauriUpdateController } from "@/hooks/tauri-update-context";
+import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useHoverFlyout } from "@/hooks/use-hover-flyout";
 import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
@@ -112,7 +115,6 @@ import {
   Cancel01Icon,
   GiftIcon,
   SnowflakeIcon,
-  BadgeInfoIcon,
   ChefHatIcon,
   CloudIcon,
   CursorInfo02Icon,
@@ -171,7 +173,7 @@ import {
   HolidayLights,
 } from "@/features/holiday";
 import { ProjectIcon } from "@/lib/project-icon";
-import { ArrowRightIcon, GitBranchIcon } from "lucide-react";
+import { GitBranchIcon } from "lucide-react";
 import { SortIcon } from "@/lib/sort-icon";
 import { ForkIcon } from "@/lib/fork-icon";
 import {
@@ -1495,13 +1497,31 @@ export function AppSidebar() {
   );
   const imagesPageMode = useImageWorkflowStore((s) => s.pageMode);
 
-  const { status: webUpdate } = useWebUpdateCheck();
-  const showUpdateCard = Boolean(webUpdate);
-  const updateVersion = webUpdate?.latestVersion ?? null;
+  const webUpdate = useWebUpdateOffer((s) => s.offer);
+  const desktopUpdate = useTauriUpdateController();
 
   const closeMobileIfOpen = () => {
     if (isMobile) setOpenMobile(false);
   };
+  const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
+  const updateButton = desktopUpdate?.updating
+    ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
+    : updateVersion
+      ? {
+          label: `${t("shell.updateAvailable")} · v${updateVersion.replace(/^v/, "")}`,
+          updating: false,
+          onClick: () => {
+            if (desktopUpdate) {
+              desktopUpdate.reopen();
+            } else {
+              useSettingsDialogStore
+                .getState()
+                .openDialog("about", { scrollTarget: "about-updates" });
+            }
+            closeMobileIfOpen();
+          },
+        }
+      : null;
   // SidebarProvider outlives navigation and chords register above it, so close on route change.
   useEffect(() => {
     if (isMobile) setOpenMobile(false);
@@ -6133,9 +6153,11 @@ export function AppSidebar() {
                 <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-icon! shrink-0" />
               )}
               {item.type !== "compare" && !(isPinned && variant !== "project") ? (
-                <Suspense fallback={null}>
-                  <CharacterChatMark threadId={item.id} />
-                </Suspense>
+                <LazyImportBoundary fallback={null}>
+                  <Suspense fallback={null}>
+                    <CharacterChatMark threadId={item.id} />
+                  </Suspense>
+                </LazyImportBoundary>
               ) : null}
               <span className="truncate">
                 {pendingRename?.id === item.id ? pendingRename.title : item.title}
@@ -6635,7 +6657,7 @@ export function AppSidebar() {
                   </span>
                   {holidayLights && <HolidayLights />}
                 </Link>
-              <div className="flex shrink-0 items-center gap-0.25">
+              <div className="flex shrink-0 items-center gap-1">
                 <Tooltip>
                   <TooltipPrimitive.Trigger asChild>
                     <button
@@ -6646,7 +6668,7 @@ export function AppSidebar() {
                       }}
                       className={cn(
                         "inline-flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black dark:hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                        usesDesktopTitlebar && "relative top-px",
+                        usesNativeMacTitlebar && "relative top-px",
                       )}
                       aria-label={t("shell.navigation.search")}
                     >
@@ -7100,13 +7122,15 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
         {holidayOpen !== null && holidayPhase && (
-          <Suspense fallback={null}>
-            <HolidayDialog
-              open={holidayOpen}
-              onOpenChange={setHolidayOpen}
-              phase={holidayPhase}
-            />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <HolidayDialog
+                open={holidayOpen}
+                onOpenChange={setHolidayOpen}
+                phase={holidayPhase}
+              />
+            </Suspense>
+          </LazyImportBoundary>
         )}
 
         {/* Pinned, the user's sections and Projects, in the order they were dragged into.
@@ -7279,28 +7303,32 @@ export function AppSidebar() {
           </Collapsible>
         )}
         {sleepDialogItems !== undefined && (
-          <Suspense fallback={null}>
-            <SleepUntilDialog
-              open={sleepDialogItems !== null}
-              onOpenChange={(open) => {
-                if (!open) setSleepDialogItems(null);
-              }}
-              onConfirm={(until) => {
-                if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
-              }}
-            />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <SleepUntilDialog
+                open={sleepDialogItems !== null}
+                onOpenChange={(open) => {
+                  if (!open) setSleepDialogItems(null);
+                }}
+                onConfirm={(until) => {
+                  if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
+                }}
+              />
+            </Suspense>
+          </LazyImportBoundary>
         )}
 
         {taskChat && (
-          <Suspense fallback={null}>
-            <TaskDialog
-              task={null}
-              initialProjectId={taskChat.projectId ?? null}
-              chat={{ id: taskChat.id, title: taskChat.title }}
-              onClose={() => setTaskChat(null)}
-            />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <TaskDialog
+                task={null}
+                initialProjectId={taskChat.projectId ?? null}
+                chat={{ id: taskChat.id, title: taskChat.title }}
+                onClose={() => setTaskChat(null)}
+              />
+            </Suspense>
+          </LazyImportBoundary>
         )}
 
         {showTrainingRecents && (
@@ -7421,7 +7449,7 @@ export function AppSidebar() {
           "relative pb-[calc(11px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:px-0",
           unrailedRowPadding,
           // Cancels the profile button's -3px margin so 8px sits above and below it.
-          showUpdateCard ? "pt-1" : "pt-[calc(3px*var(--ui-space-scale,1))] [html.client-windows_&]:pt-0",
+          "pt-[calc(3px*var(--ui-space-scale,1))] [html.client-windows_&]:pt-0",
         )}
       >
         {/* Fade above the profile box, shown only when there's more list below
@@ -7433,56 +7461,15 @@ export function AppSidebar() {
           data-slot="sidebar-footer-fade"
           aria-hidden="true"
           className={cn(
-            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full transition-opacity duration-200",
-            showUpdateCard ? "h-7" : "h-12",
+            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full h-12 transition-opacity duration-200",
             // data-visible is written by syncFade, not React.
             "opacity-0 data-[visible=true]:opacity-100",
           )}
         />
         <SidebarMenu className="gap-3 group-data-[collapsible=icon]:gap-1">
-          {showUpdateCard && (
-            <SidebarMenuItem>
-              <button
-                type="button"
-                aria-label={t("shell.updateAvailable")}
-                onClick={() => {
-                  useSettingsDialogStore
-                    .getState()
-                    .openDialog("about", { scrollTarget: "about-updates" });
-                  closeMobileIfOpen();
-                }}
-                className="btn-fill flex h-[calc(44px*var(--ui-space-scale,1))] w-full items-center gap-[calc(9px*var(--ui-space-scale,1))] rounded-[14px] px-2 py-[calc(3px*var(--ui-space-scale,1))] text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:h-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:w-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:rounded-full group-data-[collapsible=icon]:p-0"
-              >
-                <span
-                  aria-hidden="true"
-                  className="flex size-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center justify-center group-data-[collapsible=icon]:size-full"
-                >
-                  <HugeiconsIcon
-                    icon={BadgeInfoIcon}
-                    strokeWidth={1.75}
-                    className="size-[calc(21px*var(--ui-space-scale,1))] text-nav-fg"
-                  />
-                </span>
-                <div className="flex min-w-0 flex-col gap-px leading-tight group-data-[collapsible=icon]:hidden">
-                  <span className="truncate font-heading text-ui-13p5 font-semibold text-nav-fg">
-                    {t("shell.updateAvailable")}
-                  </span>
-                  {updateVersion && (
-                    <span className="truncate text-ui-11p5 text-muted-foreground">
-                      v{updateVersion}
-                    </span>
-                  )}
-                </div>
-                <span
-                  aria-hidden="true"
-                  className="ml-auto flex size-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center justify-center text-muted-foreground group-data-[collapsible=icon]:hidden"
-                >
-                  <ArrowRightIcon
-                    className="size-[calc(17px*var(--ui-space-scale,1))]"
-                    strokeWidth={1.75}
-                  />
-                </span>
-              </button>
+          {updateButton && (
+            <SidebarMenuItem className="hidden justify-center group-data-[collapsible=icon]:flex">
+              <SidebarUpdateButton {...updateButton} />
             </SidebarMenuItem>
           )}
           {/* Collapsed rail has no room for the cog on the profile row, so it
@@ -7508,7 +7495,12 @@ export function AppSidebar() {
                   ref={triggerRef}
                   size="lg"
                   aria-label={t("shell.accountMenu", { name: displayTitle })}
-                  className="sidebar-nav-btn app-user-trigger !h-[calc(44px*var(--ui-space-scale,1))] -my-[calc(3px*var(--ui-space-scale,1))] gap-[calc(9px*var(--ui-space-scale,1))] pl-2 pr-[calc(45px*var(--ui-space-scale,1))] py-[calc(3px*var(--ui-space-scale,1))] rounded-[14px] group-data-[collapsible=icon]:!size-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:!rounded-full group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center"
+                  className={cn(
+                    "sidebar-nav-btn app-user-trigger !h-[calc(44px*var(--ui-space-scale,1))] -my-[calc(3px*var(--ui-space-scale,1))] gap-[calc(9px*var(--ui-space-scale,1))] pl-2 py-[calc(3px*var(--ui-space-scale,1))] rounded-[14px] group-data-[collapsible=icon]:!size-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:!rounded-full group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:justify-center",
+                    updateButton
+                      ? "pr-[calc(85px*var(--ui-space-scale,1))]"
+                      : "pr-[calc(45px*var(--ui-space-scale,1))]",
+                  )}
                 >
                   <div className="flex shrink-0 items-center">
                     <UserAvatar
@@ -7668,6 +7660,12 @@ export function AppSidebar() {
                 </DropdownMenuItem>
               )}
             </NonModalDropdownMenu>
+            {updateButton && (
+              <SidebarUpdateButton
+                {...updateButton}
+                className="absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
+              />
+            )}
             {/* settings cog; sibling of the trigger (buttons cannot nest),
                 overlaid on the row's right edge, opens settings directly */}
             <button

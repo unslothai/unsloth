@@ -252,6 +252,56 @@ def test_safetensors_loop_runs_lfm_calls_and_explains_a_call_only_final_turn():
     )
 
 
+@pytest.mark.parametrize("step", [1, 7, 1000])
+@pytest.mark.parametrize(
+    "final, explained",
+    [
+        ('{"name": "python", "arguments": {"code": "print(1)"}}', True),
+        ('{"name": "web_search", "parameters": {"query": "x"}}', True),
+        (
+            '{"name": "python", "arguments": {"code": "1"}}; {"name": "python", "arguments": {}}',
+            True,
+        ),
+        (
+            '{"name": "python", "arguments": {"code": "1"}}\n{"name": "web_search", "arguments": {}}',
+            True,
+        ),
+        ('{"name": "python", "arguments": {"code": "print(1)"}', True),
+        ('{"name": "python", "arguments": {"code": "print(1)"}} prints 1.', False),
+        ('{"name": "python", "arguments": {"code": "1"}}; {"answer": 4}', False),
+        ('{"name": "python", "version": 3', False),
+        ('{"answer": 4, "unit": "apples"}', False),
+        ('{"answer": [1, 2', False),
+    ],
+)
+def test_safetensors_loop_explains_a_bare_json_call_as_the_last_answer(final, explained, step):
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    turns = iter(
+        ['<tool_call>{"name": "web_search", "arguments": {"query": "a"}}</tool_call>', final]
+    )
+
+    def _gen(_messages):
+        text = next(turns)
+        for end in range(step, len(text) + step, step):
+            yield text[:end]
+
+    events = list(
+        run_safetensors_tool_loop(
+            single_turn = _gen,
+            messages = [{"role": "user", "content": "Search."}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", "python")],
+            execute_tool = lambda name, arguments, **_: "RESULT",
+            max_tool_iterations = 1,
+        )
+    )
+    shown = [e["text"] for e in events if e["type"] == "content"]
+    if explained:
+        assert "its tools ran out" in shown[-1] and not any("{" in s for s in shown), shown
+    else:
+        assert shown[-1] == final, shown
+
+
 def test_a_bare_json_call_from_the_retry_still_gets_the_notice(monkeypatch):
     first = _sse(
         {

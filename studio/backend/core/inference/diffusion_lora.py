@@ -25,6 +25,7 @@ from utils.paths.storage_roots import account_path
 from .diffusion_content import ROLE_LORA, inspect_checkpoint
 from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
+from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
 from utils.paths.path_utils import is_appledouble_metadata
 
 _ALL_EXTS = (".safetensors", ".gguf")
@@ -804,7 +805,7 @@ def resolve_one(
         return ResolvedLora(spec_id, sanitize_alias(spec_id), path, entry.fmt, weight)
 
     def fetch(name: str) -> str:
-        return hf_hub_download_with_xet_fallback(
+        path = hf_hub_download_with_xet_fallback(
             entry.repo_id,
             name,
             hf_token,
@@ -812,6 +813,8 @@ def resolve_one(
             local_files_only = local_files_only,
             reuse_other_cache_root = local_files_only,
         )
+        # Windows: a fresh download spells a subfolder with "\", a cache hit with "/"; loaded adapters are matched by path.
+        return str(Path(path))
 
     path = fetch(entry.weight_name)
     path_2 = fetch(entry.weight_name_2) if entry.weight_name_2 else None
@@ -1005,8 +1008,23 @@ _FLUX3_NATIVE_LAYERS = {
     "norm_out.linear.": "final_layer.image.adaLN_modulation.1.",
     "proj_out.": "final_layer.image.linear.",
 }
+_KOHYA_LORA_PREFIXES = ("lora_unet_", "lycoris_")
+# Krea 2 names these scale / lin, not weight; published files leave that name out.
+_KREA2_UNNAMED_PARAM_RE = re.compile(
+    r"(\.qnorm|\.knorm|\.prenorm|\.postnorm|txtmlp\.0|last\.norm|\.mod|last\.modulation)(?=\.(?:lora[._]|(?:alpha|scale|diff)$))"
+)
 # The layers each family's DiT has: a file adapting none of them would render the plain model without an error.
 _NATIVE_LORA_LAYER_RE = {
+    "qwen-image": re.compile(
+        r"(?:lora_unet_|lycoris_)?(?:transformer_blocks[._]\d+[._](?:attn[._](?:to_[qkv]|add_[qkv]_proj|to_out|to_add_out"
+        r"|norm_(?:added_)?[qk])|(?:img|txt)_(?:mlp|mod))|img_in|txt_in|txt_norm|time_text_embed|norm_out|proj_out)[._]"
+    ),
+    "krea-2": re.compile(
+        r"(?:lora_unet_|lycoris_)?(?:(?:(?:txtfusion|text_fusion)[._](?:layerwise|refiner)_blocks|(?:transformer_)?blocks)"
+        r"[._]\d+[._](?:attn[._](?:w[qkvo]|gate|qkv|qknorm|to_(?:[qkv]|qkv|out|gate)|norm_[qk])|mlp|ff|mod|prenorm|postnorm"
+        r"|norm[12])|(?:txtfusion|text_fusion)[._]projector|first|last|tmlp|tproj|txtmlp|img_in|final_layer|time_embed"
+        r"|time_mod_proj|txt_in)[._]"
+    ),
     "moss-image": re.compile(
         r"(?:layers|text_embedder|time_embedding|video_embedder|shared_block_modulation|video_head_modulation"
         r"|final_linear_video)\."
@@ -1016,12 +1034,24 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-_FULL_WEIGHT_KEY_RE = re.compile(r"^(?!.*\.(?:lora|lokr|hada|loha|oft)_).*\.(?:weight|bias)$")
-_LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.lora_(?:A|down)(?:\.default)?\.weight$")
+# SD3 and Krea 2 share Qwen-Image's layer names; attention input width tells them apart.
+_NATIVE_LORA_WIDTH = {"qwen-image": 3072, "krea-2": 6144}
+_ATTENTION_INPUT_RE = re.compile(
+    r"(?:lora_unet_|lycoris_)?(?:transformer_)?blocks[._]\d+[._]attn[._](?:to_|w)[qkv]"
+)
+_ADAPTER_KEY_RE = re.compile(r"\.(?:lora[._]|(?:lokr|hada|loha|oft)_)")
+_TEXT_ENCODER_KEY_RE = re.compile(r"(?:lora_te|text_encoder|te\d?\.)")
+_FULL_WEIGHT_KEY_RE = re.compile(
+    r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_)).*\.(?:weight|bias)$"
+)
+# Older diffusers files write lora.down / lora.up, not lora_A / lora_B.
+_LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.(?:lora_(?:A|down)(?:\.default)?|lora\.down)\.weight$")
 
 
 def _native_lora_family(family: Optional[str]) -> str:
     fam = family or ""
+    if fam == "qwen-image-edit":
+        return "qwen-image"
     return "flux.3" if fam.startswith("flux.3") else fam
 
 
@@ -1029,6 +1059,8 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    if fam in ("moss-image", "flux.3"):
+        key = key.replace(".lora.down.", ".lora_A.").replace(".lora.up.", ".lora_B.")
     if fam == "moss-image":
         kohya = _MOSS_KOHYA_KEY_RE.match(key)
         if kohya:
@@ -1042,9 +1074,38 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
                 return f"diffusion_model.{new}{name[len(old) :]}"
         if "_stream_modulations." in name:
             return f"diffusion_model.{name.replace('.linear.', '.lin.')}"
+    elif fam in _NATIVE_LORA_LAYER_RE:
+        key = key.removeprefix("base_model.model.")
+        if key.startswith(_KOHYA_LORA_PREFIXES):
+            return key  # sd.cpp reads the underscores itself
+        if fam == "krea-2":
+            key = re.sub(r"(txtfusion\.(?:layerwise|refiner))\.blocks\.", r"\1_blocks.", key)
+            key = _KREA2_UNNAMED_PARAM_RE.sub(
+                lambda m: m[1] + (".lin" if ".mod" in m[1] else ".scale"), key
+            )
     else:
         return key
     return f"transformer.{key}" if _NATIVE_LORA_LAYER_RE[fam].match(key) else key
+
+
+def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
+    """Whether the file adapts layers sd.cpp would skip: ``family`` lacks them, or they are another width."""
+    from .diffusion_lora_files import _strip
+
+    fam = _native_lora_family(family)
+    width = _NATIVE_LORA_WIDTH.get(fam)
+    if width is None:
+        return False
+    for key, info in header.items():
+        name = _strip(native_lora_key(key, family))
+        if not _ADAPTER_KEY_RE.search(name) or _TEXT_ENCODER_KEY_RE.match(name):
+            continue
+        if not _NATIVE_LORA_LAYER_RE[fam].match(name):
+            return True
+        down = _LORA_DOWN_KEY_RE.match(name)
+        if down and _ATTENTION_INPUT_RE.fullmatch(down[1]) and info["shape"][1] != width:
+            return True
+    return False
 
 
 def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
@@ -1052,16 +1113,25 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
     from .diffusion_lora_files import _strip
 
     layers = _NATIVE_LORA_LAYER_RE[_native_lora_family(family)]
-    if any(".dora_scale" in key or ".lora_magnitude_vector" in key for key in header):
+    dora = (".dora_scale", ".lora_magnitude_vector", ".magnitude")
+    if any(mark in key for key in header for mark in dora):
         raise LoraSelectionError(
             f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
         )
     stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
     if not stems:
         raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
+    if _is_for_another_model(header, family):
+        raise LoraSelectionError(
+            f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
+        )
     if any("norm_out.linear.lokr_" in key or "norm_out.linear.hada_" in key for key in stems):
         raise LoraSelectionError(
             f"{name} adapts norm_out with a LoKr / LoHa, which the native sd.cpp engine cannot apply to {family}."
+        )
+    if family == "krea-2" and any(re.search(r"[._]attn[._](?:to_)?qkv\.", key) for key in stems):
+        raise LoraSelectionError(
+            f"{name} adapts Krea 2's q, k and v as one layer, which the native sd.cpp engine cannot apply."
         )
     full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
     if full:
@@ -1141,10 +1211,13 @@ def write_native_lora_copy(
     dst: Path,
     family: Optional[str],
     name: str = "",
+    kept: Optional[KeptLoraCopies] = None,
 ) -> bool:
     """Write ``src`` to ``dst`` as sd.cpp needs it. False, nothing written, if it works as is.
-    A needed copy that cannot be written raises."""
+    A needed copy that cannot be written raises. ``kept`` spares the writing when it holds this very copy."""
     name = name or Path(src).name
+    source = _kept_source(src, family)
+    before = file_identity(src)
     strict = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
     try:
         header_len, original = _read_safetensors_header(src)
@@ -1180,7 +1253,7 @@ def write_native_lora_copy(
         info["data_offsets"]
         for key, info in original.items()
         if _native_lora_family(family) == "flux.3"
-        and ("norm_out.linear.lora_B" in key or "norm_out.linear.lora_up" in key)
+        and re.search(r"norm_out\.linear\.lora(?:_B|[._]up)", key)
     ]
     new_header = dict(header)
     cursor = data_end
@@ -1197,6 +1270,9 @@ def write_native_lora_copy(
         cursor += 4
     blob = json.dumps(new_header, separators = (",", ":")).encode("utf-8")
     blob += b" " * (-len(blob) % 8)
+    made_for = (before, blob, scale_bytes)
+    if kept is not None and before is not None and kept.link(source, made_for, dst):
+        return True
     tmp = dst.with_name(dst.name + ".partial")
     try:
         with open(src, "rb") as fin, open(tmp, "wb") as fout:
@@ -1231,7 +1307,14 @@ def write_native_lora_copy(
     except BaseException:
         _unlink_quietly(tmp)
         raise
+    # A source that changed during the copy may have given a mix of both files.
+    if kept is not None and before is not None and file_identity(src) == before:
+        kept.keep(source, made_for, dst)
     return True
+
+
+def _kept_source(path: str, family: Optional[str]) -> tuple[Optional[str], str]:
+    return family, os.path.realpath(path)
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -1247,6 +1330,7 @@ def materialize_native_dir(
     *,
     real_files: bool = False,
     family: Optional[str] = None,
+    kept: Optional[KeptLoraCopies] = None,
 ) -> list[ResolvedLora]:
     """Populate ``dest`` with symlinks (copy fallback) to the resolved LoRA files.
 
@@ -1256,8 +1340,11 @@ def materialize_native_dir(
     ``real_files``: hard links (copy fallback) instead of symlinks. sd-server (master-982+) canonicalizes
     each file under ``--lora-model-dir`` and skips one that resolves outside it, so a symlink into the
     LoRA cache is never listed and a request naming it is rejected.
+    ``kept`` holds the converted files of the previous request; afterwards those of this one.
     """
     dest.mkdir(parents = True, exist_ok = True)
+    if kept is not None:
+        kept.begin(_kept_source(r.path, family) for r in resolved)
     used: set[str] = set()
     out: list[ResolvedLora] = []
     for r in resolved:
@@ -1274,7 +1361,7 @@ def materialize_native_dir(
         link = dest / f"{alias}{ext}"
         if link.exists() or link.is_symlink():
             link.unlink()
-        if ext == ".safetensors" and write_native_lora_copy(r.path, link, family, r.id):
+        if ext == ".safetensors" and write_native_lora_copy(r.path, link, family, r.id, kept):
             out.append(ResolvedLora(r.id, alias, str(link), r.fmt, r.weight))
             continue
         try:
@@ -1312,7 +1399,7 @@ def _fmt_weight(w: float) -> str:
     return s or "0"
 
 
-# Families sd-cli LoRA name conversion supports (not Qwen-Image); substring match. Qwen-Image-2.1's diffusers keys are
+# Families sd-cli LoRA name conversion supports; substring match. Qwen-Image-2.1's diffusers keys are
 # the GGUF's tensor names, and sd.cpp folds proj / gate_layer into the fused img_mlp.gate_up (upstream #2057).
 _NATIVE_LORA_FAMILY_TOKENS = (
     "flux.1",
@@ -1327,6 +1414,8 @@ _NATIVE_LORA_FAMILY_TOKENS = (
     "sd3",
     "stable-diffusion",
 )
+# Matched whole: Qwen-Image-Layered shares the name but no LoRA was checked on it.
+NATIVE_LORA_FAMILIES = ("krea-2", "qwen-image", "qwen-image-edit")
 # Adapters bake on the dense transformer BEFORE torchao quantize_ + compile: peft's
 # TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
@@ -1391,7 +1480,7 @@ def lora_unavailable_reason(
             return None
         return f"The MLX engine does not apply LoRAs to {name} yet."
     if engine == "sd_cpp":
-        if any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
+        if fam in NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
             return None
         if fam == "minimax-h3-image":
             # sd-cli has no key mapping for this DiT's adapters; the diffusers engine merges them at load.

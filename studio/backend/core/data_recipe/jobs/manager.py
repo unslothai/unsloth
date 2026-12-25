@@ -15,6 +15,7 @@ from core.training.account_jobs import (
     worker_alive,
 )
 from utils.account_context import account_thread
+from utils.paths.path_utils import STAT_SETTLE_NS, settled_stat_key as _stat_key
 import asyncio
 import json
 import os
@@ -130,15 +131,7 @@ class Subscription:
 _SHARD_ROWS_CACHE: dict[str, tuple[tuple, tuple[tuple[str, int], ...]]] = {}
 _SHARD_ROWS_CACHE_MAX = 8
 _SHARD_ROWS_CACHE_LOCK = threading.Lock()
-# A stamp this close to the read may hide a same-tick write, so it is never trusted.
-_SHARD_ROWS_SETTLE_NS = 2_000_000_000
-
-
-def _stat_key(path: str, settled_before_ns: int) -> tuple | None:
-    st = os.stat(path)
-    if st.st_mtime_ns >= settled_before_ns or st.st_ctime_ns >= settled_before_ns:
-        return None
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+_SHARD_ROWS_SETTLE_NS = STAT_SETTLE_NS
 
 
 def _shard_rows_signature(

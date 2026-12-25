@@ -27,6 +27,7 @@ CELLS = {
     "g24": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g16_rocm": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q38_rocm24": "rocm-linux|qwen38_27b_q4kxl|v24|g4|r64|pin_oi_lib",
+    "q38_r9700": "rocm-linux|qwen38_27b_q4kxl|v32|g4|r64|pin_oi_lib",
     "g16_rocm_hip": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_pin_oi",
     "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
     "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
@@ -64,11 +65,13 @@ ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
+LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
 KV_LEND_KEEPS = tuple(f"{KV_LEND}_{n}" for n in ("KEEP", "SHRINK", "SHRINK_FIRST", "STEP"))
 POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
 HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
 HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
+HIP_WIDE = "GGML_HIP_MMVQ_WIDE"
 EARLY_RES = "LLAMA_MOE_CACHE_EARLY_RESIDENT"
 SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
 BSUM = "LLAMA_LOGITS_BSUM"
@@ -87,6 +90,7 @@ PINS = (
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("pin_oi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
@@ -176,7 +180,7 @@ def test_build_without_the_switches_is_left_alone(plans):
         if k
         not in PINS
         + KV_LEND_KEEPS
-        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
+        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE, LOGITS_PRESERVE)
     }
     assert on == stock
     # Same plan apart from the added env and the larger --fit-target.
@@ -351,6 +355,14 @@ def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
         assert _env(plans[key], "GGML_CPU_Q8_THREE") is None, key
 
 
+def test_text_only_retry_carries_the_logits_guard_too(tmp_path):
+    retry = {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    row = H.plan_variants(tmp_path, [([CELLS["g12"]], {}, retry)])[0][CELLS["g12"]][0]
+    assert row["retry_via_start"]
+    for env in (row["env_added"], row["retry_env_added"]):
+        assert (env[f"{KV_LEND}_KEEP"], env[LOGITS_PRESERVE]) == ("2", "0")
+
+
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
     lending = ("g12", "g12_no_keep", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
     for key in lending:
@@ -381,6 +393,14 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
             for k in (lend, plain)
         ]
         assert argv[0] == argv[1], lend
+
+
+def test_hip_mmvq_wide_reaches_qwen38_27b_on_the_r9700_only(plans):
+    assert "--spec-type" in plans["q38_r9700"]["argv"]
+    for key in CELLS:
+        assert _env(plans[key], HIP_WIDE) == ("1" if key == "q38_r9700" else None), key
+    assert _env(plans["q38_r9700"], HIP_MULTI) == "1"
+    assert _env(plans["q38_rocm24"], HIP_MULTI) is None
 
 
 def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):

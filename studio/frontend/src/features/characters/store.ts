@@ -7,7 +7,7 @@ import type { ThreadScopedSettings } from "@/features/chat/utils/thread-scoped-s
 import {
   getChatIndex,
   getChatScene,
-  listCharacters,
+  listCharactersSince,
   listPersonas,
   updateChatScene,
   type ScenePatch,
@@ -49,6 +49,8 @@ const sceneWrites = new Map<string, Promise<unknown>>();
 // Bumped by every saved scene write, so a read that started before one never replaces its result.
 const sceneWriteGen = new Map<string, number>();
 let refreshPromise: Promise<void> | null = null;
+// The map the last listing left and its tag. Any edit here replaces the map, and the next refresh reads it all again.
+let listed: { characters: Record<string, Character>; etag: string | null } | null = null;
 let personasPromise: Promise<void> | null = null;
 let indexPromise: Promise<void> | null = null;
 // Bumped on sign-out: an answer to a request made before it belongs to the previous account.
@@ -78,11 +80,16 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
     if (refreshPromise) return refreshPromise;
     if (get().status === "idle") set({ status: "loading" });
     const started = epoch;
-    refreshPromise = listCharacters()
-      .then((list) => {
+    refreshPromise = listCharactersSince(listed?.characters === get().characters ? listed.etag : null)
+      .then((result) => {
         if (started !== epoch) return;
+        if (!result) {
+          set({ status: "ready" });
+          return;
+        }
         const known = get().characters;
-        const characters = mergeCharacters(known, list);
+        const characters = mergeCharacters(known, result.characters);
+        listed = { characters, etag: result.etag };
         // Deleted in another tab: a temporary chat still holding one could never be saved.
         for (const id of Object.keys(known)) if (!(id in characters)) get().remove(id);
         if (characters === known) set({ status: "ready" });
@@ -241,6 +248,7 @@ if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     epoch += 1;
     refreshPromise = null;
+    listed = null;
     personasPromise = null;
     indexPromise = null;
     inflightScenes.clear();

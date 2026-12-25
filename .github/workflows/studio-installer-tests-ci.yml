@@ -19,6 +19,8 @@ on:
       - 'tests/studio/*.ps1'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
+      # tests/conftest.py loads it.
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'tests/test_cli_chat_compare_precision.py'
       - 'tests/test_datasets_audio_fallback.py'
@@ -63,6 +65,7 @@ on:
       - 'studio/backend/utils/claude_desktop.py'
       - 'studio/backend/utils/code_integrity.py'
       - 'studio/backend/utils/coding_agents.py'
+      - 'studio/backend/utils/docker_data.py'
       - 'studio/backend/utils/pid_records.py'
       - 'studio/backend/utils/hardware/hardware.py'
       - 'studio/backend/utils/hf_cache_settings.py'

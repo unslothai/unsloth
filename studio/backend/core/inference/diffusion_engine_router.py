@@ -926,6 +926,7 @@ def select_and_activate_engine(
     engine: Optional[str] = None,
     with_loras: bool = False,
     mlx_blocker: Optional[str] = None,
+    outgrows_mac: bool = False,
 ) -> Any:
     """Pick + activate the engine for loading ``fam`` on this host; return the engine.
 
@@ -939,7 +940,8 @@ def select_and_activate_engine(
 
     On an Apple Silicon Mac the MLX engine is tried first unless UNSLOTH_DIFFUSION_MLX=0 (``mlx_selection``, which
     needs ``gguf_filename`` to judge the quant, and ``mlx_blocker`` for a load option MLX cannot honour); a refusal is
-    recorded and the choice below runs unchanged.
+    recorded and the choice below runs unchanged. ``outgrows_mac`` (``mac_native_route.gguf_outgrows_mac``) makes the
+    native engine eligible for a GGUF PyTorch would refuse there.
     """
     requested = _requested_engine(engine)
     refuse_engine_pick(fam, engine = engine, model_kind = model_kind)
@@ -992,7 +994,8 @@ def select_and_activate_engine(
         prefer_native = True
         gpu_ordinal = None
     # CPU always native-eligible; MPS only when enabled; a GPU backend never, unless forced
-    policy_eligible = backend == "cpu" or (backend == "mps" and mps_enabled) or prefer_native
+    mps_native = backend == "mps" and (mps_enabled or outgrows_mac)
+    policy_eligible = backend == "cpu" or mps_native or prefer_native
     fam_ok = family_sd_cpp_supported(fam)
 
     binary = None
@@ -1104,6 +1107,11 @@ def select_and_activate_engine(
     )
     if choice == ENGINE_SD_CPP:
         lora_guard(choice)
+        if outgrows_mac and not mps_enabled and not prefer_native:
+            logger.info(
+                "%s is too large for PyTorch on this Mac; using the native engine (Engine: Diffusers keeps PyTorch)",
+                gguf_filename,
+            )
         return _activate(ENGINE_SD_CPP, None)
 
     if not policy_eligible:
@@ -1125,7 +1133,9 @@ def select_and_activate_engine(
     lora_guard(choice)
     if requested == ENGINE_SD_CPP or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
-        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}.")
+        failure = None if binary or server_binary else last_native_start_failure()
+        detail = f" ({failure[1]})" if failure and not incapable_build else ""
+        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}{detail}.")
     if before_fallback is not None:
         before_fallback()
     return _activate(ENGINE_DIFFUSERS, reason)
@@ -1347,6 +1357,7 @@ def predict_engine(
     engine: Optional[str] = None,
     with_loras: bool = False,
     mlx_blocker: Optional[str] = None,
+    outgrows_mac: bool = False,
 ) -> str:
     """The engine a load of ``fam`` would select on this host, WITHOUT any side effect. ``engine`` is the load's own
     pick, as in ``select_and_activate_engine``; a pick selection would refuse raises the same ValueError here.
@@ -1402,7 +1413,8 @@ def predict_engine(
     if off_torch_sd_cpp_device(backend) is not None:
         prefer_native = True
         gpu_ordinal = None
-    policy_eligible = backend == "cpu" or (backend == "mps" and mps_enabled) or prefer_native
+    mps_native = backend == "mps" and (mps_enabled or outgrows_mac)
+    policy_eligible = backend == "cpu" or mps_native or prefer_native
     if not (policy_eligible and family_sd_cpp_supported(fam)):
         lora_guard(ENGINE_DIFFUSERS)
         return ENGINE_DIFFUSERS
@@ -1525,7 +1537,7 @@ def annotate_status(status: dict[str, Any]) -> dict[str, Any]:
 def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     """Engine-choice status for the Images page: the env pin wins over the pick; native needs a GGUF
     of an sd.cpp family (binary checked on reload, not on poll); reload may enable LoRA."""
-    from .diffusion_lora import supports_lora
+    from .diffusion_lora import NATIVE_LORA_FAMILIES, supports_lora
 
     fam = None
     if status.get("loaded") and status.get("model_kind") == "gguf" and status.get("family"):
@@ -1546,8 +1558,10 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
         and family_sd_cpp_supported(fam)
         and not status.get("component_files")
     )
+    # PyTorch takes LoRAs on these families, and is far faster on a card.
     lora_via_native = bool(
         native_eligible
+        and fam.name not in NATIVE_LORA_FAMILIES
         and status.get("engine") != ENGINE_SD_CPP
         and not status.get("supports_lora")
         and supports_lora(
@@ -1557,9 +1571,11 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "engine_forced": env_forced_engine(),
         "native_engine_eligible": native_eligible,
-        "gguf_diffusers_allowed": not host_runs_gguf_native_only(),
         "lora_via_native": lora_via_native,
     }
+    if native_eligible:
+        # The Engine select shows only then; asked on an idle poll, this imported torch for every open chat page.
+        out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
     if status.get("loaded") and status.get("engine"):
         # The Advanced Engine select's provenance, in the shape of the other resolved controls.
         resolved = dict(status.get("resolved") or {})

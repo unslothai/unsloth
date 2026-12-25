@@ -255,9 +255,49 @@ class _Segments:
             if kind == "graph":
                 with _BACKEND.device(b):
                     a.replay()
+            elif kind == "call":
+                a()
             else:
                 # Eager cross-card copy: PyTorch orders it after src's stream and before dst's.
                 a.copy_(b)
+
+
+def _record_between_fills(pool, fn, experts):
+    """One graph per stretch between two layers' expert copies (offload_layers, unsloth_zoo.offloaded_experts): which
+    experts a layer needs is known on the host only, so that copy runs eagerly between the replays."""
+    segments, card, opened = _Segments(), _BACKEND.current_device(), []
+
+    def begin():
+        opened.append(_BACKEND.new_graph())
+        _BACKEND.begin_on(opened[-1], pool, card)
+
+    def end():
+        graph = opened.pop()
+        _BACKEND.end_on(graph)
+        segments.parts.append(("graph", graph, card))
+
+    def cut(fill):
+        end()
+        fill()
+        segments.parts.append(("call", fill, None))
+        begin()
+
+    experts.cut = cut
+    try:
+        begin()
+        out = fn()
+        end()
+    except BaseException:
+        # End the invalidated capture, but report what broke it, not the capture_end error.
+        if opened and _BACKEND.capturing():
+            try:
+                _BACKEND.end_on(opened.pop())
+            except Exception:
+                pass
+        raise
+    finally:
+        experts.cut = None
+    return segments, out
 
 
 _RECORDING = threading.Lock()
@@ -831,6 +871,7 @@ class _State:
         self.graphs = collections.OrderedDict()
         self.pool = None
         self.others = ()
+        self.experts = None
         self.mempools = {}
         self.side = {}
         self.fp_reason = None
@@ -2070,7 +2111,7 @@ def _param_devices(model):
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
     exempt.update(_int8_host_masters(model))
     # So are host n-gram (Qwen4 PLE) and per-layer (Gemma 3n / 4) tables: their rows are looked up before the replay.
-    exempt.update(id(m.ngram_embedding.weight) for m in _host_ngram_modules(model))
+    exempt.update(_host_ngram_weights(model))
     exempt.update(id(p) for table in _host_tables(model) for p in table.parameters())
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
@@ -2097,8 +2138,12 @@ def _fingerprint(model, state = None):
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
-    exempt = exempt | {id(m.ngram_embedding.weight) for m in _host_ngram_modules(model)}
+    exempt = exempt | _host_ngram_weights(model)
     exempt = exempt | {id(p) for table in _host_tables(model) for p in table.parameters()}
+    # A frozen table has no parameters, on the card too: a rebound one re-captures.
+    for module in _ngram_modules(model):
+        if _is_frozen_table(module.ngram_embedding):
+            items.append(id(module.ngram_embedding.frozen_table_store))
     masters = _int8_host_masters(model)
     for p in model.parameters():
         if id(p) in exempt:
@@ -2134,6 +2179,10 @@ def _fingerprint(model, state = None):
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
             items.append((id(module), tuple(sorted((str(k), v) for k, v in scaling.items()))))
+        for name in ("_unsloth_fp8_lora", "_unsloth_gguf_int8_codes"):
+            codes = module.__dict__.get(name)
+            if codes is not None:
+                items.append(G._quant_ident(codes))
         # Packed bases decode on every .weight read; their bytes are keyed above via model.parameters().
         base = module
         while "base_layer" in base._modules:
@@ -2143,10 +2192,7 @@ def _fingerprint(model, state = None):
         weight = getattr(module, "weight", None)
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
-            absmax = getattr(quant_state, "absmax", None)
-            items.append(
-                (id(quant_state), absmax.data_ptr() if isinstance(absmax, torch.Tensor) else None)
-            )
+            items.append((id(quant_state), G._quant_ident(quant_state)))
     adapters = G._adapter_state(model)
     if adapters is None:
         if state is not None:
@@ -2154,6 +2200,10 @@ def _fingerprint(model, state = None):
         return None
     items.extend(adapters)
     items.append(G.WEIGHTS_EPOCH)
+    from ._decode_promote import cached_experts
+
+    # Its stacks can come back at the same addresses, but a kept graph copies through the reader it was captured with.
+    items.append(getattr(cached_experts(model), "serial", None))
     return tuple(items)
 
 
@@ -2287,23 +2337,46 @@ _NGRAM_ROWS = "_unsloth_host_ngram_rows"
 _NGRAM_MODULES = "_unsloth_ngram_modules"
 
 
-def _host_ngram_modules(model):
-    """Qwen4 PLE n-gram embeddings whose table stays in host RAM (transformers' `_no_placement_params`): the
-    forward looks the rows up on the host and copies them back, which a graph cannot record. The module
-    scan runs once per model; placement is read per call (model.to() may move a table)."""
+def _ngram_modules(model):
+    """Qwen4 PLE n-gram embeddings; the module scan runs once per model."""
     found = model.__dict__.get(_NGRAM_MODULES)
     if found is None:
         found = []
         for module in model.modules():
             table = module.__dict__.get("_modules", {}).get("ngram_embedding")
             if (
-                isinstance(table, torch.nn.Embedding)
+                (isinstance(table, torch.nn.Embedding) or _is_frozen_table(table))
                 and type(getattr(module, "layer_idx", None)) is int
                 and type(getattr(module, "context_len", None)) is int
             ):
                 found.append(module)
         model.__dict__[_NGRAM_MODULES] = found
-    return [m for m in found if _is_host_param(m.ngram_embedding.weight)]
+    return found
+
+
+def _host_ngram_modules(model):
+    """Those whose table stays in host RAM (transformers' `_no_placement_params`): the forward looks the rows up
+    on the host and copies them back, which a graph cannot record. Read per call: model.to() may move a table."""
+    return [m for m in _ngram_modules(model) if _on_host(m.ngram_embedding)]
+
+
+def _is_frozen_table(module):
+    """unsloth_zoo's parameter-free table (UnslothFrozenTableEmbedding): a GGUF's or a large checkpoint's n-gram rows,
+    read from the mapped file on the host."""
+    return getattr(module, "frozen_table_store", None) is not None
+
+
+def _on_host(table):
+    if not _is_frozen_table(table):
+        return _is_host_param(table.weight)
+    card = torch.device(_BACKEND.device_type, _BACKEND.current_device() or 0)
+    return not table.frozen_table_store.resident_on(card)
+
+
+def _host_ngram_weights(model):
+    # A frozen table's `weight` is a new meta tensor per read, not a parameter.
+    tables = [m.ngram_embedding for m in _host_ngram_modules(model)]
+    return {id(table.weight) for table in tables if not _is_frozen_table(table)}
 
 
 _TABLE_OWNERS = "_unsloth_per_layer_table_owners"
@@ -2558,6 +2631,14 @@ def decode_step(
         with _BACKEND.device(index):
             return decode_step(model, forward, kwargs, eager_regions)
 
+    from ._decode_promote import cached_experts
+
+    experts = state.experts = cached_experts(model)
+    if experts is not None and not hasattr(experts, "cut"):
+        return _refusal(state, "this unsloth_zoo cannot cut a graph where it copies experts")
+    if experts is not None and experts.many(int(ids.shape[0])):
+        return _refusal(state, "offload_layers streams whole expert stacks in this step")
+
     from ..kernels import utils as K
 
     if state.recheck or state.optimizer_steps != K._OPTIMIZER_STEPS:
@@ -2574,6 +2655,8 @@ def decode_step(
         state.optimizer_steps = K._OPTIMIZER_STEPS
     elif state.fingerprint is None:
         return _refusal(state, state.fp_reason or "not one CUDA device / adapters")
+    if experts is not None and state.others:  # known from the fingerprint
+        return _refusal(state, "offload_layers copies experts on several cards")
 
     kwargs = _host_embeds(
         model,
@@ -2843,7 +2926,11 @@ def _capture(state, key, forward, kwargs, leaves, cache):
             try:
                 # A growable cache never grows inside a capture (its host counter is past the step here).
                 with KV.frozen():
-                    if side:
+                    if state.experts is not None:
+                        graph, static_outputs = _record_between_fills(
+                            state.pool, lambda: forward(**static_kwargs), state.experts
+                        )
+                    elif side:
                         graph, static_outputs = _BACKEND.record(
                             state.pool,
                             lambda: forward(**static_kwargs),

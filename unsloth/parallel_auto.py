@@ -15,7 +15,7 @@ A LoRA / QLoRA load that does not fit takes DDP + from_pretrained(offload_layers
 when block swap can stream it: at most half of the weights over the GPU budget, no NVLink between the GPUs
 (NVML; on ROCm, KFD's XGMI topology; unknown keeps FSDP2), one node, enough host RAM per local rank, and
 UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4 (Qwen3-8B 16-bit LoRA:
-12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, as native FSDP2 refuses block swap.
+12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, which swaps whole layers.
 """
 
 from __future__ import annotations
@@ -1723,7 +1723,7 @@ def resolve_for_load(loader, args, kwargs):
         name = call.get("model_name") or call.get("pretrained_model_name_or_path")
         if not isinstance(name, str):
             raise ValueError(f"model_name {name!r} is not a checkpoint name or path")
-        # Before the gguf_file route: native FSDP2 refuses block swap whatever the checkpoint format.
+        # Before the gguf_file route, whatever the checkpoint format.
         requested = call.get("offload_layers", call.get("block_swap_layers"))
         if (
             isinstance(requested, int)
@@ -1733,16 +1733,16 @@ def resolve_for_load(loader, args, kwargs):
         ):
             raise _Route(
                 DDP,
-                f"offload_layers = {requested} streams decoder layers from host RAM (block swap), which native "
-                "FSDP2 refuses, so DDP",
+                f"offload_layers = {requested} streams decoder layers from host RAM (block swap), so "
+                "the weights need no sharding and DDP is used",
             )
         if call.get("gguf_file"):
             if requested == "auto" and call.get("gguf_packed") and not call.get("full_finetuning"):
-                # The loader sizes the packed layers from the GGUF itself; FSDP2 refuses any "auto" rank.
+                # The loader sizes the packed layers from the GGUF itself.
                 raise _Route(
                     DDP,
                     "offload_layers = 'auto' on a gguf_packed = True load streams decoder layers from host RAM "
-                    "(block swap), which native FSDP2 refuses, so DDP",
+                    "(block swap), so the weights need no sharding and DDP is used",
                 )
             _gguf_route(call)
         probe["refusal"] = _block_swap_refusal(call)

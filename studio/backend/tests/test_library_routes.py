@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -913,6 +914,28 @@ def test_every_hidden_chat_copy_keeps_its_overlay(client, monkeypatch):
     assert (item["favorite"], item["name"]) == (True, "Mine")
 
 
+def test_a_chat_copy_changed_after_it_was_made_is_still_that_image(client, monkeypatch):
+    """Windows keeps a file's creation and last change apart, and tells one for its name, the other once it is open."""
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Changed later")
+    times = os.stat(copy)
+    time.sleep(0.05)
+    os.utime(copy, ns = (times.st_atime_ns, times.st_mtime_ns))
+    with open(copy, "rb") as handle:
+        assert library._file_version(os.fstat(handle.fileno())) == library._file_version(
+            os.lstat(copy)
+        )
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    library_db.update_entry(
+        sandbox, favorite = True, name = "Mine", fingerprint = library.fingerprint(sandbox)
+    )
+    items = _items(client)[0]
+    assert sandbox not in items
+    assert (items[f"image:{image}"]["favorite"], items[f"image:{image}"]["name"]) == (True, "Mine")
+    assert _delete(client, f"image:{image}") == 200
+    assert not os.path.exists(copy)
+
+
 def test_refresh_during_unfavorite_preserves_the_write(client, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -1718,6 +1741,87 @@ def test_an_upload_is_copied_into_a_project_under_its_own_name(client, project, 
     assert Path(result["path"]).read_text() == "x"
 
 
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_a_changed_note_is_added_beside_its_older_copy(client, project, monkeypatch, dir_fd):
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    [note] = _upload(client, ("packing.md", b"tent\n", "text/markdown"))
+    add = lambda: _post(client, "items/project", id = note, projectId = "p1").json()  # noqa: E731
+    write = lambda text: client.put(  # noqa: E731
+        f"/api/library/uploads/{note.partition(':')[2]}/text", json = {"text": text}
+    )
+    in_project = lambda: {f.stem[-4:]: f.read_text() for f in (project / "files").iterdir()}  # noqa: E731
+    assert add() == {"already": False}
+    [first] = in_project()
+    assert write("tent\nstove\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project() == {first: "tent\n", " (2)": "tent\nstove\n"}
+    assert add() == {"already": True}
+    assert write("tent\nstore\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project()[" (3)"] == "tent\nstore\n"
+    assert write("tent\n").status_code == 200
+    assert add() == {"already": True} and len(in_project()) == 3
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no FIFOs on this OS")
+@pytest.mark.parametrize("dir_fd", [True, False])
+@pytest.mark.parametrize("swap", ["link", "folder link", "fifo"])
+def test_a_project_copy_swapped_before_it_is_compared_is_not_read(
+    project, tmp_path, monkeypatch, dir_fd, swap
+):
+    import threading
+
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    (tmp_path / "outside").mkdir()
+    (project / "files").mkdir()
+    source = _file(tmp_path / "x.txt", "x")
+    outside = _file(tmp_path / "outside" / "x.txt", "x")
+    copied = _file(project / "files" / "x.txt", "older")
+    helper = "_copy_with_dir_fd" if gallery_projects._USE_DIR_FD else "_copy_by_path"
+    copy = getattr(gallery_projects, helper)
+
+    def copy_then_swap(*args):
+        already = copy(*args)
+        if args[-1] != "x.txt":
+            return already
+        if swap == "folder link":
+            copied.parent.rename(project / "moved")
+            copied.parent.symlink_to(outside.parent, target_is_directory = True)
+            return already
+        copied.unlink()
+        copied.symlink_to(outside) if swap == "link" else os.mkfifo(copied)
+        return already
+
+    monkeypatch.setattr(gallery_projects, helper, copy_then_swap)
+    outcome = []
+
+    def add():
+        with open(source, "rb") as handle:
+            try:
+                outcome.append(
+                    gallery_projects.copy_into_project(
+                        handle, "p1", "files", "x.txt", new_versions = True
+                    )
+                )
+            except OSError:
+                outcome.append("refused")
+
+    worker = threading.Thread(target = add, daemon = True)
+    worker.start()
+    worker.join(5)
+    if swap == "folder link":
+        assert outcome == ["refused"]
+        assert [f.name for f in outside.parent.iterdir()] == ["x.txt"]
+    else:
+        beside = project / "files" / "x (2).txt"
+        assert outcome == [{"path": str(beside), "already": False}]
+        assert beside.read_text() == "x"
+
+
 def test_a_project_whose_folder_is_gone_is_named_when_adding_to_it(
     client, project, tmp_path, monkeypatch
 ):
@@ -1787,6 +1891,76 @@ def test_names_written_to_disk_are_valid_on_windows(name, safe):
     project_name = library.safe_file_name(name, item_id = "upload:x")
     assert not _bad_name(project_name), project_name
     assert len(_tmp_name(project_name).encode()) <= 255
+
+
+def _add_to_project(
+    client,
+    project,
+    item_id,
+    folder = "files",
+) -> list:
+    import hashlib
+
+    response = _post(client, "items/project", id = item_id, projectId = "p1")
+    assert response.status_code == 200, response.text
+    mark = f"-{hashlib.sha1(item_id.encode()).hexdigest()[:8]}"
+    return sorted(path.name.replace(mark, "") for path in (project / folder).iterdir())
+
+
+@pytest.mark.parametrize(
+    "own, given, kept",
+    [
+        ("Untitled note.md", "House rules", "House rules.md"),
+        ("Untitled note.md", "House rules.md", "House rules.md"),
+        ("SCAN.PDF", "Rental contract.pdf", "Rental contract.pdf"),
+        ("scan.pdf", "Taxes v1.2", "Taxes v1.2.pdf"),
+        ("scan.pdf", "Rent 2026/27", "Rent 2026 27.pdf"),
+        ("scan.pdf", "Q&A: what?", "Q&A what.pdf"),
+        ("Makefile", "Build steps", "Build steps"),
+    ],
+)
+def test_a_renamed_upload_keeps_its_name_in_a_project(client, project, own, given, kept):
+    [item] = _upload(client, (own, b"x", "application/octet-stream"))
+    _patch(client, id = item, name = given)
+    assert _add_to_project(client, project, item) == [kept]
+    assert _add_to_project(client, project, item) == [kept]
+    _patch(client, id = item, favorite = True)
+    assert _add_to_project(client, project, item) == [kept]
+
+
+def test_a_renamed_chat_file_keeps_its_name_in_a_project_but_a_newer_one_does_not_get_it(
+    client, project, monkeypatch
+):
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    _directory, path = _sandbox_chat("out.csv", b"july,412")
+    _patch(client, id = "sandbox:t-lib:out.csv", name = "July spending")
+    assert _add_to_project(client, project, "sandbox:t-lib:out.csv") == ["July spending.csv"]
+    _file(Path(path + ".new"), "august,398")
+    os.replace(path + ".new", path)
+    names = _add_to_project(client, project, "sandbox:t-lib:out.csv")
+    assert names == ["July spending.csv", "out.csv"]
+
+
+def test_a_renamed_chat_picture_keeps_its_name_in_a_project(client, project, monkeypatch):
+    import storage.studio_db as studio_db
+
+    data = base64.b64encode(_png(4, 4, "RGB")).decode()
+    picture = {
+        "id": "pic",
+        "type": "image",
+        "name": "Chat image",
+        "content": [{"type": "image", "image": f"data:image/png;base64,{data}"}],
+    }
+    monkeypatch.setattr(studio_db, "get_chat_attachment", lambda *_ids: picture)
+    _patch(client, id = "attachment:m:pic", name = "Boiler label")
+    names = _add_to_project(client, project, "attachment:m:pic", "images")
+    assert names == ["Boiler label.png"]
+
+
+def test_a_renamed_gallery_image_keeps_its_stored_name_in_a_project(client, project):
+    image = _gallery_image("A red fox")
+    _patch(client, id = f"image:{image}", name = "Fox")
+    assert _add_to_project(client, project, f"image:{image}", "images") == [f"{image}.png"]
 
 
 def test_items_download_as_attachments_under_the_name_they_were_given(client, monkeypatch):

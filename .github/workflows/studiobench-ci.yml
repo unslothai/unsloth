@@ -21,6 +21,7 @@ on:
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
       # The harness drives the shipped frontend through the real backend.
@@ -52,6 +53,7 @@ on:
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
       - 'studio/frontend/**'

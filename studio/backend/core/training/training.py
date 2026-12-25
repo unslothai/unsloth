@@ -39,10 +39,8 @@ from loggers.job_errors import log_job_error
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Optional, Tuple, Any, Callable, Union, TYPE_CHECKING, Literal, Iterator
+from typing import Optional, Any, Callable, Union, Literal, Iterator
 
-if TYPE_CHECKING:
-    import matplotlib.pyplot as plt
 from hub.utils.hf_tokens import hf_token_arg
 from utils.hardware import get_device, prepare_gpu_selection
 from utils.native_path_leases import (
@@ -110,9 +108,6 @@ XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
     )
 )
 
-_pyplot = None
-_pyplot_failed = False
-
 
 def _terminate_descendants(pid: int) -> list:
     """SIGTERM every process *pid* started (recursively) and return them for _reap_descendants.
@@ -171,24 +166,6 @@ class TrainingStatusIdentitySnapshot:
     spawn_in_progress: bool
 
 
-def _load_pyplot():
-    """Deferred so a blocked native wheel (Windows Smart App Control) cannot break server startup."""
-    global _pyplot, _pyplot_failed
-    if _pyplot is not None or _pyplot_failed:
-        return _pyplot
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-
-        _pyplot = plt
-    except Exception as e:
-        _pyplot_failed = True
-        logger.warning("matplotlib unavailable; loss plots disabled", error = str(e))
-    return _pyplot
-
-
 def _coerce_seed(value, default = 3407) -> int:
     """Normalize None / non-int to `default` (transformers.set_seed(None) raises)."""
     if value is None:
@@ -240,16 +217,21 @@ def _regularization_overrides(training_args) -> dict:
     return {k: float(training_args[k]) for k in keys if training_args.get(k)}
 
 
+def tensorboard_run_dir(training_args) -> Path:
+    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
+    if folder in (root, root / "runs"):
+        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    return folder
+
+
 def _tensorboard_overrides(training_args) -> dict:
     """transformers 4 logs to `logging_dir`; 5 reads only the variable, and 5.15 rejects the field."""
     if not training_args.get("enable_tensorboard", False):
         return {}
     from transformers import TrainingArguments
 
-    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
-    if folder in (root, root / "runs"):
-        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    folder = tensorboard_run_dir(training_args)
     os.environ["TENSORBOARD_LOGGING_DIR"] = str(folder)
     return (
         {"logging_dir": str(folder)}
@@ -880,9 +862,6 @@ def _cleanup_cancelled_checkpoints(
 
 _CTX = mp.get_context("spawn")
 
-PLOT_WIDTH = 8
-PLOT_HEIGHT = 3.5
-
 
 @dataclass
 class TrainingProgress:
@@ -1431,7 +1410,6 @@ class TrainingBackend:
         # GRPO: one {step, reward, reward_std, kl, completion_length, rewards} record per logged step.
         self.rl_metric_history: list = []
         self.eval_enabled: bool = False
-        self.current_theme: str = "light"
 
         self.current_job_id: Optional[str] = None
         self.current_start_request_id: Optional[str] = None
@@ -3057,32 +3035,6 @@ class TrainingBackend:
             output_dir = _output_dir_from_resume_checkpoint(resume_from_checkpoint)
         return str(output_dir) if output_dir else None
 
-    @job_read(
-        lambda self, *args, **kwargs: (
-            None,
-            TrainingProgress(status_message = "Busy" if job_busy(self) else "Ready to train"),
-        )
-    )
-    def get_training_status(self, theme: str = "light") -> Tuple:
-        with self._lock:
-            progress = self._progress
-
-        if not (progress.is_training or progress.is_completed or progress.error):
-            return (None, progress)
-
-        plot = self._create_loss_plot(progress, theme)
-        return (plot, progress)
-
-    @job_read(lambda self, *args, **kwargs: None)
-    def refresh_plot_for_theme(self, theme: str) -> "Optional[plt.Figure]":
-        if theme and isinstance(theme, str) and theme in ["light", "dark"]:
-            self.current_theme = theme
-        if self.loss_history:
-            with self._lock:
-                progress = self._progress
-            return self._create_loss_plot(progress, self.current_theme)
-        return None
-
     class _TrainerShim:
         """Minimal shim so routes that access backend.trainer.* still work."""
 
@@ -4215,126 +4167,6 @@ class TrainingBackend:
                     "Training event pump: queue drain failed; finalizing with drained events"
                 )
                 return events
-
-    def _create_loss_plot(
-        self,
-        progress: TrainingProgress,
-        theme: str = "light",
-    ) -> "Optional[plt.Figure]":
-        """Theme-aware training loss plot; returns None when matplotlib is unavailable (loaded lazily)."""
-        plt = _load_pyplot()
-        if plt is None:
-            return None
-        plt.close("all")
-
-        LIGHT_STYLE = {
-            "facecolor": "#ffffff",
-            "grid_color": "#d1d5db",
-            "line": "#16b88a",
-            "text": "#1f2937",
-            "empty_text": "#6b7280",
-        }
-        DARK_STYLE = {
-            "facecolor": "#292929",
-            "grid_color": "#404040",
-            "line": "#4ade80",
-            "text": "#e5e7eb",
-            "empty_text": "#9ca3af",
-        }
-
-        style = LIGHT_STYLE if theme == "light" else DARK_STYLE
-
-        fig, ax = plt.subplots(figsize = (PLOT_WIDTH, PLOT_HEIGHT))
-        fig.patch.set_facecolor(style["facecolor"])
-        ax.set_facecolor(style["facecolor"])
-
-        if self.loss_history:
-            steps = self.step_history
-            losses = self.loss_history
-            scatter_color = "#60a5fa"
-            ax.scatter(
-                steps,
-                losses,
-                s = 16,
-                alpha = 0.6,
-                color = scatter_color,
-                linewidths = 0,
-                label = "Training Loss (raw)",
-            )
-
-            MA_WINDOW = 20
-            window = min(MA_WINDOW, len(losses))
-
-            if window >= 2:
-                cumsum = [0.0]
-                for v in losses:
-                    cumsum.append(cumsum[-1] + float(v))
-
-                ma = []
-                for i in range(len(losses)):
-                    start = max(0, i - window + 1)
-                    denom = i - start + 1
-                    ma.append((cumsum[i + 1] - cumsum[start]) / denom)
-
-                ax.plot(
-                    steps,
-                    ma,
-                    color = style["line"],
-                    linewidth = 2.5,
-                    alpha = 0.95,
-                    label = f"Moving Avg ({ma[-1]:.4f})",
-                )
-
-                leg = ax.legend(frameon = False, fontsize = 9)
-                for t in leg.get_texts():
-                    t.set_color(style["text"])
-
-            ax.set_xlabel("Steps", fontsize = 10, color = style["text"])
-            ax.set_ylabel("Loss", fontsize = 10, color = style["text"])
-
-            if progress.error:
-                title = f"Error: {progress.error}"
-            elif progress.is_completed:
-                loss_str = f"{progress.loss:.4f}" if progress.loss is not None else "--"
-                title = f"Training completed! Final loss: {loss_str}"
-            elif progress.status_message:
-                title = progress.status_message
-            elif progress.step > 0:
-                loss_str = f"{progress.loss:.4f}" if progress.loss is not None else "--"
-                title = f"Epoch: {progress.epoch} | Step: {progress.step}/{progress.total_steps} | Loss: {loss_str}"
-            else:
-                title = "Training Loss"
-
-            ax.set_title(title, fontsize = 11, fontweight = "bold", pad = 10, color = style["text"])
-            ax.grid(True, alpha = 0.4, linestyle = "--", color = style["grid_color"])
-            ax.tick_params(colors = style["text"], which = "both")
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.spines["bottom"].set_color(style["text"])
-            ax.spines["left"].set_color(style["text"])
-        else:
-            display_msg = (
-                progress.status_message
-                if progress.status_message
-                else "Waiting for training data..."
-            )
-            ax.text(
-                0.5,
-                0.5,
-                display_msg,
-                ha = "center",
-                va = "center",
-                fontsize = 16,
-                color = style["empty_text"],
-                transform = ax.transAxes,
-            )
-            ax.set_xticks([])
-            ax.set_yticks([])
-            for spine in ax.spines.values():
-                spine.set_visible(False)
-
-        fig.tight_layout()
-        return fig
 
 
 _training_backend = None

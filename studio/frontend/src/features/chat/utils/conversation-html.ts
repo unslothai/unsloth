@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Marked, type Tokens } from "marked";
+import katex from "katex";
+import {
+  Marked,
+  type MarkedExtension,
+  type TokenizerAndRendererExtension,
+  type Tokens,
+} from "marked";
+import { cjkEmphasisForMarked } from "../../../lib/cjk-emphasis.ts";
 import {
   type ConversationMarkdownMessage,
   roleLabel,
 } from "./conversation-markdown.ts";
+import { type Formula, findFormulas } from "./formulas.ts";
 
 export {
   CONVERSATION_HTML_EXTENSION,
@@ -62,9 +70,10 @@ function safeHref(raw: string): string | null {
   }
 }
 
-const markdown = new Marked({
+const MARKED_OPTIONS: MarkedExtension = {
   async: false,
   gfm: true,
+  ...cjkEmphasisForMarked,
   renderer: {
     html({ text }: Tokens.HTML | Tokens.Tag): string {
       return escapeHtml(text).replace(ALLOWED_RAW_TAG_PATTERN, "<$1$2>");
@@ -88,10 +97,67 @@ const markdown = new Marked({
         : `[${label}]`;
     },
   },
-});
+};
+const markdown = new Marked(MARKED_OPTIONS);
 
-export function markdownToHtml(text: string): string {
-  return markdown.parse(text) as string;
+// Stands in for a formula, so Marked never reads TeX as markdown. The `<` ends a bare link before it.
+const formulaMark = (index: number) => `<\uE000${index}\uE000>`;
+const UNDRAWN_MARK_PATTERN = /&lt;\uE000(\d+)\uE000&gt;/g;
+const LABEL_ENTITY_PATTERN = /&#(36|91|93);/g;
+
+function formulaRule(drawn: readonly string[]): TokenizerAndRendererExtension {
+  return {
+    name: "formula",
+    level: "inline",
+    start: (src) => src.indexOf("<\uE000"),
+    tokenizer(src) {
+      const match = /^<\uE000(\d+)\uE000>/.exec(src);
+      if (!match) return undefined;
+      return { type: "formula", raw: match[0], html: drawn[Number(match[1])] };
+    },
+    renderer: ({ html }) => html ?? "",
+  };
+}
+
+function formulaHtml({ source, tex, display }: Formula, draw: boolean): string {
+  if (draw && tex !== null) {
+    try {
+      return katex.renderToString(tex, {
+        displayMode: display,
+        strict: "ignore",
+        // `false` would print a refused command's name and drop its arguments.
+        trust: () => {
+          throw new Error("untrusted");
+        },
+      });
+    } catch {
+      // KaTeX cannot draw it: show it as written.
+    }
+  }
+  return `<span class="formula${display ? " formula-display" : ""}">${escapeHtml(source)}</span>`;
+}
+
+export function markdownToHtml(text: string, drawFormulas = false): string {
+  const source = text.replace(/\r\n?/g, "\n");
+  const formulas = findFormulas(source);
+
+  let marked = "";
+  let last = 0;
+  for (const [index, { start, end, display }] of formulas.entries()) {
+    const gap = display && (start === 0 || source[start - 1] === "\n") ? "\n" : "";
+    marked += `${source.slice(last, start)}${gap}${formulaMark(index)}${gap}`;
+    last = end;
+  }
+  marked += source.slice(last);
+  const drawn = formulas.map((formula) => formulaHtml(formula, drawFormulas));
+  const parser = drawn.length
+    ? new Marked(MARKED_OPTIONS, { extensions: [formulaRule(drawn)] })
+    : markdown;
+  return (parser.parse(marked) as string)
+    .replace(UNDRAWN_MARK_PATTERN, (_, index) =>
+      escapeHtml(formulas[Number(index)]?.source ?? ""),
+    )
+    .replace(LABEL_ENTITY_PATTERN, (_, code) => String.fromCharCode(Number(code)));
 }
 
 function roleClass(role: string): string {
@@ -102,6 +168,7 @@ function roleClass(role: string): string {
 
 function renderMessages(
   messages: readonly ConversationHtmlMessage[],
+  drawFormulas: boolean,
 ): string {
   return messages
     .map(({ role, content, images = [], model, quant }) => ({
@@ -119,7 +186,7 @@ function renderMessages(
       const html =
         role === "user" || role === "system"
           ? escapeHtml(content)
-          : `\n${markdownToHtml(content)}`;
+          : `\n${markdownToHtml(content, drawFormulas)}`;
       const heading = model
         ? `<h3 class="role model-name">${escapeHtml(model)}${quant ? ` <span class="quant">${escapeHtml(quant)}</span>` : ""}</h3>`
         : `<h3 class="role">${escapeHtml(roleLabel(role))}</h3>`;
@@ -130,9 +197,10 @@ function renderMessages(
 
 export function buildConversationHtmlBody(
   conversations: readonly NamedConversationHtml[],
+  drawFormulas = false,
 ): string {
   const rendered = conversations
-    .map(({ title, model, messages }) => ({ title, model, body: renderMessages(messages) }))
+    .map(({ title, model, messages }) => ({ title, model, body: renderMessages(messages, drawFormulas) }))
     .filter(({ body }) => body);
   return rendered
     .map(({ title, model, body }) => {
@@ -170,12 +238,20 @@ summary { font-style: italic; }
 img { max-width: 100%; }
 a { color: #0969da; }
 hr { border: 0; border-top: 1px solid #d0d7de; margin: 18pt 0; }
+.formula { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9.5pt; white-space: pre-wrap; }
+.formula-display { display: block; }
+.katex-display { overflow-x: auto; overflow-y: hidden; }
 `;
+
+export function hasDrawnFormulas(body: string): boolean {
+  return body.includes('<span class="katex');
+}
 
 /** A standalone file: inline styles only, and a CSP so nothing in the chat can run or load. */
 export function buildConversationHtmlDocument(
   title: string,
   body: string,
+  formulaCss = "",
   exportedAt: Date = new Date(),
 ): string {
   const safeTitle = escapeHtml(
@@ -185,11 +261,11 @@ export function buildConversationHtmlDocument(
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'${formulaCss && "; font-src data:"}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Unsloth">
 <title>${safeTitle}</title>
-<style>${CONVERSATION_EXPORT_CSS}
+<style>${formulaCss}${CONVERSATION_EXPORT_CSS}
 body { max-width: 820px; margin: 32px auto; padding: 0 20px; }
 @media print { body { margin: 0 auto; } .message { break-inside: avoid-page; } }
 </style>

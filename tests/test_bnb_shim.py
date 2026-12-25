@@ -306,7 +306,7 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             opt = bnb.optim.AdamW([p, small], lr = 0.1, betas = (0.9, 0.999), eps = 1e-8,
                                   weight_decay = 0.0, optim_bits = 8, is_paged = True)
             bnb.optim.AdamW8bit([p], lr = 0.1)
-            bnb.optim.SGD8bit([p], lr = 0.1)
+            bnb.optim.SGD8bit([p], lr = 0.1, momentum = 0.9)
         before = p.detach().clone()
         p.grad = torch.ones(5000)
         small.grad = torch.ones(10)
@@ -342,7 +342,7 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             ("amsgrad", lambda: bnb.optim.AdamW8bit([p], amsgrad = True)),
             ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 101)),
             ("clipping_ademamix", lambda: bnb.optim.optimizer.Optimizer2State("ademamix", [p], percentile_clipping = 50)),
-            ("lamb", lambda: bnb.optim.LAMB8bit([p])),
+            ("lamb", lambda: bnb.optim.LAMB8bit([p], max_unorm = 0.5)),
             ("int8", lambda: bnb.nn.Linear8bitLt(4, 4)),
         ):
             try:
@@ -366,13 +366,6 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
         new.load_state_dict(old.state_dict())
         new.step()
         migrated = [str(new.state[w]["state1"].dtype), new.state[w]["step"], "exp_avg" in new.state[w]]
-        sgd = bnb.optim.SGD8bit([torch.nn.Parameter(torch.ones(4))], lr = 0.1)
-        try:
-            sgd.load_state_dict({"state": {0: {"state1": torch.zeros(4, dtype = torch.uint8)}},
-                                 "param_groups": sgd.state_dict()["param_groups"]})
-            sgd_resume = "loaded"
-        except RuntimeError as err:
-            sgd_resume = str(err)
         print("OUT " + json.dumps({
             "bnb_class": isinstance(opt, Optimizer2State) and isinstance(opt, Optimizer8bit),
             "module": type(opt).__module__, "name": type(opt).__name__, "factory_module": bnb.optim.AdamW.__module__,
@@ -385,9 +378,9 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
             "keys": sorted(k for k in st), "wrapped": sorted(wrapped), "step": sd["state"][0]["step"],
             "absmax_blocks": st["absmax1"].numel(), "paged": opt.is_paged,
             "moved": float((p.detach() - before).abs().max()),
-            "notices": printed.getvalue().count("runs torch.optim"), "sgd_notice": printed.getvalue().count("SGD8bit"),
+            "printed": printed.getvalue(),
             "fp16_moved": float((h.detach().float() - 1).abs().max()), "resumed_same": same,
-            "errors": errors, "group_sizes": group_sizes, "sgd_resume": sgd_resume,
+            "errors": errors, "group_sizes": group_sizes,
             "transposed": transposed, "migrated": migrated,
             "manager": type(bnb.optim.GlobalOptimManager.get_instance()).__name__,
         }))
@@ -402,16 +395,15 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
     assert out["keys"] == ["absmax1", "absmax2", "qmap1", "qmap2", "state1", "state2", "step"]
     assert out["wrapped"] == ["absmax1", "absmax2", "qmap1", "qmap2", "state1", "state2"]
     assert out["step"] == 1 and out["absmax_blocks"] == 20 and out["paged"] is True
-    # Adam's first step moves every weight by lr (sign of the gradient); no fallback notice for Adam.
+    # Adam's first step moves every weight by lr (sign of the gradient); no optimizer falls back to torch.
     assert abs(out["moved"] - 0.1) < 1e-3 and out["fp16_moved"] > 0
-    assert out["notices"] == 1 and out["sgd_notice"] == 1
+    assert out["printed"] == ""
     assert out["resumed_same"] and out["group_sizes"] == [1]
     assert (
         "amsgrad" in out["errors"]["amsgrad"] and "percentile_clipping" in out["errors"]["clipping"]
     )
     assert "bitsandbytes" in out["errors"]["clipping_ademamix"]
-    assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lamb"]
-    assert "8-bit state" in out["sgd_resume"]
+    assert "load_in_8bit" in out["errors"]["int8"] and "max_unorm" in out["errors"]["lamb"]
     assert out["transposed"] == ["torch.uint8", True]
     assert out["migrated"] == ["torch.float32", 2, False]
     assert out["manager"] == "GlobalOptimManager"
@@ -446,6 +438,94 @@ def test_torch_adam_path_matches_float64_oracle():
         """
     )
     assert out["worst_rel"] < 1e-5, out
+
+
+def test_torch_adam_steps_small_weights_together_with_the_same_bits():
+    """Without Triton, step() handles many weights in one go; the search for the nearest code is a lookup now."""
+    out = run(
+        """
+        shim.install()
+        import io, torch, bitsandbytes as bnb
+        from bitsandbytes.optim import _adam_torch as A, optimizer as O
+
+        def search(code, x, signed):  # bitsandbytes' quantize_2D, step by step
+            pivot = torch.full(x.shape, 127); high = torch.full_like(pivot, 255); low = torch.zeros_like(pivot)
+            lower = torch.full_like(x, -1.0 if signed else 0.0); upper = torch.ones_like(x); val = code[pivot]
+            for k in range(7):
+                up = x > val
+                low = torch.where(up, pivot, low); lower = torch.where(up, val, lower)
+                high = torch.where(up, high, pivot); upper = torch.where(up, upper, val)
+                pivot = torch.where(up, pivot + (64 >> k), pivot - (64 >> k)); val = code[pivot]
+            return torch.where(x > val, torch.where(x > (upper + val) * 0.5, high, pivot),
+                               torch.where(x < (lower + val) * 0.5, low, pivot))
+
+        torch.manual_seed(0)
+        codes = []
+        for signed in (True, False):
+            code = bnb.functional.create_dynamic_map(signed = signed)
+            middle = (code[1:] + code[:-1]) * 0.5
+            x = [middle, code, torch.tensor([float("nan"), 0.0, -0.0, 1.0, -1.0, (code[254] + 1) / 2])]
+            for way in (float("inf"), -float("inf")):
+                x.append(torch.nextafter(middle, torch.tensor(way)))
+            x = torch.cat([*x, torch.rand(100000) * 2 - 1, torch.randn(100000) * 1e-4])
+            codes.append(torch.equal(search(code, x, signed), A.quantize_2d_torch(code, x, signed)))
+
+        def train(together, resume = False):
+            O._steps_together = (lambda *a: False) if not together else real
+            torch.manual_seed(0)
+            shapes = [(16, 1024), (1024, 16), (16, 1023), (77, 77), (33,), (1100, 1000)] * 3
+            ps = [torch.nn.Parameter(torch.randn(s) * 0.1) for s in shapes]
+            make = lambda: bnb.optim.AdamW8bit([dict(params = ps[:9], lr = 1e-2), dict(params = ps[9:])], lr = 1e-3)
+            opt = make()
+            for i in range(4):
+                if resume and i == 2:
+                    file = io.BytesIO(); torch.save(opt.state_dict(), file); file.seek(0)
+                    opt = make(); opt.load_state_dict(torch.load(file, weights_only = False))
+                for j, p in enumerate(ps):
+                    p.grad = torch.randn(p.shape) * 10.0 ** -(j % 7) if (i, j) != (1, 2) else None
+                opt.step()
+            maps = {id(opt.state[p]["qmap1"]) for p in ps if "qmap1" in opt.state[p]}
+            state = [opt.state[p][k] for p in ps for k in ("state1", "state2", "absmax1", "absmax2") if k in opt.state[p]]
+            return [p.detach() for p in ps] + state, len(maps)
+
+        real, launches, one = O._steps_together, [], A.adam_8bit_blockwise_torch
+        A.adam_8bit_blockwise_torch = lambda *a, **k: (launches.append(1), one(*a, **k))[1]
+        alone, _ = train(False)
+        launches.clear()
+        many, maps = train(True)
+        count = len(launches)
+        again, maps_again = train(True, resume = True)
+        same = lambda a, b: len(a) == len(b) and all(torch.equal(x, y) for x, y in zip(a, b))
+
+        def shared(together):  # weights over the same memory step one after the other
+            O._steps_together = real if together else (lambda *a: False)
+            out = []
+            for case in range(4):
+                memory = torch.linspace(-1, 1, 10000)
+                views = [
+                    lambda: [torch.nn.Parameter(memory)] * 2,
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory[4000:])],
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory[100:200])],  # 32-bit state
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory.view(100, 100).t())],
+                ]
+                ps = views[case]()
+                opt = bnb.optim.AdamW8bit([dict(params = ps)], lr = 1e-2)
+                for _ in range(2):
+                    for p in ps:
+                        p.grad = torch.linspace(-1, 1, p.numel()).view(p.shape)
+                    opt.step()
+                out += [memory, *(p.detach() for p in ps)]
+            return out
+        print("OUT " + json.dumps(dict(codes = codes, many = same(alone, many), again = same(alone, again),
+                                       shared = same(shared(False), shared(True)),
+                                       maps = [maps, maps_again], count = count)))
+        """
+    )
+    assert out["codes"] == [True, True], out
+    assert out["many"] and out["again"] and out["shared"], out
+    assert out["maps"] == [1, 1], out
+    # 4 steps of 15 weights with 8-bit state
+    assert out["count"] <= 4 * 8, out
 
 
 def test_auto_without_gpu_does_nothing():

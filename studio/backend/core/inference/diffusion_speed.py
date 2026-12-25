@@ -370,7 +370,7 @@ def torch_compile_runtime_available() -> bool:
     """Triton has no Windows wheel; TORCHDYNAMO_DISABLE is honored on every platform."""
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
         return False
-    from .._triton_guard import triton_off_reason
+    from .._triton_guard import note_refusal, triton_off_reason
 
     if triton_off_reason() is not None:
         return False
@@ -378,7 +378,8 @@ def torch_compile_runtime_available() -> bool:
         return True
     try:
         import triton  # noqa: F401, PLC0415
-    except Exception:  # noqa: BLE001 -- absent or broken Triton means eager, never a failed load
+    except Exception as exc:  # noqa: BLE001
+        note_refusal(exc)
         return False
     try:
         from .._msvc_env import crt_headers_reachable  # noqa: PLC0415
@@ -673,6 +674,13 @@ def apply_speed_optims(
     # Stability, not speed, so also before the `off` return.
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":
+        try:
+            from . import rocm_conv_pieces
+            applied["rocm_conv_pieces"] = rocm_conv_pieces.install(
+                getattr(pipe, "vae", None), logger
+            )
+        except Exception as exc:  # noqa: BLE001 - PyTorch's own way stays
+            _warn(logger, "rocm conv pieces", exc)
         # A deferred Auto load (`off` until image 3 compiles) keeps the shipped ROCm tables + Windows conv warm-up;
         # an explicit `off` (or UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0) still uninstalls both.
         keep_rocm_tables = mode != SPEED_OFF or (deferred and rocm_auto_eager(target))
