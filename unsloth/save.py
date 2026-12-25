@@ -723,7 +723,10 @@ def _gguf_converter_remote_code(approved):
 
 
 def _converter_text_only_config(config):
-    """The config llama.cpp's converters need for a text-only class only Unsloth has, else None."""
+    """The config llama.cpp's converters need for a class name they do not know, else None."""
+    if config.get("architectures") == ["PhimoeForCausalLM"]:
+        # What transformers saves; the published checkpoints say PhiMoE.
+        return {**config, "architectures": ["PhiMoEForCausalLM"]}
     if config.get("model_type") == "glm5_next_text":
         from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
         return glm5_next_lora_gguf_base_config(config)
@@ -7760,20 +7763,32 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     # No gate: `up_proj` and `down_proj` stacks.
     "nemotron_h": ("up_proj", "down_proj"),
 }
-# gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
-# ready (E, r, in) / (E, out, r) pairs under names mapping to ffn_*_exps that GptOssModel.modify_tensors passes through.
+# The converter cannot transpose, split or name these stacks as LoRA: write ready (E, r, in) / (E, out, r) pairs under
+# names mapping to ffn_*_exps that it passes through. gpt-oss interleaves gate / up, the others concatenate them.
 _GGUF_LORA_STACKED_EXPERT_NAMES = {
     "gpt_oss": (
         "block_sparse_moe.experts.w1",
         "block_sparse_moe.experts.w3",
         "block_sparse_moe.experts.w2",
     ),
+    "llama4_text": (
+        "feed_forward.experts.gate_proj",
+        "feed_forward.experts.up_proj",
+        "feed_forward.experts.down_proj",
+    ),
+    # step3p5 is the text config of Step-3.7.
+    **{
+        model_type: ("mlp.experts.gate_proj", "mlp.experts.up_proj", "mlp.experts.down_proj")
+        for model_type in ("muse_spark_text", "step3p5", "hy_v4")
+    },
 }
+# These stacks are (E, in, out), all others (E, out, in).
+_GGUF_LORA_INPUT_FIRST_EXPERTS = ("gpt_oss", "llama4_text")
 # The converter knows Granite's original stacks, not transformers 5's `experts.*`: write (E, r, in) / (E, out, r) pairs
 # under those names, which it splits into gate and up itself.
 _GGUF_LORA_ORIGINAL_EXPERT_STACKS = {
     model_type: {"gate_up_proj": "input_linear", "down_proj": "output_linear"}
-    for model_type in ("granitemoe", "granitemoehybrid", "granitemoeshared")
+    for model_type in ("granitemoe", "granitemoehybrid", "granitemoeshared", "granitemoe_swa")
 }
 # llama.cpp applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
 _GGUF_LORA_FUSED_EXPERT_STACKS = {
@@ -7796,7 +7811,12 @@ def _gguf_lora_mapped_experts(model_type):
     for transform in get_checkpoint_conversion_mapping(model_type) or ():
         sources = [str(s).replace("\\.", ".") for s in getattr(transform, "source_patterns", ())]
         targets = [str(t).replace("\\.", ".") for t in getattr(transform, "target_patterns", ())]
-        renamed = renamed or (sources, targets) == ([".block_sparse_moe."], [".mlp."])
+        # MiniMax-M3 renames `.block_sparse_moe.(experts|gate|shared_experts).` only.
+        renamed = renamed or (
+            [re.sub(r"\([\w|]*\bexperts\b[\w|]*\)\.$", "", s) for s in sources]
+            == [".block_sparse_moe."]
+            and [t.removesuffix(r"\1.") for t in targets] == [".mlp."]
+        )
         merge = tuple(type(op).__name__ for op in getattr(transform, "operations", ()))
         names = [re.search(r"(?:^|\.)experts\.\*\.(\w+)\.weight$", s) for s in sources]
         for stack, count in (("gate_up_proj", 2), ("down_proj", 1)):
@@ -7846,9 +7866,10 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 break
         else:
             return None
-    hidden = int(text_config.hidden_size)
-    # gpt-oss, Granite, Mixtral and OLMoE have no moe_intermediate_size (Hunyuan a list): intermediate_size is their expert width.
-    ffn = None if stacked or original else getattr(text_config, "moe_intermediate_size", None)
+    # Muse Spark runs its experts in a latent space.
+    hidden = int(getattr(text_config, "moe_hidden_size", None) or text_config.hidden_size)
+    # gpt-oss, Llama 4, Granite, Mixtral and OLMoE have no moe_intermediate_size (Hunyuan a list): intermediate_size is their expert width.
+    ffn = None if original else getattr(text_config, "moe_intermediate_size", None)
     if not isinstance(ffn, int) and fused_scale is None:
         ffn = getattr(text_config, "intermediate_size", None)
     if not isinstance(ffn, int):
@@ -7867,6 +7888,8 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
             "down_proj": ((hidden, ffn), leaves[2:]),
         }
+    interleaved = getattr(text_config, "model_type", None) == "gpt_oss"
+    input_first = getattr(text_config, "model_type", None) in _GGUF_LORA_INPUT_FIRST_EXPERTS
     wrappers = {
         name: module
         for name, module in model.named_modules()
@@ -7919,11 +7942,11 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             )
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
-        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff swapped; gpt-oss and Unsloth's Qwen3-VL-MoE store (E, in, out).
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff swapped; gpt-oss, Llama 4 and Unsloth's Qwen3-VL-MoE store (E, in, out).
         if out_features == in_features:
             swapped = bool(getattr(module, "_did_swap_in_out_features", False))
             transposed = getattr(module.get_base_layer(), "_unsloth_grouped_mm_format", False)
-            oriented = swapped != bool(stacked or transposed)
+            oriented = swapped != bool(input_first or transposed)
         else:
             oriented = got == (out_features, in_features)
         if oriented and got == (out_features, in_features):
@@ -7957,7 +7980,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         rows = B.shape[1] // len(targets)
         for i, leaf in enumerate(targets):
             # gpt-oss interleaves gate / up (even / odd rows), the others concatenate them gate first.
-            part = B[:, i :: len(targets)] if stacked else B[:, i * rows : (i + 1) * rows]
+            part = B[:, i :: len(targets)] if interleaved else B[:, i * rows : (i + 1) * rows]
             owners.setdefault(owner, {})[leaf] = (A, part)
     for owner, adapted in owners.items():
         if fused_scale is not None:
@@ -8009,12 +8032,12 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 )
             continue
         if stacked:
-            if not owner.endswith(".mlp.experts"):
+            layer = re.sub(r"\.(mlp|feed_forward)\.experts$", "", owner)
+            if layer == owner:
                 raise NotImplementedError(
-                    f"Unsloth: LoRA GGUF export: unexpected gpt-oss expert module {owner}. "
+                    f"Unsloth: LoRA GGUF export: unexpected expert module {owner}. "
                     "Export the merged model as GGUF instead."
                 )
-            layer = owner[: -len(".mlp.experts")]
             for leaf, (A, B) in adapted.items():
                 # gate and up share lora_A: clone, safetensors refuses tensors that share memory.
                 out[f"{layer}.{leaf}.lora_A.weight"] = A.clone(
@@ -8043,6 +8066,13 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 out[f"{owner}.{e}.{leaf}.lora_B.weight"] = B[e].clone(
                     memory_format = torch.contiguous_format
                 )
+    if getattr(text_config, "model_type", None) == "minimax_m3_vl_text":
+        # Its dense and shared MLPs are fused Linears, gate rows first; the checkpoint has gate_proj and up_proj.
+        for key in [key for key in out if ".gate_up_proj.lora_" in key]:
+            factor = out.pop(key)
+            parts = factor.chunk(2) if ".lora_B." in key else (factor, factor)
+            for leaf, part in zip(("gate_proj", "up_proj"), parts):
+                out[key.replace("gate_up_proj", leaf)] = part.clone()
     if block_sparse_moe:
         # Only the MoE blocks were renamed: Kimi-Linear's leading dense layers are `mlp` in the checkpoint too.
         blocks = tuple(owner[: -len("experts")] for owner in owners)
