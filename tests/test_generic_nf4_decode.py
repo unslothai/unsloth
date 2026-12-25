@@ -159,6 +159,7 @@ def test_output_matches_the_dequantized_weight(rows, bias, monkeypatch):
     x = torch.randn(rows, 1, 512, dtype = dtype, device = "cuda")
     weight = bnb.functional.dequantize_4bit(layer.weight.data, layer.weight.quant_state).float()
     want = x.float() @ weight.t() + (layer.bias.float() if bias else 0)
+    layer.weight.quant_state.dtype = dtype  # as on a loaded model; fresh layers keep float32
     before = D.GENERIC_NF4_DECODE_STATS["own"]
     with torch.inference_mode():
         out = layer(x)

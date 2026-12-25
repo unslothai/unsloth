@@ -101,7 +101,9 @@ def test_the_result_is_float32_rounded_once(everywhere, dtype, nested, N, K, row
         once = (exact.to(dtype).float() - exact).norm()
         assert (out[:, 0].float() - exact).norm() < 1.25 * once
         kept = ((out[:, 0].float() - base) * lora).sum() / (scale * lora.square().sum())
-        assert abs(kept.item() - 1) < 0.2
+        # What one rounding alone adds to that share: wide for a few bf16 values, 3% at 32 rows of 2,048.
+        noise = once / (scale * lora.norm() * lora.numel() ** 0.5)
+        assert abs(kept.item() - 1) < 0.05 + 4 * noise.item()
     with_bias = L.nf4_lora_linear(X[:, None], w, w.quant_state, A, B, scale, bias)[:, 0].float()
     exact = exact + bias.float()
     assert (with_bias - exact).norm() < 1.25 * (exact.to(dtype).float() - exact).norm()
