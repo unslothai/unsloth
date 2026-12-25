@@ -178,3 +178,46 @@ def test_expert_adapters_count_in_the_dtype_they_train_in(clean, monkeypatch, bf
     )
     got, reason = _load(auto)
     assert got == want, reason
+
+
+def _two_cards(monkeypatch, auto, *free):
+    """What a rank decides on two 24 GB cards with this much free on each (GiB): every rank sizes, then all share it."""
+    entries = []
+
+    class Sized(BaseException):
+        pass
+
+    def sized(entry):
+        entries.append(entry)
+        raise Sized
+
+    for i, gib in enumerate(free):
+        monkeypatch.setattr(auto, "_budget", lambda *a, g = gib: (int(g * _GiB), int(23.55 * _GiB)))
+        last = i == len(free) - 1
+        monkeypatch.setattr(auto, "_gather", (lambda e: [*entries, e]) if last else sized)
+        try:
+            return _load(auto)
+        except Sized:
+            pass
+
+
+# These sizes need 18.97 GiB. The real file, Qwen3-30B-A3B Q4_K_XL, reserved at most 16.5 GiB on a 24 GB card with ep=2
+# (up to 0.5 GiB more than with FSDP2), so expert parallel is taken only with 2 GiB to spare.
+@pytest.mark.parametrize(
+    "free, want",
+    [
+        ((23.28, 23.28), "ep"),
+        ((19.2, 19.2), "ep"),
+        ((18.7, 18.7), "fsdp2"),
+        ((16.5, 16.5), "fsdp2"),
+        ((23.28, 18.7), "fsdp2"),
+        ((18.7, 23.28), "fsdp2"),
+    ],
+)
+def test_a_card_with_too_little_free_keeps_todays_choice(clean, monkeypatch, free, want):  # noqa: F811
+    auto = _auto(clean, monkeypatch)
+    got, reason = _two_cards(monkeypatch, auto, *free)
+    assert got == want, reason
+    assert ("UNSLOTH_EP_SIZE" in os.environ) is (want == "ep"), reason
+    if want == "fsdp2":
+        assert os.environ["UNSLOTH_FSDP2"] == "1" and "would still need" in reason, reason
