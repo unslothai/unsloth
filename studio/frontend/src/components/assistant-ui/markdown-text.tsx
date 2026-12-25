@@ -1604,6 +1604,7 @@ type MarkdownTextRendererProps = {
   statusType: string;
   text: string;
   filePartIndex?: number;
+  partIndex?: number;
 };
 
 function MarkdownTextRenderer({
@@ -1618,6 +1619,7 @@ function MarkdownTextRenderer({
   statusType,
   text,
   filePartIndex,
+  partIndex,
 }: MarkdownTextRendererProps) {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -1626,7 +1628,7 @@ function MarkdownTextRenderer({
   // A bare link names a file in the folder the reply ran in, even after the chat moved.
   const inMessage = useAui().message.source !== null;
   const repliedIn = useAuiState((state) =>
-    inMessage ? replySandboxSession(state.message) : undefined,
+    inMessage ? replySandboxSession(state.message, partIndex) : undefined,
   );
   // Streamdown's memo comparator ignores rehypePlugins.
   const sandboxSession =
@@ -1790,6 +1792,7 @@ const MarkdownTextImpl = () => {
       messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
       messageId={messageId}
       filePartIndex={allowSearchImages ? partIndex : undefined}
+      partIndex={partIndex}
       placedTokens={placedTokens}
       precedingText={precedingText}
       cut={cut}

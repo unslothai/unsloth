@@ -85,6 +85,7 @@ def test_init_applies_it_before_anything_can_create_a_process_group():
                     "_windows_without_scipy",
                     "_cpu_allocator_env",
                     "_onednn_amx_env",
+                    "_rocm_shared_ram_copies",
                     "_windows_clean_exit",
                     "_fsspec_reference_guard",
                     "_windows_hub_refs",

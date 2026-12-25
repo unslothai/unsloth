@@ -15,6 +15,7 @@ import core.inference.video as V
 from core.inference.diffusion_device import DiffusionDeviceTarget
 from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfallError
 from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _pc
+from .test_diffusion_apu_pool_windows import _windows_pc
 from .test_video_backend import fake_runtime  # noqa: F401 - fixture
 
 GIB = 1024
@@ -111,6 +112,13 @@ def test_the_refusal_stands(fake_runtime, monkeypatch, tmp_path, pc):
     with pytest.raises(UnifiedMemoryShortfallError, match = "unified memory") as caught:
         _load(monkeypatch, tmp_path)
     assert type(caught.value) is UnifiedMemoryShortfallError
+
+
+def test_windows_keeps_the_refusal_where_images_load(fake_runtime, monkeypatch, tmp_path):
+    """The same 15.6 GiB load as under Linux: Windows was measured for images only."""
+    _windows_pc(monkeypatch, ram_free_gib = 29, commit_gib = 40)
+    with pytest.raises(UnifiedMemoryShortfallError, match = "unified memory"):
+        _load(monkeypatch, tmp_path)
 
 
 def test_the_switch_restores_the_refusal(fake_runtime, monkeypatch, tmp_path):

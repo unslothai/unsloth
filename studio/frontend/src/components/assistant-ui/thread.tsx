@@ -381,6 +381,7 @@ import {
   codeToolsOn,
   settleThreadScopedSettingsForCopy,
   useChatRuntimeStore,
+  withDeepResearchSpent,
 } from "@/features/chat/stores/chat-runtime-store";
 import {
   forkBoundaryAnchor,
@@ -626,7 +627,7 @@ import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/compo
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
-import { draftPasteOf } from "@/features/chat/utils/pasted-text";
+import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
@@ -3800,6 +3801,7 @@ const Composer: FC<{
       );
       if (event.defaultPrevented) return;
       const markdown = asMarkdown();
+      rememberInlinePaste(markdown ?? pastedText);
       if (markdown !== null) {
         event.preventDefault();
         if (pastedYoutubeUrl) setYoutubeLink(pastedYoutubeUrl);
@@ -4816,7 +4818,7 @@ const Composer: FC<{
       pendingSettingsIds.delete(settingsId);
       discardQueuedChatRunSettings(settingsId);
     };
-    return {
+    const target: PromptQueueTarget = {
       getDocumentThreadId: () => {
         const state = getThreadListItemState();
         return state?.remoteId ?? referenceThreadId ?? initialDocumentThreadId;
@@ -4838,6 +4840,10 @@ const Composer: FC<{
           for (const id of getQueueThreadIds()) {
             markThreadIncognito(id);
           }
+        }
+        // Before the prompt's files are prepared: Python is only given them while Tools is on.
+        if (runSettingsAtQueueStart.deepResearchEnabled && target.researchStarted()) {
+          target.consumeDeepResearch();
         }
         const settingsId = registerQueuedChatRunSettings(
           getQueueThreadIds(),
@@ -5009,9 +5015,10 @@ const Composer: FC<{
       },
       temporary: incognitoAtQueueStart,
       consumeDeepResearch: () => {
-        runSettingsAtQueueStart.deepResearchEnabled = false;
+        Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart));
       },
     };
+    return target;
   }, [aui, referenceThreadId]);
 
   // Whether a pending start will be refused, so a retry replaces it instead of being deduped.
@@ -6718,6 +6725,8 @@ const Composer: FC<{
                 onKeyUpCapture={endPlainPasteChord}
                 onBlurCapture={endPlainPasteChord}
                 addAttachmentOnPaste={false}
+                onCopy={(event) => noteComposerCopy(event.currentTarget)}
+                onCut={(event) => noteComposerCopy(event.currentTarget)}
                 onPaste={handleFilePaste}
               />
               {(showWritingToggle || isWritingExpanded) && (

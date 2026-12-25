@@ -205,7 +205,7 @@ from .diffusion_memory import (
     apu_pool_offload_fits,
     apu_pool_replans,
     apu_pool_takes,
-    replans_on_apu_pool,
+    replans_on_linux_apu_pool,
     shared_pool_memory,
     unified_capacity_memory,
     scoped_allow_oversized_load,
@@ -9850,7 +9850,7 @@ class VideoBackend:
     # Outermost of the scopes, so the resolved record reports the NVFP4 ask it replaced.
     @with_route_scope
     @scoped_allow_oversized_load
-    @replans_on_apu_pool
+    @replans_on_linux_apu_pool
     # The multi-GPU selection (begin_load's ``_gpu_ordinals``) is visible to this load's planner and placement only.
     @with_load_selection
     @scoped_local_files_only
@@ -10648,7 +10648,7 @@ class VideoBackend:
                 if self._load_token == token:
                     self._loading = None
         except ApuPoolReplan as exc:
-            # Not a failure: replans_on_apu_pool runs this load once more, on the memory this run gives back.
+            # Not a failure: replans_on_linux_apu_pool runs this load once more, on the memory this run gives back.
             self._rollback_precommit_globals(token)
             _discard_resident_quant_write(self, token)
             self._close_pending_ltx25_encoder(token)
@@ -12926,7 +12926,7 @@ class VideoBackend:
             logger.debug("video.plan_prequant_failed: %s", exc)
         return planned
 
-    @replans_on_apu_pool
+    @replans_on_linux_apu_pool
     @vram_budget_scope("video", load = True)
     def download_plan(
         self,
@@ -14117,7 +14117,7 @@ class VideoBackend:
 
     @_invalidates_gpu_memory("video load")
     @scoped_allow_oversized_load
-    @replans_on_apu_pool
+    @replans_on_linux_apu_pool
     @rocm_probe_load_scoped
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
@@ -18599,7 +18599,6 @@ class VideoBackend:
                 speed_on = effective_speed != SPEED_OFF,
                 hosted_int8 = transformer_quant_engaged == "int8",
                 comfy_checkpoint = bool(comfy_checkpoint),
-                adapters = bool(baked_loras or lora_specs),
                 capability = cuda_capability(
                     str(getattr(umem_target, "torch_device", None) or device)
                 ),
