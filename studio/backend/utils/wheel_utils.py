@@ -261,7 +261,7 @@ _UNSLOTH_PREBUILT_EXTRA_CELL_PREFIXES: dict[str, frozenset[str]] = {
     "linux_aarch64": frozenset({"causal_conv1d", "mamba_ssm"}),
 }
 
-# Windows on ARM CUDA torch is NVIDIA's (2.14.0+cu134 first, CUDA 13.4 being the first Windows ARM64 nvcc). prefix -> torch minor -> interpreters, exactly what the release carries for win_arm64. flash-attn is about 45 MB here; NVIDIA's own wheel (below, for every other cell) downloads 447 MB and installs 1.6 GB.
+# Windows on ARM CUDA torch is NVIDIA's (2.14.0+cu134 first, CUDA 13.4 being the first Windows ARM64 nvcc). prefix -> torch minor -> interpreters, exactly what the release carries for win_arm64. flash-attn is about 90 MB here; NVIDIA's own wheel (below, for every other cell) downloads 447 MB and installs 1.6 GB.
 _WIN_ARM64_FLASH_PYTHONS = frozenset({"cp311", "cp312", "cp313", "cp314"})
 _UNSLOTH_WIN_ARM64_CELLS: dict[str, dict[str, frozenset[str]]] = {
     "flash_attn": {"2.14": _WIN_ARM64_FLASH_PYTHONS, "2.15": _WIN_ARM64_FLASH_PYTHONS},

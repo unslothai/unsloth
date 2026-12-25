@@ -155,7 +155,7 @@ class TestMatrix:
         )
         assert len(both) == 18
 
-    def test_win_arm64_flash_attn_is_sm_120_alone_and_compiled_once_per_torch(self):
+    def test_win_arm64_flash_attn_is_sm_120_and_ptx_compiled_once_per_torch(self):
         """sm_120 code runs on the N1X (sm_121), and nvcc writes the same bytes for both. The .cu
         files include no Python header, so one interpreter's warm slices serve all."""
         cells = pw.build_matrix(
@@ -166,7 +166,7 @@ class TestMatrix:
         )
         assert len(cells) == 8
         for cell in cells:
-            assert cell["cuda_archs"] == "120"
+            assert (cell["cuda_archs"], cell["cuda_ptx"]) == ("120", "80")
             assert "FLASH_ATTN_CUDA_ARCHS=120" in cell["build_env"].split()
             assert cell["warm_python_tag"] == "cp313"
         warm = pw.warm_matrix(cells)

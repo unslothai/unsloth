@@ -73,14 +73,19 @@ CCACHE_TAG = "fatbin-size-sass"
 # for its own arch (ptxas schedules 87 / 103 / 121 differently from 80 / 100 / 120), so nothing
 # falls back to a sibling's cubin. flash-attn keeps its list in its SPECS env
 # (FLASH_ATTN_CUDA_ARCHS); the patch only drops the PTX its setup.py adds for the newest arch.
-# On win_arm64 it is sm_120 alone: the integrated N1X is sm_121 and any other card such a PC can
-# take is sm_120, and nvcc writes the same bytes for both (all 3538 kernels of NVIDIA's own wheel
-# compare equal). That is 41 MB of device code; NVIDIA's wheel carries 1.6 GB, mostly uncompressed,
-# for sm_80 / 100 / 120 / 121 and PTX.
+# On Arm the GPU comes with the machine, so those wheels hold SASS for the machines there are and one
+# PTX (ARM_PTX) for the next ones. SASS: sm_120 on Windows (N1X is sm_121, and nvcc writes the same
+# bytes for both: all 3538 kernels of NVIDIA's own wheel compare equal); on Linux sm_90 (GH200),
+# sm_100 (GB200), sm_110 (Jetson Thor) and sm_120 (DGX Spark).
+# compute_80 is the lowest flash-attn supports, so it reaches every GPU without SASS here, not only
+# newer ones: an A100 in an Arm server, Jetson Orin, B300. It is also 15% smaller than compute_120.
+# Measured on a B200 with only the PTX, as a future chip sees it: 32 s for the first forward and 13 s
+# for the first backward, then 0.06 s from the driver's cache; same speed and results as SASS.
 SSM_SASS = "75;80;90;100;103;120"
 SSM_SASS_ARM = "75;80;87;90;100;103;110;120;121"
 SSM_SASS_BY_PLATFORM = {"linux_aarch64": SSM_SASS_ARM, "win_arm64": SSM_SASS_ARM}
-FLASH_SASS_BY_PLATFORM = {"win_arm64": "120"}
+FLASH_SASS_BY_PLATFORM = {"linux_aarch64": "90;100;110;120", "win_arm64": "120"}
+ARM_PTX = {"linux_aarch64": "80", "win_arm64": "80"}
 
 
 def cuda_archs(package: str, platform: str) -> str:
@@ -88,6 +93,11 @@ def cuda_archs(package: str, platform: str) -> str:
     if package == "flash-attn":
         return FLASH_SASS_BY_PLATFORM.get(platform, SPECS[package]["env"]["FLASH_ATTN_CUDA_ARCHS"])
     return SSM_SASS_BY_PLATFORM.get(platform, SSM_SASS)
+
+
+def cuda_ptx(package: str, platform: str) -> str:
+    """The one PTX target the cell must contain, "" for none (x86_64)."""
+    return ARM_PTX.get(platform, "")
 
 
 # Not manylinux, so pip accepts any glibc; floor is ubuntu-22.04 (2.35), not ubuntu-latest.
@@ -133,7 +143,7 @@ PLATFORMS = {
     },
     # Built against the CUDA torches that exist for it on NVIDIA's index: 2.14.0+cu134 (CUDA 13.4,
     # the first toolkit with a Windows ARM64 nvcc) and 2.15.0+cu135. NVIDIA publishes flash-attn for
-    # them too, 447 MB to download and 1.6 GB installed; ours is about 45 MB.
+    # them too, 447 MB to download and 1.6 GB installed; ours is about 90 MB.
     # Each torch builds with the toolkit its own +cuNNN tag names, from WIN_ARM64_CUDA_REDIST.
     "win_arm64": {
         "os": "windows",
@@ -240,7 +250,7 @@ SPECS = {
         "env": {
             "FLASH_ATTENTION_FORCE_BUILD": "TRUE",
             "FLASH_ATTENTION_FORCE_CXX11_ABI": CXX11_ABI,
-            # sm_86/89 run sm_80 cubins and PTX covers future cards; 110 is not targeted.
+            # sm_86/89 run sm_80 cubins. The Arm platforms have their own list and a PTX.
             "FLASH_ATTN_CUDA_ARCHS": "80;90;100;120",
         },
         # Shard the compile to stay below GitHub's 6-hour job limit.
@@ -248,8 +258,8 @@ SPECS = {
         # Leave time to upload partial caches after a build timeout.
         "build_timeout": "300m",
         "import_names": ["flash_attn", "flash_attn_2_cuda"],
-        # Size cap for flash-attn, in MB; SASS-only compressed ~176, with PTX ~229.
-        "max_extension_mb": 230,
+        # Size cap for flash-attn, in MB: x86 ~165, linux_aarch64 with its PTX ~232, uncompressed 1490.
+        "max_extension_mb": 260,
     },
     "causal-conv1d": {
         "dist": "causal_conv1d",
@@ -493,6 +503,7 @@ def build_matrix(
                             "nvcc_append_flags": NVCC_APPEND_FLAGS,
                             "ccache_tag": CCACHE_TAG,
                             "cuda_archs": cuda_archs(package, platform),
+                            "cuda_ptx": cuda_ptx(package, platform),
                             "max_extension_mb": spec["max_extension_mb"],
                             "import_names": " ".join(spec["import_names"]),
                             "wheel_name": wheel_name(
@@ -905,15 +916,23 @@ def _archs(prefix: str, archs: set[str]) -> str:
     return ", ".join(f"{prefix}_{arch}" for arch in sorted(archs, key = int))
 
 
-def check_targets(name: str, sass: set[str], ptx: set[str], want: set[str]) -> list[str]:
-    """Problems with one extension's device code: every wanted SASS present, nothing else."""
+def check_targets(
+    name: str,
+    sass: set[str],
+    ptx: set[str],
+    want: set[str],
+    want_ptx: set[str] = frozenset(),
+) -> list[str]:
+    """Problems with one extension's device code: every wanted SASS and PTX present, nothing else."""
     problems = []
     if missing := want - sass:
         problems.append(f"{name}: no SASS for {_archs('sm', missing)}")
     if extra := sass - want:
         problems.append(f"{name}: SASS for {_archs('sm', extra)} was not asked for")
-    if ptx:
-        problems.append(f"{name}: carries PTX for {_archs('compute', ptx)}")
+    if missing := want_ptx - ptx:
+        problems.append(f"{name}: no PTX for {_archs('compute', missing)}")
+    if extra := ptx - want_ptx:
+        problems.append(f"{name}: carries PTX for {_archs('compute', extra)}")
     return problems
 
 
@@ -921,6 +940,7 @@ def _cmd_targets_gate(args: argparse.Namespace) -> int:
     want = {arch for arch in args.archs.split(";") if arch}
     if not want:
         raise SystemExit("--archs is empty")
+    want_ptx = {arch for arch in args.ptx.split(";") if arch}
     problems, checked = [], 0
     with zipfile.ZipFile(args.wheel) as archive:
         members = [n for n in archive.namelist() if n.endswith((".so", ".pyd"))]
@@ -937,7 +957,7 @@ def _cmd_targets_gate(args: argparse.Namespace) -> int:
                 f"{member}: SASS sm_{';'.join(sorted(sass, key = int))}"
                 + (f", PTX compute_{';'.join(sorted(ptx, key = int))}" if ptx else ", no PTX")
             )
-            problems += check_targets(member, sass, ptx, want)
+            problems += check_targets(member, sass, ptx, want, want_ptx)
     if not checked:
         # Every package is a CUDA extension, so no device code means the scan found nothing.
         problems.append(f"{args.wheel}: no extension with device code")
@@ -999,9 +1019,10 @@ def main(argv: list[str] | None = None) -> int:
     gate_parser.set_defaults(func = _cmd_size_gate)
 
     targets_parser = sub.add_parser(
-        "targets-gate", help = "fail unless the wheel's device code is exactly --archs SASS"
+        "targets-gate", help = "fail unless the wheel's device code is exactly --archs SASS and --ptx"
     )
     targets_parser.add_argument("--archs", required = True)
+    targets_parser.add_argument("--ptx", default = "", help = "PTX targets it must carry")
     targets_parser.add_argument("wheel")
     targets_parser.set_defaults(func = _cmd_targets_gate)
 
