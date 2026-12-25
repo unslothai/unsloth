@@ -135,7 +135,13 @@ def _tiny_configs(model_type):
 
     cls = CONFIG_MAPPING[model_type]
     default = cls()
-    has = lambda key: getattr(default, key, None) is not None
+
+    def has(key):
+        try:
+            return getattr(default, key, None) is not None
+        except Exception:  # Gemma 4: an attribute that differs per layer
+            return False
+
     values = {k: v for k, v in _SMALL.items() if has(k) or k in getattr(cls, "attribute_map", {})}
     depth = 2
     if isinstance(getattr(default, "layer_types", None), (list, tuple)):
