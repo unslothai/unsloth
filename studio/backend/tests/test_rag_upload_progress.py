@@ -444,6 +444,21 @@ def test_uploads_in_flight_follow_the_open_file_limit(monkeypatch, allowed, uplo
     assert ingestion._uploads_in_flight() == uploads
 
 
+def test_indexing_waits_longer_than_a_request_for_the_write_lock(
+    rag_home, stub_embeddings, monkeypatch
+):
+    waits, real = [], store.add_chunks
+
+    def add_chunks(conn, *args, **kwargs):
+        waits.append(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        return real(conn, *args, **kwargs)
+
+    monkeypatch.setattr(store, "add_chunks", add_chunks)
+    _, job = _upload(rag_home, store.kb_scope("A"), "note.txt")
+    list(ingestion.job_events(job))
+    assert ingestion.get_job_status(job)["status"] == "completed" and waits == [60000]
+
+
 def test_an_import_waiting_to_index_does_not_hold_up_an_upload(
     rag_home, stub_embeddings, monkeypatch
 ):

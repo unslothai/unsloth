@@ -706,6 +706,8 @@ def _run(
     try:
         slot.acquire()
         conn = rag_db.get_connection()
+        # Hundreds of files share one write lock: on a busy disk, the default 5 s failed some.
+        conn.execute("PRAGMA busy_timeout = 60000")
         _progress(conn, job_id, "parsing", 0.1)
         if media.is_media(stored_path):
             expected.arrive()
