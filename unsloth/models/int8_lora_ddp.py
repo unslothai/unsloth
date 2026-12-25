@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The automatic int8 LoRA base under DDP (torchrun without FSDP, DeepSpeed or a parallel layout).
+"""The automatic int8 LoRA base under DDP (torchrun without FSDP, DeepSpeed or a parallel layout) and context parallel.
 
 float8_training decides on one GPU from its card, free memory and first batch. Under DDP these differ per rank, so
 nothing converts at load: at the first training step the ranks vote and all train on the same base. A checkpoint
@@ -52,8 +52,9 @@ def ddp_module(wrapped, trainer = None):
     """The DistributedDataParallel around the model the trainer steps, else None."""
     from torch.nn.parallel import DistributedDataParallel
 
-    if getattr(trainer, "_context_parallel_manager", None) is not None:
-        return None  # each rank computes a part of a row: the floors below count whole rows
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    if manager is not None and manager.backend != "ulysses":
+        return None
     wrapped = getattr(wrapped, "_orig_mod", wrapped)
     if not isinstance(wrapped, DistributedDataParallel):
         return None
@@ -153,19 +154,34 @@ def _lora_bases(model):
     ]
 
 
+def _parts_per_row(trainer):
+    """(GPUs that share a row, into how many parts `inputs` still has to be cut): SFT cuts before this step."""
+    manager = getattr(trainer, "_context_parallel_manager", None)
+    if manager is None:
+        return 1, 1
+    return manager.size, 1 if manager.in_training_step else manager.size
+
+
 def _facts(trainer, model, inputs):
     """[not pending, 4-bit, bases, tokens in this rank's batch (-1: unknown), this GPU's token floor]"""
     from . import float8_training as f8t
 
     if mode(model) != INT8_LORA_DDP_PENDING:
         return [1, 0, 0, -1, 0]
+    sharing, parts = _parts_per_row(trainer)
     nf4 = f8t._model_attr(model, "_unsloth_int8_lora_nf4", str) == f8t.INT8_LORA_NF4_PENDING
     if nf4:
         f8t.note_longest_int8_batch(trainer)
+        owner = f8t._fp8_lora_owner(model).__dict__
+        longest = owner.get("_unsloth_int8_lora_longest")
+        if longest is not None:
+            owner["_unsloth_int8_lora_longest"] = (longest[0], -(-longest[1] // sharing))
     bases = f8t._nf4_int8_candidates(model, exact = ()) if nf4 else _lora_bases(model)
     if not bases:
         return [1, 0, 0, -1, 0]
     tokens = f8t._micro_batch_tokens(inputs)
+    if tokens is not None:
+        tokens = -(-tokens // parts)
     device = bases[0].weight.device
     floor = f8t.int8_lora_auto_min_tokens(
         f8t._model_hidden_size(model), f8t._multiprocessor_count(device), None if nf4 else device

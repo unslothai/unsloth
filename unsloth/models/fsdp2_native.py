@@ -9147,8 +9147,10 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
+    from ._method_to_wrap import method_to_wrap
+
     for name in _REF_SCORING_METHODS:
-        function = getattr(trainer_cls, name, None)
+        function = method_to_wrap(trainer_cls, name)
         if callable(function) and not getattr(function, "_unsloth_fsdp2_shard_ref", False):
             setattr(trainer_cls, name, _hold_reference_root(function))
     return trainer_cls

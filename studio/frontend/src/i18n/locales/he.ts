@@ -5061,6 +5061,7 @@ export const he = {
       checkpointTooltip:
         "נקודת הביקורת של Laya לכוונון עדין. הגרסה הרב-לשונית מתאימה לרוב מערכי הנתונים.",
       methodLabel: "שיטה",
+      methodNeedsTextDataset: "נדרש מערך נתוני טקסט, ללא תמונות או שמע",
       methodTooltip:
         "האופן שבו המודל מאומן. LoRA ו-QLoRA מעדכנים מתאמים (Adapters) קטנים במקום את כל המשקולות.",
       trainAsLabel: "אימון בתור",
@@ -5762,8 +5763,8 @@ export const he = {
         grpoGroupSize: "גודל האצווה כפול צבירת הגרדיאנט חייב להיות כפולה של מספר יצירות ה-GRPO לכל הנחיה.",
         grpoPatternRequired: "כל תגמול regex צריך תבנית תקינה.",
         grpoCompletionLength: "אורך התשובה המרבי של GRPO חייב להיות קצר מאורך ההקשר.",
-        grpoTextOnly: "GRPO מאמן מודלי טקסט על GPU עם מערך נתוני טקסט; בחרו מודל טקסט (לא ב-Mac).",
-        preferenceTextOnly: "DPO,‏ ORPO ו-KTO מאמנים מודלי טקסט על GPU ממערך נתוני טקסט; בחרו מודל טקסט (לא ב-Mac).",
+        grpoTextOnly: "GRPO מאמן מודלי טקסט וראייה על GPU עם מערך נתוני טקסט, ללא תמונות, שמע או הזרמה (לא ב-Mac).",
+        preferenceTextOnly: "DPO,‏ ORPO ו-KTO מאמנים מודלי טקסט וראייה על GPU עם מערך נתוני טקסט, ללא תמונות, שמע או הזרמה (לא ב-Mac).",
         preferenceBeta: "בטא חייבת להיות גדולה מ-0 ולכל היותר 10.",
         preferenceKtoBatchSize: "KTO צריך גודל אצווה של 2 לפחות.",
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",

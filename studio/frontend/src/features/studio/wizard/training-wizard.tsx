@@ -30,6 +30,7 @@ import {
   TRAINING_METHOD_ORDER,
   isGrpoSupported,
   isRlTrainingMethod,
+  isTextDataset,
   useTrainingConfigStore,
   effectiveTrainingObjective,
 } from "@/features/training";
@@ -130,7 +131,7 @@ function TrainingMethodSelect() {
   const cpuTrainingHost = usePlatformStore((state) =>
     state.isCpuTrainingHost(),
   );
-  // GRPO trains text models on a GPU; the card stays listed while it is the selection.
+  // GRPO trains text and vision models on a GPU; the card stays listed while it is the selection.
   const grpoAvailable = useTrainingConfigStore(
     (s) =>
       s.trainingMethod === "grpo" ||
@@ -138,7 +139,7 @@ function TrainingMethodSelect() {
         s.modelFormat !== "gguf" &&
         isGrpoSupported(s.modelType, deviceType, s)),
   );
-  // DPO / ORPO / KTO share GRPO's scope: text models on a GPU.
+  // DPO / ORPO / KTO share GRPO's scope.
   const preferenceAvailable = useTrainingConfigStore(
     (s) =>
       s.trainingMethod === "preference" ||
@@ -146,6 +147,7 @@ function TrainingMethodSelect() {
         s.modelFormat !== "gguf" &&
         isGrpoSupported(s.modelType, deviceType, s)),
   );
+  const textDataset = useTrainingConfigStore(isTextDataset);
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
   return (
@@ -192,10 +194,12 @@ function TrainingMethodSelect() {
               (decisionTakesQlora && method === "qlora")),
         ).map((method) => {
           const meta = TRAINING_METHOD_META[method];
+          const needsTextDataset =
+            !textDataset && (method === "grpo" || method === "preference");
           return (
             <Tooltip key={method} delayDuration={300}>
               <TooltipTrigger asChild={true} disableClickToggle={true}>
-                <SelectItem value={method}>
+                <SelectItem value={method} disabled={needsTextDataset}>
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -204,7 +208,16 @@ function TrainingMethodSelect() {
                         meta.dotClass,
                       )}
                     />
-                    {t(meta.labelKey)}
+                    {needsTextDataset ? (
+                      <span className="flex flex-col">
+                        {t(meta.labelKey)}
+                        <span className="text-ui-11p5">
+                          {t("studio.wizard.methodNeedsTextDataset")}
+                        </span>
+                      </span>
+                    ) : (
+                      t(meta.labelKey)
+                    )}
                   </span>
                 </SelectItem>
               </TooltipTrigger>

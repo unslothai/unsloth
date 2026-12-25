@@ -15,6 +15,7 @@ import {
 import { repinExportedGgufAfterDelete } from "./repin-exported-gguf";
 import { loadPickerGgufVariants } from "./gguf-discovery";
 import { firstIndexByKey } from "./option-index";
+import { sameRowProps } from "./same-row-props";
 
 import { ModelMemoryBar } from "@/components/model-memory-bar";
 import { shouldRefreshPickerInventoryOnMount } from "@/components/resource-picker/picker-tab-policy";
@@ -98,7 +99,7 @@ import {
   addScanFolderToStore,
   folderDisplayName,
   removeScanFolderFromStore,
-  useScanFolders,
+  useScanFolderList,
 } from "@/features/hub";
 import type { HfTaskFilter } from "@/features/hub/hooks/use-hub-model-search";
 import { INVENTORY_FRESHNESS_WINDOW_MS } from "@/features/hub/inventory";
@@ -1265,35 +1266,7 @@ function ConnectedGroupHeading({
   );
 }
 
-export function ModelRow({
-  label,
-  meta,
-  selected,
-  loaded = false,
-  onClick,
-  companionTable = false,
-  vramStatus,
-  vramEst,
-  vramBudget,
-  offloadRamGb,
-  gpuGb,
-  tooltipText,
-  hubUrl,
-  optionProps,
-  onArrowDownIntoChildren,
-  capabilities,
-  hideOwner,
-  downloaded,
-  partial,
-  partialResumable,
-  showVision,
-  quantChip,
-  tags,
-  alignMeta,
-  showSize,
-  memory,
-  className,
-}: {
+interface ModelRowProps {
   label: string;
   meta?: string | null;
   selected?: boolean;
@@ -1331,7 +1304,37 @@ export function ModelRow({
   showSize?: boolean;
   memory?: ModelMemorySource;
   className?: string;
-}) {
+}
+
+const ModelRowView = memo(function ModelRowView({
+  label,
+  meta,
+  selected,
+  loaded = false,
+  onClick,
+  companionTable = false,
+  vramStatus,
+  vramEst,
+  vramBudget,
+  offloadRamGb,
+  gpuGb,
+  tooltipText,
+  hubUrl,
+  optionProps,
+  onArrowDownIntoChildren,
+  capabilities,
+  hideOwner,
+  downloaded,
+  partial,
+  partialResumable,
+  showVision,
+  quantChip,
+  tags,
+  alignMeta,
+  showSize,
+  memory,
+  className,
+}: ModelRowProps) {
   const exceeds = isOverBudget(vramStatus);
   // With no GPU every load runs from RAM: `ram` keeps its warning but is not an overage to dim.
   const dimmed = exceeds && !(vramStatus === "ram" && !(gpuGb && gpuGb > 0));
@@ -1707,6 +1710,31 @@ export function ModelRow({
     );
   }
   return content;
+}, sameRowProps);
+
+/** A list draws its rows again several times while it opens and on every key of a search. A row whose
+ *  data is unchanged keeps its drawing, and its handlers still reach the latest props. */
+export function ModelRow(props: ModelRowProps) {
+  const [latest] = useState(() => new LatestBox<ModelRowProps>());
+  useLayoutEffect(() => {
+    latest.set(props);
+  });
+  const [handlers] = useState(() => ({
+    onClick: () => latest.get().onClick(),
+    onArrowDownIntoChildren: () => latest.get().onArrowDownIntoChildren?.() ?? false,
+    onFocus: () => latest.get().optionProps?.onFocus(),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) =>
+      latest.get().optionProps?.onKeyDown(event),
+  }));
+  const { onClick, onArrowDownIntoChildren, onFocus, onKeyDown } = handlers;
+  return (
+    <ModelRowView
+      {...props}
+      onClick={onClick}
+      onArrowDownIntoChildren={onArrowDownIntoChildren}
+      optionProps={props.optionProps && { ...props.optionProps, onFocus, onKeyDown }}
+    />
+  );
 }
 
 interface DeviceRowActions {
@@ -4422,7 +4450,7 @@ export function HubModelPicker({
     setUpdateConflictKey(null);
   }, [updateConflictKey]);
 
-  const { folders: scanFolders } = useScanFolders();
+  const scanFolders = useScanFolderList();
   const [folderInput, setFolderInput] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
   const [showFolderInput, setShowFolderInput] = useState(false);
@@ -4546,7 +4574,9 @@ export function HubModelPicker({
 
   useEffect(() => {
     listRecommendedFolders()
-      .then(setRecommendedFolders)
+      .then((next) =>
+        setRecommendedFolders((prev) => (prev.join("\n") === next.join("\n") ? prev : next)),
+      )
       .catch(() => {});
   }, []);
 
@@ -4793,14 +4823,22 @@ export function HubModelPicker({
   const hubRowsShowSize =
     formatFilter === "mlx" || formatFilter === "safetensors";
 
-  const curatedRow = useCallback(
-    (id: string) =>
-      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
-        name: id,
-        tags: [] as string[],
-      },
-    [catalog, hostClass, denseQuantSchemes, slowRows],
-  );
+  // Asked several times per row and render; the label only changes with these.
+  const curatedRow = useMemo(() => {
+    const labels = new Map<string, { name: string; tags: string[] }>();
+    return (id: string) => {
+      let label = labels.get(id);
+      if (!label) {
+        label = (catalog &&
+          curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
+          name: id,
+          tags: [],
+        };
+        labels.set(id, label);
+      }
+      return label;
+    };
+  }, [catalog, hostClass, denseQuantSchemes, slowRows]);
 
   /** Whether the host can run a curated id at all, not whether it has room. Browse rows only. */
   const curatedOfferable = useCallback(
