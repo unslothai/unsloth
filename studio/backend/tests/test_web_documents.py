@@ -141,7 +141,6 @@ _URL = "https://example.com/thing"
 
 
 def _serve(monkeypatch, body):
-    """Serve `body` at every address; returns the downloads and the files parsed so far."""
     downloads, parsed, read = [], [], web_documents.document_text
 
     def opener(*_args, **_kwargs):
@@ -213,7 +212,6 @@ def test_kept_document_text_does_not_skip_the_checks(monkeypatch):
     assert "Readable text" not in tools._fetch_page_text(_URL, website_policy = policy)
     assert len(downloads) == 1
 
-    # Stop pressed during the download.
     stop, may_be = threading.Event(), tools.may_be_document
     with monkeypatch.context() as patch:
         patch.setattr(tools, "may_be_document", lambda head: stop.set() or may_be(head))

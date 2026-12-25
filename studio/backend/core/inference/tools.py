@@ -18535,8 +18535,7 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
-# PDFs and Office files, keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file
-# they could not fetch.
+# PDF and Office texts by a hash of the downloaded bytes: a hit is only ever a file this caller just fetched.
 _WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
 _WEB_PDF_TEXTS_LOCK = threading.Lock()
 _WEB_PDF_TEXTS_MAX = 8
