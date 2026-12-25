@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models.falcon_h1 as falcon_h1
@@ -75,7 +76,7 @@ def test_native_models_move_inputs_in_host_ram(monkeypatch, name, device, count)
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 @pytest.mark.parametrize(
     "name, offload_embedding",
     (
