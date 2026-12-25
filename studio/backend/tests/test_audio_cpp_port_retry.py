@@ -121,9 +121,9 @@ def test_a_port_taken_before_the_server_binds_it_is_retried_on_a_new_one(fake):
     server = srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
     try:
         assert server.alive()
-        first, second = _ports(fake)
+        first, *_, last = _ports(fake)  # the second port can be lost to a parallel test as well
         assert first == fake.taken[0].getsockname()[1]
-        assert server.port == second != first
+        assert server.port == last != first
         assert not fake.dirs[0].exists(), "the failed attempt left its config dir behind"
     finally:
         server.stop()

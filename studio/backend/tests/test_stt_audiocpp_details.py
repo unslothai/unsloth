@@ -5,7 +5,6 @@
 
 import json
 import math
-import socket
 import sys
 import textwrap
 from dataclasses import replace
@@ -105,6 +104,7 @@ FAKE_SERVER = textwrap.dedent(
             self.reply(200, payload)
 
     class S(ThreadingHTTPServer):
+        allow_reuse_address = os.name != "nt"  # SO_REUSEADDR on Windows would let it share a taken port
         # HTTPServer.server_bind reverse-resolves the host via getfqdn, ~35 s per start on macOS runners.
         def server_bind(self):
             socketserver.TCPServer.server_bind(self)
@@ -744,11 +744,10 @@ def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypa
 
     def reserve():
         reservation, port = real_reserve()
-        if blockers:
-            return reservation, port
-        reservation.close()
-        blockers.append(socket.create_server(("127.0.0.1", port)))
-        return blockers[0].dup(), port
+        if not blockers:
+            reservation.listen()
+            blockers.append(reservation.dup())  # still listening once the reservation is closed
+        return reservation, port
 
     monkeypatch.setattr(srv, "_reserve_free_port", reserve)
     try:
@@ -757,4 +756,5 @@ def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypa
     finally:
         for blocker in blockers:
             blocker.close()
-    assert len(fake.log("starts.jsonl")) == 2 and len(fake.starts) == 1
+    # At least two: the second port can be lost as well.
+    assert len(fake.log("starts.jsonl")) >= 2 and len(fake.starts) == 1
