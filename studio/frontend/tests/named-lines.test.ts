@@ -166,6 +166,14 @@ test("a follow-up reads the file sent before", () => {
     side.map(({ attachments }) => attachments[0].content[0].text.split("\n")[2]),
     ["row_12", "new_13"],
   );
+  const util = file("util.py", rows("util", 50));
+  const other = file("other.py", rows("other", 50));
+  const own = [at(2, user("What is this?", util)), at(4, user("And line 2 of the same file?"))];
+  addNamedLines(own, [at(1, first), at(3, user("Now?", other))]);
+  assert.match(own[1].attachments[0].content[0].text, /name=util\.py>\nLine 2:\nutil_2\n/);
+  const newer = [at(2, user("line 12 of app.py?")), at(4, user("And line 13?"))];
+  addNamedLines(newer, [at(1, first), at(3, user("Now?", edited, other))]);
+  assert.match(newer[1].attachments[0].content[0].text, /name=app\.py>\nLine 13:\nnew_13\n/);
 });
 
 test("a follow-up is about the file named last", () => {

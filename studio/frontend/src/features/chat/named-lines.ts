@@ -434,10 +434,18 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     return wanted;
   };
   let next = 0;
+  let ownTarget = false;
   for (const [index, message] of messages.entries()) {
     // A file sent later must not change what an answered question was about.
-    while (message.role === "user" && next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) read(earlier[next++]);
+    while (message.role === "user" && next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) {
+      const [target, snippet] = [current, elsewhere];
+      read(earlier[next++]);
+      // The file this chat is about stays, in its newest version.
+      if (ownTarget) [current, elsewhere] = [target.map((file) => files.find(({ name }) => name === file.name) ?? file), snippet];
+    }
+    const before = current;
     const wanted = read(message);
+    ownTarget ||= current !== before;
     const text = wanted && excerpts(wanted);
     if (!text) continue;
     const lines = { id: "named-lines", type: "document", name: "", content: [{ type: "text", text }] };
