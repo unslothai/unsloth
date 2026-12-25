@@ -951,6 +951,7 @@ export interface DateColumn {
   onToggle: () => void;
 }
 
+/** Null in Favorites: the selection context there is the files'. */
 function useChatSelection(chat: SidebarItem) {
   const { selectable } = useChatsActions();
   const selection = useCardSelection(chat.id);
