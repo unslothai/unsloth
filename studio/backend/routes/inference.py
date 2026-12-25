@@ -7890,7 +7890,7 @@ _TOOL_XML_RE = _re.compile(
     # Truncated [TOOL_CALLS] array (lost ']' to EOS): strip its tail.
     r"|\[TOOL_CALLS\]\s*\[.*\Z"
     # Named / v11 forms and bare rehearsal; arms aligned with the parser regexes.
-    r"|\[TOOL_CALLS\]\s*[\w-]+(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
+    r"|\[TOOL_CALLS\]\s*[\w-]+(?=\[(?:CALL_ID|ARGS|[A-Z_]*\Z)|\s*(?:\{|\Z))(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
     # Rehearsal: match only at EOS so prose like foo[ARGS] survives; NAME captured as reh.
     r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]+)\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
     # DeepSeek envelopes, Kimi blocks and bare Kimi calls; a call-shaped lookahead keeps prose safe.
@@ -8163,11 +8163,41 @@ _PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]+)\[ARGS\]\s*\{")
 _PENDING_REHEARSAL_TAIL_RE = _re.compile(r"\b([\w-]+)(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z")
 
 
+# A call opener at the very end of the text: what follows decides whether the strip removes it.
+_CALL_OPENERS = (
+    "[TOOL_CALLS]",
+    "<tool_call",
+    "<function",
+    "<|tool_call",
+    "<|python_tag|>",
+    "<｜tool",
+)
+_CALL_OPENERS += ("<minimax:tool_call>", "<seed:tool_call>")
+_PENDING_OPENER_RE = _re.compile(
+    r"(?:\[TOOL_CALLS\]\s*\[?|<function(?:[=\s][^<>\n]{0,64})?|<tool_call|(?:<[|｜]tool[^<>\n]{0,40}>?\s*)+)\Z"
+)
+_PENDING_OPENER_MAX_CHARS = 128
+
+
+def _pending_opener_cut(text: str) -> int:
+    lo = max(0, len(text) - _PENDING_OPENER_MAX_CHARS)
+    last = max(text.rfind("<", lo), text.rfind("[", lo))
+    if last < 0:
+        return -1
+    whole = _PENDING_OPENER_RE.search(text, lo)
+    if whole is not None:
+        return whole.start()
+    return last if any(o.startswith(text[last:]) for o in _CALL_OPENERS) else -1
+
+
 def _pending_mention_cut(text: str, enabled_tool_names = None) -> int:
-    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal is held back, else -1. The
-    cut keeps the backticks, so for a tag the strip would remove anyway the held display equals the full strip."""
+    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal, or a call opener with nothing
+    behind it yet, is held back, else -1. The cut keeps the backticks, so for a tag the strip would remove anyway the
+    held display equals the full strip."""
     cut = _pending_tag_cut(text)
-    return cut if cut >= 0 else _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    if cut < 0:
+        cut = _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    return cut if cut >= 0 else _pending_opener_cut(text)
 
 
 def _pending_tag_cut(text: str) -> int:
