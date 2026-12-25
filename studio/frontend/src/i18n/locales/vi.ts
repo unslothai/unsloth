@@ -2577,6 +2577,7 @@ export const vi = {
       levelHigh: "Cao",
       levelLow: "Thấp",
       levelHighShort: "Thêm lớp cô lập hệ điều hành cho Python và Terminal",
+      levelHighFolderShort: "Đang tắt trong thư mục của dự án này. Bật trong cài đặt dự án",
       editorMcpWarning: "{name} MCP chạy mã với quyền của ứng dụng bên ngoài sandbox của Unsloth, ngay cả khi chọn mức sandbox Cao. Mã này có thể truy cập các tệp bên ngoài dự án của bạn.",
       levelLowShort: "Chỉ phần mềm. Mã rủi ro sẽ hỏi trước",
       levelFullAccessNote:
@@ -10234,7 +10235,7 @@ export const vi = {
       instructionsHint: "Được gửi kèm mọi cuộc trò chuyện trong dự án này, trước nội dung trò chuyện.",
       instructionsPlaceholder: "Mô hình nên trả lời thế nào trong dự án này?",
       sandboxLabel: "Giữ sandbox bật trong thư mục này",
-      sandboxHint: "Khi Sandbox ở mức Cao, Python và Terminal chỉ có thể thay đổi tệp trong thư mục này và không thể đọc các tệp khác của bạn. Các bản dựng cần thư mục bên ngoài có thể thất bại.",
+      sandboxHint: "Khi Sandbox ở mức Cao, Python và Terminal chỉ có thể thay đổi tệp trong thư mục này và không thể đọc các tệp khác của bạn. Các bản dựng cần thư mục bên ngoài có thể thất bại. Khi tắt mục này, chúng chạy bên ngoài sandbox của hệ điều hành, chỉ có các biện pháp bảo vệ bằng phần mềm.",
       mcpLoadFailed: "Không thể tải máy chủ MCP.",
       saveFailed: "Không thể lưu dự án",
     },

@@ -1566,6 +1566,8 @@ _BACKGROUND: set = set()
 
 def _cgroup_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     """Tightest cgroup v2 ``(limit, available)``; available adds back reclaimable file pages."""
+    from utils.host_memory import cgroup_path_in_mount
+
     try:
         with open("/proc/self/cgroup", "r", encoding = "utf-8") as fh:
             rel = next((ln.split("::", 1)[1].strip() for ln in fh if ln.startswith("0::")), None)
@@ -1574,7 +1576,7 @@ def _cgroup_memory_bytes() -> tuple[Optional[int], Optional[int]]:
     if rel is None:
         return None, None
     best: tuple[Optional[int], Optional[int]] = (None, None)
-    node = Path("/sys/fs/cgroup") / rel.lstrip("/")
+    node = Path("/sys/fs/cgroup") / cgroup_path_in_mount("/sys/fs/cgroup", rel).lstrip("/")
     root = Path("/sys/fs/cgroup")
     while True:
         try:

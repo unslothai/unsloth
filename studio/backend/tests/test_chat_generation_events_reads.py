@@ -84,34 +84,66 @@ def test_chunk_only_batches_do_not_parse_the_request(running_run, monkeypatch):
         if frame["type"] == "chunk":
             assert "run" not in frame
         else:
-            assert len(frame["run"]["requestPayload"]["messages"]) == 1
+            assert frame["run"]["requestPayload"]["messages"] == []
     # Ownership and opening checks read only the state; each run-event batch (3) reads the run once.
     assert len(full_reads) == 3
 
 
-_HISTORY = [{"role": "user", "content": f"m{i}"} for i in range(3)]
+def test_a_streamed_batch_does_not_touch_the_messages_sent_to_the_model(running_run):
+    conn = runs_db._connect()
+    try:
+        row = conn.execute("SELECT request_json FROM chat_generation_runs").fetchone()
+        assert row["request_json"] == '{"model":"local","stream":true}'
+    finally:
+        conn.close()
+    worker_run, _owner, _token = runs_db.get_worker_run("run-1")
+    for run in (runs_db.get_run("run-1"), runs_db.list_active("thread-1")[0], worker_run):
+        assert len(run["requestPayload"]["messages"]) == 20
+
+
+def test_a_run_from_an_older_version_keeps_its_whole_request(running_run):
+    conn = runs_db._connect()
+    try:
+        whole = '{"messages":[{"role":"user","content":"old"}],"model":"local"}'
+        conn.execute("DELETE FROM chat_generation_requests")
+        conn.execute("UPDATE chat_generation_runs SET request_json=?", (whole,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert runs_db.get_run("run-1")["requestPayload"] == json.loads(whole)
+    answer = run_routes.get_chat_generation_run("run-1", "alice")
+    assert answer["requestPayload"] == {"messages": [], "model": "local"}
+
+
+_CONTINUED = [
+    {"role": "user", "content": "m0"},
+    {"role": "assistant", "content": "m1"},
+    {"role": "user", "content": "m2"},
+    {"role": "assistant", "content": "half a re"},
+]
 
 
 @pytest.mark.parametrize(
     "stored, shown",
     [
-        ({"model": "m", "messages": _HISTORY, "max_tokens": 7}, _HISTORY[-1:]),
-        ({"model": "m", "messages": _HISTORY[:1]}, _HISTORY[:1]),
+        ({"model": "m", "messages": _CONTINUED, "max_tokens": 7}, _CONTINUED[-1:]),
+        ({"model": "m", "messages": _CONTINUED[:3]}, []),
         ({"model": "m", "messages": []}, []),
         (
-            {"messages": _HISTORY, "x": float("inf"), "t": 'é😀 "q"\n\u2028', "n": 2**70},
-            _HISTORY[-1:],
+            {"messages": _CONTINUED, "x": float("inf"), "t": 'é😀 "q"\n\u2028', "n": 2**70},
+            _CONTINUED[-1:],
         ),
+        ({"messages": ["odd"]}, []),
         ({"messages": "odd"}, "odd"),
         ({"model": "m"}, None),
         ("not json", None),
     ],
 )
-def test_every_answer_carries_the_run_with_only_the_last_message(running_run, stored, shown):
+def test_an_answer_carries_only_a_reply_being_continued(running_run, stored, shown):
     conn = runs_db._connect()
     try:
         text = stored if isinstance(stored, str) else json.dumps(stored, ensure_ascii = False)
-        conn.execute("UPDATE chat_generation_runs SET request_json=? WHERE id='run-1'", (text,))
+        conn.execute("UPDATE chat_generation_requests SET request_json=?", (text,))
         conn.commit()
     finally:
         conn.close()
@@ -135,6 +167,32 @@ def test_every_answer_carries_the_run_with_only_the_last_message(running_run, st
     # What is stored, and so what the run sends to the model, keeps the whole history.
     if isinstance(stored, dict):
         assert runs_db.get_run("run-1")["requestPayload"] == stored
+
+
+def test_create_and_cancel_answer_without_the_history(running_run):
+    runs_db.finish_run("run-1", worker_token = running_run, status = "completed")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()), headers = {})
+    payload = run_routes.CreateChatGenerationRun(
+        runId = "run-2",
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        assistantMessageId = "assistant-2",
+        requestPayload = {"model": "local", "messages": _CONTINUED},
+    )
+
+    def create():
+        return asyncio.run(run_routes.create_chat_generation_run(payload, request, "alice"))
+
+    created, retried = create(), create()
+    assert (created["created"], retried["created"]) == (True, False)
+    cancelled = run_routes.cancel_chat_generation_run("run-2", request, "alice")
+    assert cancelled["cancelRequested"] is True
+    for answer in (created, retried, cancelled):
+        assert answer["requestPayload"]["messages"] == _CONTINUED[-1:]
+        assert answer["requestPayload"]["model"] == "local"
+    # The model gets what is stored.
+    sent = runs_db.get_worker_run("run-2")[0]["requestPayload"]["messages"]
+    assert [message["content"] for message in sent] == [m["content"] for m in _CONTINUED]
 
 
 def test_caught_up_wait_reads_events_twice(running_run, monkeypatch):

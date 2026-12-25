@@ -375,13 +375,14 @@ def _timezone_headers(request: Request) -> dict[str, str]:
 
 
 def _answer(run: dict[str, Any]) -> dict[str, Any]:
-    """The run as the browser gets it: of the messages it sent, only the last (a reply being continued),
-    the one it reads back. The whole history would travel back with every answer and status event."""
+    """The run as the browser gets it. Of the messages it sent, it reads back only a reply being continued:
+    any other would travel back with every answer and status event for nothing."""
     request = run["requestPayload"]
     messages = request.get("messages") if isinstance(request, dict) else None
-    if not isinstance(messages, list) or len(messages) < 2:
+    if not isinstance(messages, list):
         return run
-    return {**run, "requestPayload": {**request, "messages": messages[-1:]}}
+    kept = [m for m in messages[-1:] if isinstance(m, dict) and m.get("role") == "assistant"]
+    return {**run, "requestPayload": {**request, "messages": kept}}
 
 
 def _run_frame(run_id: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
