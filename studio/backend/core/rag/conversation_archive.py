@@ -2900,9 +2900,14 @@ def cursor_in(value) -> Optional[str]:
 def _without_the_question(messages: list[dict]) -> list[dict]:
     """The message still being answered without its text: the model reads it anyway, and a copied
     question would only find itself. The turns keep their numbers."""
+    from core.inference.context_window import _attachment_body_chars
+
     for at in range(len(messages) - 1, -1, -1):
         role = messages[at].get("role")
         if role == "user" and not is_injected(messages[at]):
+            # The prompt may hold only the start of a long file.
+            if _attachment_body_chars(messages[at]):
+                break
             return [*messages[:at], {**messages[at], "content": ""}, *messages[at + 1 :]]
         if role == "assistant" and not messages[at].get("tool_calls"):
             break

@@ -2397,6 +2397,20 @@ def test_a_copied_question_does_not_find_itself(archived):
     assert asked in search(exact, {**scope, "branch_messages": done})
 
 
+def test_a_file_in_the_message_being_answered_is_searched(archived):
+    """The prompt may hold only its first lines."""
+    note = (
+        "[log.txt: its text is below, so answer from it. For calculations, the python tool has the "
+        'file at path = "log.txt"]\n'
+    )
+    file = "<attachment name=log.txt>\n" + "all fine\n" * 50 + "pump 7 failed\n</attachment>"
+    branch = [{"role": "user", "content": f"What failed?\n{note}{file}"}]
+    scope = {"thread_id": THREAD, "branch_messages": branch}
+    assert "pump 7 failed" in tools_mod._search_conversation(
+        {"query": "pump", "exact": True}, scope
+    )
+
+
 def test_a_search_that_falls_back_stays_in_its_own_chat(archived):
     from storage import studio_db
 
