@@ -150,6 +150,13 @@ def run(
     os.close(queue)
     os.close(tell)
     left, running, failed = dict.fromkeys(files), {}, []
+
+    def interrupted(*_):
+        # `timeout` signals its child and then the whole group: the second SIGINT would end the report below.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, interrupted)
     try:
         try:
             with os.fdopen(put, "wb") as f:

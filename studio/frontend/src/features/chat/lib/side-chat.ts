@@ -168,7 +168,8 @@ export function sideChatFileSessions(given: unknown): string[] {
     for (const part of content) {
       const result = (part as { result?: unknown } | null)?.result;
       const { sessionId } = (result ?? {}) as { sessionId?: unknown };
-      if (typeof sessionId === "string" && sessionId) found.add(sessionId);
+      // A project's folder holds every chat's files, and Files lists the chat's own project already.
+      if (typeof sessionId === "string" && sessionId && !sessionId.startsWith("project-")) found.add(sessionId);
     }
   }
   return [...found];
