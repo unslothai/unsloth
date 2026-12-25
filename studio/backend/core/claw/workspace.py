@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import stat
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -36,6 +37,10 @@ NEARLY_FULL = 0.8
 MIN_FILE_SHARE = 512
 REPLACED_KEY = "memory_replaced"
 REPLACED_KEEP = 300
+TAKEN_KEY = "heartbeat_taken"
+TAKEN_SHOWN = 10
+TAKEN_CHARS = 200
+_taken_lock = threading.Lock()
 
 TEMPLATES: dict[str, str] = {
     "IDENTITY.md": """# Identity
@@ -535,6 +540,39 @@ def heartbeat_done(task: str) -> str:
     text = _insert_in_section("\n".join(lines) + "\n", "Done", f"- [x] {chosen} (done {stamp})")
     _write(HEARTBEAT_FILE, _keep_newest_done(text))
     return f"Marked done: {chosen}"
+
+
+def note_taken(listed: list[str]) -> None:
+    """Items that a heartbeat's call took off the list wait here until the owner is told, also over a restart."""
+    left = heartbeat_tasks()
+    gone = [task for task in listed if task not in left]
+    if gone:
+        with _taken_lock:
+            waiting = [*store.get_state(TAKEN_KEY, []), *gone]
+            store.set_state(TAKEN_KEY, list(dict.fromkeys(waiting)))
+
+
+def taken_tasks() -> list[str]:
+    left = heartbeat_tasks()
+    return [task for task in store.get_state(TAKEN_KEY, []) if task not in left]
+
+
+def taken_text(tasks: list[str]) -> str:
+    # As code: Telegram and the page then make no link, command or markup of it.
+    shown = []
+    for task in tasks[:TAKEN_SHOWN]:
+        text = " ".join(task.split()).replace("`", "'")
+        shown.append(f"`{text[:TAKEN_CHARS]}{'…' if len(text) > TAKEN_CHARS else ''}`")
+    if len(tasks) == 1:
+        return f"Taken off the heartbeat list: {shown[0]}"
+    if more := len(tasks) - len(shown):
+        shown.append(f"and {more} more")
+    return "Taken off the heartbeat list:\n" + "\n".join(f"- {text}" for text in shown)
+
+
+def taken_told(tasks: list[str]) -> None:
+    with _taken_lock:
+        store.set_state(TAKEN_KEY, [t for t in store.get_state(TAKEN_KEY, []) if t not in tasks])
 
 
 def _keep_newest_done(text: str) -> str:

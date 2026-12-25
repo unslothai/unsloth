@@ -156,6 +156,24 @@ def _follow_tasks(
 
 
 def watched(execute: Callable[..., str]) -> Callable[..., str]:
+    guarded = _guarded(execute)
+
+    @functools.wraps(execute)
+    def run(name: str, arguments: dict, *args: Any, **kwargs: Any) -> str:
+        context = tools.current()
+        if context is None or context.kind != "heartbeat":
+            return guarded(name, arguments, *args, **kwargs)
+        # Around the call, not the run: what the owner takes off meanwhile is not the heartbeat's.
+        listed = workspace.heartbeat_tasks()
+        try:
+            return guarded(name, arguments, *args, **kwargs)
+        finally:
+            workspace.note_taken(listed)
+
+    return run
+
+
+def _guarded(execute: Callable[..., str]) -> Callable[..., str]:
     @functools.wraps(execute)
     def run(name: str, arguments: dict, *args: Any, **kwargs: Any) -> str:
         context = tools.current()

@@ -195,6 +195,8 @@ class JobRunner:
                 quiet = self.after_quiet(job, now) != now
                 if (quiet or not tasks) and run["source"] == "schedule":
                     await asyncio.to_thread(store.delete_run, run["id"])
+                    if not quiet:
+                        await self.tell_taken(job)
                     return
             recent = await asyncio.to_thread(store.recent_runs, job["id"], 2)
             previous = next((item for item in recent if item["id"] != run["id"]), None)
@@ -518,8 +520,9 @@ class JobRunner:
     ) -> None:
         claw = self.claw
         fresh = await asyncio.to_thread(store.get_job_by_id, job["id"]) or job
-        to_telegram = bool((claw.config.get("notify") or {}).get("telegram", True))
-        pushed = ("telegram",) if to_telegram else ()
+        pushed = self.pushed()
+        taken = await asyncio.to_thread(workspace.taken_tasks) if job["kind"] == "heartbeat" else []
+        told: list[str] = []
         deliveries: list[dict] = []
         entries: list[dict] = []
         header = (
@@ -582,13 +585,14 @@ class JobRunner:
                 if repeat:
                     outcome = f"{outcome}-repeat"
                 else:
+                    text, told = message.strip(), taken
+                    if taken:
+                        text = f"{text}\n\n{workspace.taken_text(taken)}".strip()
                     deliveries.append(
-                        _delivery("finding", job, message.strip(), [_file_view(f) for f in files])
+                        _delivery("finding", job, text, [_file_view(f) for f in files])
                     )
                     entries = claw.delivery.entries(
-                        Outgoing(
-                            "delivery", header + message.strip(), tuple(files), f"job {job['slug']}"
-                        ),
+                        Outgoing("delivery", header + text, tuple(files), f"job {job['slug']}"),
                         pushed,
                     )
         delivered = any(item["kind"] == "finding" for item in deliveries)
@@ -612,6 +616,10 @@ class JobRunner:
         if deliveries:
             await asyncio.to_thread(claw.conversation.queue_deliveries, deliveries)
             claw.lane.wake.set()
+        if told:
+            await asyncio.to_thread(workspace.taken_told, told)
+        elif taken:
+            await self.tell_taken(job)
         where = "queued for Telegram" if entries else "in the Agent window" if delivered else ""
         delivery = where or "not delivered"
         said = (message or error or "").replace(chr(10), " ")[:200]
@@ -636,6 +644,25 @@ class JobRunner:
             message = message,
             error = error,
         )
+
+    def pushed(self) -> tuple[str, ...]:
+        to_telegram = bool((self.claw.config.get("notify") or {}).get("telegram", True))
+        return ("telegram",) if to_telegram else ()
+
+    async def tell_taken(self, job: dict) -> None:
+        """A message of its own, where the heartbeat sent none."""
+        claw = self.claw
+        tasks = await asyncio.to_thread(workspace.taken_tasks)
+        if tasks and job["deliver"] != "never":
+            text = workspace.taken_text(tasks)
+            rows = claw.delivery.entries(Outgoing("delivery", text, (), "heartbeat"), self.pushed())
+            for row in rows:
+                await asyncio.to_thread(store.queue_outbox, row)
+                claw.delivery.wake(row["channel"])
+            note = {**_delivery("note", job, text, []), "telegram": bool(rows)}
+            await asyncio.to_thread(claw.conversation.queue_deliveries, [note])
+            claw.lane.wake.set()
+        await asyncio.to_thread(workspace.taken_told, tasks)
 
     def sync_heartbeat(self) -> None:
         claw = self.claw

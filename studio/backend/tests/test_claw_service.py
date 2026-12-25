@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from typing import Any, Callable
@@ -23,6 +24,7 @@ from core.claw.lane import ChatLane
 from core.claw.models import ModelKeeper
 from core.claw.runner import JobRunner
 from core.inference import external_provider
+from core.inference import tools as studio_tools
 from core.scheduled_tasks.scheduler import _shown_branch
 from storage import studio_db
 
@@ -413,6 +415,142 @@ async def test_heartbeat_needs_a_task_and_keeps_its_state(claw):
     first, second = (_last_text(call["messages"]) for call in script.calls)
     assert script.calls[0]["kind"] == "heartbeat" and "- Check the render" in first
     assert "PREVIOUS STATE:\nRender at 40%." in second
+
+
+def _rewrites_list(
+    old: str,
+    new: str,
+    then = None,
+):
+    def reply(*args):
+        edits = [{"old_string": old, "new_string": new}]
+        call = {"path": workspace.HEARTBEAT_FILE, "edits": edits}
+        studio_tools.execute_tool("edit_file", call, session_id = workspace.session_id())
+        return (then or _reports("", notify = False))(*args)
+
+    return reply
+
+
+def _ticks_off(*tasks: str, then = None):
+    def reply(*args):
+        for task in tasks:
+            studio_tools.execute_tool("heartbeat", {"action": "done", "task": task})
+        return (then or _reports("", notify = False))(*args)
+
+    return reply
+
+
+def _window_reports() -> list[tuple[str, str]]:
+    rows = studio_db.list_chat_messages(_thread())
+    rows = [((row["metadata"] or {}).get("claw") or {}, row["content"]) for row in rows]
+    return [(m["delivery"]["kind"], c[0]["text"]) for m, c in rows if m.get("delivery")]
+
+
+async def _heartbeat_with(fake, *tasks: str) -> None:
+    await _say(fake, "/heartbeat on")
+    for task in tasks:
+        workspace.heartbeat_add(task)
+
+
+async def _heartbeat_says(service, fake, count: int, sent: int) -> list[str]:
+    seq = len(fake.sent)
+    await _run(service, "heartbeat", count)
+    if sent:
+        await _sent(fake, seq, sent)
+    await _outbox_empty()
+    return [re.sub("</?code>", "", text) for text in _texts(_messages(fake, seq))]
+
+
+async def test_the_owner_hears_what_a_heartbeat_took_off_the_list(claw):
+    service, script, fake = claw
+    tasks = ("Check the render", "Watch the disk", "Read the log", "Water the plants")
+    await _heartbeat_with(fake, *tasks)
+
+    script.reply = _ticks_off("Check the render")
+    alone = "Taken off the heartbeat list: Check the render"
+    assert await _heartbeat_says(service, fake, 1, 1) == [alone]
+
+    script.reply = _ticks_off("Watch the disk", then = _reports("The disk is fine."))
+    ended = ["The disk is fine.\n\nTaken off the heartbeat list: Watch the disk"]
+    assert await _heartbeat_says(service, fake, 2, 1) == ended
+    assert store.last_delivered_message(store.get_job("heartbeat")["id"]) == "The disk is fine."
+
+    # The same finding again is not sent, the line is.
+    workspace.heartbeat_add("Watch the disk")
+    assert await _heartbeat_says(service, fake, 3, 1) == [ended[0].split("\n\n")[1]]
+
+    script.reply = _rewrites_list("- [ ] Read the log", "- [ ] Read the log at noon")
+    said = await _heartbeat_says(service, fake, 4, 1)
+    assert said == ["Taken off the heartbeat list: Read the log"]
+
+    script.reply = _rewrites_list("- [ ] Read the log at noon\n- [ ] Water the plants\n", "\n")
+    (said,) = await _heartbeat_says(service, fake, 5, 1)
+    assert said.startswith("Taken off the heartbeat list:")
+    assert "Read the log at noon" in said and "Water the plants" in said
+    assert workspace.heartbeat_tasks() == []
+    await _until(lambda: len(_window_reports()) == 5)
+    kinds, texts = zip(*_window_reports())
+    assert kinds == ("note", "finding", "note", "note", "note")
+    assert texts[0] == "Taken off the heartbeat list: `Check the render`"
+
+
+async def test_what_the_owner_takes_off_or_a_heartbeat_puts_back_is_not_told(claw):
+    service, script, fake = claw
+    await _heartbeat_with(fake, "Check the render", "Watch the disk", "Read the log")
+
+    def reply(*args):
+        # The owner on the page, while the heartbeat works.
+        page = workspace._read(workspace.HEARTBEAT_FILE)
+        page = page.replace("- [ ] Check the render\n", "")
+        workspace._write(workspace.HEARTBEAT_FILE, page)
+        there, back = "- [ ] Read the log", "- [x] Read the log"
+        _rewrites_list(there, back)(*args)
+        assert workspace.heartbeat_tasks() == ["Watch the disk"]
+        return _rewrites_list(back, there)(*args)
+
+    script.reply = reply
+    assert await _heartbeat_says(service, fake, 1, 0) == []
+    assert workspace.heartbeat_tasks() == ["Watch the disk", "Read the log"]
+
+
+async def test_a_failed_or_silent_heartbeat_and_the_line(claw, monkeypatch):
+    service, script, fake = claw
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", ())
+    await _heartbeat_with(fake, "Check the render", "Watch the disk", "Read the log")
+
+    def fails(*args):
+        raise TurnFailed("The model stopped.")
+
+    script.reply = _ticks_off("Check the render", then = fails)
+    said = await _heartbeat_says(service, fake, 1, 2)
+    assert said[-1] == "Taken off the heartbeat list: Check the render"
+    assert "failed" in said[0] and len(said) == 2
+
+    service.config["notify"] = {"telegram": False}
+    script.reply = _ticks_off("Watch the disk")
+    assert await _heartbeat_says(service, fake, 2, 0) == []
+    await _until(lambda: _window_reports()[-1][0] == "note")
+    assert _window_reports()[-1][1].endswith("`Watch the disk`")
+
+    store.update_job(store.get_job("heartbeat")["id"], deliver = "never")
+    before = len(_window_reports())
+    script.reply = _ticks_off("Read the log")
+    assert await _heartbeat_says(service, fake, 3, 0) == []
+    assert len(_window_reports()) == before and workspace.taken_tasks() == []
+
+
+async def test_the_line_shows_an_item_as_plain_text(claw):
+    service, script, fake = claw
+    task = "`Open` [this](https://a.example) /stop *now* <b>x</b> " + "long " * 60
+    await _heartbeat_with(fake, task)
+    script.reply = _ticks_off(task)
+    seq = len(fake.sent)
+    await _run(service, "heartbeat", 1)
+    (out,) = await _sent(fake, seq)
+    assert out["text"].count("<code>") == out["text"].count("</code>") == 1
+    inside = out["text"].split("<code>")[1].split("</code>")[0]
+    assert "[this](https://a.example) /stop *now* &lt;b&gt;x&lt;/b&gt; long" in inside
+    assert len(inside) < 260 and inside.endswith("…")
 
 
 async def test_quiet_hours_and_a_new_time_zone_move_the_schedule(claw):
