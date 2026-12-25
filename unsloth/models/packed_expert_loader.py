@@ -945,6 +945,9 @@ def install_packed_expert_loading() -> bool:
         _process_model_after_weight_loading
     )
     CompressedTensorsHfQuantizer.update_weight_conversions = update_weight_conversions
+    from .quantized_base_export import patch_packed_experts_save
+
+    patch_packed_experts_save()
     _INSTALLED = True
     return True
 

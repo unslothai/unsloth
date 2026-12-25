@@ -44,8 +44,6 @@ def _clean(monkeypatch, tmp_path):
     monkeypatch.setattr(att, "_ROCM_FLASH_LOCAL", __import__("threading").local(), raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_BUCKETS", {}, raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_STORED_MISSES", set(), raising = False)
-    monkeypatch.setattr(att, "_ROCM_FLASH_SEGMENTS_MEMO", {}, raising = False)
-    monkeypatch.setattr(att, "_ROCM_FLASH_TRACED_KEYS", set(), raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_BASELINE", [None], raising = False)
     monkeypatch.setattr(att, "_rocm_flash_probe_fits", lambda device, need: True, raising = False)
     monkeypatch.setattr(att, "_ROCM_FLASH_ROUTED", {})
@@ -2644,37 +2642,103 @@ def test_traced_probe_survives_a_dynamo_restart_of_the_frame(monkeypatch):
     q8 = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
     assert float(compiled(q8).flatten()[0]) == 1.0
     assert timed == [4096, 8192]
-    # A later trace after an eager verdict sees it: the key moves with verdicts the traced calls did not add.
+    # A later trace times its own bucket.
     q16 = torch.zeros(1, 17000, 2, 16, dtype = torch.bfloat16)
     assert float(compiled(q16).flatten()[0]) == -1.0
     torch._dynamo.reset()
 
 
-def test_a_new_sdpa_baseline_drops_the_memoized_segments(monkeypatch):
-    # A load that changes the enabled native SDPA kernels clears the verdicts; the traced segments built from the old
-    # verdicts must go with them, or a later trace would bake the old baseline's route into its graph.
-    att._ROCM_FLASH_BUCKETS[("cuda:0", "torch.bfloat16", 32, 2, 16, 4096, 4096, 1)] = True
-    monkeypatch.setattr(att, "_native_sdpa_baseline", lambda: "sdpa-A")
-    att._sync_rocm_flash_baseline()
-    att._ROCM_FLASH_SEGMENTS_MEMO[("stale",)] = ((8192, 4096, True, None),)
-    att._ROCM_FLASH_TRACED_KEYS.add(("cuda:0", "torch.bfloat16", 32, 2, 16, 8192, 8192, 1))
-    monkeypatch.setattr(att, "_native_sdpa_baseline", lambda: "sdpa-B")
-    att._sync_rocm_flash_baseline()
-    assert att._ROCM_FLASH_SEGMENTS_MEMO == {} and att._ROCM_FLASH_TRACED_KEYS == set()
-    assert att._ROCM_FLASH_BUCKETS == {}
+class _CompiledCrossDitWithBreak(_CompiledDit):
+    """Self attention, then attention to a text of its own length, then a graph break (a Wan block)."""
+
+    def forward(self, q, text):
+        import torch
+
+        out = self._guarded(q, q, q, None)
+        out = self._guarded(out, text, text, None)
+        torch._dynamo.graph_break()
+        return out * 1
 
 
-def test_segments_memo_key_follows_eager_verdicts_not_traced_ones(monkeypatch):
-    args = ("cuda:0", "torch.bfloat16", 2, 16, ((32, 2, 16),), None, 1)
-    k0 = att._rocm_flash_segments_key(args)
-    traced = ("cuda:0", "torch.bfloat16", 32, 2, 16, 8192, 8192, 1)
-    att._ROCM_FLASH_BUCKETS[traced] = True
-    att._ROCM_FLASH_TRACED_KEYS.add(traced)
-    assert (
-        att._rocm_flash_segments_key(args) == k0
-    )  # a traced call's verdict keeps the key (Dynamo restart)
-    att._ROCM_FLASH_BUCKETS[("cuda:0", "torch.bfloat16", 32, 2, 16, 16384, 16384, 1)] = False
-    assert att._rocm_flash_segments_key(args) != k0  # an eager / stored verdict moves it
+def _cross_env(monkeypatch):
+    env = _compiled_env(
+        monkeypatch, True, {4096: 70.0, 8192: 70.0, 16384: 90.0}, _CompiledCrossDitWithBreak
+    )
+    # Short queries against the 512 text tokens stay native untimed, as in Wan 14B.
+    monkeypatch.setattr(att, "_native_sdpa_fused_serves", lambda *a: True)
+    monkeypatch.setattr(
+        att,
+        "_rocm_flash_attention_share",
+        lambda geometry, tokens, kv: 0.02 if (tokens, kv) == (256, 512) else 0.5,
+    )
+    return env
+
+
+@pytest.mark.parametrize("length", [9000, 17000])
+def test_a_verdict_of_the_text_attention_keeps_the_self_attention_route(monkeypatch, length):
+    # The text attention's own route finds a verdict while the block is traced. After the graph break Dynamo traces the
+    # block again, and the self attention must get its first answer (Wan2.2 A14B on gfx1151: SpeculationLogDivergence).
+    torch, dit, timed = _cross_env(monkeypatch)
+    torch._dynamo.reset()
+    compiled = torch.compile(dit, backend = "eager")
+    q = torch.zeros(1, length, 2, 16, dtype = torch.bfloat16)
+    text = torch.zeros(1, 512, 2, 16, dtype = torch.bfloat16)
+    bucket = 8192 if length == 9000 else 16384
+    expected = 2.0 if bucket == 8192 else -2.0
+    assert float(compiled(q, text).flatten()[0]) == expected
+    assert timed == [4096, bucket, bucket]  # at the load, self attention, text attention
+    # The next size is a new trace: it knows what the first one found, and times only its own.
+    other = 17000 if length == 9000 else 9000
+    q = torch.zeros(1, other, 2, 16, dtype = torch.bfloat16)
+    assert float(compiled(q, text).flatten()[0]) == -expected
+    assert len(timed) == 5
+    torch._dynamo.reset()
+
+
+def test_verdicts_of_another_thread_keep_the_routes_of_a_running_trace(monkeypatch):
+    # An eager call elsewhere (a second card's replica) may settle a size while this block is traced.
+    class _Dit(_CompiledDitWithBreak):
+        def forward(self, q):
+            out = self._guarded(q, q, q, None)
+            _settle_elsewhere()
+            __import__("torch")._dynamo.graph_break()
+            return out * 1
+
+    torch, dit, timed = _compiled_env(monkeypatch, True, {4096: 70.0, 8192: 70.0}, _Dit)
+    torch._dynamo.reset()
+    compiled = torch.compile(dit, backend = "eager")
+    q = torch.zeros(1, 9000, 2, 16, dtype = torch.bfloat16)
+    assert float(compiled(q).flatten()[0]) == 1.0
+    assert att._ROCM_FLASH_BUCKETS[_ELSEWHERE] is False
+    torch._dynamo.reset()
+
+
+_ELSEWHERE = ("cuda:0", "torch.bfloat16", 32, 2, 16, 16384, 16384, 1)
+
+
+@__import__("torch").compiler.assume_constant_result
+def _settle_elsewhere():
+    att._ROCM_FLASH_BUCKETS[_ELSEWHERE] = False
+
+
+def test_a_trace_keeps_its_answers_and_the_next_one_asks_again():
+    guards = pytest.importorskip("torch._guards")
+    asked = []
+
+    def ask(*args):
+        asked.append(args)
+        return len(asked)
+
+    with guards.compile_context(guards.CompileContext(None)):
+        assert [att._once_per_trace(ask, 1), att._once_per_trace(ask, 1)] == [1, 1]
+        with guards.compile_context(guards.CompileContext(None)):  # a compile inside the probe
+            assert att._once_per_trace(ask, 1) == 2
+        assert att._once_per_trace(ask, 1) == 1
+        assert att._once_per_trace(ask, 2) == 3
+    with guards.compile_context(guards.CompileContext(None)):
+        assert att._once_per_trace(ask, 1) == 4
+    # outside a trace nothing is kept
+    assert [att._once_per_trace(ask, 1), att._once_per_trace(ask, 1)] == [5, 6]
 
 
 _KLEIN = (3072, 24, 128)
