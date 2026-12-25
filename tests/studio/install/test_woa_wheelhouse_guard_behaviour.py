@@ -155,6 +155,46 @@ function substep {{ param($a, $b) }}
 
 
 @requires_pwsh
+@pytest.mark.parametrize("local", [True, False])
+def test_only_wheels_for_this_python_are_staged(tmp_path, local):
+    """The release has one pandas per Python: an install takes 10 MB of it, not 40."""
+    house, wheels = tmp_path / "house", tmp_path / "wheels"
+    house.mkdir()
+    wheels.mkdir()
+    usable = {
+        "pandas-3.1.2.post1-cp313-cp313-win_arm64.whl",
+        "sqlite_vec-0.1.9-py3-none-win_arm64.whl",
+        "hf_transfer-0.1.9-cp38-abi3-win_arm64.whl",
+        "plain-1.0-py3-none-any.whl",
+    }
+    names = usable | {
+        f"pandas-3.1.2.post1-{t}-win_arm64.whl" for t in ("cp312-cp312", "cp313-cp313t")
+    }
+    for name in names:
+        (house / name).touch()
+    loop = re.search(
+        r"(?ms)^        \$WoaExtraStaged = 0\r?$.*?(?=^        if \(\$WoaExtraStaged -gt 0\))",
+        INSTALL_SRC,
+    )
+    assert loop, "the wheelhouse staging loop moved"
+    _run(f"""
+$script:WoaWheelhouse = '{house}'; $WoaWheelDir = '{wheels}'; $script:WoaPyPIProvided = @{{}}
+$WoaVenvMinor = "3.13"
+function Get-WoaAbiTag {{ "cp313" }}
+function Test-WoaWheelhouseIsLocal {{ ${local} }}
+function Test-WoaWheelhouseWheelIsRedundant {{ $false }}
+function Test-ZipArchiveReadable {{ $true }}
+function Test-WoaSamePath {{ $false }}
+function Join-UrlPath {{ param($a, $b) Join-Path $a $b }}
+function Invoke-RestMethod {{ "{" ".join(sorted(names))}" }}
+function Invoke-WebRequest {{ param($Uri, $OutFile) Copy-Item $Uri $OutFile }}
+function substep {{ param($a, $b) }}
+{loop.group(0)}
+""")
+    assert {wheel.name for wheel in wheels.iterdir()} == usable
+
+
+@requires_pwsh
 @pytest.mark.parametrize(
     ("wheel", "py_tag", "abi_tag", "usable"),
     [
