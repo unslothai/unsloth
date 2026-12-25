@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { DisclosureSummary } from "@/components/context-summary";
-import { Switch } from "@/components/ui/switch";
 import type { ContextMemorySnapshot } from "@/features/settings/api/learned-memory";
 import { useT } from "@/i18n";
 import { useEffect, useState } from "react";
@@ -15,46 +14,36 @@ const scopeLabels = {
 export function ContextMemorySection({
   title,
   load,
-  onEnabledChange,
-  disabled = false,
+  onManage,
   refreshKey,
 }: {
   title?: string;
   load: () => Promise<ContextMemorySnapshot>;
-  onEnabledChange?: (enabled: boolean) => Promise<void>;
-  disabled?: boolean;
+  onManage?: () => void;
   refreshKey?: string | number | boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<ContextMemorySnapshot | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
     if (!open) return;
     let live = true;
-    setRefreshing(true);
     setError("");
     void load().then(
       (memory) => {
-        if (live) {
-          setSnapshot(memory);
-          setRefreshing(false);
-        }
+        if (live) setSnapshot(memory);
       },
       (cause: unknown) => {
         if (live) {
           setError(cause instanceof Error ? cause.message : String(cause));
-          setRefreshing(false);
         }
       },
     );
     return () => {
       live = false;
     };
-  }, [load, open, revision, refreshKey]);
+  }, [load, open, refreshKey]);
   const unavailableReason =
     snapshot?.status === "settings_disabled"
       ? t("context.memorySettingsDisabled")
@@ -62,25 +51,9 @@ export function ContextMemorySection({
         ? t("context.memoryProjectDisabled")
         : snapshot?.status === "missing_thread"
           ? t("context.memoryUnsaved")
-          : undefined;
-  const controlDisabled =
-    disabled || saving || refreshing || !!unavailableReason;
-  const memoryLabel = t("context.memoryLabel");
-
-  async function toggle(enabled: boolean) {
-    if (!onEnabledChange || controlDisabled) return;
-    setSaving(true);
-    setError("");
-    try {
-      await onEnabledChange(enabled);
-      setRefreshing(true);
-      setRevision((old) => old + 1);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
-  }
+          : snapshot?.status === "thread_disabled"
+            ? t("context.memoryThreadDisabled")
+            : undefined;
   return (
     <details
       className="border-t border-border/60 pt-2.5"
@@ -103,23 +76,6 @@ export function ContextMemorySection({
           )}
           {snapshot && (
             <>
-              {onEnabledChange && (
-                <label className="flex items-center justify-between gap-3">
-                  {memoryLabel}
-                  <Switch
-                    aria-label={memoryLabel}
-                    checked={snapshot.status === "enabled"}
-                    aria-disabled={controlDisabled}
-                    className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                    onCheckedChange={(value) => void toggle(value)}
-                  />
-                </label>
-              )}
-              {!onEnabledChange && snapshot.status === "thread_disabled" && (
-                <p className="text-xs text-muted-foreground">
-                  {t("context.memoryThreadDisabled")}
-                </p>
-              )}
               {unavailableReason && (
                 <p className="text-xs text-muted-foreground">
                   {unavailableReason}
@@ -188,6 +144,15 @@ export function ContextMemorySection({
                     </p>
                   )}
                 </>
+              )}
+              {onManage && (
+                <button
+                  type="button"
+                  className="w-fit text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                  onClick={onManage}
+                >
+                  {t("context.memoryManage")}
+                </button>
               )}
             </>
           )}

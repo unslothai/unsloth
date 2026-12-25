@@ -151,7 +151,6 @@ test("a standalone consumer renders its own categories and memory without a chat
   >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
     ...ui,
     "@/components/context-summary": { DisclosureSummary: ContextSummaryModule.DisclosureSummary },
-    "@/components/ui/switch": {},
     "@/i18n": { useT: () => (key: string) => key },
   });
   const panel = React.createElement(

@@ -10,14 +10,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useBrowserStore } from "@/features/browser";
 import { triggerShortcut } from "@/features/settings";
-import { type LearnedMemory, requestLearnedMemory } from "@/features/settings/api/learned-memory";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { ProjectIcon } from "@/lib/project-icon";
-import { toast } from "@/lib/toast";
 import { type TranslationKey, useT } from "@/i18n";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -45,7 +42,6 @@ import {
   LinkSquare02Icon,
   Note01Icon,
   Telescope02Icon,
-  Brain03Icon,
   InternetIcon,
   McpServerIcon,
   SparklesIcon,
@@ -71,7 +67,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { create } from "zustand";
 import { compareModelDisplayName } from "../lib/external-model-label";
 import {
@@ -444,68 +439,6 @@ function SourcesSection({ onJump, onClose }: { onJump: (messageId: string) => vo
         />
       ) : null}
     </SummarySection>
-  );
-}
-
-function MemoryRow() {
-  const t = useT();
-  const incognito = useChatRuntimeStore((state) => state.incognito);
-  const threadId = useChatRuntimeStore((state) => state.activeThreadId);
-  const projectId = useChatRuntimeStore((state) => state.activeProjectId);
-  const [memory, setMemory] = useState<LearnedMemory | null>(null);
-  const query = threadId
-    ? new URLSearchParams({ thread_id: threadId }).toString()
-    : projectId
-      ? new URLSearchParams({ project_id: projectId }).toString()
-      : "";
-  useEffect(() => {
-    if (incognito) return;
-    let cancelled = false;
-    void requestLearnedMemory(query)
-      .then((result) => {
-        if (!cancelled) setMemory(result);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [query, incognito]);
-  const projectOff = memory?.project_mode === "off";
-  const on = !incognito && !projectOff && Boolean(memory?.enabled && memory.thread_enabled);
-  const disabled = incognito || !memory || projectOff;
-  const toggle = () => {
-    if (disabled || !memory) return;
-    const patch = on
-      ? { enabled: false }
-      : { enabled: true, ...(memory.thread_enabled ? {} : { thread_enabled: true }) };
-    void requestLearnedMemory(query, patch)
-      .then((result) => {
-        setMemory(result);
-        void refreshContextUsage({ invalidate: true });
-      })
-      .catch((error: unknown) => {
-        toast.error(t("chatFiles.summary.memoryFailed"), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      });
-  };
-  return (
-    <SummaryRow
-      data="memory"
-      icon={summaryGlyph(Brain03Icon)}
-      label={t("chatFiles.summary.memory")}
-      meta={
-        <Switch
-          size="sm"
-          checked={on}
-          disabled={disabled}
-          tabIndex={-1}
-          aria-hidden={true}
-          className="pointer-events-none"
-        />
-      }
-      onClick={disabled ? undefined : toggle}
-    />
   );
 }
 
@@ -986,7 +919,6 @@ function EnvironmentSection({ git, onClose }: { git: ProjectGit; onClose: () => 
         meta={t(instructed ? "chatFiles.summary.on" : "chatFiles.summary.add")}
         onClick={editInstructions}
       />
-      <MemoryRow />
     </SummarySection>
   );
 }
