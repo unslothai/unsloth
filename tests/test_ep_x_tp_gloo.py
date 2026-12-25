@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _ep_layout_runs import (  # noqa: E402
     _fused_experts,
+    _needs_fused_experts,
     _PROBE,
     _close_adapter,
     _router_loss,
@@ -219,6 +220,16 @@ def test_refused_at_launch(spec, world, match):
 
 def test_rows_kept_for_the_recompute_change_nothing(work):
     kept_rows_change_nothing(work, "ep=2,tp=2", _FAMILY)
+
+
+def test_rows_are_kept_by_default_after_the_first_step(work):
+    """Every layer keeps its rows once a step has shown the free memory, and the numbers stay the same."""
+    _needs_fused_experts()
+    sent = _run(work, "ep=2,tp=2-gc", 4, "ep=2,tp=2", mode = "gc", family = _FAMILY)
+    auto = _run(work, "ep=2,tp=2-gc-auto", 4, "ep=2,tp=2", mode = "gc-auto", family = _FAMILY)
+    for a, b in zip(auto, sent):
+        assert a["kept"] == {"kept": 2 * 3, "reused": 2 * 3}  # layers x the steps after the first
+        assert a["loss"] == b["loss"] and a["norm"] == b["norm"]
 
 
 def test_a_token_part_and_its_inverse():

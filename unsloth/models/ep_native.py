@@ -656,6 +656,7 @@ def _reset_keep_state(model):
     state = _new_keep_state()
     for shard in _expert_shards(model):
         shard.keep_state = state
+    return state
 
 
 def _room_for_rows(shard, x):
@@ -2096,9 +2097,8 @@ def ep_full_adapter_state_dict(
     shared.update(_tp_full_values(model, adapter, dst))
     if receives:
         state.update(shared)
-        if (
-            adapter
-        ):  # base shards: not in an adapter, and PEFT may gather a DTensor on this rank alone
+        if adapter and tpn.is_tensor_parallel(model):
+            # The frozen base's shards: not in an adapter, and PEFT may gather a DTensor on this rank alone.
             state = {k: v for k, v in state.items() if not tpn._is_dtensor(v)}
     lists = bool(_lists().list_blocks(model))  # every rank, also one holding none of the experts
     for n, p in model.named_parameters():

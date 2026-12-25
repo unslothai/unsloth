@@ -9148,9 +9148,10 @@ def tp_trainer_setup(
         # without clipping, at the optimizer step.
         sync = {"mesh": ddp_mesh, "synced": False}
         if tp_plan_expert_parallel(model):
-            sync["model"] = (
-                model  # its experts' gradients are summed over the expert groups' replicas
-            )
+            from .ep_native import _reset_keep_state
+
+            # Its experts' gradients are summed over the expert groups' replicas.
+            sync["model"], sync["keep_state"] = model, _reset_keep_state(model)
         trainer.accelerator.__dict__[_DP_SYNC] = sync
     create_optimizer = trainer.create_optimizer
 
@@ -9260,6 +9261,10 @@ def _dp_average(params, mesh):
 
 
 def _dp_sync_before_step(sync, optimizer, args, kwargs):
+    if (
+        "keep_state" in sync
+    ):  # ep_native._room_for_rows: the optimizer's memory is part of the peak from here on
+        sync["keep_state"]["steps"] += 1
     if sync["synced"]:
         sync["synced"] = False  # clip_grad_norm_ already averaged this step's gradients
         return None

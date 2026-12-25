@@ -87,6 +87,14 @@ trainer = trl.SFTTrainer(
 if "noclip" in mode and hasattr(trainer, "_get_grad_norm"):
     # Transformers 5 still asks accelerate for the norm it logs, which syncs the gradients on the way.
     trainer._get_grad_norm = lambda *args, **kwargs: 0.0
+if "auto" in mode:  # UNSLOTH_EP_KEEP_ROWS unset, on a GPU with 64 GiB free
+    from types import SimpleNamespace
+    from unsloth.models import ep_native
+    room = ep_native._room_for_rows
+    ep_native._room_for_rows = lambda shard, x: room(shard, SimpleNamespace(
+        device = SimpleNamespace(type = "cuda"), shape = x.shape, element_size = x.element_size))
+    torch.cuda.max_memory_allocated = torch.cuda.memory_reserved = lambda device: 0
+    torch.cuda.mem_get_info = lambda device: (64 << 30, 64 << 30)
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 if "vocab" in mode:
