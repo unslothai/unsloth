@@ -18406,7 +18406,6 @@ class VideoBackend:
                 speed_on = effective_speed != SPEED_OFF,
                 hosted_int8 = transformer_quant_engaged == "int8",
                 comfy_checkpoint = bool(comfy_checkpoint),
-                adapters = bool(baked_loras or lora_specs),
                 capability = cuda_capability(
                     str(getattr(umem_target, "torch_device", None) or device)
                 ),
