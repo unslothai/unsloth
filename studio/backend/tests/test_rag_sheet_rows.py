@@ -240,6 +240,19 @@ def test_a_line_of_a_longer_csv_row_is_not_a_row(passage_with):
     assert "Shop: Red Garage; Note: open; Orders: 7" in passage
 
 
+def test_a_csv_heading_of_several_lines_gives_no_names(passage_with):
+    rows = [f"{i},Alice{i},{i}000,{i}" for i in range(200)]
+    text = "\n".join(['Age,"Employee\nFirst, last name",Salary,Bonus', *rows])
+    assert "\n" + rows[150] in passage_with("Alice150", "Age of Alice150?", "staff.csv", text)
+
+
+def test_numbers_with_an_exponent_show_where_a_table_starts(passage_with):
+    rows = "\n".join(f"shop{i},{i},{i * 2}" for i in range(150))
+    staff = "\n".join(f"Alice{i},{i}e5,2e4" for i in range(150))
+    text = f"Shop,Orders,Returns\n{rows}\nEmployee,Salary,Bonus\n{staff}"
+    assert "Alice140,140e5,2e4" in passage_with("Alice140", "Salary of Alice140?", "s.csv", text)
+
+
 def test_a_quote_never_closed_does_not_stop_the_search(passage_with):
     fill = "\n".join(f"shop{i},ok,{i}" for i in range(12000))
     text = f'Shop,Note,Orders\nRed Garage,open,7\nBlue Garage,"new,8\n{fill}'

@@ -15,7 +15,7 @@ from typing import NamedTuple
 from . import store
 
 _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
-_NUMBER = re.compile(r"[-+(]?\s*[$€£¥]?\s*\d[\d.,\s]*[%$€£¥]?\)?")
+_NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _MISSING = frozenset(
     "n/a na nan none null unknown tbd - -- – — ? #n/a #null! #num! #name? #ref! #div/0! #value!".split()
@@ -208,6 +208,8 @@ class _Sheet:
         lines = self.lines[first : first + _HEADING_LINES]
         above = [self._row(i) or [] for i in range(max(0, first - 3), first)]
         found = _heading(lines, self.delimiter, above)
+        if found and first + found[0] - 1 in self.broken:
+            return False
         if found:
             end, names, width, numeric = found
             heading = "\n".join(lines[:end]).strip("\n")
