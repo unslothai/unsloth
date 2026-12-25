@@ -342,7 +342,9 @@ _INTERP = textwrap.dedent(
     torch.manual_seed(0)
     for M, N, K, R, cfg, strided in [(4, 96, 160, 32, (32, 64, 4, 1), False), (1, 50, 100, 8, (16, 32, 2, 1), True),
                                      (16, 64, 300, 16, (32, 64, 4, 3), False), (7, 33, 129, 0, (16, 64, 4, 2), True),
-                                     (3, 70, 200, 16, None, True)]:
+                                     (3, 70, 200, 16, None, True), (4, 50, 600, 32, (16, 256, 2, 1, 2), True),
+                                     (2, 50, 600, 32, (16, 256, 2, 2, 2), False),
+                                     (2, 50, 600, 64, (16, 256, 2, 2, 2), False)]:
         dt = torch.float16
         X = torch.randn(M, 2 * K).to(dt)[:, ::2] if strided else torch.randn(M, K).to(dt)
         W = (torch.randn(N, K) * 0.05).to(dt)
