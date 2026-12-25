@@ -503,7 +503,8 @@ def _scan_files(files: dict[str, str]) -> list[Finding]:
 
 
 def _scan_in_child(files: dict[str, str]) -> list[Finding]:
-    """Scans in a child process, as `re` holds the interpreter lock; a failure is a CRITICAL finding, never clean."""
+    """The same scan in a child process: `re` holds the interpreter lock, so here one long file would stop every other
+    request. Files it cannot finish are reported as a finding nobody can approve, never as clean."""
     backend = str(pathlib.Path(__file__).parents[2])
     # Named here too, for a Python that is told not to import from its working directory.
     python_path = filter(None, [backend, os.environ.get("PYTHONPATH")])
