@@ -1538,6 +1538,7 @@ def _moe_cells():
                             **match,
                             "cp": (2,),
                             "dp": (1,),
+                            "cp_backend": ("ulysses",),
                             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
                             "block_swap": (False,),
                         }
