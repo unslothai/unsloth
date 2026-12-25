@@ -141,7 +141,7 @@ _torch_checkpoint = _original_checkpoint()
 # Math-only ROCm calls (gfx1200) whose (..., Lq, Lk) scores exceed the budget run in row chunks of the smaller size.
 # Two limits: split just above its own size, a call trains up to 1.33x slower than in one piece (gfx1151).
 _ROCM_MATH_SCORES_BUDGET = 512 << 20
-_ROCM_MATH_CHUNK_BYTES = 64 << 20
+_ROCM_MATH_CHUNK_BYTES = 128 << 20
 # torch takes the first six positionally; scale and enable_gqa are keyword-only.
 _SDPA_POSITIONAL = 6
 _SDPA_ARG_NAMES = (
