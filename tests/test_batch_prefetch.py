@@ -7,6 +7,7 @@ import random
 import sys
 import threading
 import time
+import types
 
 import pytest
 import torch
@@ -351,7 +352,18 @@ def test_only_one_step_ahead_and_nothing_for_a_step_that_never_comes(make):
 
 def test_auto_starts_only_when_steps_wait(make, monkeypatch):
     monkeypatch.setattr(prefetch, "_wanted", lambda trainer: "auto")
-    fast, slow = Collator(), Collator(0.02)
+    clock = [
+        0.0
+    ]  # only batches take time on it: on the real one a busy machine makes fast batches slow
+    fake_time = types.SimpleNamespace(perf_counter = lambda: clock[0], monotonic = time.monotonic)
+    monkeypatch.setattr(prefetch, "time", fake_time)
+
+    class Timed(Collator):
+        def __call__(self, rows):
+            clock[0] += self.seconds
+            return super().__call__(rows)
+
+    fast, slow = Timed(0.001), Timed(0.02)  # 3 batches per step, the limit is 0.005 s
     for collator in (fast, slow):
         make("auto", Rows(60), collator, num_train_epochs = 1).train()
     assert fast.threads == {True}
