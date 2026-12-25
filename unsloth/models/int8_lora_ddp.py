@@ -205,6 +205,14 @@ def _plan(model, ddp, inputs, nf4, tokens):
     return bases, len(part), reserve, why
 
 
+def _same_graph_votes(ddp):
+    """Converting compiles the blocks again, which forgets that DDP owns them: block CUDA graphs would stay off. Every
+    rank starts the graph votes again, also one that failed to convert, so their schedules stay the same."""
+    from . import _block_compile
+    if _block_compile._AUTO_DDP:
+        _block_compile._auto_ddp_enroll(ddp)
+
+
 def settle(trainer, ddp, inputs):
     """At the first training step, on every rank of a DDP LoRA run: one decision for all. Every rank reaches each vote,
     whatever failed on it before, so none waits for another."""
@@ -279,6 +287,7 @@ def settle(trainer, ddp, inputs):
         converted = f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE)
     except Exception as error:
         failure = f"converting failed: {type(error).__name__}: {error}"
+    _same_graph_votes(ddp)
     done, least, most = _lowest(ddp, [int(failure is None), len(converted), -len(converted)])
     if done and least == -most:
         if not converted:

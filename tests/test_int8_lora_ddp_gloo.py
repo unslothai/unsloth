@@ -95,6 +95,7 @@ def test_every_rank_trains_on_the_same_base(ranks, case, record):
         assert out["wrapper"] == "DistributedDataParallel"
         assert out["int8_layers"] == (record or NONE)["int8_layers"]
         assert out["record"] == record
+        assert out["graph_votes"], "block CUDA graphs no longer know that DDP owns the blocks"
         assert out["weights"] == ranks[0][case]["weights"]
 
 

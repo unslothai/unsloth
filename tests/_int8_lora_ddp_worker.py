@@ -65,8 +65,8 @@ def _train(case, rank, world, out_dir):
     import torch
     from transformers import Trainer, TrainerCallback, TrainingArguments
 
+    from unsloth.models import _block_compile, int8_lora_ddp
     from unsloth.models import float8_training as f8t
-    from unsloth.models import int8_lora_ddp
 
     model = _model(torch)
     seen = {"grads": None, "enabled": 0}
@@ -81,6 +81,8 @@ def _train(case, rank, world, out_dir):
     def enable(target, recipe = None):
         seen["enabled"] += 1
         converted = real(target, recipe, allow_cpu = True)
+        # What compiling the blocks again does on a GPU.
+        _block_compile._CUDAGRAPH_STATE["auto"] = _block_compile._new_auto_state()
         if mine.get("fail"):
             raise RuntimeError("the kernel did not compile")
         return converted
@@ -131,7 +133,9 @@ def _train(case, rank, world, out_dir):
         trainer.train()
     attached = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules())
     f8t.enable_fp8_lora = real
+    session = _block_compile._CUDAGRAPH_STATE["auto"]["ddp"]
     return {
+        "graph_votes": bool(session) and session["owner"]() is trainer.model_wrapped,
         "wrapper": type(trainer.model_wrapped).__name__,
         "mode": int8_lora_ddp.mode(model),
         "int8_layers": attached,
