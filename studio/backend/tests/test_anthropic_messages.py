@@ -5639,7 +5639,6 @@ def test_plain_stream_closes_generator_on_disconnect():
 
     class _FakeGen:
         def __init__(self):
-            # Endless, so only the disconnect can end the stream.
             self._items = (f"tok{i}" for i in itertools.count())
 
         def __next__(self):

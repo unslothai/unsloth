@@ -1797,7 +1797,7 @@ def _chat_role_chunk(completion_id, created, model_name) -> str:
 
 
 def _chat_text_chunk(completion_id, created, model_name, delta: dict) -> str:
-    """``_chat_chunk_sse`` for a text delta, byte for byte: one frame per token, so no models are built."""
+    """Byte-identical to ``_chat_chunk_sse`` for a text delta, without building any models."""
     frame = to_json(
         {
             "id": completion_id,
@@ -6070,8 +6070,7 @@ async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
 
 
 def _disconnect_poll(request):
-    """``request.is_disconnected`` for a loop that asks on every token: asking costs about as much as the
-    rest of the step, so it is asked at most every 10 ms."""
+    """Asking ``is_disconnected`` per token costs as much as the token, so it is asked at most every 10 ms."""
     due = 0.0
 
     async def client_left() -> bool:

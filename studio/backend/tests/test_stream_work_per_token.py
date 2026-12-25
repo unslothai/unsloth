@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a chat stream does once per token stays small, and its frames keep every byte."""
-
 import asyncio
 import random
 import threading
@@ -73,8 +71,6 @@ def test_a_text_frame_builds_no_models(monkeypatch):
 
 
 class _Client:
-    """Counts how often it is asked; gone after ``leaves_after`` seconds."""
-
     def __init__(self, leaves_after = None):
         self.asked = 0
         self._leaves_at = None if leaves_after is None else time.monotonic() + leaves_after
@@ -105,7 +101,6 @@ def test_a_fast_stream_does_not_ask_for_the_client_on_every_token():
 
     asked, count, took = asyncio.run(run())
     assert count == 3000
-    # Once per 10 ms at most; 3001 when every token asks.
     assert 1 <= asked <= took / 0.01 + 2
 
 

@@ -421,7 +421,6 @@ def _minimum_lease_seconds() -> float:
 
 
 def _applied_lease_timeout(configured: float) -> float:
-    """Kept separate from the warning wrapper: working out a renewal interval must not log."""
     if configured <= 0.0:
         return 0.0
     return max(configured, _minimum_lease_seconds())
