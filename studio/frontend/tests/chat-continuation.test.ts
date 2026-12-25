@@ -169,6 +169,11 @@ test("an exhausted budget only implies truncation on the MLX route", () => {
     }),
     false,
   );
+  // The parts of a finished reply can add up to more than the cap.
+  assert.equal(
+    budgetImpliesTruncation({ isMlx: true, ...capped, finishReason: "stop" }),
+    false,
+  );
 });
 
 test("incomplete metadata round-trips and unknown reasons are ignored", () => {

@@ -1692,6 +1692,7 @@ class InferenceOrchestrator:
         grammar: Optional[str] = None,
         forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> dict:
         """Build the 'generate' command shared by the locked and dispatched paths."""
         cmd = {
@@ -1752,6 +1753,8 @@ class InferenceOrchestrator:
             cmd["grammar"] = grammar
         if forced_tools:
             cmd["forced_tools"] = forced_tools
+        if thought_goes_on:
+            cmd["thought_goes_on"] = True
         if n_probs:
             cmd["n_probs"] = int(n_probs)
         return cmd
@@ -2040,6 +2043,7 @@ class InferenceOrchestrator:
         grammar: Optional[str] = None,
         forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> Generator[Any, None, None]:
         """Skips _gen_lock so compare-mode requests can queue; the subprocess still serializes GPU work."""
         if not self._ensure_subprocess_alive():
@@ -2098,6 +2102,7 @@ class InferenceOrchestrator:
             penalty_window = penalty_window,
             grammar = grammar,
             forced_tools = forced_tools,
+            thought_goes_on = thought_goes_on,
             n_probs = n_probs,
         )
 
@@ -3807,6 +3812,7 @@ class InferenceOrchestrator:
         diffusion_frames: bool = False,
         perf_callback: Optional[Callable[[dict], None]] = None,
         forced_tools: Optional[dict] = None,
+        thought_goes_on: bool = False,
     ) -> Generator[str, None, None]:
         """stats_holder is per request so concurrent streams never read each other stats; presence_penalty 0 disables it."""
         stream = self._generate_inner(
@@ -3842,6 +3848,7 @@ class InferenceOrchestrator:
             diffusion_frames = diffusion_frames,
             perf_callback = perf_callback,
             forced_tools = forced_tools,
+            thought_goes_on = thought_goes_on,
         )
         yield from joined_to_partial(stream, messages, continue_final_message)
 
@@ -3991,8 +3998,12 @@ class InferenceOrchestrator:
             active_tools: Optional[list[dict]] = None,
             tool_protocol_active: Optional[bool] = None,
             forced_tools: Optional[dict] = None,
+            notes_tokens: Optional[int] = None,
         ):
+            """``notes_tokens``: ``conv`` ends in notes for the model to write in at most as many."""
             # conv already holds any system message; active_tools drops one-shot tools like render_html later.
+            goes_on = bool(notes_tokens or cut_replies.message)
+            continues = continue_final_message or goes_on
             turn_tools = active_tools if active_tools is not None else tools
             turn_stats.clear()
             common_kwargs = dict(
@@ -4005,7 +4016,7 @@ class InferenceOrchestrator:
                 top_p = top_p,
                 top_k = top_k,
                 min_p = min_p,
-                max_new_tokens = max_new_tokens,
+                max_new_tokens = notes_tokens or cut_replies.cap(max_new_tokens),
                 repetition_penalty = repetition_penalty,
                 cancel_event = cancel_event,
                 tools = turn_tools,
@@ -4013,7 +4024,7 @@ class InferenceOrchestrator:
                 reasoning_effort = reasoning_effort,
                 preserve_thinking = preserve_thinking,
                 # Self-limiting: a tool call leaves a tool result last, so later turns render as ordinary turns.
-                continue_final_message = continue_final_message,
+                continue_final_message = continues,
                 tool_protocol_active = tool_protocol_active,
                 # Reported per turn and summed below, since the whole loop answers one request.
                 stats_holder = turn_stats,
@@ -4023,7 +4034,15 @@ class InferenceOrchestrator:
                 logit_bias = logit_bias,
                 stop = stop,
                 perf_callback = perf_callback,
-                forced_tools = forced_tools,
+                # A grammar would begin a call that goes on once more.
+                forced_tools = None if goes_on else forced_tools,
+                # The loop does not take up the caller's own partial.
+                thought_goes_on = cut_replies.takes_up_thoughts
+                and not (
+                    continue_final_message
+                    and not cut_replies.text
+                    and trailing_assistant_resume_kind(conv) is not None
+                ),
             )
             if use_adapter is not None:
                 stream = self.generate_with_adapter_control(
@@ -4060,12 +4079,14 @@ class InferenceOrchestrator:
                             reasoning_prefilled
                             and getattr(last, "thought_spans", None) is None
                             and not (
-                                continue_final_message
-                                and trailing_assistant_resume_kind(conv) == "content"
+                                continues and trailing_assistant_resume_kind(conv) == "content"
                             )
                         ):
                             last = "<think>" + last
                         turn = {**turn, "thought_cut": _thought_left_open(last)}
+                        if notes_tokens:
+                            # The reply they are for is still a thought the window cut.
+                            turn.update(finish_reason = "length", thought_cut = True)
                     stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
 
         initial = list(messages)
@@ -4084,6 +4105,23 @@ class InferenceOrchestrator:
         # Resolved BEFORE the profile: the mapper installs its template during the render.
         _mapped_tpl = mapped_chat_template(_model_info, self.active_model_name)
 
+        from core.inference.context_window import (
+            goes_on_from_notes,
+            local_fit_limits,
+            prompt_budget,
+        )
+        from core.inference.cut_replies import CutReplies
+        from core.inference.cut_thought import with_newest_notes_alone
+
+        _fits = context_overflow == "truncate_oldest" and fits_prompts(_model_info, tool_loop = True)
+        cut_replies = CutReplies(
+            # An engine of its own renders prompts itself.
+            _model_info.get("context_length")
+            if _fits and getattr(self, "_managed_engine", None) is None
+            else None,
+            max_new_tokens,
+            reasoning_prefilled,
+        )
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}
         _sticky_boundary_applied = False
@@ -4112,11 +4150,25 @@ class InferenceOrchestrator:
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
             nonlocal _live, _current, _recall_released
+            percent = compaction_percent
+            if cut_replies.text or cut_replies.stopped:
+                percent = cut_replies.room.percent(percent)
+            short = with_newest_notes_alone(conversation) if _fits else conversation
+            if short is not conversation:
+                # Only where the fit would compact: until then a prompt grows at its end alone.
+                line = prompt_budget(
+                    *local_fit_limits(_model_info["context_length"], max_new_tokens, percent)
+                )
+                if (_count_prompt(conversation, active_tools) or 0) > line:
+                    conversation = short
             _live, _current = live_branch, conversation
             # Pin the newest tool result and its user turn for this fit only, or results fill the window.
             pinned = _rolling_anchor_ids
             for index in range(len(conversation) - 1, -1, -1):
                 message = conversation[index]
+                if goes_on_from_notes(message):
+                    # The model has thought about the results before this, and its notes are here.
+                    break
                 if message.get("role") == "tool" and id(message) not in _request_ids | pinned:
                     asked = [id(m) for m in conversation[:index] if m.get("role") == "user"]
                     pinned = pinned | {id(message), *asked[-1:]}
@@ -4127,7 +4179,7 @@ class InferenceOrchestrator:
                 context_overflow = context_overflow,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
-                compaction_percent = compaction_percent,
+                compaction_percent = percent,
                 max_tokens = max_new_tokens,
                 thread_id = thread_id,
                 cancel_event = cancel_event,
@@ -4198,7 +4250,7 @@ class InferenceOrchestrator:
                 messages_without_unpriced_media,
             )
             from core.inference.llama_cpp import (
-                _archive_is_degraded,
+                _archive_known_degraded,
                 _can_reset_epoch,
                 _fit_without_reset,
                 _memory_tool_withheld,
@@ -4215,7 +4267,7 @@ class InferenceOrchestrator:
                 or messages_without_unpriced_media(conversation) is not conversation
             ):
                 return None
-            _current = conversation
+            _current = conversation = with_newest_notes_alone(conversation)
 
             def _shown(fitted):
                 kept = {id(part) for part in image_marker_parts(fitted)}
@@ -4258,7 +4310,7 @@ class InferenceOrchestrator:
                     recalled_message_ids = _epoch_recall_ids,
                     turn_record = _turn_record.preview(),
                     checkpoint_source = _request_branch,
-                    can_reset = lambda: not _archive_is_degraded(),
+                    can_reset = lambda: not _archive_known_degraded(),
                     searchable = "search_conversation"
                     in {(tool.get("function") or {}).get("name") for tool in active_tools or ()},
                     force_reset = True,
@@ -4317,13 +4369,13 @@ class InferenceOrchestrator:
             # Sink indexes of the caller's own images, never evicted by the loop cap; empty without vision.
             caller_image_indexes = tuple(caller_image_indexes) if loop_images else (),
             context_fitter = _fit_iteration,
+            cut_replies = cut_replies,
             tool_choice = tool_choice,
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
             client_tool_names = client_tool_names,
-            reset_preview = _reset_preview
-            if context_overflow == "truncate_oldest" and _counts
-            else None,
+            # Only a fit that drops old results gives a new one their room.
+            reset_preview = _reset_preview if _fits else None,
             count_prompt = _count_prompt if _counts else None,
             count_text = _count_text if _counts else None,
         )
@@ -4400,6 +4452,7 @@ class InferenceOrchestrator:
         grammar: Optional[str] = None,
         forced_tools: Optional[dict] = None,
         n_probs: int = 0,
+        thought_goes_on: bool = False,
     ) -> Generator[Any, None, None]:
         """Inner generation logic: sends the command to the subprocess and yields tokens. Serialized
         by _gen_lock (one generation at a time) so concurrent readers don't consume each other's
@@ -4413,6 +4466,7 @@ class InferenceOrchestrator:
                 "kwargs",
                 "diffusion_frames",
                 "n_probs",
+                "thought_goes_on",
             ):
                 kwargs.pop(key, None)
             from .engine_transport import EngineHTTPError
@@ -4477,6 +4531,7 @@ class InferenceOrchestrator:
                 penalty_window = penalty_window,
                 grammar = grammar,
                 forced_tools = forced_tools,
+                thought_goes_on = thought_goes_on,
                 n_probs = n_probs,
             )
             return
@@ -4526,6 +4581,7 @@ class InferenceOrchestrator:
                 penalty_window = penalty_window,
                 grammar = grammar,
                 forced_tools = forced_tools,
+                thought_goes_on = thought_goes_on,
                 n_probs = n_probs,
             )
 
