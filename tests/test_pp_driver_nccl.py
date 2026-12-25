@@ -8,6 +8,7 @@ import os
 import sys
 
 import pytest
+import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pp_gloo_train import MOE, checkpoint, same_training, train, two_cards  # noqa: E402
@@ -84,3 +85,35 @@ def test_pp2_multimodal_checkpoint_on_text_matches_one_gpu(trainer, family, tmp_
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
     same_training(two, one, limit = CUT_DRIFT if trainer == "grpo" else 3e-2, loss = 5e-3)
+
+
+@needs_two_gpus
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
+@pytest.mark.parametrize("layout", ["pp=4", "pp=2,tp=2"], ids = ["pp4", "pp2_tp2"])
+def test_four_ranks_match_one_gpu(layout, trainer, tmp_path):
+    """Two ranks per card where there are two cards: NCCL allows it for ranks that ask for it."""
+    pytest.importorskip("trl")
+    path = str(tmp_path / "model")
+    # Wide enough that a tensor parallel half still holds whole heads.
+    checkpoint("qwen3", path, hidden_size = 128, intermediate_size = 128, head_dim = 32)
+    kw = dict(trainer = trainer, args = GRPO if trainer == "grpo" else {}, rows = 40, gc = "default")
+    [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
+    gpus = ",".join(map(str, range(min(torch.cuda.device_count(), 4))))
+    four = train(str(tmp_path), "four", path, layout, 4, gpus = gpus, **kw)
+    assert {res["stage"].split(" / ")[0] for res in four} == {
+        f"PipelineParallel(stage {k}" for k in range(4 if layout == "pp=4" else 2)
+    }
+    same_training(four, one, limit = CUT_DRIFT if trainer == "grpo" else 3e-2, loss = 5e-3)
+
+
+@needs_two_gpus
+@pytest.mark.parametrize("trainer", ["rloo", "cpo"])
+def test_pp2_more_trainers_match_one_gpu(trainer, tmp_path):
+    pytest.importorskip("trl")
+    path = str(tmp_path / "model")
+    checkpoint("qwen3", path)
+    args = {k: v for k, v in GRPO.items() if k != "beta"} if trainer == "rloo" else {}
+    kw = dict(trainer = trainer, args = args, rows = 40, gc = "default")
+    [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
+    same_training(two, one, limit = CUT_DRIFT if trainer == "rloo" else 3e-2, loss = 5e-3)

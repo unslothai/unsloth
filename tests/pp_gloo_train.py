@@ -415,12 +415,16 @@ def train(
         }
     )
     logs, procs = [], []
-    share = world > 1 and gpus and "," not in gpus
-    if share:  # both ranks on one card: correctness only
+    cards = gpus.split(",") if gpus else []
+    share = world > len(cards) > 0  # several ranks per card: correctness only
+    if share:
         full.update(NCCL_MULTI_RANK_GPU_ENABLE = "1", LOCAL_WORLD_SIZE = "1")
     for rank in range(world):
-        local = "0" if share else str(rank)
-        ranked = dict(full, RANK = str(rank), LOCAL_RANK = local) if world > 1 else full
+        ranked = full
+        if world > 1:
+            ranked = dict(full, RANK = str(rank), LOCAL_RANK = "0" if share else str(rank))
+        if share:
+            ranked["CUDA_VISIBLE_DEVICES"] = cards[rank * len(cards) // world]
         logs.append(open(f"{out}.{rank}.log", "w+"))
         procs.append(
             subprocess.Popen(
