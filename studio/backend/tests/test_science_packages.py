@@ -57,6 +57,7 @@ def windows(monkeypatch):
             {"sklearn", "contourpy"},
         ),
         ("import matplotlib.pyplot as plt\nplt.tricontourf(x, y, z)", set()),
+        ("import win32com.client\nfrom win32api import Beep", {"pythoncom"}),
         ("import cv2\nc, _ = cv2.findContours(a, 1, 2)\ncv2.drawContours(a, c, -1, 0)", set()),
         ("for contour in contours:\n    print(cv2.contourArea(contour))", set()),
     ],
