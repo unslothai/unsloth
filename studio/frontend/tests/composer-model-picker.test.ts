@@ -2402,3 +2402,16 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
     /tracksUpdates\s*\?\s*applyPickerUpdates\(offer\.quants, offerAnswer\)/,
   );
 });
+
+test("the picker's own pick is built outside the component, so no opening keeps the ones before it", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const component = picker.indexOf("export const ComposerModelPicker = memo(");
+  assert.ok(picker.indexOf("function pickerSource(") < component);
+  // A pick made in the component holds that render, whose callbacks hold the source before it.
+  assert.match(
+    picker.slice(component),
+    /const source = useMemo\(\s*\(\) => rawSource && pickerSource\(rawSource, routeMediaPick, closeOnPick\),\s*\[rawSource\],\s*\);/,
+  );
+});
