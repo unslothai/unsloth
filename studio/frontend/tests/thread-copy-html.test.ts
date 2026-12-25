@@ -206,8 +206,9 @@ test("a selection that starts at the end of a step takes the number of the next 
   }
 });
 
-test("steps that start at zero are pasted with their numbers", () => {
+test("steps that start at zero or below are pasted with their numbers", () => {
   assert.equal(pasted(copy('<ol start="0"><li>Mix.</li><li>Bake.</li></ol>')), "0. Mix.\n1. Bake.");
+  assert.equal(pasted(copy('<ol start="-1"><li>Mix.</li><li>Bake.</li></ol>')), "-1. Mix.\n0. Bake.");
 });
 
 test("text written from right to left keeps its side", () => {
