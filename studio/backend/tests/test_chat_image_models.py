@@ -274,6 +274,8 @@ def test_the_edit_list_names_models_that_change_pictures(library, monkeypatch):
         "_family_workflows",
         lambda family: ["edit"] if family.name.startswith("flux") else real(family),
     )
-    listed = lambda workflows: [m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)]
+    listed = lambda workflows: [
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    ]
     assert listed(chat_models.EDITS) == ["flux1-merge-Q4_K_M.gguf"]
     assert listed(chat_models.DRAWS) == ["sdxl-only.safetensors"]
