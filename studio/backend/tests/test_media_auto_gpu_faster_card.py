@@ -1,0 +1,336 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import asyncio
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from core.inference import diffusion as D  # noqa: E402
+from core.inference import diffusion_device as dd  # noqa: E402
+from core.inference.diffusion_families import _FAMILIES as IMAGE_FAMILIES  # noqa: E402
+from core.inference.video_families import _FAMILIES as VIDEO_FAMILIES  # noqa: E402
+from utils.hardware import hardware as hw  # noqa: E402
+from utils.hardware import nvidia  # noqa: E402
+
+GIB = 1024**3
+FAMILIES = {f.name: f for f in (*IMAGE_FAMILIES, *VIDEO_FAMILIES)}
+# name: (compute capability, GB, memory GB/s, SM x GHz)
+CARDS = {
+    "2080Ti": ((7, 5), 11, 616.0, 105.1),
+    "3060": ((8, 6), 12, 360.0, 49.8),
+    "3080Ti": ((8, 6), 12, 912.1, 133.2),
+    "3090": ((8, 6), 24, 936.1, 139.0),
+    "4060": ((8, 9), 8, 272.0, 59.0),
+    "4070": ((8, 9), 12, 504.2, 113.9),
+    "4070TiS": ((8, 9), 16, 672.3, 172.3),
+    "4090": ((8, 9), 24, 1008.1, 322.6),
+    "5060": ((12, 0), 8, 448.0, 74.9),
+    "5070": ((12, 0), 12, 672.0, 120.6),
+    "5060Ti": ((12, 0), 16, 448.0, 92.6),
+    "5080": ((12, 0), 16, 960.0, 219.8),
+}
+
+
+@pytest.fixture
+def pc(monkeypatch):
+    from routes import inference as routes
+
+    patch = monkeypatch.setattr
+    host = types.SimpleNamespace(names = [], used = [], probes = 0)
+
+    def rows(_spec = None):
+        return {
+            "available": True,
+            "devices": [
+                {"index": i, "vram_total_gb": float(CARDS[n][1]), "vram_used_gb": u}
+                for i, (n, u) in enumerate(zip(host.names, host.used))
+            ],
+        }
+
+    def speeds():
+        host.probes += 1
+        return {i: CARDS[n][2:] for i, n in enumerate(host.names)}
+
+    def target(*, ordinal = None):
+        return dd.DiffusionDeviceTarget(
+            device = "cuda",
+            dtype = torch.bfloat16,
+            backend = "cuda",
+            vendor = "nvidia",
+            supports_model_cpu_offload = True,
+            supports_default_torch_compile = True,
+            supports_pinned_transfer = True,
+            ordinal = ordinal,
+        )
+
+    def mem_get_info(o):
+        total = CARDS[host.names[o]][1]
+        return int((total - host.used[o]) * GIB), int(total * GIB)
+
+    patch(
+        nvidia,
+        "get_compute_capabilities",
+        lambda: {i: CARDS[n][0] for i, n in enumerate(host.names)},
+    )
+    patch(nvidia, "get_cuda_card_speeds", lambda **_kw: speeds())
+    patch(hw, "_cuda_cards_identical", lambda ids = None: len({host.names[i] for i in ids}) == 1)
+    patch(hw, "IS_ROCM", False)
+    patch(hw, "get_device", lambda: hw.DeviceType.CUDA)
+    patch(hw, "get_parent_visible_gpu_ids", lambda: list(range(len(host.names))))
+    patch(hw, "_nvidia_mig_gpu_indices_or_none", lambda: set())
+    patch(hw, "_cuda_instance_ids_active", lambda: False)
+    patch(hw, "_cuda_order_matches_smi", lambda: True)
+    patch(hw, "_integrated_cuda_rows", lambda ids: ({}, "index"))
+    patch(hw, "_get_parent_visible_gpu_spec", lambda: {"numeric_ids": list(range(len(host.names)))})
+    patch(hw, "_smi_visible_utilization", rows)
+    patch(hw, "resolve_requested_gpu_ids", lambda ids, **_k: list(ids))
+    for module in (dd, D):
+        patch(module, "resolve_diffusion_device_target", target)
+    patch(dd, "auto_cuda_ranking_possible_cached", lambda: True)
+    patch(dd, "auto_cuda_ranking_possible", lambda: True)
+    patch(dd, "_outgoing_vram_bytes", dict)
+    patch(dd, "_PINNED_AWAY_FROM_ZERO", False)
+    patch(torch.cuda, "mem_get_info", mem_get_info)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_RANK_FASTER", raising = False)
+
+    def pick(
+        names,
+        used,
+        model = "flux.3-klein",
+        gpu_ids = None,
+        **request,
+    ):
+        host.names, host.used = names.split("+"), list(used)
+        load = {}
+        if hasattr(dd, "card_rule"):
+            fam = FAMILIES[model]
+            request = types.SimpleNamespace(**{"model_path": fam.base_repo, **request})
+            load = {"request": request, "fam": fam}
+        ordinal = asyncio.run(routes._selected_gpu_ordinal(gpu_ids, **load))
+        return host.names[ordinal or 0]
+
+    pick.host = host
+    return pick
+
+
+@pytest.mark.parametrize(
+    "names, used, card",
+    [
+        ("5060+3090", (0.9, 0.1), "3090"),
+        ("5060Ti+3090", (0.9, 0.1), "3090"),
+        ("4060+3090", (0.9, 0.1), "3090"),
+        ("5080+4090", (0.9, 0.1), "4090"),
+        ("5060Ti+4090", (0.1, 0.9), "4090"),
+    ],
+)
+def test_a_newer_small_card_in_the_first_slot_does_not_rule_out_the_big_one(pc, names, used, card):
+    assert pc(names, used) == card
+
+
+@pytest.mark.parametrize(
+    "names, used, card",
+    [
+        ("3090+4090", (0.1, 0.1), "4090"),
+        ("3090+4090", (0.1, 1.5), "4090"),
+        ("5060Ti+5080", (0.1, 1.2), "5080"),
+    ],
+)
+def test_the_faster_of_two_cards_with_the_same_room_wins(pc, names, used, card):
+    assert pc(names, used) == card
+
+
+@pytest.mark.parametrize(
+    "names, used, card",
+    [
+        ("4090+3090", (1.5, 0.1), "4090"),
+        ("4070TiS+3090", (0.9, 0.1), "4070TiS"),
+        ("5070+3090", (0.9, 0.1), "5070"),
+        ("4070+3090", (0.9, 0.1), "4070"),
+        ("5060Ti+3090", (0.1, 12.0), "5060Ti"),
+        ("3090+4090", (0.1, 8.0), "3090"),
+        ("3090+5080", (0.1, 0.1), "3090"),
+        ("3060+2080Ti", (0.1, 0.1), "3060"),
+        ("3060+3090", (0.1, 0.1), "3090"),
+        ("3090+3090", (0.1, 0.1), "3090"),
+    ],
+)
+def test_other_pairs_keep_their_card(pc, names, used, card):
+    assert pc(names, used) == card
+
+
+@pytest.mark.parametrize(
+    "names, used, model, card",
+    [
+        ("3080Ti+3060", (0.9, 0.1), "flux.3-klein", "3060"),
+        ("3080Ti+3060", (0.9, 0.1), "qwen-image-2.1", "3060"),
+        ("3080Ti+3060", (0.9, 0.1), "z-image", "3060"),
+        ("3090+4090", (0.1, 1.5), "qwen-image-edit", "3090"),
+        ("5060Ti+3090", (0.9, 0.1), "qwen-image-edit", "5060Ti"),
+        ("3090+4090", (0.1, 1.5), "minimax-h3", "3090"),
+        ("3080Ti+3060", (0.9, 0.1), "wan2.1-t2v-1.3b", "3080Ti"),
+        ("3060+4070", (0.1, 0.9), "wan2.1-t2v-1.3b", "4070"),
+        ("3090+4090", (0.1, 1.5), "krea-2", "4090"),
+        ("3090+4090", (0.1, 1.5), "wan2.2-ti2v-5b", "4090"),
+        ("5060+3090", (0.9, 0.1), "qwen-image-edit", "3090"),
+        ("5060+3090", (0.9, 0.1), "sdxl", "3090"),
+    ],
+)
+def test_a_model_cut_across_both_cards_keeps_the_slower_card_first(pc, names, used, model, card):
+    assert pc(names, used, model) == card
+
+
+def test_16_bit_weights_are_sized_as_such(pc):
+    used = (0.1, 1.5)
+    assert pc("3090+4090", used, "krea-2", transformer_quant = "none") == "3090"
+    assert pc("3090+4090", used, "krea-2", gguf_filename = "krea-2-BF16.gguf") == "3090"
+    assert pc("3090+4090", used, "krea-2", gguf_filename = "krea-2-Q4_K_M.gguf") == "4090"
+    assert pc("3090+4090", used, "krea-2", model_path = "/models/krea-2.safetensors") == "3090"
+
+
+def test_the_plan_and_the_load_size_the_same_klein(pc):
+    pair, used = "4070TiS+5080", (0.1, 1.5)
+    hub = "black-forest-labs/FLUX.2-klein-9B"
+    folder = "/hf/models--black-forest-labs--FLUX.2-klein-9B/snapshots/0a1b"
+    for path in (hub, folder, "unsloth/FLUX.2-klein-9B"):
+        assert pc(pair, used, "flux.2-klein", model_path = path) == "4070TiS"
+    gguf = {
+        "model_path": "unsloth/FLUX.2-klein-9B-GGUF",
+        "gguf_filename": "flux-2-klein-9b-Q8_0.gguf",
+    }
+    assert pc(pair, used, "flux.2-klein", **gguf) == "4070TiS"
+    assert pc(pair, used, "flux.2-klein") == "5080"
+
+
+def test_the_first_download_check_of_a_switch_plans_for_that_card(pc, monkeypatch):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    cards = []
+    planner = types.SimpleNamespace(download_plan = lambda *_a, **kw: cards.append(kw["gpu_ordinal"]))
+    monkeypatch.setattr(media_locality, "planners_for", lambda *_a: [planner])
+    pc("3090+4090", (0.1, 1.5))
+    repo = FAMILIES["krea-2"].base_repo
+    assert media_locality.missing_download_bytes("diffusion", MediaModelPick(repo, repo)) == 0
+    assert cards == [1]
+
+
+def test_the_model_list_checks_each_pick_on_the_card_it_would_load_on(pc):
+    from core.inference.media_locality import catalog_gpu_ranker
+    from core.inference.media_model_index import MediaModelPick
+
+    pc("3090+4090", (0.1, 1.5))
+    card = catalog_gpu_ranker()
+    repos = [FAMILIES[name].base_repo for name in ("krea-2", "qwen-image-edit")]
+    assert [card("diffusion", MediaModelPick(r, r)) for r in repos] == [1, 0]
+    pc("3090+3090", (0.1, 0.9))
+    assert catalog_gpu_ranker()("diffusion", MediaModelPick(repos[0], repos[0])) is None
+
+
+def test_a_hanging_speed_reading_is_not_repeated_for_every_load(monkeypatch):
+    import subprocess
+
+    waits = []
+
+    def hang(argv, **kw):
+        waits.append(kw["timeout"])
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    monkeypatch.setattr(nvidia.subprocess, "run", hang)
+    monkeypatch.setattr(nvidia, "_CUDA_CARD_SPEED_CACHE", {})
+    monkeypatch.setattr(nvidia, "_cuda_card_speed_retry_at", 0.0)
+    assert nvidia.get_cuda_card_speeds(timeout = 5) == {}
+    assert nvidia.get_cuda_card_speeds(timeout = 5) == {}
+    assert waits == [5]
+
+
+def test_cards_ticked_by_hand_are_ranked_as_before(pc):
+    assert pc("3090+4090", (0.1, 1.5), gpu_ids = [0, 1]) == "3090"
+    assert pc("3090+4090", (0.1, 1.5), gpu_ids = [1]) == "4090"
+
+
+@pytest.mark.parametrize("quant", ["fp8", "nvfp4", "mxfp8"])
+def test_a_precision_the_older_card_refuses_stays_on_the_newer_one(pc, quant):
+    assert pc("5060Ti+3090", (0.9, 0.1), transformer_quant = quant) == "5060Ti"
+    assert pc("5060Ti+3090", (0.9, 0.1), transformer_quant = "auto") == "3090"
+    assert pc("3090+4090", (0.1, 1.5), transformer_quant = quant) == "4090"
+    assert pc("5060Ti+3090", (0.9, 0.1), gguf_filename = f"x-{quant}.safetensors") == "5060Ti"
+    assert pc("5060Ti+3090", (0.9, 0.1), model_path = f"unsloth/x-{quant.upper()}") == "5060Ti"
+
+
+def test_identical_cards_are_not_probed_for_speed(pc):
+    assert pc("3090+3090", (0.1, 0.9)) == "3090"
+    assert pc.host.probes == 0
+
+
+def test_unknown_speeds_and_the_switch_keep_the_older_rule(pc, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_RANK_FASTER", "0")
+    assert pc("5060+3090", (0.9, 0.1)) == "5060"
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_RANK_FASTER")
+    monkeypatch.setattr(nvidia, "get_cuda_card_speeds", lambda **_kw: {})
+    assert pc("5060+3090", (0.9, 0.1)) == "5060"
+
+
+def test_begin_load_takes_the_card_the_route_ranked(pc):
+    pc("5060+3090", (0.9, 0.1))
+    assert dd.auto_cuda_ordinal_for_load() == 1
+
+
+@pytest.mark.parametrize(
+    "owner, repo", [("diffusion", "flux.3-klein"), ("video", "wan2.2-ti2v-5b")]
+)
+def test_an_api_model_switch_takes_the_card_the_page_takes(pc, owner, repo):
+    from core.inference.media_locality import plan_gpu_ordinal
+    from core.inference.media_model_index import MediaModelPick
+
+    pc("3090+4090", (0.1, 1.5))
+    repo = FAMILIES[repo].base_repo
+    assert plan_gpu_ordinal(owner, MediaModelPick(model_id = repo, model_path = repo)) == 1
+
+
+@pytest.mark.parametrize("quant, card", [("auto", "3090"), ("fp8", "5060Ti")])
+def test_the_images_page_loads_on_that_card(pc, monkeypatch, quant, card):
+    import threading
+
+    import core.inference.diffusion_engine_router as router
+    from core.inference import gpu_arbiter as arb
+    from core.inference import hub_replay
+    from models.inference import DiffusionLoadRequest
+    from routes import inference as routes
+
+    backend, loads, started = D.DiffusionBackend(), [], threading.Event()
+    patch = monkeypatch.setattr
+
+    def run_load(_self, **kw):
+        loads.append(kw["gpu_ordinal"])
+        started.set()
+
+    patch(D, "get_diffusion_backend", lambda: backend)
+    patch(arb, "_owner", None)
+    patch(arb, "_residents", {})
+    patch(router, "predict_engine", lambda *_a, **_k: "diffusers")
+    patch(router, "active_engine_name", lambda: "diffusers")
+    patch(router, "engine_for", lambda _name: backend)
+    patch(router, "select_and_activate_engine", lambda *_a, **_k: backend)
+    patch(router, "begin_load_on", lambda _engine, start: start())
+    patch(router, "annotate_status", lambda status: status)
+    patch(D.DiffusionBackend, "preflight_base_access", lambda *_a, **_k: None)
+    patch(D.DiffusionBackend, "assert_precision_available", lambda *_a, **_k: None)
+    patch(D.DiffusionBackend, "_run_load", run_load)
+    patch(hub_replay, "enabled", lambda: False)
+    patch(routes, "_guard_diffusion_load_against_training", lambda: None)
+    patch(routes, "_require_resolved_image_base_access", lambda *_a, **_k: None)
+    patch("core.inference.diffusion_hub_evidence.prefetch_for_pick", lambda *_a, **_k: None)
+    patch("core.inference.diffusion_compat.assert_pick_is_not_speech", lambda *_a, **_k: None)
+
+    pc("5060Ti+3090", (0.9, 0.1))
+    request = DiffusionLoadRequest(
+        model_path = "Tongyi-MAI/Z-Image-Turbo", model_kind = "pipeline", transformer_quant = quant
+    )
+    asyncio.run(routes.load_diffusion_model_gated(request, "u"))
+    assert started.wait(10)
+    assert [pc.host.names[o] for o in loads] == [card]

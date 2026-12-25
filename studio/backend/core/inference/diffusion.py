@@ -5599,6 +5599,11 @@ def _pipeline_quant_uncompilable_reason(
             "slower than the bf16 weights it replaces. Pick a compiling speed mode to combine the two"
         )
     if not compile_eligible(target, is_gguf = False, family = fam, probe = probe):
+        from .._triton_guard import precision_blocked_reason  # noqa: PLC0415
+
+        blocked = precision_blocked_reason()
+        if blocked is not None:
+            return blocked
         return (
             "this process cannot run a torch.compile (no Triton, TORCHDYNAMO_DISABLE, or a "
             "family/device that does not compile), and a quantised transformer that is not "
