@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""A packed GGUF weight (+ LoRA) in one launch on NVIDIA (unsloth/kernels/gguf_lora_rows_cuda.py): which calls it takes
+(anywhere), its products against the reference decoder in float64, and PEFT's layers, plain and compiled (on a card)."""
+
+import contextlib
+import types
+
+import pytest
+import torch
+
+import unsloth  # noqa: F401
+from unsloth.kernels import gguf_generic_decode as D
+from unsloth.kernels import gguf_lora_rows_cuda as G
+
+formats = pytest.importorskip("unsloth_zoo.gguf_kernels.formats")
+CARD = torch.cuda.is_available() and torch.version.cuda is not None
+card = pytest.mark.skipif(not CARD, reason = "NVIDIA CUDA")
+DTYPE = torch.bfloat16 if CARD and torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+
+
+@contextlib.contextmanager
+def _recorded_step():
+    """As inside a one-token step that generate() replays as a CUDA graph."""
+    state = pytest.importorskip("unsloth_zoo.decode_graph_state")
+    with state.graph_generate(), state.graph_decode_step():
+        yield
+
+
+def _packed(
+    ggml_type,
+    N,
+    K,
+    device = "cpu",
+):
+    from unsloth_zoo.gguf_kernels.testing import random_packed
+    packed = random_packed(ggml_type, N, K, seed = ggml_type, special = False)
+    return packed.reshape(N, -1).contiguous().to(device)
+
+
+def _exact(packed, ggml_type, N, K):
+    from unsloth_zoo.gguf_kernels.reference import dequantize_reference
+    return dequantize_reference(packed.cpu(), ggml_type, (N, K), torch.float32).double()
+
+
+def test_block_sizes():
+    assert {t: formats.GGML_BLOCK[t] for t in G.TYPES} == G.TYPES
+
+
+@pytest.mark.parametrize(
+    "M, N, K, ggml_type, lora, takes",
+    (
+        (4, 512, 2048, 8, True, True),
+        (4, 64, 8192, 8, False, False),
+        (1, 2048, 4096, 8, False, False),
+        (1, 2048, 4096, 8, True, True),
+        (1, 8192, 2048, 13, False, True),
+        (1, 12288, 4096, 12, True, False),
+        (4, 12288, 4096, 12, True, True),
+    ),
+)
+def test_today_s_kernels_keep_what_they_do_faster(monkeypatch, M, N, K, ggml_type, lora, takes):
+    monkeypatch.setattr(G, "_ENV", "1")
+    assert G._pays(M, N, K, ggml_type, lora) is takes
+
+
+def test_a_card_that_was_not_timed_keeps_its_route(monkeypatch):
+    if not hasattr(G._most_rows, "__wrapped__"):
+        pytest.fail("_most_rows is cached")
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(G, "is_rocm_torch", lambda t: False)
+    for env, arch, rows in (
+        ("1", 86, 32),
+        ("1", 89, 32),
+        ("1", 120, 0),
+        ("8", 120, 8),
+        ("0", 86, 0),
+    ):
+        monkeypatch.setattr(G, "_ENV", env)
+        monkeypatch.setattr(G.C, "arch", lambda index, arch = arch: arch)
+        assert G._most_rows.__wrapped__(0) == rows
+
+
+@pytest.mark.parametrize(
+    "M, N, K, config",
+    (
+        (4, 4096, 4096, (1, 8, 0, 1, 1)),
+        (4, 8192, 2048, (1, 8, 0, 1, 1)),
+        (4, 8192, 256, (1, 2, 0, 1, 1)),
+        (16, 8192, 2048, (2, 4, 0, 0, 2)),
+        (16, 4096, 4096, (2, 8, 0, 1, 2)),
+        (16, 512, 2048, (1, 8, 0, 0, 2)),
+    ),
+)
+def test_tiles(M, N, K, config):
+    assert G._layout(M, N, K, 1, 86, 82) == (config, 1)
+
+
+def test_a_layer_is_launched_with_its_own_card_current(monkeypatch):
+    inside, seen = [], []
+
+    class Current:
+        def __init__(self, index):
+            self.index = index
+
+        def __enter__(self):
+            inside.append(self.index)
+
+        def __exit__(self, *error):
+            inside.pop()
+
+    monkeypatch.setattr(torch.cuda, "device", Current)
+    monkeypatch.setattr(G, "takes", lambda rows, index: True)
+    monkeypatch.setattr(G, "_fits", lambda *a: True)
+    monkeypatch.setattr(G.C, "arch", lambda index: 86)
+    monkeypatch.setattr(G.C, "processors", lambda index: 82)
+    monkeypatch.setattr(G.NF4, "_rows", lambda X, K: True)
+    monkeypatch.setattr(torch, "empty", lambda shape, **k: X)
+    X = types.SimpleNamespace(
+        device = types.SimpleNamespace(type = "cuda", index = 1),
+        dtype = torch.float16,
+        shape = (4, 1, 2048),
+        dim = lambda: 3,
+        data_ptr = lambda: 64,
+        stride = lambda i: 2048,
+    )
+    W = types.SimpleNamespace(data_ptr = lambda: 128)
+    monkeypatch.setattr(
+        G, "_prepare", lambda index, *a: lambda *b: seen.append((index, list(inside)))
+    )
+    G.packed_lora_linear(X, W, 8, 512, None, None, 0.0, None, None, {})
+    assert seen == [(1, [1])]
+
+
+def _lora_layer(
+    ggml_type,
+    N,
+    K,
+    device,
+    rank = 16,
+):
+    from peft import LoraConfig
+    from peft.tuners.lora.layer import Linear
+    from unsloth.models.gguf_packed import UnslothGGUFLinear
+
+    base = UnslothGGUFLinear.from_packed(
+        _packed(ggml_type, N, K, device), ggml_type, K, N, compute_dtype = DTYPE
+    )
+    layer = Linear(
+        base, "default", config = LoraConfig(r = rank, lora_alpha = 2 * rank), r = rank, lora_alpha = 2 * rank
+    )
+    torch.manual_seed(1)
+    torch.nn.init.normal_(layer.lora_A["default"].weight, std = K**-0.5)
+    torch.nn.init.normal_(layer.lora_B["default"].weight, std = 1e-2)
+    return layer.to(device).eval()
+
+
+def test_the_operator_without_a_card_is_peft_s_layer(monkeypatch):
+    layer = _lora_layer(8, 96, 256, "cpu")
+    x = torch.randn(3, 1, 256, dtype = torch.float32)
+    A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    with torch.no_grad():
+        out = D._lora_op(x, layer.base_layer.weight_packed, 8, 96, A, B, 2.0, None)
+    want = (
+        x[:, 0].double()
+        @ (_exact(layer.base_layer.weight_packed, 8, 96, 256) + 2 * (B.double() @ A.double())).t()
+    )
+    torch.testing.assert_close(out[:, 0].double(), want, rtol = 1e-4, atol = 1e-4)
+
+
+def test_zoo_asks_the_kernel_for_a_few_rows_only(monkeypatch):
+    from unsloth_zoo.gguf_kernels import ops
+
+    if not hasattr(ops, "ONE_LAUNCH"):
+        pytest.skip("this unsloth_zoo has no hook")
+    monkeypatch.setattr(ops, "ONE_LAUNCH", [(lambda index, t, N, K: 4, lambda *a: None)])
+    assert ops._one_launch_rows(0, 8, 96, 256) == 4
+
+
+@card
+@pytest.mark.parametrize("ggml_type", sorted(G.TYPES))
+@pytest.mark.parametrize("rows, rank", ((1, 16), (4, 0), (4, 16), (9, 40), (32, 8)))
+@pytest.mark.parametrize("N, K", ((512, 2048), (1000, 4096), (8192, 256)))
+def test_products_are_rounded_once(ggml_type, rows, rank, N, K):
+    packed = _packed(ggml_type, N, K, "cuda")
+    torch.manual_seed(rows)
+    x = torch.randn(rows, K, device = "cuda", dtype = DTYPE)
+    A = (torch.randn(rank, K, device = "cuda") / K**0.5).to(DTYPE) if rank else None
+    B = (torch.randn(N, rank, device = "cuda") * 1e-2).to(DTYPE) if rank else None
+    out = G.gguf_lora_rows(x, packed, ggml_type, N, A, B, 0.75)
+    want = x.double().cpu() @ _exact(packed, ggml_type, N, K).t()
+    if rank:
+        want += 0.75 * (x.double() @ A.double().t() @ B.double().t()).cpu()
+    once = (want.to(DTYPE).double() - want).norm()
+    assert (out.double().cpu() - want).norm() <= 1.1 * once + 1e-5 * want.norm()
+
+
+@card
+@pytest.mark.parametrize("compiled", (False, True))
+@pytest.mark.parametrize("ggml_type", (8, 12))
+def test_peft_layers_take_it_plain_and_compiled(monkeypatch, compiled, ggml_type):
+    monkeypatch.setattr(G, "_ENV", "32")
+    G._most_rows.cache_clear()
+    assert D.install_gguf_decode()
+    layer = _lora_layer(ggml_type, 512, 2048, "cuda")
+    D.keep_lora_casts(torch.nn.ModuleList([layer]))
+    run = torch.compile(layer) if compiled else layer
+    before = dict(D.GGUF_GENERIC_DECODE_STATS)
+    x = torch.randn(4, 1, 2048, device = "cuda", dtype = DTYPE)
+    A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    exact = _exact(layer.base_layer.weight_packed, ggml_type, 512, 2048)
+    for step in range(2):
+        with torch.no_grad(), _recorded_step():
+            out = run(x)
+            want = x[:, 0].double().cpu() @ (exact + 2 * (B.double() @ A.double()).cpu()).t()
+            assert (out[:, 0].double().cpu() - want).norm() < 5e-3 * want.norm()
+            B.mul_(1.5)  # a training step between two generates: no old adapter value is used
+    assert D.GGUF_GENERIC_DECODE_STATS["lora"] - before["lora"] == 2
+    G._most_rows.cache_clear()
+
+
+@card
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "two cards")
+def test_a_layer_on_another_card_than_the_current_one(monkeypatch):
+    monkeypatch.setattr(G, "_ENV", "32")
+    G._most_rows.cache_clear()
+    assert torch.cuda.current_device() == 0
+    layer = _lora_layer(12, 512, 2048, "cuda:1")
+    D.install_gguf_decode()
+    D.keep_lora_casts(torch.nn.ModuleList([layer]))
+    before, x = G.STATS["calls"], torch.randn(4, 1, 2048, device = "cuda:1", dtype = DTYPE)
+    with torch.no_grad(), _recorded_step():
+        out, base = layer(x), layer.base_layer(x)
+    exact = _exact(layer.base_layer.weight_packed, 12, 512, 2048)
+    A, B = (part["default"].weight.double().cpu() for part in (layer.lora_A, layer.lora_B))
+    for got, weight in ((out, exact + 2 * B @ A), (base, exact)):
+        want = x[:, 0].double().cpu() @ weight.t()
+        assert (
+            got.device.index == 1 and (got[:, 0].double().cpu() - want).norm() < 5e-3 * want.norm()
+        )
+    assert G.STATS["calls"] - before == 2 and torch.cuda.current_device() == 0
+    G._most_rows.cache_clear()
+
+
+_RANK = """
+import sys, torch
+import unsloth
+from unsloth.kernels import gguf_lora_rows_cuda as G
+from unsloth_zoo.gguf_kernels.reference import dequantize_reference
+from unsloth_zoo.gguf_kernels.testing import random_packed
+rank = int(sys.argv[1]); torch.cuda.set_device(rank % torch.cuda.device_count()); torch.manual_seed(rank)
+dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+packed = random_packed(12, 512, 2048, seed = rank, special = False).reshape(512, -1).contiguous()
+x = torch.randn(4, 2048, dtype = dtype)
+want = x.double() @ dequantize_reference(packed, 12, (512, 2048), torch.float32).double().t()
+for _ in range(20):
+    got = G.gguf_lora_rows(x.cuda(), packed.cuda(), 12, 512).double().cpu()
+    assert (got - want).norm() < 5e-3 * want.norm()
+print("RANK", rank, "ok")
+"""
+
+
+@card
+def test_processes_that_build_the_kernel_at_the_same_time(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    env = dict(
+        os.environ, UNSLOTH_CUDA_CACHE_DIR = str(tmp_path), PYTHONPATH = os.pathsep.join(sys.path)
+    )
+    ranks = [
+        subprocess.Popen(
+            [sys.executable, "-c", _RANK, str(r)], env = env, stdout = subprocess.PIPE, text = True
+        )
+        for r in range(4)
+    ]
+    assert ["ok" in p.communicate(timeout = 600)[0] for p in ranks] == [True] * 4
+
+
+def _reordered(ggml_type, N, K, device, dtype):
+    from unsloth.models.gguf_packed import UnslothGGUFLinear
+
+    order = torch.randperm(K, generator = torch.Generator().manual_seed(2))
+    layer = UnslothGGUFLinear.from_packed(
+        _packed(ggml_type, N, K, device),
+        ggml_type,
+        K,
+        N,
+        input_permutation = order.to(device),
+        compute_dtype = dtype,
+    )
+    return layer.eval(), _exact(layer.weight_packed, ggml_type, N, K)[:, torch.argsort(order)]
+
+
+@pytest.mark.parametrize("compiled", (False, True))
+@pytest.mark.parametrize("ggml_type", (8, 14, 23))
+def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type, compiled):
+    """Generation reorders the inputs and unpacks nothing; the error is that of the unpacked weight's product."""
+    from unsloth.models import gguf_packed as P
+
+    device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.bfloat16)
+    N, K = 256, 512
+    layer, W = _reordered(ggml_type, N, K, device, dtype)
+    x = torch.randn(4, 1, K, generator = torch.Generator().manual_seed(3)).to(device, dtype)
+    want = x.double().cpu() @ W.T
+    error = lambda y: ((y.double().cpu() - want).norm() / want.norm()).item()  # noqa: E731
+    with torch.no_grad(), _recorded_step():
+        today = P._cached_matmul(
+            x, layer.weight_packed, ggml_type, (N, K), layer.input_inverse, None, False
+        )
+        run = torch.compile(layer, backend = "aot_eager") if compiled else layer
+        if not compiled:
+            monkeypatch.setattr(P, "_effective_weight", None)
+        y = run(x)
+    assert y.shape == (4, 1, N) and error(y) <= 1.5 * error(today) + 1e-4
+
+
+def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
+    """Elsewhere a call costs more Python than it saves: base layers, PEFT's layers and reordered inputs keep theirs."""
+    from unsloth.models import gguf_packed as P
+
+    monkeypatch.setattr(G, "_most_rows", lambda index: 32)
+    asked = lambda: (
+        D._base_rows(0, 12, 512, 2048),
+        D._lora_rows(0, 12, 512, 2048, 16),
+        P._in_recorded_step(),
+    )  # noqa: E731
+    assert asked() == (0, 0, False)
+    with _recorded_step():
+        assert asked() == (32, 32, True)
+    assert asked() == (0, 0, False)
+
+
+def test_training_keeps_one_route_for_reordered_inputs():
+    """A checkpoint's first forward has no gradients: it must be the forward its recompute repeats."""
+    device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.bfloat16)
+    layer, _ = _reordered(8, 256, 512, device, dtype)
+    layer.train()
+    x = torch.randn(4, 7, 512, generator = torch.Generator().manual_seed(3)).to(device, dtype)
+    with torch.no_grad():
+        first = layer(x)
+    assert torch.equal(first, layer(x.requires_grad_()))

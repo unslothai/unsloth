@@ -8148,6 +8148,10 @@ class FastBaseModel:
 
         install_lora_decode()
         install_radeon_lora_decode()
+        from ..kernels.gguf_generic_decode import install_gguf_decode, keep_lora_casts
+
+        if install_gguf_decode():
+            keep_lora_casts(model)
 
         def _for_inference(m):
             if hasattr(m, "gradient_checkpointing"):

@@ -275,6 +275,13 @@ def _packed_matmul(
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
+@torch.compiler.assume_constant_result
+def _in_recorded_step():
+    from ..kernels.gguf_generic_decode import in_recorded_step
+
+    return in_recorded_step()
+
+
 def _gguf_route(packed):
     return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
 
@@ -849,6 +856,17 @@ class UnslothGGUFLinear(nn.Linear):
             # use a device copy of the blocks, which backward keeps (not a decoded weight).
             packed = _resident_packed(self)
         inverse = self._inverse_permutation()
+        if (
+            inverse is not None
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not _gguf_route(packed)
+            and _in_recorded_step()
+        ):
+            # Reorder the inputs, not the weight, so the packed blocks are never unpacked. Not in training, where a
+            # checkpoint's first forward has no gradients either: it must equal the recompute. Not outside a recorded
+            # step, where the extra launch costs more than it saves.
+            x, inverse = x.index_select(-1, self.input_permutation), None
         if _compiling() and not offloaded:
             shared = _shared_graph_args(self, inverse)
             if shared is not None:
