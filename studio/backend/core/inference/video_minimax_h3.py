@@ -385,6 +385,19 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
+def _h3_gguf_fits_a_gpu() -> bool:
+    """Whether one GPU holds every file of the default GGUF pair: Auto renders from there and needs no RAM for them (the
+    rule of ``h3_gguf_host_fit``)."""
+    try:
+        from utils.hardware import get_visible_gpu_utilization
+
+        devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+        need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + H3_NATIVE_VAE_PAIR_BYTES
+        return any(float(d.get("vram_total_gb") or 0) * 1024**3 >= need for d in devices)
+    except Exception:  # noqa: BLE001 - unreadable: judge by RAM alone
+        return False
+
+
 def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
     try:
         import torch
@@ -406,7 +419,7 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     vae_overhead = H3_NATIVE_VAE_PAIR_BYTES + H3_NATIVE_HOST_OVERHEAD_BYTES
     auto_need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + vae_overhead
     q2_need = sum(H3_NATIVE_Q2_PAIR_BYTES) + vae_overhead
-    if room_bytes is None or auto_need <= room_bytes:
+    if room_bytes is None or auto_need <= room_bytes or _h3_gguf_fits_a_gpu():
         return " Load the GGUF artifact instead."
     if room_bytes >= H3_NATIVE_HOST_OVERHEAD_BYTES and (
         _h3_gguf_maps_from_disk(room_bytes) if maps_from_disk is None else maps_from_disk

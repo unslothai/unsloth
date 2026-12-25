@@ -814,11 +814,17 @@ def mapped_upload(
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
 
 
-def _host_room_for(nbytes: int) -> tuple[bool, str]:
+def _host_room_for(nbytes: int, device: Any = None) -> tuple[bool, str]:
     """The ring holds every device copy before the stock swap frees the host side: on an integrated GPU both come out
-    of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule."""
+    of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule. Not where the copies fit
+    the memory that the firmware set aside for the GPU: they take no RAM there."""
+    from utils.hardware import rocm_windows_apu_own_free_bytes
+
     from .safetensors_pread import pressure_decision
 
+    own = rocm_windows_apu_own_free_bytes(device)
+    if own is not None and nbytes <= own:
+        return True, f"{own / 1024**3:.1f} GiB of the GPU's own memory are free"
     pressure, reason = pressure_decision(nbytes)
     return not pressure, reason
 
@@ -1019,7 +1025,9 @@ def fast_upload(
                 if mapped_only:
                     sources = _with_mapped_weights(sources, [parts[3] for parts in subclasses])
                 total = sum(t.numel() * t.element_size() for t in sources)
-                room, room_reason = (True, "") if not windows_igpu else _host_room_for(total)
+                room, room_reason = (
+                    (True, "") if not windows_igpu else _host_room_for(total, target)
+                )
                 if not room:
                     sources = []
                     if logger is not None:
