@@ -238,9 +238,11 @@ if [ -f "$STATE" ] && [ "${UNSLOTH_KEEP_DELETED_NOTEBOOKS:-0}" != "1" ]; then
         if [ -n "$rel" ] && [ "$rel" != "$line" ] \
            && [ ! -e "$DEST/$rel" ] && [ -f "$TEMPLATE/$rel" ]; then
             mkdir_keep_owner "$DEST/$(dirname "$rel")"
-            if cp -a "$TEMPLATE/$rel" "$DEST/$rel" 2>/dev/null; then
-                # cp -a preserves the TEMPLATE's root:root 0644; hand it to the host user.
-                own_like_dir "$DEST/$rel" "$(dirname "$DEST/$rel")"
+            # Renamed into place: half a file after a stop or on a full disk would pass for a user edit.
+            new="$(dirname "$DEST/$rel")/.unsloth_nb_new.$$"
+            if cp -a "$TEMPLATE/$rel" "$new" 2>/dev/null \
+               && own_like_dir "$new" "$(dirname "$DEST/$rel")" \
+               && [ ! -e "$DEST/$rel" ] && mv -f "$new" "$DEST/$rel" 2>/dev/null; then
                 RESTORED_PATHS+=("$DEST/$rel")
                 new_h="$(hash_of "$DEST/$rel")"
                 printf '%s  %s\n' "$new_h" "$rel" >> "$RS_TMP" || rs_ok=0
@@ -249,6 +251,7 @@ if [ -f "$STATE" ] && [ "${UNSLOTH_KEEP_DELETED_NOTEBOOKS:-0}" != "1" ]; then
                 [ "$new_h" != "$h" ] && downgraded=$((downgraded + 1))
                 continue
             fi
+            rm -f "$new" 2>/dev/null || true
         fi
         printf '%s\n' "$line" >> "$RS_TMP" || rs_ok=0
     done < "$STATE"

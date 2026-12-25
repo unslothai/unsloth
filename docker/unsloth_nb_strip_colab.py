@@ -272,22 +272,28 @@ def _own_like(path, ref):
 
 
 def _create(path, data, mode, times):
-    """A new file with the default mode and the directory's owner, not root:root."""
-    _mkdirs(os.path.dirname(path))
-    with open(path, "xb") as f:
-        try:
-            f.write(data)
-            f.flush()
-        except OSError:
-            _unlink(path)
-            raise
+    """A new file with the default mode and the directory's owner, not root:root. Renamed into place: half
+    a file after a stop or on a full disk would pass for the user's own on every later start."""
+    folder, name = os.path.split(path)
+    _mkdirs(folder)
+    tmp = os.path.join(folder, ".unsloth_nb_new." + name)
+    _unlink(tmp)
     try:
-        os.chmod(path, mode)
-        if times:
-            os.utime(path, ns = times)
+        with open(tmp, "xb") as f:
+            f.write(data)
+        try:
+            os.chmod(tmp, mode)
+            if times:
+                os.utime(tmp, ns = times)
+        except OSError:
+            pass
+        _own_like(tmp, folder)
+        if os.path.lexists(path):  # another container on this volume, or its user, was first
+            raise FileExistsError(path)
+        os.rename(tmp, path)
     except OSError:
-        pass
-    _own_like(path, os.path.dirname(path))
+        _unlink(tmp)
+        raise
 
 
 def populate(
@@ -428,6 +434,9 @@ def migrate(state_path, dest):
         if staged is None:
             continue
         tmp, before, after = staged
+        if before != rec:  # saved by the user since the check above
+            _unlink(tmp)
+            continue
         out[i] = "%s  %s" % (after, rel)
         if not _write_state(state_path, out):
             _unlink(tmp)

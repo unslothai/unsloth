@@ -387,9 +387,7 @@ def test_the_restore_copy_hands_the_file_to_the_host_user():
     ownership fix; the first start's copy is covered in test_docker_nb_first_start.py."""
     source = SYNC_SH.read_text(encoding = "utf-8")
     copies = [
-        i
-        for i, line in enumerate(source.splitlines())
-        if 'cp -a "$TEMPLATE/$rel" "$DEST/$rel"' in line
+        i for i, line in enumerate(source.splitlines()) if 'cp -a "$TEMPLATE/$rel" "$new"' in line
     ]
     assert len(copies) == 1, f"expected the restore copy, got {copies}"
     lines = source.splitlines()

@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -132,7 +134,11 @@ def test_the_first_start_publishes_cleaned_and_recorded_files(tree):
 def test_new_files_and_folders_take_the_owner_of_their_folder(strip, tree, monkeypatch):
     template, dest = tree
     calls = {}
-    monkeypatch.setattr(strip.os, "chown", lambda p, *owner: calls.setdefault(str(p), owner))
+    monkeypatch.setattr(
+        strip.os,
+        "chown",
+        lambda p, *owner: calls.setdefault(str(p).replace(".unsloth_nb_new.", ""), owner),
+    )
     assert strip.populate(str(template), str(dest / ".unsloth_sync_state"), str(dest)) == 0
     owner = (dest.stat().st_uid, dest.stat().st_gid)
     for rel in ("nb", "nb/deep", "nb/deep/plain.ipynb", "nb/n0.ipynb", "run.sh"):
@@ -171,6 +177,100 @@ def test_a_first_start_cut_off_midway_is_finished_by_the_next(strip, tree, monke
     state = _state(dest)
     assert len(state) == 22 and all(_sha(dest / rel) == h for rel, h in state.items())
     assert (dest / ".unsloth_sync_commit").is_file()
+
+
+def test_a_stop_or_full_disk_in_the_middle_of_a_file_leaves_no_half_notebook(
+    strip, tree, monkeypatch
+):
+    """Half a file matches nothing the image wrote, so it would count as the user's own for good."""
+    template, dest = tree
+    args = (str(template), str(dest / ".unsloth_sync_state"), str(dest))
+
+    class Cut(io.FileIO):
+        stop = KeyboardInterrupt
+
+        def write(self, data):
+            super().write(bytes(data)[: len(data) // 2])
+            if self.stop is KeyboardInterrupt:
+                raise KeyboardInterrupt
+            return len(data)
+
+        def close(self):  # a network volume reports a full disk only here
+            if not self.closed:
+                super().close()
+                raise self.stop(errno.EDQUOT, "Disk quota exceeded")
+
+    def cut_open(
+        path,
+        mode = "r",
+        *rest,
+        **kwargs,
+    ):
+        if mode == "xb" and "plain.ipynb" in str(path):
+            return Cut(path, "x")
+        return open(path, mode, *rest, **kwargs)
+
+    monkeypatch.setattr(strip, "open", cut_open, raising = False)
+    with pytest.raises(KeyboardInterrupt):
+        strip.populate(*args)
+    monkeypatch.setattr(Cut, "stop", OSError)
+    assert strip.populate(*args) == 1
+    assert not (dest / "nb" / "deep" / "plain.ipynb").exists()
+    monkeypatch.delattr(strip, "open")
+    (dest / ".unsloth_sync_partial").touch()
+
+    assert "kept existing user file" not in _start(tree)
+    state = _state(dest)
+    assert len(state) == 22 and all(_sha(dest / rel) == h for rel, h in state.items())
+    assert not list(dest.rglob(".unsloth_nb_new*"))
+
+
+def test_a_file_that_appears_during_the_first_start_is_never_replaced(strip, tree, monkeypatch):
+    template, dest = tree
+    path = dest / "nb" / "n3.ipynb"
+    real = strip._own_like
+
+    def appear(tmp, ref):
+        real(tmp, ref)
+        if tmp.endswith("n3.ipynb"):
+            path.write_text(_nb("my own"))
+
+    monkeypatch.setattr(strip, "_own_like", appear)
+    assert strip.populate(str(template), str(dest / ".unsloth_sync_state"), str(dest)) == 1
+    assert path.read_text() == _nb("my own") and "nb/n3.ipynb" not in _state(dest)
+    assert not list(dest.rglob(".unsloth_nb_new*"))
+
+
+def test_a_notebook_saved_during_the_cleanup_stays_a_user_edit(strip, tree, monkeypatch):
+    """Recorded as the image's own, the next refresh would replace the user's work."""
+    dest = tree[1]
+    _start(tree, UNSLOTH_KEEP_COLAB_INTRO = "1")
+    path, real = dest / "nb" / "n3.ipynb", strip._stage_clean
+
+    def save_first(target):
+        if target == str(path):
+            path.write_text(_nb("my own"))
+        return real(target)
+
+    monkeypatch.setattr(strip, "_stage_clean", save_first)
+    strip.migrate(str(dest / ".unsloth_sync_state"), str(dest))
+    assert path.read_text() == _nb("my own")
+    assert _state(dest)["nb/n3.ipynb"] != _sha(path)
+
+
+def test_a_restore_cut_off_by_a_full_disk_leaves_no_half_notebook(tree, tmp_path):
+    template, dest = tree
+    _start(tree)
+    path = dest / "nb" / "n3.ipynb"
+    path.unlink()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "cp").write_text('#!/bin/sh\nfor last; do :; done\nprintf half > "$last"\nexit 1\n')
+    os.chmod(bin_dir / "cp", 0o755)
+    _start(tree, bin_dir)
+    assert not path.exists() and not list(dest.rglob(".unsloth_nb_new*"))
+    assert "restored 1 deleted notebook(s)" in _start(tree)
+    assert _state(dest)["nb/n3.ipynb"] == _sha(path)
 
 
 def test_a_stop_right_after_the_state_keeps_the_commit_stamp(strip, tree, monkeypatch):
