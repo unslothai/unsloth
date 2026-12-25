@@ -91,7 +91,10 @@ def test_table_covers_only_dtypes():
 
 
 def test_a_value_we_set_is_trusted(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_FORCE_CUSTOM_DTYPE", raising = False)
+    monkeypatch.setenv(
+        "UNSLOTH_FORCE_CUSTOM_DTYPE", ""
+    )  # delenv alone would not undo the write below
+    monkeypatch.delenv("UNSLOTH_FORCE_CUSTOM_DTYPE")
     value = _shipped_values()[0]
     register_custom_dtype(value)
     got, trusted = trusted_custom_dtype()
