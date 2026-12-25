@@ -595,6 +595,14 @@
       "reason": "Target is a module path passed by Studio's own worker spawn code."
     },
     {
+      "file": "studio/backend/utils/rocm_pal_env.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "47c83dcf1ad6cb9e",
+      "count": 1,
+      "reason": "Loads Unsloth's own installed _rocm_shared_ram_copies.py (standard library only), located via find_spec, without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/security/__init__.py",
       "rule": "trust-remote-code",
       "sink": "default",
@@ -609,6 +617,14 @@
       "digest": "530cdf25b852d669",
       "count": 1,
       "reason": "The default only means 'the caller is asking for remote code'; this function is the consent scan itself, not a load."
+    },
+    {
+      "file": "studio/backend/utils/security/fsspec_reference.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "30dd95425f426c41",
+      "count": 1,
+      "reason": "Loads Unsloth's own _fsspec_reference_guard.py, a fixed file name beside this tree or in the installed unsloth package found via find_spec, without importing unsloth; no caller input."
     },
     {
       "file": "studio/backend/utils/security/remote_code_scan.py",
@@ -745,6 +761,14 @@
       "digest": "73148fd1a3ba2e5d",
       "count": 1,
       "reason": "Iterates a fixed tuple of three compressed_tensors module paths written out just above, to replace their FP4 packing."
+    },
+    {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "30dd95425f426c41",
+      "count": 1,
+      "reason": "Loads Unsloth's own _fsspec_reference_guard.py, a fixed file name in this file's own folder, without importing unsloth; no caller input."
     },
     {
       "file": "unsloth/_compressed_quantize.py",

@@ -609,6 +609,9 @@ class _Stripper(HTMLParser):
 
 
 def _html(raw: str) -> list[Page]:
+    from ..inference._html_to_md import _place_streamed_parts
+
+    raw = _place_streamed_parts(raw)
     parser = _Stripper(len(raw))
     parser.feed(raw)
     parser.close()

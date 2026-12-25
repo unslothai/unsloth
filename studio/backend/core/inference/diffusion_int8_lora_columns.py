@@ -187,6 +187,12 @@ def _run(
     out: Any = None,
 ) -> Any:
     CALLS[0] += 1
+    if not copies:  # adapters off
+        if out is None:
+            out = codes.new_empty((codes.shape[0], codes.shape[1] + aq.shape[0]))
+            out[:, : codes.shape[1]] = codes
+        out[:, codes.shape[1] :] = 0
+        return out
     card = codes.device.index if codes.is_cuda else None
     if card is not None and card not in _OFF_CARDS and codes.shape[0]:
         try:
@@ -430,7 +436,6 @@ def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
         merged = None,
         args = (aq, beta, part, index),
         scales = scales,
-        zero = torch.zeros_like(scales),
         copies = copies,
         k = k,
         width = width,
@@ -483,7 +488,7 @@ def _off(group: Group) -> bool:
 
 def widen(codes: Any, group: Group) -> Any:
     """``[codes | p]`` for the group's widened weights (``p`` = 0 while its adapters are off)."""
-    return _HANDLE(codes, *group.args, group.zero if _off(group) else group.scales, group.copies)
+    return _HANDLE(codes, *group.args, group.scales, 0 if _off(group) else group.copies)
 
 
 def quant(
@@ -491,8 +496,8 @@ def quant(
 ) -> tuple:
     """(``widen`` of the codes, scales) of one ``convrot_*_act_quant``: act -1 ``x``, -2 and 0 ``silu(x) * value`` (0 also behind
     ``prefix``), 2 ``gelu_tanh(x)``. The codes are written once."""
-    scales = group.zero if _off(group) else group.scales
-    return _QUANT_HANDLE(act, x, value, prefix, rotation, v2, *group.args, scales, group.copies)
+    copies = 0 if _off(group) else group.copies
+    return _QUANT_HANDLE(act, x, value, prefix, rotation, v2, *group.args, group.scales, copies)
 
 
 def weight_of(group: Group, linear: Any) -> Any:

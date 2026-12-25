@@ -1566,7 +1566,9 @@ def _push_with_mtp_head(save_kwargs):
         except HfHubHTTPError as error:
             if not save_kwargs["create_pr"] or error.response.status_code != 403:
                 raise
-    with tempfile.TemporaryDirectory(prefix = "unsloth-mtp-") as directory:
+    with tempfile.TemporaryDirectory(
+        prefix = ".unsloth-mtp-", dir = _temporary_merge_parent()
+    ) as directory:
         unsloth_save_model(
             **{**save_kwargs, "save_directory": directory, "push_to_hub": False, "token": token}
         )
@@ -2659,6 +2661,32 @@ def _llm_compressor_imports_in_subprocess():
         return False
 
 
+def _pillow_version():
+    import importlib.metadata
+    try:
+        importlib.invalidate_caches()
+        return importlib.metadata.version("pillow")
+    except Exception:
+        return None
+
+
+def _put_pillow_back(before, installer):
+    """Restore the Pillow llm-compressor downgraded (pillow<=12.2.0 has known security flaws). Never raises."""
+    after = _pillow_version()
+    try:
+        from packaging.version import Version
+
+        if before is None or after is None or Version(after) >= Version(before):
+            return
+        print(f"Unsloth: Putting Pillow {before} back (llm-compressor installed {after}).")
+        subprocess.check_call([*installer, "--no-deps", f"pillow=={before}"])
+    except Exception as e:
+        logger.warning(
+            f"Unsloth: llm-compressor replaced Pillow {before} with {after}, which has known security flaws, "
+            f"and it could not be put back ({e}). Run: {' '.join(installer)} --no-deps pillow=={before}"
+        )
+
+
 def install_llm_compressor(install_missing_dependencies: bool = True):
     """Import llm-compressor for FP8/FP4 export, installing a version-pinned copy on first use (pinning the current torch + transformers so pip does not upgrade them). install_missing_dependencies=False or UNSLOTH_DISABLE_LLM_COMPRESSOR_AUTOINSTALL=1 forbids the install and raises with the manual install command instead. Returns (oneshot, QuantizationModifier)."""
     try:
@@ -2702,15 +2730,17 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
     import importlib.util
 
     if importlib.util.find_spec("pip") is not None:
-        cmd = [sys.executable, "-m", "pip", "install", _LLM_COMPRESSOR_SPEC]
+        installer = [sys.executable, "-m", "pip", "install"]
     elif shutil.which("uv") is not None:
-        cmd = ["uv", "pip", "install", "--python", sys.executable, _LLM_COMPRESSOR_SPEC]
+        installer = ["uv", "pip", "install", "--python", sys.executable]
     else:
         raise RuntimeError(
             "Unsloth: cannot install llm-compressor because this environment has neither pip nor "
             f"uv. Install it manually with:\n    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
             "(pin torch and transformers to your current versions to avoid upgrading them)."
         )
+    cmd = [*installer, _LLM_COMPRESSOR_SPEC]
+    pillow = _pillow_version()
     cpath = None
     if constraints:
         with tempfile.NamedTemporaryFile("w", suffix = ".txt", delete = False) as f:
@@ -2733,6 +2763,7 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
                 os.remove(cpath)
             except Exception:
                 pass
+        _put_pillow_back(pillow, installer)
 
     importlib.invalidate_caches()
     try:
@@ -4501,13 +4532,45 @@ def _same_filesystem(left, right):
     return left_id == right_id
 
 
+def _in_ram(path):
+    """Whether files in `path` are kept in RAM, as in the /tmp of Fedora, Arch and Debian 13. Linux only, False when unknown."""
+    try:
+        with open("/proc/self/mounts", encoding = "utf-8", errors = "surrogateescape") as f:
+            mounts = [line.split()[1:3] for line in f]
+        path = os.path.join(os.path.realpath(path), "")
+        kinds = {}
+        for point, kind in mounts:
+            kinds[os.path.join(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), point), "")] = (
+                kind
+            )
+        return kinds[max(filter(path.startswith, kinds), key = len)] in ("tmpfs", "ramfs")
+    except Exception:
+        return False
+
+
+def _temporary_merge_parent(beside = None):
+    """Folder in which a temporary 16-bit merge (2 bytes per parameter) is made: that of `beside`, the export itself, or for
+    an upload the system's temp folder, unless that is in RAM: then the current folder. On Kaggle always the temp folder,
+    the large disk there."""
+    import tempfile
+
+    temp = tempfile.gettempdir()
+    if IS_KAGGLE_ENVIRONMENT:
+        return temp
+    if beside is not None:
+        return os.path.dirname(os.path.abspath(beside))
+    if not _in_ram(temp):
+        return temp
+    here = os.getcwd()
+    return here if not _in_ram(here) and os.access(here, os.W_OK) else temp
+
+
 def _destination_holds_torchao_staging(destination, need_bytes, staging_bytes):
     """Can the redirect target hold the torchao staging merge as well? `_unsloth_save_torchao` merges into `tempfile.mkdtemp()` and removes it only after quantization, so where the tempfile default and the redirect target share a filesystem (a Kaggle kernel, where both are /tmp) the staging checkpoint and the quantized sibling coexist on the destination. Checked here rather than added to `need_bytes` because the staging directory never lands in /kaggle/working, and charging it there would relocate exports that fit. So this can only cancel a redirect, never cause one, and only when the destination could not have held the export anyway."""
-    import tempfile
     try:
         if staging_bytes <= 0:
             return True
-        if not _same_filesystem(tempfile.gettempdir(), destination):
+        if not _same_filesystem(_temporary_merge_parent(destination), destination):
             return True
         free = free_bytes(destination)
         if free is None:
@@ -4543,11 +4606,10 @@ def _warn_if_sibling_filesystem_is_short(save_directory, suffix, sibling_bytes):
 
 def _warn_if_torchao_staging_filesystem_is_short(destination, staging_bytes):
     """Say so when TMPDIR cannot hold the staging merge either. While `tempfile` resolves onto the destination filesystem, `_destination_holds_torchao_staging` answers the whole question; when it does not, that function returns True and nothing has measured the staging filesystem at all, so a 4GB tmpfs is handed a 60GB merge and `_unsloth_save_torchao` dies inside `tempfile.mkdtemp` without naming TMPDIR. A warning, not a refusal: the staging merge is written to TMPDIR whether or not the export was relocated, so declining the move leaves the identical failure and puts the output on the smaller disk too."""
-    import tempfile
     try:
         if staging_bytes <= 0:
             return
-        staging_directory = tempfile.gettempdir()
+        staging_directory = _temporary_merge_parent(destination)
         if _same_filesystem(staging_directory, destination):
             return
         free = free_bytes(staging_directory)
@@ -6919,7 +6981,7 @@ def unsloth_push_to_hub_gguf(
     if use_temp_dir or use_temp_dir is None:
         import tempfile
 
-        temp_dir = tempfile.mkdtemp(prefix = "unsloth_gguf_")
+        temp_dir = tempfile.mkdtemp(prefix = "unsloth_gguf_", dir = _temporary_merge_parent())
         save_directory = temp_dir
         cleanup_temp = True
     else:
@@ -6952,13 +7014,15 @@ def unsloth_push_to_hub_gguf(
         fix_bos_token = result["fix_bos_token"]
         actual_save_directory = result["save_directory"]
 
-    except Exception as e:
+    except BaseException as e:
         if cleanup_temp:
             for d in [save_directory, f"{save_directory}_gguf"]:
                 try:
                     shutil.rmtree(d)
                 except:
                     pass
+        if not isinstance(e, Exception):
+            raise
         raise RuntimeError(f"Failed to convert model to GGUF: {_describe_exception(e)}") from e
 
     print("Unsloth: Uploading GGUF to Huggingface Hub...")
@@ -8693,7 +8757,9 @@ def _push_merged_to_hub_revision(save_kwargs):
             # PR contributions do not require branch-write permission.
             if not save_kwargs["create_pr"] or error.response.status_code != 403:
                 raise
-    with tempfile.TemporaryDirectory(prefix = "unsloth-merged-") as directory:
+    with tempfile.TemporaryDirectory(
+        prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
+    ) as directory:
         # Past the gate this rank is the writer: the staged save must not skip itself.
         unsloth_generic_save(
             **{
@@ -10922,7 +10988,7 @@ def _unsloth_save_compressed_tensors(
     repo_id, work_tmp, calib_tmp, model_restore, lora_tmp = None, None, None, None, None
     if push_to_hub:
         repo_id = os.fspath(save_directory)
-        work_tmp = tempfile.mkdtemp(prefix = "unsloth-compressed-")
+        work_tmp = tempfile.mkdtemp(prefix = ".unsloth-compressed-", dir = _temporary_merge_parent())
         local_dir = os.path.join(work_tmp, os.path.basename(repo_id.rstrip("/")) or "model")
     else:
         # Drop trailing separators so the sibling "<dir>-<fmt>" output is not nested inside <dir>.
@@ -11228,15 +11294,19 @@ def _unsloth_save_torchao(
 
     # Always merge into an isolated temp staging dir, never save_directory, so a co-selected 16-bit export there is not overwritten. The torchao output is the sibling "<save_directory>-<suffix>", or the repo id on a hub push.
     repo_id, work_tmp, model_restore = None, None, None
-    work_tmp = tempfile.mkdtemp(prefix = "unsloth-torchao-")
     if push_to_hub:
+        work_tmp = tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = _temporary_merge_parent())
         repo_id = os.fspath(save_directory)
         staging = os.path.join(work_tmp, os.path.basename(repo_id.rstrip("/")) or "model")
         out_dir = staging + "-" + suffix
     else:
         base = os.fspath(save_directory).rstrip("/\\") or os.fspath(save_directory)
-        staging = os.path.join(work_tmp, os.path.basename(base) or "model")
         out_dir = base + "-" + suffix
+        # Beside the output as in the other torchao export, not in the temp folder: that is often in RAM.
+        parent = _temporary_merge_parent(out_dir)
+        os.makedirs(parent, exist_ok = True)
+        work_tmp = tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = parent)
+        staging = os.path.join(work_tmp, os.path.basename(base) or "model")
 
     api = None
     try:
@@ -11713,7 +11783,7 @@ def _unsloth_save_openvino(
 
     if push_to_hub:
         repo_id = os.fspath(save_directory)
-        work_tmp = tempfile.mkdtemp(prefix = "unsloth-openvino-")
+        work_tmp = tempfile.mkdtemp(prefix = ".unsloth-openvino-", dir = _temporary_merge_parent())
         final_dir = os.path.join(work_tmp, "openvino")
     else:
         repo_id = None

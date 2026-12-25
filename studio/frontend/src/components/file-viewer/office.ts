@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflate";
+import { savedSystemLanguages } from "../../i18n/system-languages.ts";
 
 
 const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
@@ -24,6 +25,8 @@ const FULL_SHEET_LIMITS: SheetLimits = { sheets: MAX_SHEETS, rows: MAX_SHEET_ROW
 
 export interface SheetCell {
   text: string;
+  /** `text` for the model, set where `text` follows the reader's region. */
+  plain?: string;
   numeric?: boolean;
   bold?: boolean;
   italic?: boolean;
@@ -292,6 +295,8 @@ function relId(node: Element, name: string): string | null {
 }
 
 
+const ISO_DATE = "yyyy-mm-dd";
+
 const BUILTIN_FORMATS: Record<number, string> = {
   5: '"$"#,##0_);("$"#,##0)',
   6: '"$"#,##0_);[Red]("$"#,##0)',
@@ -306,7 +311,7 @@ const BUILTIN_FORMATS: Record<number, string> = {
   11: "0.00E+00",
   12: "# ?/?",
   13: "# ??/??",
-  14: "m/d/yyyy",
+  14: ISO_DATE,
   15: "d-mmm-yy",
   16: "d-mmm",
   17: "mmm-yy",
@@ -314,7 +319,7 @@ const BUILTIN_FORMATS: Record<number, string> = {
   19: "h:mm:ss AM/PM",
   20: "h:mm",
   21: "h:mm:ss",
-  22: "m/d/yyyy h:mm",
+  22: `${ISO_DATE} h:mm`,
   37: "#,##0 ;(#,##0)",
   38: "#,##0 ;[Red](#,##0)",
   39: "#,##0.00;(#,##0.00)",
@@ -738,7 +743,7 @@ export function cellsText(sheet: Sheet, rows: [number, number] | null, columns: 
     const row = sheet.rows[r] ?? [];
     const cells: string[] = [];
     for (let c = from!; c <= Math.min(to!, row.length - 1); c++) {
-      if (!sheet.hidden?.columns.has(c)) cells.push((row[c]?.text ?? "").replace(/\s+/g, " ").trim());
+      if (!sheet.hidden?.columns.has(c)) cells.push((row[c]?.plain ?? row[c]?.text ?? "").replace(/\s+/g, " ").trim());
     }
     lines.push(cells.join("\t").trimEnd());
   }
@@ -755,6 +760,7 @@ export function cellsText(sheet: Sheet, rows: [number, number] | null, columns: 
 
 interface CellStyle {
   format?: string;
+  regional?: string;
   bold?: boolean;
   italic?: boolean;
 }
@@ -762,7 +768,20 @@ interface CellStyle {
 function localeFormat(id: number): string | undefined {
   if (id === 32) return "h:mm";
   if (id === 33) return "h:mm:ss";
-  return (id >= 27 && id <= 36) || (id >= 50 && id <= 58) ? "m/d/yyyy" : undefined;
+  return (id >= 27 && id <= 36) || (id >= 50 && id <= 58) ? ISO_DATE : undefined;
+}
+
+/** Excel stores no order for its own date formats and shows the short date of the reader's region. */
+function regionalDate(): string {
+  const options = { dateStyle: "short", calendar: "gregory", numberingSystem: "latn", timeZone: "UTC" } as const;
+  return new Intl.DateTimeFormat(savedSystemLanguages()?.[0], options)
+    .formatToParts(Date.UTC(2026, 2, 8))
+    .map(({ type, value }) => {
+      if (type === "year") return "yyyy";
+      if (type === "month" || type === "day") return type[0]!.repeat(value.length);
+      return `"${value.replace(/[\u200e\u200f]/g, "")}"`;
+    })
+    .join("");
 }
 
 const isOn = (flag: Element) => !["0", "false", "off"].includes(flag.getAttribute("val") ?? "");
@@ -788,11 +807,14 @@ function readStyles(doc: Document | null): { styles: CellStyle[]; cut: boolean }
         italic: children(font, "i").some(isOn),
       }))
     : [];
+  const date = regionalDate();
   const xfs = first(doc, "cellXfs");
   const styles = (xfs ? children(xfs, "xf") : []).map((xf) => {
     const id = Number(xf.getAttribute("numFmtId") ?? 0);
     const font = fonts[Number(xf.getAttribute("fontId") ?? 0)];
-    return { format: formats.get(id) ?? BUILTIN_FORMATS[id] ?? localeFormat(id), ...font };
+    const builtin = BUILTIN_FORMATS[id] ?? localeFormat(id);
+    const regional = !formats.has(id) && builtin?.startsWith(ISO_DATE) ? builtin.replace(ISO_DATE, date) : undefined;
+    return { format: formats.get(id) ?? builtin, regional, ...font };
   });
   return { styles, cut };
 }
@@ -976,6 +998,7 @@ function readSheet(
       const cellStyle = style(Number(attribute(attrs, "s") ?? 0)) ?? {};
       let value = raw;
       let numeric = false;
+      let plain: string | undefined;
       if (raw === "" && formula && !(type === "str" && cached)) value = `=${formula}`;
       else if (type === "s" || type === "inlineStr" || type === "str") {
         value = formatText(type === "s" ? string(Number(raw)) : type === "inlineStr" ? stringText(body) : decodeXstring(raw), cellStyle.format);
@@ -983,9 +1006,13 @@ function readSheet(
       else if (type !== "str" && type !== "e" && raw !== "" && Number.isFinite(Number(raw))) {
         value = formatNumber(Number(raw), cellStyle.format, date1904);
         numeric = true;
+        if (cellStyle.regional) {
+          plain = value;
+          value = formatNumber(Number(raw), cellStyle.regional, date1904);
+        }
       }
       if (value === "" && !cellStyle.bold) continue;
-      cells[col] = { text: value.slice(0, MAX_CELL_TEXT), numeric, bold: cellStyle.bold, italic: cellStyle.italic };
+      cells[col] = { text: value.slice(0, MAX_CELL_TEXT), plain, numeric, bold: cellStyle.bold, italic: cellStyle.italic };
       budget.cells--;
     }
     if (!rowHidden) rows[r] = cells;

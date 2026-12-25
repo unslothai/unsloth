@@ -2355,7 +2355,9 @@ def test_the_stop_is_reserved_before_the_server_is_unpublished(tmp_path, monkeyp
             return True
 
     server = _Server()
-    backend._state = types.SimpleNamespace(server = server, mode = "server")
+    backend._state = types.SimpleNamespace(
+        server = server, mode = "server", lora_copies = bk.KeptLoraCopies()
+    )
     monkeypatch.setattr(backend, "status", lambda: {"loaded": False})
 
     backend.unload()

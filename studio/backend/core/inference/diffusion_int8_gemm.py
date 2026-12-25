@@ -4518,6 +4518,26 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
     ]
 
 
+def _rdna_lora_sums(x: Any, linears: tuple, splits: list) -> Optional[list]:
+    """The layers' outputs with their adapters added inside the RDNA GEMMs (``diffusion_rdna_lora``), or None."""
+    if not all(rdna_native_rotated(sp[0]) for sp in splits):
+        return None
+    if any(
+        sp[1] and not hasattr(type(m).forward, "_unsloth_original")
+        for m, sp in zip(linears, splits)
+    ):
+        return None
+    from . import diffusion_lora_addmm, diffusion_rdna_lora
+
+    actives = []
+    for m, sp in zip(linears, splits):
+        active = diffusion_lora_addmm._active(m, x) if sp[1] else []
+        if active is None:
+            return None
+        actives.append(active)
+    return diffusion_rdna_lora.sums(x, tuple(sp[0] for sp in splits), linears, actives)
+
+
 class _MergedWeight:
     """Merged rows as a weight for the CUTLASS race; other attributes come from the first part."""
 
@@ -4633,6 +4653,9 @@ def shared_rotq_linears(
             outs = _shared_with_columns(x, linears, splits, merged, columns)
             if outs is not None:
                 return outs
+        outs = _rdna_lora_sums(x, linears, splits)
+        if outs is not None:
+            return outs
         outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits), merged)
         if outs is None:
             return None

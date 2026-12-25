@@ -1870,6 +1870,7 @@ def _encoder_layers(pipe: Any) -> list:
 def _release_prefix_kv(pipe: Any) -> None:
     """Drop the denoiser's prefix KV caches (and a CFG-parallel replica's copies) before VAE decode."""
     try:
+        q21_host_prefix.end_render(pipe)
         released = release_prefix_kv(getattr(pipe, "transformer", None))
         if released:
             release_cfg_prefix_kv(pipe)
@@ -22963,8 +22964,15 @@ class DiffusionBackend:
                                     logger = logger,
                                 ):
                                     graphs_held = True  # as much given back: a single image gets its retry too
-                            if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
-                                # Once more at the same size, on the whole card; then as before.
+                            less_kept = (
+                                oom
+                                and not cancel.is_set()
+                                and q21_host_prefix.give_up_room(state.pipe)
+                            )
+                            if less_kept or (
+                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
+                            ):
+                                # Once more at the same size; then as before.
                                 from .image_request_batching import _drop_tracebacks
 
                                 _drop_tracebacks(exc)
@@ -22980,7 +22988,10 @@ class DiffusionBackend:
                                 steps_done[0] = max(steps_done[0], gen.step)
                                 note_rows = 0
                                 logger.warning(
-                                    "diffusion.rocm_room: out of memory; once more on the whole card"
+                                    "diffusion.host_prefix: out of memory; once more with all of the pictures' keys "
+                                    "and values in system memory"
+                                    if less_kept
+                                    else "diffusion.rocm_room: out of memory; once more on the whole card"
                                 )
                                 continue
                             if not cancel.is_set() and _retry_single_after_graph_oom(
@@ -23039,6 +23050,7 @@ class DiffusionBackend:
                             continue
                         finally:
                             _release_whole_denoiser()
+                            q21_host_prefix.end_render(state.pipe)
                             if bypass_graphs and state.cuda_graphs:
                                 # the eager retry is over: later calls (a background compile, the next render) see
                                 # the graphs as this load configures them
