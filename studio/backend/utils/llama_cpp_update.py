@@ -684,6 +684,7 @@ def _backend_options(
                 "available": bool(entry.get("available")),
                 "unavailable_reason": entry.get("reason"),
                 "unavailable_detail": entry.get("detail"),
+                "unavailable_hint": entry.get("hint"),
                 "resolved_backend": normalize_backend(entry.get("resolved_backend")),
                 "release_tag": entry.get("release_tag"),
                 "download_size_bytes": (
@@ -712,8 +713,8 @@ def _explain_unavailable_options(options: list[dict]) -> None:
     except Exception as exc:  # pragma: no cover - probe defensive
         logger.debug("llama backend: GPU vendor probe failed", error = str(exc))
     for option in options:
-        option["unavailable_hint"] = None
         if option["available"]:
+            option["unavailable_hint"] = None
             option["applies_to_host"] = True
             continue
         backend = option["backend"]
@@ -722,7 +723,11 @@ def _explain_unavailable_options(options: list[dict]) -> None:
         elif backend == "vulkan":
             applies = bool(vendors)
         else:
-            applies = vendors is not None and _BACKEND_GPU_VENDOR.get(backend) in vendors
+            # The installer gives a CUDA hint only when nvidia-smi answers, also where no device
+            # node shows the card (WSL2).
+            applies = bool(option["unavailable_hint"]) or (
+                vendors is not None and _BACKEND_GPU_VENDOR.get(backend) in vendors
+            )
         option["applies_to_host"] = applies
         if applies and backend == "rocm":
             try:

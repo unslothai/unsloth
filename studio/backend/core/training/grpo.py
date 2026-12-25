@@ -697,6 +697,15 @@ def resolve_columns(
                 and not ("ground_truth" in columns or "reward_model" in columns)
             ):
                 names.append(_AutoCompletion("completion"))
+            # AQuA-RAT keeps the letter of the right option in "correct".
+            if (
+                not prompt_column
+                and prompt == "question"
+                and "correct" in columns
+                and any(name in columns for name in _CHOICE_COLUMNS)
+                and any(r.get("type") == "exact_match" and r.get("weight", 1) for r in rewards)
+            ):
+                names.append("correct")
         answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
@@ -1032,7 +1041,7 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
     if kind == "text" or names is None:
         lines = [f"- {text}" for text in texts]
     elif all(
-        _re.match(rf"\(?{_re.escape(name)}(?:\)|[.:](?!\d))", text)
+        _re.match(rf"\(?{_re.escape(name)}(?: *\)|[.:](?!\d))", text)
         for name, text in zip(names, texts)
     ):
         lines = texts  # already "A) x"; "0.5" is not option 0
@@ -1125,6 +1134,15 @@ def build_prompt_dataset(
         if source:
             choice = _ChoicePrompt((*(pair or (prompt_col,)), source[0]))
             choice.labels = source[1]
+    if answer_col == "correct" and not answer_column:
+        # Often a grade (true, 1) of another column, so only strings count.
+        column = (getattr(dataset, "features", None) or {}).get(answer_col)
+        named = choice and choice.labels in ("letter", "own")
+        if not named or getattr(column, "dtype", None) not in ("string", "large_string"):
+            raise GRPOConfigError(
+                "exact_match compares completions with an answer column, and none was found: 'correct' does not "
+                "name one of the options by its letter in every row. Set grpo.answer_column."
+            )
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (

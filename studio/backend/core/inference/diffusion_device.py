@@ -453,6 +453,136 @@ def _outgoing_vram_bytes() -> dict[int, int]:
         return {}
 
 
+RANK_FASTER_ENV = "UNSLOTH_DIFFUSION_RANK_FASTER"
+# A faster card may show the desktop, but must have about the room of the roomiest one.
+_FASTER_CARD_ROOM = 0.9
+# bf16 and INT8 run natively from Ampere on; an older card down to here renders the same.
+_AMPERE = (8, 0)
+# Memory speed alone misleads: a 3090 has 1.4x an RTX 5070's and is no faster on FLUX.3 klein.
+_OLDER_CARD_COMPUTE = 1.25
+_NEWER_CORES = ("fp8", "nvfp4", "mxfp8")
+
+
+def card_rule(request: Any, fam: Any) -> dict[str, Any]:
+    rule: dict[str, Any] = {}
+    try:
+        from .diffusion_families import named_variant_base
+        from .model_ids import hf_cache_repo_id
+
+        repo = str(getattr(request, "model_path", None) or "")
+        name = str(getattr(request, "gguf_filename", None) or "").lower()
+        if not name and repo.lower().endswith((".safetensors", ".gguf")):
+            name = os.path.basename(repo).lower()
+        quant = str(getattr(request, "transformer_quant", None) or "auto").strip().lower()
+        encoder = str(getattr(request, "text_encoder_quant", None) or "").strip().lower()
+        if (
+            quant.startswith(_NEWER_CORES)
+            or encoder.startswith(("fp8_dynamic", "nvfp4"))
+            or any(tag in f"{repo}/{name}".lower() for tag in _NEWER_CORES)
+        ):
+            rule["keep_generation"] = True
+        from .diffusion_auto_policy import (
+            _MIB_PER_GB,
+            _QUANT_STEADY_FACTOR,
+            base_repo_bf16_components_gb,
+            family_bf16_components_gb,
+        )
+        from .diffusion_memory import estimate_image_runtime_mib, estimate_video_runtime_mib
+
+        # A Hub id and its snapshot folder must size the same variant (klein 9B).
+        display = getattr(request, "display_repo_id", None)
+        sizes = (
+            getattr(fam, "bf16_components_gb", None)
+            or base_repo_bf16_components_gb(hf_cache_repo_id(repo) or repo)
+            or family_bf16_components_gb(
+                fam,
+                getattr(request, "base_repo", None) or named_variant_base(fam, display, repo, name),
+            )
+        )
+        if not sizes:
+            return rule
+        if name:
+            small = any(t in name for t in ("int8", *_NEWER_CORES)) or (
+                name.endswith(".gguf") and "f16" not in name and "f32" not in name
+            )
+        else:
+            small = (
+                quant not in ("none", "off")
+                and bool(getattr(fam, "prequant_repos", None))
+                and getattr(request, "speed_mode", None) not in ("off", "eager")
+                and not getattr(request, "loras", None)
+            )
+        presets = getattr(fam, "resolution_presets", None)
+        if presets:
+            work = estimate_video_runtime_mib(
+                width = presets[0][0], height = presets[0][1], num_frames = fam.default_num_frames
+            )
+        else:
+            work = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
+        factor = _QUANT_STEADY_FACTOR["int8"] if small else 1.0
+        rule["need_mib"] = int(sizes[0] * factor * _MIB_PER_GB) + work
+    except Exception:  # noqa: BLE001
+        pass
+    return rule
+
+
+def _faster_card(
+    chosen: int,
+    free: dict[int, float],
+    total: dict[int, float],
+    room: dict[int, float],
+    caps: dict[int, tuple[int, int]],
+    *,
+    keep_generation: bool = False,
+    need_mib: Optional[int] = None,
+    quiet: bool = False,
+) -> int:
+    """``chosen`` (an nvidia-smi index), or a faster rival (chat's rule, #25189) with 0.9x its room, and either twice
+    the room or room for the denoiser (``need_mib``): a cut across two cards leaves the first card fewer blocks."""
+    if (os.environ.get(RANK_FASTER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return chosen
+    try:
+        floor = caps[chosen] if keep_generation else min(caps[chosen], _AMPERE)
+        rivals = [
+            i
+            for i in free
+            if i != chosen
+            and caps.get(i, (0, 0)) >= floor
+            and room[i] >= _FASTER_CARD_ROOM * room[chosen]
+            and (
+                room[i] >= 2 * room[chosen]
+                or (need_mib is not None and room[i] >= need_mib * 1024**2)
+            )
+        ]
+        if not rivals:
+            return chosen
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        from .auto_one_card import lead_card
+
+        if hw._cuda_cards_identical([chosen, *rivals]) is True:
+            return chosen
+        speeds = nvidia.get_cuda_card_speeds(timeout = 5)
+        rows = [
+            (i, int(free[i]))
+            for i in (chosen, *rivals)
+            if caps[i] >= caps[chosen] or speeds[i][1] >= _OLDER_CARD_COMPUTE * speeds[chosen][1]
+        ]
+        card = lead_card(rows, total, room, speeds, chosen)
+        if card != chosen and not quiet:
+            from loggers import get_logger
+            get_logger(__name__).info(
+                "diffusion.device: GPU %d is faster than GPU %d and holds the model, so it goes there (%s=0: most free memory)",
+                card,
+                chosen,
+                RANK_FASTER_ENV,
+            )
+        return card
+    except Exception:  # noqa: BLE001
+        return chosen
+
+
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
     outgoing = _outgoing_vram_bytes()
 
@@ -527,7 +657,7 @@ _AUTO_FREE_TIE_BYTES = 256 * 1024**2
 _PINNED_AWAY_FROM_ZERO = False
 
 
-def resolve_auto_cuda_ordinal() -> Optional[int]:
+def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
     """The torch ordinal an AUTOMATIC diffusion load should run on, or None to keep the current device.
 
     Bare "cuda" is the current device, PCI slot 0 under Studio's PCI_BUS_ID order, so on a multi-GPU host
@@ -540,8 +670,8 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
     shared host pool, which would outrank a discrete card), a CUDA order other than nvidia-smi's (its rows are
     then not torch's ordinals), an integrated GPU (its rows are a carve-out or N/A, and its real budget is the
     shared host pool), missing nvidia-smi telemetry and any failure. Never raises. Only cards at least as
-    capable as the current one compete. A pinned plan (auto-switch, or the route's own ranking) is returned
-    as is.
+    capable as the current one compete for the most room; :func:`_faster_card` may then move
+    to a faster one with enough room.
     """
     planned = _PLANNED_ORDINAL.get()
     if planned is not _UNPLANNED:
@@ -583,6 +713,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         budgeted = False
     outgoing = _outgoing_vram_bytes()
     free_by_ordinal: dict[int, float] = {}
+    free, totals_by_index, room = {}, {}, {}
     for device in devices:
         index, total, used = (
             device.get("index"),
@@ -591,10 +722,9 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         )
         if index not in visible or total is None or used is None:
             continue
-        if caps.get(index, (0, 0)) < floor:
-            continue
         free_bytes = max(float(total) - float(used), 0.0) * 1024**3
         free_bytes = min(free_bytes + outgoing.get(index, 0), float(total) * 1024**3)
+        free[index], totals_by_index[index] = free_bytes, float(total) * 1024**3
         if budgeted:
             try:
                 free_bytes = float(
@@ -602,11 +732,14 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
                 )
             except Exception:  # noqa: BLE001 -- never raises: keep the raw reading
                 pass
-        free_by_ordinal[visible.index(index)] = free_bytes
+        room[index] = free_bytes
+        if caps.get(index, (0, 0)) >= floor:
+            free_by_ordinal[visible.index(index)] = free_bytes
     if not free_by_ordinal:
         return None
     best = max(free_by_ordinal.values())
-    winner = min(o for o, free in free_by_ordinal.items() if best - free <= _AUTO_FREE_TIE_BYTES)
+    winner = min(o for o, left in free_by_ordinal.items() if best - left <= _AUTO_FREE_TIE_BYTES)
+    winner = visible.index(_faster_card(visible[winner], free, totals_by_index, room, caps, **rule))
     if winner:
         # Physical rows hide MIG slices (CUDA ordinals are slices or absent before R570), so a
         # row-ranked winner is not a CUDA card; unknown MIG status or MIG in the set keeps card 0.
@@ -778,7 +911,7 @@ def auto_cuda_ranking_possible() -> bool:
         return False
 
 
-def auto_cuda_ordinal_for_load() -> Optional[int]:
+def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
     """``resolve_auto_cuda_ordinal`` behind the cheap gate and the CUDA target check, for automatic loads."""
     planned = _PLANNED_ORDINAL.get()
     if planned is not _UNPLANNED:
@@ -787,7 +920,7 @@ def auto_cuda_ordinal_for_load() -> Optional[int]:
         return None
     if resolve_diffusion_device_target().device != "cuda":
         return None
-    return resolve_auto_cuda_ordinal()
+    return resolve_auto_cuda_ordinal(**rule)
 
 
 @contextmanager

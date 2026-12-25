@@ -553,6 +553,32 @@ async def test_progress_comments_hold_the_lease_but_a_stalled_stream_does_not(
 
 
 @pytest.mark.asyncio
+async def test_the_lease_interval_is_worked_out_once_per_run(durable_run, monkeypatch):
+    asked = []
+    interval = chat_generation_runs._renew_interval_seconds
+
+    def counted():
+        asked.append(1)
+        return interval()
+
+    async def body():
+        for _ in range(200):
+            yield f"data: {json.dumps({'choices': [{'delta': {'content': 'x'}}]})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+        asked.clear()
+        return SimpleNamespace(status_code = 200, body_iterator = body())
+
+    monkeypatch.setattr(chat_generation_runs, "_renew_interval_seconds", counted)
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    await supervisor._produce("run-1")
+    assert runs_db.get_run("run-1", "alice")["status"] == "completed"
+    assert len(asked) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tools", [False, True], ids = ["chat", "tool-loop"])
 @pytest.mark.parametrize("reports_progress, reaped", [(True, []), (False, ["run-1"])])
 async def test_native_gguf_prefill_progress_holds_the_lease(

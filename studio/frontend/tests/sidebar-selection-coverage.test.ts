@@ -28,7 +28,7 @@ test("folder rows select too, and open their own bulk menu", async () => {
     /handleProjectSelectionClick\(\n\s*event,\n\s*project\.id,\n\s*order\.selectionIds \?\? order\.orderedIds,\n\s*\)/,
   );
   assert.match(source, /selectProjectForContextMenu\(project\.id\)/);
-  assert.match(source, /\{renderProjectContextMenu\(project\)\}/);
+  assert.match(source, /<RowContextMenu menu=\{\(\) => renderProjectContextMenu\(project\)\}>/);
   assert.match(source, /selectedProjectIds\.has\(project\.id\)/);
 });
 
@@ -258,4 +258,19 @@ test("both menu families portal their submenus out of the parent", () => {
       `${file}: SubContent should be wrapped in a Portal`,
     );
   }
+});
+
+test("a row's menus are built when they open, not with every row drawn", () => {
+  // Built eagerly they were half the script time of scrolling the list.
+  assert.match(APP_SIDEBAR, /<RowContextMenu key=\{item\.id\} menu=\{\(\) => renderChatContextMenu\(item\)\}>/);
+  for (const items of ["renderChatRowMenuItems(item", "renderProjectRowMenuItems(project"]) {
+    assert.ok(APP_SIDEBAR.includes(`{() => ${items}, DROPDOWN_ROW_MENU)}`), items);
+  }
+});
+
+test("a page change redraws the sidebar once per address, not on every router step", () => {
+  // The router compares by identity, so a select that builds an object needs structural sharing.
+  const select = /useRouterState\(\{\s*select: \(s\) => \(\{[\s\S]*?\}\),([\s\S]*?)\}\);/.exec(APP_SIDEBAR);
+  assert.ok(select, "the sidebar follows the address through one select");
+  assert.match(select[1], /structuralSharing: true/);
 });

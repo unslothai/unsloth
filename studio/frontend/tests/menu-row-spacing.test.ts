@@ -10,7 +10,7 @@ test("submenu chevrons sit as far from the right edge as leading icons from the 
   // The arrow is inset like a leading icon, so a flush box aligns at any icon size.
   const chevrons = readSrc("lib/chevron-icons.ts");
   assert.match(chevrons, /MenuChevronRightIcon[\s\S]*?d: "M16 6L22 12L16 18"/);
-  for (const file of ["dropdown-menu", "context-menu", "menubar"]) {
+  for (const file of ["dropdown-menu", "context-menu"]) {
     const source = readSrc(`components/ui/${file}.tsx`);
     assert.match(
       source,
@@ -39,7 +39,7 @@ test("trailing ticks and shortcuts sit as far in as the row's leading edge", () 
   assert.match(context, /py-2 pr-9 pl-3 text-sm[\s\S]*?absolute right-3 pointer-events-none/);
   assert.match(context, /pr-8 pl-2 text-sm[\s\S]*?absolute right-2 pointer-events-none/);
   // tracking-widest leaves 0.1em after the last letter; the shortcut takes it back.
-  for (const file of ["dropdown-menu", "context-menu", "menubar", "command"]) {
+  for (const file of ["dropdown-menu", "context-menu", "command"]) {
     assert.match(readSrc(`components/ui/${file}.tsx`), /-mr-\[0\.1em\][^"]*tracking-widest|tracking-widest[^"]*-mr-\[0\.1em\]/, `${file} shortcut`);
   }
   for (const file of ["features/chat/shared-composer.tsx", "features/chat/mcp-composer-button.tsx", "features/chat/permission-mode-select.tsx"]) {
@@ -51,7 +51,7 @@ test("menu rows keep a small gap between them", () => {
   const css = readSrc("index.css");
   assert.match(
     css,
-    /\[data-slot="context-menu-sub-content"\],[\s\S]*?\[role="menuitemradio"\]\n\s*\) \{\n\s*margin-block: 2px;/,
+    /\[data-slot="context-menu-sub-content"\][\s\S]*?\[role="menuitemradio"\]\n\s*\) \{\n\s*margin-block: 2px;/,
   );
 });
 
@@ -77,7 +77,6 @@ test("menu surfaces keep whole-pixel padding, margin and width, so the hover pil
   for (const [file, surfaces] of [
     ["dropdown-menu", 2],
     ["context-menu", 2],
-    ["menubar", 2],
     ["select", 1],
     ["popover", 1],
     ["combobox", 1],

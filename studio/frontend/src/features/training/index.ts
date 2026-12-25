@@ -24,6 +24,7 @@ export {
   getTrainingMethodLabel,
   isGrpoSupported,
   methodSetsObjective,
+  isTextDataset,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
