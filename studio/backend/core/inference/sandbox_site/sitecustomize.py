@@ -681,6 +681,148 @@ class _StdlibLoader:
         return getattr(self._loader, name)
 
 
+class _PyplotFinder:
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
+        if name != "matplotlib.pyplot":
+            return None
+        spec = _PathFinder.find_spec(name, path, target)
+        loader = getattr(spec, "loader", None)
+        if loader is None or not hasattr(loader, "exec_module"):
+            return spec
+        run = loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            try:
+                _save_shown_charts(module)
+            except Exception:  # noqa: BLE001 - a broken shim must never break user code
+                pass
+
+        loader.exec_module = exec_module
+        return spec
+
+
+_CARD_PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")  # tools.py _IMAGE_EXTS
+
+
+def _save_shown_charts(plt):
+    import atexit
+    import functools
+    import weakref
+
+    from matplotlib.backend_bases import FigureManagerBase
+    from matplotlib.figure import Figure
+
+    # Agg has no window: show() saves into HOME, the tool folder the chat lists, also after a cd.
+    home = os.path.realpath(os.environ.get("HOME") or os.getcwd())
+    # figure -> (chart path, stamp), or ("", None) once the code saved it.
+    charts = weakref.WeakKeyDictionary()
+    made, last = [], []
+    stand_ins = weakref.WeakSet()
+    show, gcf, savefig = plt.show, plt.gcf, Figure.savefig
+
+    def _blank(figure):
+        return figure.get_children() == [figure.patch]
+
+    def _stamp(path):
+        try:
+            info = os.stat(path)
+        except OSError:
+            return None
+        return info.st_mtime_ns, info.st_size
+
+    def _manager_show(self):
+        figure = self.canvas.figure
+        if _blank(figure):
+            return
+        last[:] = [figure]
+        (chart, stamp), number = charts.get(figure, (None, None)), 0
+        if chart == "" and not figure.stale:
+            return
+        if chart and _stamp(chart) != stamp:
+            chart = None
+        try:
+            picture = io.BytesIO()
+            figure.savefig(picture, format = "png", bbox_inches = "tight")
+            while not chart:
+                number += 1
+                free = os.path.join(home, f"chart-{number}.png")
+                try:
+                    open(free, "xb").close()
+                    made.append(free)
+                    chart = free
+                except FileExistsError:
+                    pass
+            with open(chart, "wb") as fh:
+                fh.write(picture.getvalue())
+            charts[figure] = chart, _stamp(chart)
+            figure.stale = False
+        except Exception as exc:  # noqa: BLE001
+            print(f"plt.show() could not save the chart: {exc}", file = sys.stderr)
+
+    def _saved_by_code(figure, path, unchanged):
+        path = os.path.realpath(_remapped_writes.get(path) or _remap(path, notify = False))
+        in_chat = _within(path, os.path.join(os.path.normcase(home), ""))
+        if not in_chat or os.path.splitext(path)[1].lower() not in _CARD_PICTURES:
+            return
+        chart, stamp = charts.get(figure, ("", None))
+        charts[figure] = "", None
+        figure.stale = False
+        if unchanged and chart not in ("", path) and _stamp(chart) == stamp:
+            os.unlink(chart)
+
+    @functools.wraps(gcf)
+    def _gcf():
+        implicit = last and not plt.get_fignums()
+        figure = gcf()
+        if implicit:
+            stand_ins.add(figure)
+        return figure
+
+    @functools.wraps(savefig)
+    def _savefig(self, fname, *args, **kwargs):
+        # show() closed the chart, so plt.savefig() after it made a new, empty figure.
+        if self in stand_ins and _blank(self):
+            self = last[0]
+        unchanged = not self.stale
+        result = savefig(self, fname, *args, **kwargs)
+        if isinstance(fname, (str, os.PathLike)):
+            try:
+                path = os.fspath(fname)
+                if not (kwargs.get("format") or os.path.splitext(path)[1].strip(".")):
+                    # as matplotlib does
+                    path = f"{path.rstrip('.')}.{self.canvas.get_default_filetype()}"
+                _saved_by_code(self, path, unchanged)
+            except Exception:  # noqa: BLE001
+                pass
+        return result
+
+    @functools.wraps(show)
+    def _show(*args, **kwargs):
+        result = show(*args, **kwargs)
+        if kwargs.get("block", not plt.isinteractive()) and plt.get_backend().lower() == "agg":
+            plt.close("all")
+        return result
+
+    def _name_charts():
+        names = [os.path.basename(chart) for chart in made if os.path.exists(chart)]
+        if names:
+            print(f"plt.show() saved {', '.join(names)}", file = sys.stderr)
+
+    FigureManagerBase.show, Figure.savefig = _manager_show, _savefig
+    plt.show, plt.gcf = _show, _gcf
+    atexit.register(_name_charts)
+
+
+if os.environ.get("MPLBACKEND", "").lower() == "agg":
+    sys.meta_path.insert(0, _PyplotFinder())
+
+
 _lazy = [n for n in ("json", "pathlib") if n not in sys.modules]
 if _lazy:
     sys.meta_path.insert(0, _StdlibLazyFinder(_lazy))

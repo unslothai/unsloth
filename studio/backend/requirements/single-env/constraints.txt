@@ -21,7 +21,9 @@ pyarrow>=21.0.0; sys_platform == "win32" and platform_machine == "ARM64"
 
 # FastMCP compat
 fastmcp>=4.1.5,<5
-mcp>=2.3,<3
+mcp>=2.3,<3; sys_platform != "win32"
+# Windows has no pywin32, see overrides-win32.txt. Before raising this: tests/studio/install/test_mcp_without_pywin32.py.
+mcp>=2.3,<=2.4.1; sys_platform == "win32"
 websockets>=15.0.1; sys_platform != "win32" or python_version < "3.12"
 
 # Cap anyio <4.14: 4.14's new asyncio per-task cancel scope (TaskHandle/_run_coro)

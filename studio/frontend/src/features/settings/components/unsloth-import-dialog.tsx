@@ -13,7 +13,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+// eslint-disable-next-line no-restricted-imports -- The index would bring the character chat UI along.
+import { useCharactersStore } from "@/features/characters/store";
+import { failedIngestions } from "@/features/rag";
 import { useT } from "@/i18n";
+import { toast } from "@/lib/toast";
 import { useEffect, useState } from "react";
 import {
   type ExternalImportResult,
@@ -61,8 +65,22 @@ export function UnslothImportDialog({
     setError(null);
     try {
       const result = await importUnslothInstall(path.trim());
+      const assistants = useCharactersStore.getState();
+      void Promise.allSettled([
+        assistants.refreshIndex(),
+        assistants.refresh(),
+        assistants.refreshPersonas(),
+      ]);
       onOpenChange(false);
       onImported(result);
+      const warnAbout = (documents: string[]) => {
+        if (documents.length === 0) return;
+        toast.warning(t("settings.chat.documentsNotImported"), {
+          description: documents.join("\n"),
+        });
+      };
+      warnAbout(result.missingDocuments);
+      void failedIngestions(result.indexingDocuments).then(warnAbout);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
