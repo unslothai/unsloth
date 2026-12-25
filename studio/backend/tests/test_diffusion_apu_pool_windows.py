@@ -169,14 +169,29 @@ def test_a_picture_stays_inside_the_share(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "server_mib, free_gib, limit",
+    "server_mib, free_gib, limit, policy",
     [
-        (1024, 14, 8 / 16),  # 2 held + 14 free - 4 for the system - 4 of weights still to be read
-        (9 * GIB, 14, 12 / 16),  # they are in RAM already
-        (9 * GIB, 3, 2 / 16),
+        (
+            1024,
+            14,
+            8 / 16,
+            "group",
+        ),  # 2 held + 14 free - 4 for the system - 4 of weights still to be read
+        (9 * GIB, 14, 12 / 16, "group"),  # they are in RAM already
+        (9 * GIB, 3, 2 / 16, "group"),
+        (9 * GIB, 6, 4 / 16, "group"),
+        (
+            9 * GIB,
+            6,
+            5 / 16,
+            "model",
+        ),  # a part of 4 goes to the GPU whole: it gets 1 of the 4 for the system
+        (9 * GIB, 5.5, 4.5 / 16, "model"),  # and never more
     ],
 )
-def test_the_ram_of_weights_not_read_yet_is_not_free(monkeypatch, server_mib, free_gib, limit):
+def test_the_ram_of_weights_not_read_yet_is_not_free(
+    monkeypatch, server_mib, free_gib, limit, policy
+):
     import torch
 
     from core.inference import host_pinning, rocm_card_room
@@ -194,7 +209,7 @@ def test_the_ram_of_weights_not_read_yet_is_not_free(monkeypatch, server_mib, fr
         numel = lambda: 2 << 30, element_size = lambda: 2, device = torch.device("cpu")
     )
     pipe = types.SimpleNamespace(text_encoder = types.SimpleNamespace(parameters = lambda: [weight]))
-    state = types.SimpleNamespace(offload_policy = "group", device = "cuda", pipe = pipe)
+    state = types.SimpleNamespace(offload_policy = policy, device = "cuda", pipe = pipe)
     with rocm_card_room.shared_ram_room(state):
         pass
     assert seen == [limit, 1.0]
