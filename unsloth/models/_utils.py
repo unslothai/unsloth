@@ -4404,17 +4404,13 @@ def _adapter_repo_has_safetensors(
     revision = None,
 ):
     """Best-effort: does the adapter repo ship a root safetensors adapter weight (making the .bin redundant)? Scoped to root adapter_model* files; any failure returns False."""
-    try:
-        from huggingface_hub import HfApi
-        siblings = HfApi().model_info(model_name, revision = revision, token = token).siblings or []
-        return any(
-            "/" not in sibling.rfilename.replace("\\", "/")  # root only
-            and sibling.rfilename.startswith("adapter_model")
-            and sibling.rfilename.endswith(".safetensors")
-            for sibling in siblings
-        )
-    except Exception:
-        return False
+    siblings = _fetch_repo_siblings(model_name, token = token, revision = revision) or []
+    return any(
+        "/" not in sibling.rfilename.replace("\\", "/")
+        and sibling.rfilename.startswith("adapter_model")
+        and sibling.rfilename.endswith(".safetensors")
+        for sibling in siblings
+    )
 
 
 _SIBLINGS_NOT_FETCHED = object()
@@ -4426,10 +4422,15 @@ def _fetch_repo_siblings(
     token = None,
     revision = None,
 ):
-    """Repo file listing from one model_info call, or None on any failure."""
+    """Repo file listing from the load's one model_info call, or None on any failure."""
     try:
         from huggingface_hub import HfApi
-        return HfApi().model_info(model_name, revision = revision, token = token).siblings
+
+        from .._gguf_load import _gpu_loader_utils
+
+        utils = _gpu_loader_utils()
+        ask = HfApi().model_info if utils is None else utils._load_model_info
+        return ask(model_name, revision = revision, token = token).siblings
     except Exception:
         return None
 
@@ -4463,7 +4464,11 @@ def _st_weighted_subfolder_paths(
         from huggingface_hub import hf_hub_download
 
         from unsloth_zoo.hf_cache_state import _ST_WEIGHTED_MODULE_TYPES
+        from .._gguf_load import _gpu_loader_utils
 
+        utils = _gpu_loader_utils()
+        if utils and utils._cached_as_missing(model_name, "modules.json", revision, cache_dir):
+            return ()
         path = hf_hub_download(
             model_name,
             "modules.json",
@@ -4619,17 +4624,8 @@ def _prefetch_ignore_patterns(
         # Auto: skip .bin only once in-scope safetensors are confirmed (best-effort; any failure keeps both).
         try:
             if siblings is _SIBLINGS_NOT_FETCHED:
-                from huggingface_hub import HfApi
-                siblings = (
-                    HfApi()
-                    .model_info(
-                        model_name,
-                        revision = revision,
-                        token = token,
-                    )
-                    .siblings
-                )
-            elif siblings is None:
+                siblings = _fetch_repo_siblings(model_name, token = token, revision = revision)
+            if siblings is None:
                 raise RuntimeError("repo listing unavailable")
             siblings = siblings or []
             # Count only in-scope model-weight safetensors, not adapters or sidecars, variant-matching when a variant is requested, else canonical, to prove the .bin redundant.
@@ -4781,6 +4777,13 @@ def maybe_prefetch_hf_snapshot(
         )
     if fast_inference and not return_path:  # vLLM has its own download path
         return False
+    # Every file of a load comes from the commit its config was read at. The ref is recorded in this cache too.
+    from unsloth._gguf_load import _gpu_loader_utils
+
+    utils = _gpu_loader_utils()
+    if utils is not None:
+        confirmed = utils._confirmed_revision(model_name, revision, token, cache_dir = cache_dir)
+        revision = utils._pinned_commit(confirmed) or revision
 
     # A sentence-transformers repo can hold weights at the root AND in declared module subfolders. Probed once and shared, since the subdir prune and the format prune both span "/" and would drop those weights.
     st_module_paths = ()
@@ -4792,7 +4795,7 @@ def maybe_prefetch_hf_snapshot(
         and not (isinstance(subfolder, str) and subfolder.strip("/"))
     ):
         # List once up front (the auto format prune would anyway) so the index probe skips a 404. modules.json is
-        # always probed: its 404 writes the .no_exist marker FastSentenceTransformer's offline gate reads.
+        # probed until its 404 has written the .no_exist marker FastSentenceTransformer's offline gate reads.
         if use_safetensors is None and not (from_tf or from_flax):
             repo_listing["siblings"] = _fetch_repo_siblings(
                 model_name,
@@ -5244,11 +5247,18 @@ class _RaiseUninitialized(logging.Handler):
 
 class RaiseUninitialized:
     def __init__(self):
+        import sys
+
+        from ._missing_weights import missing_weight_check
+
         self.error_handler = _RaiseUninitialized()
         transformers_logger.addHandler(self.error_handler)
+        # transformers 5 no longer logs that text: its loading report is read instead.
+        self.report_check = missing_weight_check().start(sys._getframe(1))
 
     def remove(self):
         transformers_logger.removeHandler(self.error_handler)
+        self.report_check.stop()
 
 
 try:
@@ -14052,6 +14062,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from ._residual_width import residual_stream_width
 
 
 def _gc_keep_max_bytes(device = None):
@@ -14220,7 +14231,9 @@ class _AutoCheckpointSkip:
         self.trainer = None
         self.oom_seen = False
         self.recompute_next = False
-        self.plan_shape = None
+        self.given_shape = self.plan_shape = None
+        self.whole = 1
+        self.measured_cells = {}  # batch x tokens of each layer's measured call
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -14317,6 +14330,7 @@ class _AutoCheckpointSkip:
             handle = register_optimizer_step_pre_hook(_optimizer_pre_hook)
             self.handles.append(handle)
             weakref.finalize(self, handle.remove)
+        self._watch_relayout(True)
         model._unsloth_auto_skip = self
         return self
 
@@ -14324,6 +14338,7 @@ class _AutoCheckpointSkip:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        self._watch_relayout(False)
         if getattr(self.model, "_unsloth_auto_skip", None) is self:
             del self.model._unsloth_auto_skip
 
@@ -14392,6 +14407,54 @@ class _AutoCheckpointSkip:
             return tuple(args[0].shape[:2])
         return None
 
+    def _document_rows(self):
+        return getattr(self.model, "_unsloth_packed_rows_per_document", False)
+
+    def _watch_relayout(self, on):
+        for module in self.model.modules():
+            if getattr(module, "_unsloth_packed_rows_per_document", False) is True:
+                module.__dict__.pop("_unsloth_on_relayout", None)
+                if on:
+                    module._unsloth_on_relayout = self._on_relayout
+
+    def _on_relayout(self, cells):
+        """This forward splits its packed rows into document groups of `cells` padded tokens, before any layer runs."""
+        if torch.compiler.is_compiling() or not (self.model.training and torch.is_grad_enabled()):
+            return
+        if self.layer_bytes is None:
+            self.given_shape = (1, cells)
+        elif self.sizing is not None:
+            usual, count = self.last_forward[1], self.count_for(1, cells)
+            self.last_forward = ((1, cells), min(usual, count))
+            if count < usual:
+                self._apply(count)
+                self.forward_count = count
+                self._recount_offload()
+
+    def _size_whole_forward(self):
+        """Documents of mixed lengths run in several groups, and only one group was measured."""
+        given = math.prod(self.given_shape or (0,))
+        self.whole = max([1, *(given / n for n in self.measured_cells.values())])
+        if self.whole > 1:
+            self.layer_bytes = int(self.layer_bytes * self.whole)
+            self.layer_bytes_min = int(self.layer_bytes_min * self.whole)
+            self.kind_bytes = {k: int(v * self.whole) for k, v in self.kind_bytes.items()}
+
+    def _layer_shape(self, hidden):
+        """(batch, tokens) of a layer input: [batch, tokens, hidden], [tokens, hidden] when packed, or
+        [batch, tokens, streams, hidden] with several residual streams."""
+        if self.given_shape is not None and self._document_rows():
+            # Packed documents run on rows of their own there, in several groups: count the whole forward.
+            return self.given_shape
+        shape = hidden.shape[:-1]
+        if len(shape) == 3:
+            config = getattr(self.model, "config", None)
+            if callable(getattr(config, "get_text_config", None)):
+                config = config.get_text_config()
+            if residual_stream_width(config, hidden = 1) == shape[-1]:
+                shape = shape[:-1]
+        return math.prod(shape[:-1]), shape[-1]
+
     def _model_pre_hook(
         self,
         module,
@@ -14406,6 +14469,8 @@ class _AutoCheckpointSkip:
         device = self._plan_device()
         if device is None:
             return
+        if self.layer_bytes is None:
+            self.given_shape = self._input_shape(args, kwargs)
         if self.started is None:
             # Step-local peak: a model-loading spike must not count as activations. The quiet default leaves the
             # user's peak statistics alone and sizes from the all-time peak instead (never lower: conservative).
@@ -14473,8 +14538,9 @@ class _AutoCheckpointSkip:
             return
         hidden = args[0] if args and torch.is_tensor(args[0]) else None
         if hidden is not None and hidden.is_cuda:
-            self.layer_rows = hidden.shape[-2] if hidden.dim() >= 3 else hidden.shape[0]
-            self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
+            self.layer_batch, self.layer_rows = self._layer_shape(hidden)
+            if self._document_rows():
+                self.measured_cells[index] = max(1, math.prod(hidden.shape[:2]))
             self.before = (
                 index,
                 torch.cuda.memory_allocated(hidden.device),
@@ -14655,6 +14721,7 @@ class _AutoCheckpointSkip:
     def plan(self, device):
         self.remove()
         self._recheck_probes()
+        self._size_whole_forward()
         single = self._single_process()
         layout = None if single else self._distributed_layout()
         # Every DDP / TP / FSDP2 rank still votes (0 if none kept), or the others hang in the agreement collective.
@@ -14801,6 +14868,7 @@ class _AutoCheckpointSkip:
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
             self._install_step_hooks(device)
+            self._watch_relayout(True)
             self.model._unsloth_auto_skip = self
         capped = cap is not None and cap < free_budget
         if multi is None:
@@ -14885,7 +14953,7 @@ class _AutoCheckpointSkip:
             max((cost[i] for i in last.values()), default = 0) if self.non_reentrant else most
         )
         measured = [i for i in self.measured if i in cost and i not in last.values()]
-        self.extra = sum(cost[i] for i in measured) if self.non_reentrant else 0
+        self.extra = sum(cost[i] for i in measured) / self.whole if self.non_reentrant else 0
 
     def _chosen(self, count):
         chosen = []

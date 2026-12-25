@@ -22,6 +22,7 @@ from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from . import diffusion_int8_lora_columns as _lora_columns
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM"
@@ -103,6 +104,9 @@ _SHAPE_MIN_M = 1024
 # Same kernel and epilogue with host TMA descriptors for A / W, one tile for M >= _SHAPE_MIN_M (replaces
 # _SHAPE_TILES there); below that the pointer-load kernel is faster.
 _TMA_CONFIG = {(12, 0): (128, 128, 64, 8, 4, 4)}
+
+
+_LORA_WIDE_K = _lora_columns.WIDE_K
 
 
 def int8_gemm_mode() -> str:
@@ -723,24 +727,27 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         out = _sm100_gemm(a, w, xs, ws, bias)
         if out is not None:
             return out
+    # a GEMM widened by LoRA columns runs the tile its layer's own K won with: the race code only sees that K
+    own = _LORA_WIDE_K.get(a.shape[1])
+    ka, kw = (a, w) if own is None else (a[:, :own], w[:, :own])
     notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
     if notes and _CUT_DEFER_KEYS.get(index):
-        _defer_note_rows(index, a, w, xs, ws, bias)
+        _defer_note_rows(index, ka, kw, xs, ws, bias)
     if _CUT_HUGE_UNSEEN.get(index) and a.shape[0] >= _CUT_HUGE_M and not _idle_batch_racing():
-        _huge_later(index, w, xs, ws, bias)
+        _huge_later(index, kw, xs, ws, bias)
     if index in _CUT_SETTLED:
-        _settle_call(index, w, xs, ws, bias)
+        _settle_call(index, kw, xs, ws, bias)
     elif notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
-                index, a, w, xs, ws, bias
+                index, ka, kw, xs, ws, bias
             )  # an image load: never a race inside the render
         else:
-            _live_row_race(index, a, w, xs, ws, bias)
+            _live_row_race(index, ka, kw, xs, ws, bias)
     mix = _CUT_MIX.get(index)
     if mix is not None:
-        _count_step_call(mix, a, w, xs, ws, bias)
-    tile = _cutlass_tile(index, a, w, xs, ws, bias)
+        _count_step_call(mix, ka, kw, xs, ws, bias)
+    tile = _cutlass_tile(index, ka, kw, xs, ws, bias)
     if tile is not None:
         import torch
         from . import diffusion_int8_cutlass as cut
@@ -750,7 +757,7 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
             if _is_oom(exc):
                 raise  # the fallbacks need as much memory or ~4x: keep the kernel
             _CUT_PLAN.pop(index, None)
-    cfg = tile_for(index, a.shape[0], w.shape[0], a.shape[1])
+    cfg = tile_for(index, a.shape[0], w.shape[0], ka.shape[1])
     if cfg is not None and w.stride(-1) == 1 and w.device == a.device and _aligned(a, w):
         tma = tma_tile_for(index, a.shape[0])
         if tma is not None:
@@ -4642,6 +4649,11 @@ def shared_rotq_linears(
     if any(sp is None for sp in splits):
         return None
     if any(sp[0] is not m for sp, m in zip(splits, linears)):
+        columns = _lora_columns.active_group(linears)
+        if columns is not None:
+            outs = _shared_with_columns(x, linears, splits, merged, columns)
+            if outs is not None:
+                return outs
         outs = _rdna_lora_sums(x, linears, splits)
         if outs is not None:
             return outs
@@ -4674,6 +4686,51 @@ def shared_rotq_linears(
         return None
     xq, xs = q
     return _shared_gemms(xq, xs, x.shape[:-1], x.device, linears, recs, parts, merged)
+
+
+def _shared_with_columns(
+    x: Any, linears: tuple, splits: list, merged: Any, columns: Any
+) -> Optional[list]:
+    import torch
+
+    bases = tuple(sp[0] for sp in splits)
+    recs = [_swapped_rec(m) for m in bases]
+    if any(r is None for r in recs) or x.dtype != torch.bfloat16 or not _lora_columns.on_card(x):
+        return None
+    if x.numel() < _MIN_ROWS * x.shape[-1]:
+        return None
+    from .diffusion_convrot_quant import convrot_act_quant
+
+    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), recs[0][1], True, columns = columns)
+    if q is None:
+        return None
+    parts = [
+        (_lora_columns.weight_of(columns, m), _payload("v2", r[3])[1])
+        for m, r in zip(linears, recs)
+    ]
+    if merged is not None:
+        merged = None if columns.merged is None else (columns.merged, *merged[1:])
+    return _shared_gemms(q[0], q[1], x.shape[:-1], x.device, bases, recs, parts, merged)
+
+
+def _down_parts(down: Any) -> Optional[tuple]:
+    """(base, swap record, column group or None) of a down projection whose input a fused kernel builds; None for a LoRA layer that needs the input itself."""
+    base, columns = lora_base(down, off = True), None
+    if _lora_columns.REC in down.__dict__:
+        columns = _lora_columns.active_group((down,))
+        if columns is not None:
+            base = lora_base(down)
+    rec = None if base is None else _swapped_rec(base)
+    return None if rec is None else (base, rec, columns)
+
+
+def _down_gemm(down: Any, base: Any, rec: tuple, columns: Any, xq: Any, xs: Any) -> Any:
+    wq, ws = _payload(rec[0], rec[3])
+    if columns is not None:
+        wq = _lora_columns.weight_of(columns, down)
+    if rec[4]:
+        return _OP_HANDLE(xq, wq, xs.reshape(-1), ws, base.bias)
+    return stock_gemm(xq, wq, xs, ws, base.bias)
 
 
 def _shared_gemms(
@@ -4719,35 +4776,34 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     adapter on: its input product is needed; one with its adapters off runs its base Linear)."""
     import torch
 
-    down = lora_base(down, off = True)
-    rec = None if down is None else _swapped_rec(down)
-    if rec is None:
+    found = _down_parts(down)
+    if found is None:
         return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     if (
         not rotq
         or gate.dtype != torch.bfloat16
         or value.dtype != torch.bfloat16
         or not gate.is_cuda
         or gate.shape != value.shape
-        or gate.shape[-1] != down.in_features
+        or gate.shape[-1] != base.in_features
         or gate.numel() < _MIN_ROWS * gate.shape[-1]
     ):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_swiglu_act_quant
 
     k = gate.shape[-1]
-    q = convrot_swiglu_act_quant(gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2")
+    q = convrot_swiglu_act_quant(
+        gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2", columns
+    )
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*gate.shape[:-1], y.shape[-1])
 
 
@@ -4758,11 +4814,11 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     ``[B, S, H, D]`` as the attention backend returned it."""
     import torch
 
-    down = lora_base(down, off = True)
-    rec = None if down is None else _swapped_rec(down)
-    if rec is None:
+    found = _down_parts(down)
+    if found is None:
         return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4772,27 +4828,24 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
         or gate.dtype != torch.bfloat16
         or not gate.is_cuda
         or gate.shape != value.shape
-        or width != down.in_features
+        or width != base.in_features
         or gate.numel() < _MIN_ROWS * f
     ):
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_producer_act_quant
 
     q = convrot_producer_act_quant(
-        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2"
+        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2", columns
     )
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*lead, y.shape[-1])
 
 
@@ -4802,11 +4855,11 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
     (caller: stock). ``gate``: ``[..., F]`` projection output; ``prefix``: the attention output ``[B, S, H, D]``."""
     import torch
 
-    down = lora_base(down, off = True)
-    rec = None if down is None else _swapped_rec(down)
-    if rec is None:
+    found = _down_parts(down)
+    if found is None:
         return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4815,25 +4868,22 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
         or group != 256
         or gate.dtype != torch.bfloat16
         or not gate.is_cuda
-        or width != down.in_features
+        or width != base.in_features
         or gate.numel() < _MIN_ROWS * f
     ):
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_gelu_act_quant
 
-    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2")
+    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2", columns)
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*lead, y.shape[-1])
 
 
