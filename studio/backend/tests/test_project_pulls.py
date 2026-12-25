@@ -15,7 +15,11 @@ from .test_project_files import env, projects_home, repo_parent  # noqa: F401
 from .test_project_git import posix_only, project, refused, repo  # noqa: F401
 
 
-def pull(number, state = "OPEN", login = "Ada"):
+def pull(
+    number,
+    state = "OPEN",
+    login = "Ada",
+):
     counts = [{"state": "SUCCESS", "count": 5}, {"state": "SKIPPED", "count": 9}]
     return {
         "number": number,
@@ -57,7 +61,13 @@ def gh(tmp_path, monkeypatch):
 @posix_only
 def test_a_branch_lists_its_open_pull_requests_or_its_last_one(repo, gh, tmp_path):  # noqa: F811
     def numbers(own, parent = ()):
-        gh({"nameWithOwner": "Ada/new", "pullRequests": {"nodes": own}, "parent": {"pullRequests": {"nodes": parent}}})
+        gh(
+            {
+                "nameWithOwner": "Ada/new",
+                "pullRequests": {"nodes": own},
+                "parent": {"pullRequests": {"nodes": parent}},
+            }
+        )
         return [found["number"] for found in project_pulls.pull_requests(repo.path)]
 
     assert numbers([pull(1)]) == []

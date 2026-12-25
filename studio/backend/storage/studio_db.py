@@ -2688,6 +2688,17 @@ class ChatThreadDeletedError(RuntimeError):
     """Raised when a stale writer tries to recreate a deleted thread id."""
 
 
+def chat_thread_deleted(thread_id: str) -> bool:
+    conn = get_connection()
+    try:
+        _raise_if_chat_thread_deleted(conn, thread_id)
+        return False
+    except ChatThreadDeletedError:
+        return True
+    finally:
+        conn.close()
+
+
 def _raise_if_chat_thread_deleted(conn: sqlite3.Connection, thread_id: str) -> None:
     row = conn.execute(
         "SELECT 1 FROM chat_thread_tombstones WHERE id = ?",

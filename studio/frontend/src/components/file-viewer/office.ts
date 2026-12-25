@@ -1333,6 +1333,8 @@ export interface SlideBox {
   image?: Blob;
   crop?: { l: number; t: number; r: number; b: number };
   table?: string[][];
+  /** The deck's own column widths and total row height, as shares of the table and the slide. */
+  grid?: { columns: number[]; height: number };
   /** Rows of `table` that are headers. Only the first row when absent. */
   headerRows?: number[];
   caption?: string;
@@ -1461,6 +1463,13 @@ function readTable(tbl: Element, limit: number): string[][] {
   }
   if (cut) table.push(["…"]);
   return table;
+}
+
+function readGrid(tbl: Element, cy: number): SlideBox["grid"] {
+  const total = (nodes: Element[], name: string) => nodes.reduce((sum, node) => sum + (Number(node.getAttribute(name)) || 0), 0);
+  const columns = all(tbl, "gridCol");
+  const width = total(columns, "w");
+  return { columns: width ? columns.map((column) => total([column], "w") / width) : [], height: total(children(tbl, "tr"), "h") / cy };
 }
 
 const MAX_DIAGRAM_NODES = 500;
@@ -1773,7 +1782,7 @@ export function readPptx(
       const table = readTable(tbl, left);
       if (!table.some((row) => row.some((cell) => cell.trim()))) return false;
       left -= table.reduce((n, row) => n + row.length, 0);
-      return keep({ frame: place(), table });
+      return keep({ frame: place(), table, grid: readGrid(tbl, cy) });
     };
     const addPicture = (pic: Element): boolean => {
       const blip = first(pic, "blip");

@@ -5997,6 +5997,7 @@ export const ja = {
     dropFile: "ファイルをドロップしてテキストを翻訳",
     fileNotText: "このファイルには翻訳するテキストがありません。",
     truncated: "最初の {max} 文字のみが保持されました。",
+    textReplaced: "入力したテキストが置き換えられました。",
     copy: "翻訳をコピー",
     copied: "コピーしました",
     useAsSource: "このテキストを翻訳",
@@ -8125,6 +8126,7 @@ export const ja = {
       clear: "クリア",
       changed: "チャットまたはプロンプトが変更されました。保存する前にエディターを開き直してください。",
       characterChat: "キャラクターの返信ではこのプロンプトは使われません。使われる内容は「プロンプトを表示」で確認できます。ディープリサーチは引き続きこれを読みます。",
+      assistantChat: "ここでは返信もディープリサーチも、このプロンプトではなくアシスタントの指示に従います。使われる内容は「プロンプトを表示」で確認できます。",
     },
     sampling: {
       temperature: "温度",
@@ -9429,6 +9431,7 @@ export const ja = {
         group: "バックグラウンドタスクを {count} 回確認しました",
       },
       tool: { done: "{subject} を使用しました", running: "{subject} を使用中…", group: "{subject} を {count} 回使用しました" },
+      denied: "許可されませんでした: {subject}",
       stopped: "停止",
       side: "サイドチャットで回答中…",
       failed: {

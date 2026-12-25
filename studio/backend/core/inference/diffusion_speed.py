@@ -674,6 +674,13 @@ def apply_speed_optims(
     # Stability, not speed, so also before the `off` return.
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":
+        try:
+            from . import rocm_conv_pieces
+            applied["rocm_conv_pieces"] = rocm_conv_pieces.install(
+                getattr(pipe, "vae", None), logger
+            )
+        except Exception as exc:  # noqa: BLE001 - PyTorch's own way stays
+            _warn(logger, "rocm conv pieces", exc)
         # A deferred Auto load (`off` until image 3 compiles) keeps the shipped ROCm tables + Windows conv warm-up;
         # an explicit `off` (or UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0) still uninstalls both.
         keep_rocm_tables = mode != SPEED_OFF or (deferred and rocm_auto_eager(target))

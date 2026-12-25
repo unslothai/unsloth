@@ -10,6 +10,7 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { defaultRehypePlugins } from "streamdown";
+import { cjkEmphasis } from "../../../lib/cjk-emphasis.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
 import { stripAudioPlayerTags } from "./audio-player-tag.ts";
@@ -57,7 +58,11 @@ export function markdownToSpeechText(markdown: string): string {
   try {
     // Same preprocessing as the chat renderer, else "$5 and $10" parses as math and loses its "$".
     root = fromMarkdown(preprocessLaTeX(normalizeEscapedInlineMath(reply)), {
-      extensions: [gfm(), math({ singleDollarTextMath: true })],
+      extensions: [
+        gfm(),
+        math({ singleDollarTextMath: true }),
+        cjkEmphasis,
+      ],
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     });
   } catch {

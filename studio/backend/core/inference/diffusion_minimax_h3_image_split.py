@@ -49,7 +49,9 @@ def card_free_bytes(card: Any) -> int:
     import torch
 
     cached = torch.cuda.memory_reserved(card) - torch.cuda.memory_allocated(card)
-    return int(torch.cuda.mem_get_info(card)[0]) + max(0, int(cached))
+    from .rocm_card_room import mem_get_info
+
+    return int(mem_get_info(card)[0]) + max(0, int(cached))
 
 
 class StepSplitError(RuntimeError):
