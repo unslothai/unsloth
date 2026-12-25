@@ -23,6 +23,7 @@ import os
 import types
 from functools import lru_cache
 from typing import Any, Optional
+from .triton_closure_globals import publishes_closure_globals
 
 ENV = "UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS"
 REC = "_unsloth_lora_columns"
@@ -55,6 +56,7 @@ class Group:
 
 
 @lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernel() -> Optional[types.SimpleNamespace]:
     try:
         import triton
@@ -62,7 +64,6 @@ def _kernel() -> Optional[types.SimpleNamespace]:
         from triton.language.extra import libdevice
     except Exception:  # noqa: BLE001
         return None
-    globals().update(triton = triton, tl = tl, libdevice = libdevice)  # where Triton looks names up
 
     @triton.jit(do_not_specialize = ["M"])
     def lora_codes(
