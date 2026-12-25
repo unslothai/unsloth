@@ -53,8 +53,11 @@ def encode_beside_queue(
     import torch
 
     encoder = arguments["text_encoder"]
+    language = getattr(getattr(encoder, "model", None), "language_model", None)
+    layers = getattr(language, "layers", None)
     # Kept on the card, or moved another way: nothing is copied per prompt that could be shared.
-    if tokenizer is None or not enabled() or not _streamed_groups(encoder.model):
+    # Only the layers count: the vision tower streams even where every layer is resident.
+    if tokenizer is None or not enabled() or layers is None or not _streamed_groups(layers):
         return run()
     together = _QueuedPrompts(tokenizer, known)
     device = arguments["device"]

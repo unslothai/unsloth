@@ -163,6 +163,25 @@ def test_the_first_encode_after_a_load_records_the_same_prefetch_order(encoder, 
         assert torch.equal(encoder.encode(prompt), shared[prompt])
 
 
+@pytest.mark.parametrize("resident", ["every layer", "half"])
+def test_an_encoder_kept_on_the_card(encoder, waiting, resident):
+    from core.inference.video_minimax_h3_te import H3TeDeviceShare
+
+    alone = {p: encoder.encode(p) for p in PROMPTS}
+    encoder.forget()
+    share = H3TeDeviceShare(encoder.pipe.text_encoder, "cpu")
+    count = len(share.groups) // (1 if resident == "every layer" else 2)
+    share.grow(count)
+    waiting += PROMPTS[1:]
+    assert torch.equal(encoder.encode(PROMPTS[0]), alone[PROMPTS[0]])
+    cached = len(prompt_cache.cache_for(encoder.pipe))
+    assert cached == (1 if resident == "every layer" else 3), "read only where a layer is copied"
+    assert all(torch.equal(encoder.encode(p), alone[p]) for p in PROMPTS[1:])
+    assert share.resident_count() == count
+    share.shrink(0)
+    assert _all_groups_offloaded(encoder.groups)
+
+
 def test_a_stop_in_the_pass_puts_every_weight_back(encoder, waiting):
     expected = encoder.encode(PROMPTS[0])
     encoder.forget()
