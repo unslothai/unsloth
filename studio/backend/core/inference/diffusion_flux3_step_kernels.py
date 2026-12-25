@@ -374,12 +374,12 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
         wo = tail.wide[0]
     cos, sin = rope
     if "qkv" in active:
-        if not merged:  # a streamed block: its rows are never repointed
+        if not merged:
             merged = torch.cat((wq, wk, wv)), torch.cat((sq, sk, sv))
         y = _QKV_OP(
             codes, xs, merged[0], merged[1], attn.norm_q.weight, attn.norm_k.weight, cos, sin
         )
-        merged = ()  # a join (27 MB) is not kept through the attention
+        merged = ()  # free the 27 MB join before attention
         q, k, v = (t.unflatten(-1, (attn.heads, -1))[None] for t in y.chunk(3, dim = -1))
     else:
         dq = [
@@ -416,8 +416,7 @@ def install(
     logger: Any = None,
     onload: tuple = (),
 ) -> int:
-    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile. ``onload``: the cards a
-    block-streamed denoiser computes on; its hooks move the weights, so Q / K / V are joined per call."""
+    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile. ``onload``: a streamed denoiser's compute cards; its hooks move the weights, so Q/K/V join per call."""
     import torch
     from . import diffusion_int8_gemm as gemm
     from .diffusion_int8_fused import resident_cuda_cards

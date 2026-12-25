@@ -1204,10 +1204,8 @@ def _rotated_linears(transformer: Any) -> int:
 
 
 def _onload_cards(transformer: Any) -> tuple:
-    """The CUDA ordinals a block-streamed FLUX.3 computes on, () on ROCm. Every fused call still checks where the
-    weights are."""
     if type(transformer).__name__ != "Flux3Transformer2DModel":
-        return ()  # FLUX.2 not measured while it streams
+        return ()
     try:
         from .rocm_bf16 import is_rocm_torch
 
@@ -1226,14 +1224,13 @@ def _onload_cards(transformer: Any) -> tuple:
                 }
             )
         )
-    except Exception as exc:  # noqa: BLE001 - no card: today's path stays
+    except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).debug("diffusion.flux_convrot_fused: no onload card (%r)", exc)
         return ()
 
 
 def _arm_cards(transformer: Any, logger: Any = None) -> list:
-    """``rotq_h16x`` on every card the denoiser sits on (outside any trace / capture), and on the card a block-streamed
-    FLUX.3 computes on; ``merge_qkv`` rewrites the weights, so it stays resident only."""
+    """Arm the rotation kernels on resident cards and a streamed FLUX.3's compute card (outside any trace / capture); ``merge_qkv`` rewrites the weights, so it stays resident only."""
     from .diffusion_convrot_quant import _arm_gelu, _arm_producer
     from .diffusion_int8_fused import resident_cuda_cards
 

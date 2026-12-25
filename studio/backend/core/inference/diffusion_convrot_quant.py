@@ -2137,9 +2137,9 @@ def _arm_producer(index: int) -> bool:
         ok = False
         try:
             ok = _producer_op() is not None and _producer_probe(index)
-        except Exception as exc:  # noqa: BLE001 - the stock producer stays
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
-                return False  # not a verdict: a streamed load probes with little free memory
+                return False  # not a verdict: not cached, so the next call probes again
             ok = False
         _PRODUCER_DEVICE[index] = ok
         if ok and (_ROTQ_DEVICE.get(index) is not None or _unlisted_verdict(index)):

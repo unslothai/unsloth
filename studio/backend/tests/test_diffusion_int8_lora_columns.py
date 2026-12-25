@@ -529,7 +529,6 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind, could_me
             }
             seen.clear()
 
-        # a streamed block keeps no join: the one made per call has the LoRA columns too
         want = block.__dict__.pop(step.REC_QKV)
         assert step.run(block, *args, mod, (None, None)) is not None
         assert joined[0] is not want[0] and all(torch.equal(a, b) for a, b in zip(joined, want))

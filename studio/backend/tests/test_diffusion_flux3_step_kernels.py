@@ -316,7 +316,6 @@ def test_the_block_traces_in_one_graph(monkeypatch):
 
 
 def test_a_streamed_block_gives_the_picture_of_a_resident_one(monkeypatch):
-    """Without repointed rows Q / K / V are joined per call: same kernels, same bits, still one graph."""
     block, _ = _block(monkeypatch, step.LEVERS)
     args = _inputs()
     want = step.run(block, *args)
@@ -479,7 +478,6 @@ def test_a_replica_builds_its_own_records(installable):
 
 
 def _stream(model, monkeypatch, device):
-    """The hooks an 8 GB card gets: one offload group per block, weights on the host until the block runs."""
     pytest.importorskip("diffusers.hooks.group_offloading")
     from core.inference import diffusion_int8_fused as int8_fused
     from core.inference import rocm_bf16
@@ -493,9 +491,7 @@ def _stream(model, monkeypatch, device):
         offload_type = "block_level",
         num_blocks_per_group = 1,
     )
-    monkeypatch.setattr(
-        int8_fused, "resident_cuda_cards", lambda module: ()
-    )  # a weight is on the host
+    monkeypatch.setattr(int8_fused, "resident_cuda_cards", lambda module: ())
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -515,7 +511,6 @@ def test_a_block_streamed_klein_gets_the_fused_kernels(installable):
     assert fused._arm_cards(model) == [0] and armed == [0]
     record = model.blocks[0].__dict__
     assert record.get(step.REC) == step.LEVERS
-    # the hooks move each weight on its own: nothing is repointed, no second copy stays on the card
     assert step.REC_QKV not in record and not repointed
 
     installable.setenv(step.ENV, "0")
@@ -562,5 +557,5 @@ def test_a_producer_probe_without_room_is_no_verdict(monkeypatch):
     monkeypatch.setattr(cq, "_producer_op", lambda: "op")
     monkeypatch.setattr(cq, "_producer_probe_inputs", lambda *args: (None, None, None))
     monkeypatch.setattr(cq, "producer_layout_ok", layout)
-    assert cq._arm_producer(7) is False and 7 not in cq._PRODUCER_DEVICE  # asked again next time
+    assert cq._arm_producer(7) is False and 7 not in cq._PRODUCER_DEVICE
     assert cq._arm_producer(7) is False and cq._PRODUCER_DEVICE[7] is False
