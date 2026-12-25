@@ -129,13 +129,16 @@ export function useReasoningPrefixNotice() {
     counted?.messages !== messages ||
     counted.tokens < REASONING_REPROCESS_NOTICE_TOKENS
   ) {
-    return null;
+    return { changed, notice: null };
   }
   const { from, to, tokens } = counted;
   return {
-    from: from.option,
-    to: to.option,
-    tokens,
-    restore: () => picker.restore(from.option, from.preserve),
+    changed,
+    notice: {
+      from: from.option,
+      to: to.option,
+      tokens,
+      restore: () => picker.restore(from.option, from.preserve),
+    },
   };
 }

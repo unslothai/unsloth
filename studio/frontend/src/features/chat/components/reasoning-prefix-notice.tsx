@@ -15,9 +15,10 @@ export function ReasoningPrefixNotice({
   onRestoreFocus,
 }: { onRestoreFocus: () => void }) {
   const t = useT();
-  const notice = useReasoningPrefixNotice();
+  const { changed, notice } = useReasoningPrefixNotice();
+  if (!changed) return null;
 
-  // Leave the live region mounted so a change is announced without taking focus.
+  // The live region mounts before the count arrives, so the notice is announced without taking focus.
   return (
     <div role="status" aria-atomic="true">
       {notice && (
