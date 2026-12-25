@@ -224,8 +224,8 @@ BROWSER_SCROLL_TOOL = {
     "function": {
         "name": "browser_scroll",
         "description": (
-            "Scroll the page up or down by about a screen, or bring an element (ref) into view. "
-            "Returns what is then on screen."
+            "Scroll the page up or down by about a screen, or bring an element (ref) into view; "
+            "with both, scroll the panel around that element. Returns what is then on screen."
         ),
         "parameters": {
             "type": "object",
@@ -873,6 +873,7 @@ def _validated_request(
         ref = _ref(arguments)
         if ref:
             request["ref"] = ref
+            request["within"] = bool(arguments.get("direction"))
         return request
     if name == "browser_press_key":
         wanted = str(arguments.get("key") or "").strip()
