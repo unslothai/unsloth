@@ -206,6 +206,10 @@ class _HostRecorder:
 
     def __init__(self):
         self.graphs = []
+        self.error = 0.0  # added to what a replay returns
+
+    def current_device(self):
+        return 0
 
     def current_stream(self):
         return self
@@ -236,7 +240,7 @@ class _HostRecorder:
 
             def replay(graph):
                 graph.replays += 1
-                graph.output.copy_(traced())
+                graph.output.copy_(traced() + self.error)
 
         graph = Graph()
         graph.output = traced()
@@ -363,6 +367,20 @@ def test_a_step_that_reads_the_host_is_refused_and_the_text_is_right(monkeypatch
     monkeypatch.delenv("UNSLOTH_DSV41_RECORD_TOKENS")
     backend, stats = _recording(monkeypatch)
     assert torch.equal(model.generate(**kwargs), expected)
+    assert (stats["recorded"], stats["replayed"]) == (0, 0) and sum(stats["refused"].values()) == 1
+
+
+def test_a_replay_that_differs_from_the_usual_step_is_dropped(monkeypatch):
+    model = _model()
+    ids, mask = _batch((4, 11))
+    kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 12, min_new_tokens = 12)
+    _experts_without_host_reads(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_DSV41_RECORD_TOKENS", "0")
+    expected = model.generate(**kwargs)
+    monkeypatch.delenv("UNSLOTH_DSV41_RECORD_TOKENS")
+    backend, stats = _recording(monkeypatch)
+    backend.error = 1e-3
+    assert torch.equal(model.generate(**kwargs), expected)
     assert (stats["recorded"], stats["replayed"]) == (1, 0)
     assert dict(stats["refused"]) == {"the replay differs from the usual step": 1}
 
@@ -380,7 +398,6 @@ def test_a_recording_that_runs_out_of_memory_leaves_the_usual_step(monkeypatch):
         raise torch.OutOfMemoryError("CUDA out of memory.")
 
     backend.record = full
-    backend.current_device = lambda: 0
     assert torch.equal(model.generate(**kwargs), expected)
     assert (stats["recorded"], stats["replayed"]) == (0, 0)
     assert list(stats["refused"].values()) == [1] and "out of memory" in str(stats["refused"])
