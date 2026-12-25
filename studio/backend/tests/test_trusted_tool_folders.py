@@ -445,6 +445,9 @@ def test_a_junction_is_caught_without_direntry_is_junction(folder, monkeypatch):
             self._it = real_scandir(path)
 
         def __enter__(self):
+            return self
+
+        def __iter__(self):
             return (_Entry(entry) for entry in self._it)
 
         def __exit__(self, *exc):
