@@ -30277,6 +30277,31 @@ def _resolve_serving_stt_engine(engine: Optional[str]) -> str:
     return resolved
 
 
+def _log_stt_engine_fallback(requested_engine: Optional[str], serving_engine: str) -> None:
+    """The reply is a normal 200, so the log must name the engine that produced it."""
+    if serving_engine != "transformers" or _resolve_stt_engine(requested_engine) != "gguf":
+        return
+    from core.inference import stt_ggml_sidecar
+
+    logger.warning(
+        "whisper.cpp was chosen for speech-to-text but cannot run (%s): using Transformers instead",
+        stt_ggml_sidecar.unavailable_reason(),
+    )
+
+
+def _whisper_cpp_problem() -> Optional[str]:
+    from core.inference import stt_ggml_sidecar
+
+    reason = stt_ggml_sidecar.unavailable_reason()
+    if reason != "not_installed":
+        return reason
+    try:
+        from utils.whisper_cpp_update import first_install_dir
+        return "pending" if first_install_dir() is not None else reason
+    except Exception:  # noqa: BLE001
+        return reason
+
+
 def _prepare_runtime_fallback_checkpoint(
     requested_engine: Optional[str],
     serving_engine: str,
@@ -30649,6 +30674,7 @@ async def stt_status(
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
         downloaded_ids
     )
+    whisper_cpp_problem = _whisper_cpp_problem()
     response = JSONResponse(
         content = {
             "available": transformers_available,
@@ -30684,7 +30710,8 @@ async def stt_status(
             },
             # whisper.cpp (GGUF) engine.
             "gguf": {
-                "available": stt_ggml_sidecar.is_available(),
+                "available": whisper_cpp_problem is None,
+                "unavailable_reason": whisper_cpp_problem,
                 "loaded_model": ggml.loaded_model,
                 "loading": ggml.is_loading(),
                 "device": ggml.device,
@@ -30816,6 +30843,7 @@ async def stt_load(
     )
 
     engine = _resolve_serving_stt_engine(payload.engine)
+    _log_stt_engine_fallback(payload.engine, engine)
     await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
         payload.engine,
@@ -31015,6 +31043,7 @@ async def _transcribe_audio_result(
         source_path = None
         if not raw:
             raise HTTPException(status_code = 400, detail = "Audio is empty.")
+    _log_stt_engine_fallback(engine, serving_engine)
     await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
         engine,
@@ -38868,10 +38897,21 @@ async def produce_openai_chat_completions(
         _studio_local_tool_loop = bool(_use_tools_intent) and (
             _explicit_studio_tool_loop_requested(payload) or not _client_tool_passthrough
         )
+        # Only the caller's own tools, which never ask; research and a thread's archive add ours.
+        _client_only_loop = (
+            _studio_local_tool_loop
+            and bool(payload.tools)
+            and payload.enabled_tools == []
+            and not payload.mcp_enabled
+            and not payload.deep_research_armed
+            and not _thread_has_conversation_archive(payload.thread_id)
+            and not _thread_may_archive(payload)
+        )
         # Non-streaming only: pre-switch we know only intent; per-backend guards handle streams.
         if (
             not payload.bypass_permissions
             and not payload.stream
+            and not _client_only_loop
             and (
                 (_confirm_gate_needs_stream(payload) and _studio_local_tool_loop)
                 or (payload.confirm_tool_calls is True and _client_tool_passthrough)
