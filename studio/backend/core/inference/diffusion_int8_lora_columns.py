@@ -17,6 +17,7 @@ UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=0 disables."""
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import types
@@ -60,6 +61,7 @@ def _kernel() -> Optional[types.SimpleNamespace]:
         from triton.language.extra import libdevice
     except Exception:  # noqa: BLE001
         return None
+    globals().update(triton = triton, tl = tl, libdevice = libdevice)  # where Triton looks names up
 
     @triton.jit(do_not_specialize = ["M"])
     def lora_codes(
@@ -133,6 +135,7 @@ def _launch(
     scales: Any,
     copies: int,
     tile: tuple = _TILE,
+    copy: bool = True,
 ) -> Any:
     import torch
 
@@ -159,7 +162,7 @@ def _launch(
             BLOCK_M = bm,
             BLOCK_P = bp,
             BLOCK_K = bk,
-            COPY = True,
+            COPY = copy,
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = False,
@@ -176,9 +179,15 @@ def _run(codes: Any, aq: Any, beta: Any, part: Any, index: Any, scales: Any, cop
             return _launch(codes, aq, beta, part, index, scales, copies)
         except Exception as exc:  # noqa: BLE001
             from .diffusion_convrot_quant import _is_oom
+
             if _is_oom(exc):
                 raise
             _OFF_CARDS.add(card)
+            logging.getLogger(__name__).warning(
+                "diffusion.int8_lora_columns: the kernel failed on cuda:%d, slow path (%r)",
+                card,
+                exc,
+            )
     return reference(codes, aq, beta, part, index, scales, copies)
 
 
