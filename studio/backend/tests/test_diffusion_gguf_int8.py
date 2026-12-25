@@ -64,9 +64,18 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
     [
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B", "flux-2-klein-4b-Q4_K_M.gguf", True),
         ("flux.2-klein", None, "flux-2-klein-4b-Q4_K_M.gguf", True),
-        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9B", "m-Q4_K_M.gguf", False),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9B", "m-Q4_K_M.gguf", True),
         # the download plan asks before the base is known
-        ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", False),
+        ("flux.2-klein", None, "flux-2-klein-9b-Q4_K_M.gguf", True),
+        ("flux.2-klein", None, "flux-2-klein-base-9b-Q4_K_M.gguf", False),
+        # the KV model takes the 9B's text encoder and VAE, so only its own name tells it apart
+        (
+            "flux.2-klein",
+            "black-forest-labs/FLUX.2-klein-9B",
+            "flux-2-klein-9b-kv-Q4_K_M.gguf",
+            False,
+        ),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-9b-kv", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "/models/FLUX.2-klein-base-4B", "m-Q4_K_M.gguf", False),
         ("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-9B", "m-Q4_K_M.gguf", False),
         # either name is enough, whatever the other one says
