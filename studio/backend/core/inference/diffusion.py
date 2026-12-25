@@ -304,6 +304,11 @@ from .diffusion_memory import (
     graph_release_fits,
     guard_release_graphs_enabled,
     raise_on_unified_memory_shortfall,
+    apu_pool_takes,
+    shared_pool_memory,
+    replans_on_apu_pool,
+    request_device_memory,
+    ApuPoolReplan,
     scoped_allow_oversized_load,
     UNIFIED_OVERSIZE_REFUSAL_CODE,
     UnifiedMemoryShortfallError,
@@ -9105,6 +9110,7 @@ class DiffusionBackend:
     # Outermost, so the resolved record reports the NVFP4 ask it replaced.
     @with_route_scope
     @scoped_allow_oversized_load
+    @replans_on_apu_pool
     # The multi-GPU selection (begin_load's ``_gpu_ordinals``) is visible to this load's planner and placement only.
     @with_load_selection
     @scoped_local_files_only
@@ -9763,6 +9769,12 @@ class DiffusionBackend:
                 # Only clear the marker if this load is still current (a superseder has its own token).
                 if self._load_token == token:
                     self._loading = None
+        except ApuPoolReplan as exc:
+            # Not a failure: replans_on_apu_pool runs this load once more, on the memory this run gives back.
+            load_failed = True
+            failed_load_cleanup.forget_exception_frames(exc)
+            _release_failed_load_memory()
+            raise
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             load_failed = True
             # ROCm: the error first, then the memory (diffusion_failed_load_cleanup); the next load waits for it.
@@ -11340,6 +11352,18 @@ class DiffusionBackend:
                 base_bytes += s.size or 0
                 base_sizes[s.rfilename] = int(s.size or 0)
             total += base_bytes
+            if resident_file_sizes_out is not None and kind == "gguf" and gguf_filename:
+                gguf_bytes = (file_sizes_out or {}).get(repo_id, {}).get(gguf_filename, 0)
+                resident_file_sizes_out.extend(
+                    [
+                        (gguf_filename, gguf_bytes),
+                        *(
+                            (n, size)
+                            for n, size in base_sizes.items()
+                            if _pipeline_resident_weight(n)
+                        ),
+                    ]
+                )
             # Accumulate, never assign: on a combined repo both branches key the same repo id, and assignment drops the checkpoint's size and file map.
             if sizes_out is not None:
                 sizes_out[base_repo] = sizes_out.get(base_repo, 0) + base_bytes
@@ -11352,6 +11376,7 @@ class DiffusionBackend:
                 failures_out.append(exc)
         return total, base_files
 
+    @replans_on_apu_pool
     @vram_budget_scope("image", load = True)
     def download_plan(
         self,
@@ -12723,6 +12748,7 @@ class DiffusionBackend:
 
     @_invalidates_gpu_memory("diffusion load")
     @scoped_allow_oversized_load
+    @replans_on_apu_pool
     @rocm_probe_load_scoped
     @_account_owned_load
     @_plans_at_requested_speed
@@ -19088,6 +19114,28 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - sizing aid only; refuse on the plan as built
             return plan
 
+    @staticmethod
+    def _declared_gguf_bytes(
+        fam: DiffusionFamily,
+        base: str,
+        gguf_filename: Optional[str],
+        declared_files: Any,
+        prequant_bytes: int,
+        dtype_scale: float = 1.0,
+    ) -> tuple[Optional[int], Optional[int]]:
+        """(all, companions) as the load prices a GGUF: packed plus 5%, companions at the load's dtype. (None, None) for
+        a family the size table does not know, where a repo stored in 32-bit would read as too large."""
+        table = family_bf16_components_gb(fam, base)
+        gguf_bytes = int(dict(declared_files).get(gguf_filename) or 0)
+        if table is None or not gguf_bytes or getattr(fam, "single_file_is_pipeline", False):
+            return None, None
+        others = [(name, size) for name, size in declared_files if name != gguf_filename]
+        companions = min(
+            companion_bytes_from_declared(base, others, dtype_scale = dtype_scale) or 0,
+            int(sum(table[1:]) * 1000**3 * dtype_scale),
+        ) + int(prequant_bytes or 0)
+        return int(gguf_bytes * 1.05) + companions, companions
+
     def declared_footprint_shortfall(
         self,
         fam: Optional[DiffusionFamily],
@@ -19103,8 +19151,8 @@ class DiffusionBackend:
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
     ) -> Optional[str]:
-        """Pre-download unified-memory refusal for pipeline picks only, from Hub sizes, against total capacity so a resident model is ignored."""
-        if fam is None or kind != "pipeline":
+        """Pre-download unified-memory refusal for pipelines and GGUF picks, from Hub sizes, against total capacity so a resident model is ignored."""
+        if fam is None or kind not in ("pipeline", "gguf"):
             return None
         declared_files = list(declared_files or ())
         if (
@@ -19116,27 +19164,32 @@ class DiffusionBackend:
         try:
             target = self._target_for_ordinal(fam, gpu_ordinal)
             with diffusion_device_scope(target.ordinal if target.is_cuda_torch_device else None):
-                device_memory = snapshot_device_memory(target)
+                device_memory = shared_pool_memory(snapshot_device_memory(target))
             if device_memory.memory_kind != "unified_memory" or device_memory.total_mib is None:
                 return None
             dtype_scale = 2.0 if "float32" in str(getattr(target, "dtype", "")).lower() else 1.0
-            resident_bytes = resident_bytes_from_declared(
-                base,
-                declared_files,
-                prequant_bytes = prequant_bytes,
-                extra_bf16_bytes = extra_bf16_bytes,
-                dtype_scale = dtype_scale,
-            )
+            capacity = unified_capacity_memory(device_memory)
+            if kind == "gguf":
+                resident_bytes, companion_bytes = self._declared_gguf_bytes(
+                    fam, base, gguf_filename, declared_files, prequant_bytes, dtype_scale
+                )
+            else:
+                resident_bytes = resident_bytes_from_declared(
+                    base,
+                    declared_files,
+                    prequant_bytes = prequant_bytes,
+                    extra_bf16_bytes = extra_bf16_bytes,
+                    dtype_scale = dtype_scale,
+                )
+                # Plain pipelines only: pre-cast or separately hosted parts are not split by file here.
+                companion_bytes = (
+                    companion_bytes_from_declared(base, declared_files, dtype_scale = dtype_scale)
+                    if not prequant_bytes and not extra_bf16_bytes
+                    else None
+                )
             if not resident_bytes:
                 return None
-            capacity = unified_capacity_memory(device_memory)
             resident_mib = int(resident_bytes) // (1024 * 1024)
-            # Plain pipelines only: pre-cast or separately hosted parts are not split by file here.
-            companion_bytes = (
-                companion_bytes_from_declared(base, declared_files, dtype_scale = dtype_scale)
-                if not prequant_bytes and not extra_bf16_bytes
-                else None
-            )
             variant_hint = _image_variant_hint(fam.name, gguf_filename, repo_id, base)
             plan = plan_diffusion_memory(
                 target = target,
@@ -19154,7 +19207,10 @@ class DiffusionBackend:
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
-        return unified_memory_shortfall_message(plan, family = fam.name)
+        message = unified_memory_shortfall_message(plan, family = fam.name)
+        if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
+            return None
+        return message
 
     def _ideogram4_fp8_storage(
         self,
@@ -21968,7 +22024,11 @@ class DiffusionBackend:
                         return dict(
                             # Not the settled snapshot: its empty_cache() is wrong per generation (re-mallocs activations).
                             device_memory = vae_park.credited_memory(
-                                reclaimable_snapshot_device_memory(guard_target), guard_vae_park_mib
+                                request_device_memory(
+                                    reclaimable_snapshot_device_memory(guard_target),
+                                    state.offload_policy,
+                                ),
+                                guard_vae_park_mib,
                             ),
                             width = guard_width,
                             height = guard_height,
