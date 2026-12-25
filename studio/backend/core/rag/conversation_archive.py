@@ -2878,6 +2878,14 @@ def _transcript_records(messages):
                 yield turn, record, role, call.get("id"), redact_studio_credentials(text)
 
 
+NO_TURNS_MATCHED = "No earlier turns of this conversation matched that query."
+_CURSOR = re.compile(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}")
+
+
+def is_cursor(value) -> bool:
+    return isinstance(value, str) and _CURSOR.fullmatch(value) is not None
+
+
 def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     if branch is None:
         from storage import studio_db
@@ -2900,12 +2908,14 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
     context = arguments.get("context")
     context = 96 if context in (None, "") else context
     cursor = arguments.get("cursor") or "1.1.0"
+    # Only a result hands out a cursor: any other text is the model filling in an option it does not need.
+    if isinstance(cursor, str) and not is_cursor(cursor):
+        cursor = "1.1.0"
     if (
         role not in (None, "user", "assistant", "tool")
         or any(type(n) is not int for n in (first, last, context))
         or not (1 <= first <= last and 0 <= context <= 1024)
         or not isinstance(cursor, str)
-        or not re.fullmatch(r"[1-9][0-9]{0,12}\.[1-9][0-9]{0,12}\.[0-9]{1,13}", cursor)
     ):
         return "Error: invalid transcript filter or cursor. Use context between 0 and 1024."
     start_turn, start_record, offset = map(int, cursor.split("."))
@@ -2933,7 +2943,7 @@ def transcript_page(thread_id, branch, arguments, *, top_k, fits):
 
     hits = list(itertools.islice(matches(), limit + 1))
     if not hits:
-        return "No earlier turns of this conversation matched that query."
+        return NO_TURNS_MATCHED
     partial = None
     while True:
         rows = []

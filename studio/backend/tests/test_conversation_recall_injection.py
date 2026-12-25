@@ -2304,3 +2304,21 @@ def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypa
     assert resent[0]["content"].endswith(link)
     assert resent[1]["content"] == "[recalled] first"
     assert resent[3] is chat[3]
+
+
+def test_a_cursor_no_result_gave_and_a_question_not_said_word_for_word_still_find_the_turn(
+    archived,
+):
+    scope = {"thread_id": THREAD}
+    asked = {"query": "which limerick about pelicans was it", "role": "user", "turn": 1}
+    for cursor in ("turn:1", "None", "next_turn", ""):
+        found = tools_mod._search_conversation({**asked, "cursor": cursor}, scope)
+        assert "write me a limerick about pelicans" in found
+    # Literal search stays literal.
+    exact = tools_mod._search_conversation({**asked, "exact": True}, scope)
+    assert exact == conversation_archive.NO_TURNS_MATCHED
+    # A cursor of the right form is used as before.
+    past_the_end = {"query": "pelicans", "cursor": "9.1.0"}
+    assert (
+        tools_mod._search_conversation(past_the_end, scope) == conversation_archive.NO_TURNS_MATCHED
+    )
