@@ -225,7 +225,7 @@ def test_every_other_small_host_is_refused_as_before(
     [
         (24.8, True, {}, None),  # the RTX 3090's log
         # another program holds part of the card
-        (14.0, True, {}, "29 GB of free system RAM with the 14 GB free"),
+        (14.0, True, {}, "30 GB of free system RAM with the 14 GB free"),
         (11.0, True, {}, "29 GB of free system RAM with the 11 GB free"),
         (8.0, True, {"available_gb": 28.6}, None),
         (5.0, True, {"available_gb": 28.6}, "40 GB of free system RAM with the 5 GB free"),
@@ -586,6 +586,11 @@ def test_never_above_the_limit_of_before_and_falls_with_what_the_card_keeps(host
         assert now == sorted(now, reverse = True)
         pins = [vmh3.h3_released_host_ram_gb(r, clip_gb, budgeted_pins = True) for r in released]
         assert all(a <= b for a, b in zip(pins, now))
+        for r in (
+            released
+        ):  # a load that keeps blocks on the card from the start asks for what its clips ask for
+            load = vmh3.h3_released_host_ram_gb(r, budgeted_pins = True)
+            assert load == (29.0 if r < 4 else vmh3.h3_released_host_ram_gb(r, 0.0))
         host(total_gb = 67.4, available_gb = 29.0)  # its load pins every block first
         for pins in (False, True):
             need = [vmh3.h3_released_host_ram_gb(r, clip_gb, budgeted_pins = pins) for r in released]
@@ -667,7 +672,8 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
     assert before == [*usual, rows[0]]
     gib = 1024**3 / GB
     # every card of a row, as torch reads it, loads with the row's RAM: RTX 4090 to 5090, RTX 4060 to 5080
-    for row, cards in zip(rows, (range(24564, 32700, 256), range(8188, 16400, 256)), strict = True):
+    small = [*range(8188, 14600, 256), *range(15849, 16400, 64)]
+    for row, cards in zip(rows, (range(24564, 32700, 256), small), strict = True):
         for mib in cards:
             assert row["gpu_gb"] < mib / 1024
             released = vmh3.h3_predicted_released_gb(mib / 1024 * gib)

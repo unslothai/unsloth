@@ -327,9 +327,11 @@ def h3_released_host_ram_gb(
     ``adapter_gb``: attached LoRAs. ``budgeted_pins``: the pin reserve decided which blocks got a copy."""
     whole = H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb + adapter_gb
     lowered = whole
-    if released_gb >= H3_RELEASED_SET_MIN_GB:
+    kept = released_gb >= H3_RELEASED_SET_MIN_GB
+    if kept:
         lowered = h3_released_set_gb() - released_gb + adapter_gb
-    if budgeted_pins and _h3_budgeted_pins_apply():
+    # A load that keeps that much on the card never copies it, and its clips are judged by the line above alone.
+    if budgeted_pins and not (kept and clip_gb is None) and _h3_budgeted_pins_apply():
         slack = 0.0 if clip_gb is None else H3_BUDGETED_PINS_CLIP_SLACK_GB
         lowered = min(lowered, H3_BUDGETED_PINS_GB - slack + adapter_gb)
     if lowered == whole:
