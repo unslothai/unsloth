@@ -678,11 +678,6 @@ def _installed_pin() -> MxcPin | None:
     return None
 
 
-def _legacy_still_installed() -> bool:
-    """MXC 1.0.1's files, by size alone, in the managed folder; every launch still verifies the bytes."""
-    return _installed_pin() is LEGACY_PIN
-
-
 try:
     from utils.scan_memo import memoized as _per_launch
 except ImportError:  # installer / probe children lack the backend's utils

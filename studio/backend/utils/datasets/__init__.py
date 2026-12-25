@@ -47,7 +47,6 @@ from .model_mappings import (
 
 # Legacy dataset_utils.py imports kept for backward compat
 from .dataset_utils import (
-    check_dataset_format,
     format_and_template_dataset,
     format_dataset,
 )
@@ -78,7 +77,6 @@ __all__ = [
     "TEMPLATE_TO_RESPONSES_MAPPER",
     "is_gpt_oss_model_name",
     # Main entry points
-    "check_dataset_format",
     "format_and_template_dataset",
     "format_dataset",
 ]
