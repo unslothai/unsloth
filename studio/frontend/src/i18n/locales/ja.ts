@@ -8253,8 +8253,6 @@ export const ja = {
     loadingSelectedGguf: "選択したローカル GGUF モデルを読み込んでいます。",
     loadingDroppedGguf: "ドロップしたローカル GGUF モデルを読み込んでいます。",
     replacingWithDroppedGguf: "ドロップしたローカル GGUF モデルに置き換えています。",
-    imageSnippet: "画像",
-    audioSnippet: "音声",
     project: {
       newChatIn: "{name} で新しいチャット",
       chats: "チャット",

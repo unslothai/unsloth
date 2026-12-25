@@ -29,6 +29,7 @@ _install_transformers_index()
 del _install_transformers_index
 
 _trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
+_import_runs = True  # until all is imported; read by models._lazy_trainers
 
 from ._windows_refused_libraries import install as _survive_refused_libraries
 
@@ -752,9 +753,13 @@ if _IS_MLX:
 
             def reset_peak_memory_stats(device = None):
                 """Scope later max_* calls to the run, not earlier model-load peaks."""
+                import mlx.core as mx
+
                 reset = _mlx_memory_fn("reset_peak_memory")
                 if reset is not None:
                     reset()
+                    # mlx zeroes the peak; this allocation re-raises it to current usage, like torch.
+                    mx.array(0)
 
             def synchronize(device = None):
                 """Wait for queued MLX work when torch.cuda.synchronize() is called."""
@@ -2691,6 +2696,8 @@ from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
 
 _uninstall_metadata_cache(_metadata_cache_token)
 del _uninstall_metadata_cache, _metadata_cache_token
+
+_import_runs = False
 
 from ._import_gc import restore_gc_threshold as _restore_gc_threshold
 

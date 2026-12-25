@@ -4,9 +4,7 @@
 """load_in_fp8 with text_only: the FP8 copy of a vision-language model's text part loads again. Transformers saved it
 under the weight names of the whole model, which the text-only class does not know."""
 
-import hashlib
 import os
-import re
 import types
 
 import pytest
@@ -82,12 +80,11 @@ def test_the_fp8_copy_holds_every_weight_of_the_text_model(on_cpu, tmp_path, fam
     source = tmp_path / "source"
     whole.save_pretrained(source)
     # A copy that an earlier release left behind holds the whole model's names: it is not read again.
-    before = str(source) + loader_utils._fp8_source_version(str(source))
-    stale = f"source-fp8-row-{hashlib.sha256(before.encode()).hexdigest()[:12]}-text-only"
-    (tmp_path / stale).mkdir()
+    name = f"source-fp8-row-{loader_utils._fp8_source_digest(str(source))}-text-only"
+    (tmp_path / name).mkdir()
     copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = True)
-    assert re.fullmatch(r"source-fp8-row-[0-9a-f]{12}-text-only", os.path.basename(copy)), copy
-    assert os.path.basename(copy) != stale
+    assert os.path.basename(copy) == name and os.path.dirname(copy) != str(tmp_path)
+    assert loader_utils.fp8_source_checkpoint(copy) == str(source)  # what a merged save reads
     model, info = transformers.AutoModelForCausalLM.from_pretrained(copy, output_loading_info = True)
     assert type(model).__name__ == name + "ForCausalLM"
     assert set(info["missing_keys"]) <= {"lm_head.weight"} and not info["unexpected_keys"], info
