@@ -167,9 +167,54 @@ def test_header_of_a_real_file(clean, tmp_path):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    "bf16, switch, want", [(True, "1", "ep"), (False, "1", "fsdp2"), (True, "0", "fsdp2")]
+    "gate, up, dense",
+    [(2, 2, False), (2, 8, True), (8, 1, True), (30, 30, True)],
+    ids = ["same", "two_quants", "one_float", "both_float"],
 )
-def test_expert_adapters_count_in_the_dtype_they_train_in(clean, monkeypatch, bf16, switch, want):  # noqa: F811
+def test_joined_experts_of_two_types_count_dense(clean, monkeypatch, gate, up, dense):  # noqa: F811
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from unsloth.models import gguf_packed
+
+    _, _, auto = clean
+    ggml = {"gate": gate, "up": up, "down": 2}
+    infos = [
+        SimpleNamespace(name = f"blk.0.ffn_{k}_exps.weight", shape = (E, I, H), nbytes = 1, ggml_type = v)
+        for k, v in ggml.items()
+    ]
+    header = SimpleNamespace(architecture = "qwen35moe", tensors = infos)
+    monkeypatch.setattr(gguf_packed, "_gguf_local_paths", lambda *a: ["m.gguf"])
+    monkeypatch.setattr(gguf_packed, "_gguf_reader_types", nullcontext)
+    monkeypatch.setattr(gguf_packed, "_merged_header", lambda path: (header, {}))
+    _, tensors = auto._gguf_moe_header({"model_name": "org/m", "gguf_file": "m.gguf"})
+    assert [t[3] for t in tensors] == [dense, dense, False]
+
+
+@pytest.mark.parametrize("env", ["UNSLOTH_FORCE_FLOAT32", "UNSLOTH_FORCE_CUSTOM_DTYPE"])
+def test_a_forced_dtype_is_not_sized(clean, monkeypatch, env):  # noqa: F811
+    monkeypatch.setenv(env, "1")
+    got, reason = _load(_auto(clean, monkeypatch))
+    assert got == "fsdp2", reason
+
+
+@pytest.mark.parametrize(
+    "bf16, switch, dtype, want",
+    [
+        (True, "1", None, "ep"),
+        (False, "1", None, "fsdp2"),
+        (True, "0", None, "fsdp2"),
+        (True, "1", "float16", "fsdp2"),
+    ],
+)
+def test_expert_adapters_count_in_the_dtype_they_train_in(
+    clean,  # noqa: F811
+    monkeypatch,
+    bf16,
+    switch,
+    dtype,
+    want,
+):
     """float32 expert adapters that would crowd the card train in bfloat16: half the adapters, gradients and state."""
     import torch
 
@@ -183,7 +228,7 @@ def test_expert_adapters_count_in_the_dtype_they_train_in(clean, monkeypatch, bf
         lambda experts, adapters, free, ok, on = True: on and ok and 2 * adapters > 0.25 * free,
         raising = False,
     )
-    got, reason = _load(auto)
+    got, reason = _load(auto, dtype = dtype)
     assert got == want, reason
 
 

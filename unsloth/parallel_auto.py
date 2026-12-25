@@ -543,9 +543,17 @@ def _gguf_moe_header(call):
     with gguf_packed._gguf_reader_types():
         header, _ = gguf_packed._merged_header(paths[0])
     unpacked = gguf_packed._UNPACKED_TYPES
+    types = {t.name: int(t.ggml_type) for t in header.tensors}
+
+    def dense(name):
+        # Joined gate / up experts of two types are padded or dequantized: 16-bit covers both.
+        other = name.replace("_gate_exps.", "_up_exps.")
+        if other == name:
+            other = name.replace("_up_exps.", "_gate_exps.")
+        return types[name] in unpacked or types.get(other, types[name]) != types[name]
+
     return header.architecture, [
-        (t.name, tuple(t.shape), int(t.nbytes), int(t.ggml_type) in unpacked)
-        for t in header.tensors
+        (t.name, tuple(t.shape), int(t.nbytes), dense(t.name)) for t in header.tensors
     ]
 
 
@@ -574,6 +582,11 @@ def _gguf_moe_estimate(call, probe):
         return None
     if not _fsdp2_keeps_packed():
         return None  # FSDP2 is no fallback on this torch: _gguf_route takes DDP
+    if any(
+        os.environ.get(env, "") not in ("", "0")
+        for env in ("UNSLOTH_FORCE_FLOAT32", "UNSLOTH_FORCE_CUSTOM_DTYPE")
+    ):
+        return None
     try:
         if _ep_load_refusal({k: v for k, v in call.items() if k != "config"}, None) is not None:
             return None
@@ -581,7 +594,10 @@ def _gguf_moe_estimate(call, probe):
         if architecture not in _EP_AUTO_GGUF or not _fused_experts_transformers():
             return None
         mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
-        sizes = _gguf_moe_sizes(architecture, tensors, tables = mode != "gpu")
+        loaded = _loaded_dtype(call.get("dtype") or call.get("torch_dtype"), _loader_precision()[0])
+        sizes = _gguf_moe_sizes(
+            architecture, tensors, 4 if loaded == "float32" else 2, tables = mode != "gpu"
+        )
         if sizes is None:
             return None
         from .models.ep_native import ep_size_for
@@ -597,7 +613,8 @@ def _gguf_moe_estimate(call, probe):
         base = weights - expert_weights + expert_weights // ep
         adapters = 4 * mine
         state = training_state_bytes(mine, grad_itemsize = 4) - 4 * (expert_lora // ep)
-        if _ep_bf16_lora(4 * (expert_lora // ep), adapters, base):
+        # A float16 model keeps float32 adapters (loader._auto_bf16_lora_state).
+        if loaded != "float16" and _ep_bf16_lora(4 * (expert_lora // ep), adapters, base):
             adapters, state = adapters // 2, state // 2
         probe["ep"] = dict(
             size = ep,
