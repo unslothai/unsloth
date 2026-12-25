@@ -4,6 +4,7 @@
 import glob
 import json
 import os
+import shutil
 
 import pytest
 import torch
@@ -13,7 +14,7 @@ peft = pytest.importorskip("peft")
 transformers = pytest.importorskip("transformers")
 save = pytest.importorskip("unsloth.save", exc_type = ImportError)
 
-from safetensors.torch import load_file  # noqa: E402
+from safetensors.torch import load_file, save_file  # noqa: E402
 from unsloth.kernels import fp8, utils  # noqa: E402
 from unsloth.models import loader_utils  # noqa: E402
 
@@ -160,14 +161,21 @@ def test_a_torchao_config_quantizes_the_16bit_weights(loaded, tmp_path, monkeypa
     assert staged
 
 
-@pytest.mark.parametrize("record", [None, "pinned"])
+@pytest.mark.parametrize("record", [None, "pinned", "deleted", "changed"])
 def test_a_copy_without_a_readable_source_is_decoded_from_the_loaded_weights(
     loaded, record, tmp_path
 ):
     model, want = loaded
     path = os.path.join(model.config._name_or_path, loader_utils.FP8_SOURCE_FILE)
-    os.remove(path)
-    if record:
+    source = tmp_path / "source"
+    if record == "deleted":
+        shutil.rmtree(source)
+    elif record == "changed":
+        file = str(source / "model.safetensors")
+        save_file({k: v + 1 for k, v in load_file(file).items()}, file, metadata = {"format": "pt"})
+    else:
+        os.remove(path)
+    if record == "pinned":
         with open(path, "w", encoding = "utf-8") as file:
             json.dump({"model_name": "org/model", "revision": "v1"}, file)
     save.unsloth_generic_save(model, None, str(tmp_path / "out"), save_method = "merged_16bit")
@@ -184,3 +192,17 @@ def test_each_shared_name_is_decoded_on_the_cpu_in_inference_mode(loaded):
     assert set(dense) == set(want) | {"alias.weight"}
     assert type(dense["alias.weight"]) is torch.Tensor
     assert torch.equal(dense["alias.weight"], dense[Q_PROJ])
+
+
+def test_no_nested_config_keeps_a_dtype_that_is_not_json(loaded):
+    from unsloth.models.quantized_base_export import saved_as_dense
+
+    model, _ = loaded
+    configs = [model.config, transformers.LlamaConfig(), transformers.LlamaConfig()]
+    model.config.vision_config, configs[1].audio_config = configs[1:]
+    for config in configs:
+        config._pre_quantization_dtype = torch.bfloat16
+    with saved_as_dense(model):
+        assert not any("_pre_quantization_dtype" in vars(config) for config in configs)
+        model.config.to_json_string()
+    assert all(config._pre_quantization_dtype == torch.bfloat16 for config in configs)

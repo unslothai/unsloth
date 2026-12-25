@@ -260,7 +260,9 @@ def write_base_checkpoint_16bit(
     from .loader_utils import checkpoint_folder_quant_method, fp8_source_checkpoint
 
     method = checkpoint_folder_quant_method(folder)
-    if method == "bitsandbytes" or (method == "torchao" and not fp8_source_checkpoint(folder)):
+    if method == "bitsandbytes" or (
+        method == "torchao" and not fp8_source_checkpoint(folder, token)
+    ):
         return False  # already quantized on disk: decoded from the loaded weights instead
     from ..save import _merge_base_resolver
     from .modelopt_nvfp4 import _source_is_modelopt_nvfp4
@@ -377,6 +379,14 @@ def _release_conversions(model):
     return kept
 
 
+def _nested_configs(config):
+    """Transformers 4 sets _pre_quantization_dtype, which is not JSON, on vision and audio configs too."""
+    yield config
+    for value in list(vars(config).values()):
+        if hasattr(value, "to_diff_dict"):
+            yield from _nested_configs(value)
+
+
 @contextlib.contextmanager
 def saved_as_dense(
     model,
@@ -394,9 +404,9 @@ def saved_as_dense(
     detached, popped, swapped = [], [], []
     try:
         detached = _detach_hf_quantizers(model)
-        for config in (model.config, getattr(model.config, "text_config", None)):
+        for config in _nested_configs(model.config):
             for name in ("quantization_config", "_pre_quantization_dtype", FP8_TABLES_SAVED_ATTR):
-                if config is not None and name in vars(config):
+                if name in vars(config):
                     popped.append((config, name, vars(config).pop(name)))
         for name, param in model.named_parameters() if state_dict is not None else ():
             if is_packed_expert_param(param) and name in state_dict:
