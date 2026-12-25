@@ -1795,6 +1795,49 @@ def test_archive_embed_caps_chunks_per_call(conn, monkeypatch):
     assert conversation_archive.archive_turns(thread_id, evicted) == 0
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_replacing_keyword_copies_scans_no_other_chat(conn, monkeypatch, known):
+    """An unindexed delete per turn reads every stored passage, seconds per request on a large library."""
+    thread_id = "cap-replace-thread"
+    evicted = [m for i in range(8) for m in _turn(f"replace question {i}", f"replace answer {i}")]
+    _save_thread(thread_id, evicted, append = True)
+    monkeypatch.setenv("RAG_ARCHIVE_EMBED_MAX_CHUNKS", "3")
+    if not known:
+        monkeypatch.setattr(
+            store, "fts_rowids_by_document", lambda *_: {r[0]: [10**6] for r in documents()}
+        )
+    real = rag_db._delete_documents_chunks
+    scanned = []
+
+    def documents():
+        return conn.execute("SELECT id, embedding_model FROM documents").fetchall()
+
+    def counted(connection, document_ids, **kwargs):
+        ids = list(document_ids)
+        scanned.extend(
+            i
+            for i in ids
+            if connection.execute("SELECT 1 FROM chunks WHERE document_id=?", (i,)).fetchone()
+        )
+        return real(connection, ids, **kwargs)
+
+    monkeypatch.setattr(rag_db, "_delete_documents_chunks", counted)
+    for _ in range(4):
+        conversation_archive.archive_turns(thread_id, evicted, branch = evicted)
+    assert len(scanned) == (0 if known else 5)
+    assert len(documents()) == 8
+    assert all(row[1] != conversation_archive.LEXICAL_ONLY_IDENTITY for row in documents())
+    ids = [
+        sorted(row[0] for row in conn.execute(query))
+        for query in (
+            "SELECT id FROM chunks",
+            "SELECT chunk_id FROM chunks_fts",
+            "SELECT chunk_id FROM chunks_vec",
+        )
+    ]
+    assert ids[0] and ids[0] == ids[1] == ids[2]
+
+
 def test_a_stop_before_chunking_skips_the_embedder_entirely(conn, monkeypatch):
     """Stop already set: no tokenizer load, no chunking, no encode (#14519)."""
     from core.rag import embeddings

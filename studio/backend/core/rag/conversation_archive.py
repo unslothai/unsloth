@@ -32,7 +32,7 @@ from .parsers import Page
 logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
-# Per call; the rest is archived by later requests, which re-evict the same turns.
+# Per call; later requests re-evict the rest and embed it, found by its words until then.
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
 # Background embedding waits for idle inference; small batches bound a new generation's wait.
 _PREWARM_BATCH = 16
@@ -1163,6 +1163,7 @@ def _archive_groups(
                 len(pending),
             )
 
+        fts_rowids = None
         for (group, span, digest, chunks, seats, budget, legacy_hash), group_vectors in complete:
             roles = " + ".join(
                 dict.fromkeys(str(message.get("role") or "message") for message in group)
@@ -1204,7 +1205,12 @@ def _archive_groups(
                 ordinal = previous.get("archive_ordinal")
                 archived_at = previous.get("created_at")
                 archived_rowid = previous.get("rowid")
-                store.delete_document(conn, stale, commit = False)
+                if str(previous.get("embedding_model")).startswith(rag_db.VECTORS_DROPPED):
+                    if fts_rowids is None:
+                        fts_rowids = store.fts_rowids_by_document(conn, scope)
+                    store.delete_vectorless_document(conn, stale, fts_rowids.get(stale))
+                else:
+                    store.delete_document(conn, stale, commit = False)
             else:
                 # The nth copy of a repeated turn takes the nth occurrence's position.
                 ordinal = (
