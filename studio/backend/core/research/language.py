@@ -12,6 +12,8 @@ import unicodedata
 _MAX_OWN_WORDS_CHARS = 600
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_]+")
+# Letters of another script; a lone Greek one is a symbol.
+_OTHER_SCRIPT = re.compile(r"[^\W\d_\u0000-\u024f\u0370-\u03ff\u1e00-\u1eff]|[\u0370-\u03ff]{3}")
 _SENTENCE_END = re.compile(r"[.!?\n\"]+")
 _ONLY_ENGLISH_WORDS = frozenset(
     "could does have how it please should that the their these they this those what where which why "
@@ -83,10 +85,9 @@ def _is_foreign(words: list[str], known: set[str]) -> bool:
     known = (known | {_plain(word) for word in known}) - {""}
     new = {word for word in words if word not in known and _plain(word) not in known}
     plain = {_plain(word) for word in new}
-    # Nothing is left of a word in another script.
-    accents = any(not word.isascii() for word in new)
-    signs = len(plain & _FOREIGN_WORDS) + bool(plain & _NAME_WORDS) + accents
-    return "" in plain or signs > 1
+    accents = sum(not word.isascii() for word in new)
+    signs = len(plain & _FOREIGN_WORDS) + bool(plain & _NAME_WORDS) + (accents > 0) + (accents > 2)
+    return signs > 1
 
 
 def _is_english(message: str, question: str) -> bool:
@@ -94,23 +95,15 @@ def _is_english(message: str, question: str) -> bool:
     known = _known_words(question)
     message = _URL.sub(" ", message)
     # One English sentence is enough: the rest may be a quote.
-    sentences = [words for words in map(_words, _SENTENCE_END.split(message)) if words]
-    # A short one counts where a request stands, before or after the quote.
-    for sentence in sentences[:1] + sentences[-1:]:
-        if (
-            len(sentence) > 1
-            and not _ONLY_ENGLISH_WORDS.isdisjoint(sentence)
-            and _english_share(sentence, known) >= 0.5
-        ):
+    for sentence in map(_words, _SENTENCE_END.split(message)):
+        share = _english_share(sentence, known)
+        if len(sentence) > 1 and share >= 0.5 and not _ONLY_ENGLISH_WORDS.isdisjoint(sentence):
             return True
-    for sentence in sentences:
-        if (
-            len(sentence) > 3
-            and _english_share(sentence, known) >= 0.4
-            and _english_share(sentence, set()) >= 0.25
-        ):
+        if len(sentence) > 3 and share >= 0.4 and _english_share(sentence, set()) >= 0.25:
             return True
     words = _words(message)
+    if len(_OTHER_SCRIPT.findall(" ".join(set(words) - known))) > 1:
+        return False
     share = _english_share(words, known)
     # Terse English scores low too, so something must show the other language.
     return share >= 0.4 or not _is_foreign(words, known)
