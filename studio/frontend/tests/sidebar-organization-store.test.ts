@@ -242,15 +242,15 @@ test("Pinned sorts independently of the chat lists", () => {
   assert.equal(state.pinnedSort, "updated");
 });
 
-test("Projects sort on their own, keeping the drag order by default", () => {
-  assert.equal(useSidebarOrganizationStore.getInitialState().projectSort, "manual");
+test("Projects sort on their own, defaulting to last activity", () => {
+  assert.equal(useSidebarOrganizationStore.getInitialState().projectSort, "updated");
   const store = useSidebarOrganizationStore.getState();
   store.setChatSort("updated");
   store.setProjectSort("name");
   const state = useSidebarOrganizationStore.getState();
   assert.equal(state.projectSort, "name");
   assert.equal(state.chatSort, "updated");
-  store.setProjectSort("manual");
+  store.setProjectSort("updated");
 });
 
 // Reset-all only removes keys it lists.

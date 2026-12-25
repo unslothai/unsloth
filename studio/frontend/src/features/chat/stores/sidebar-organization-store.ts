@@ -344,8 +344,13 @@ export function mergePersistedOrganization(
     value === "updated" || value === "manual" ? value : fallback;
   const chatSort = readSort(saved?.chatSort, "updated");
   const pinnedSort = readSort(saved?.pinnedSort, "manual");
-  // A saved automatic folder sort is no longer offered, so it falls back to Manual.
-  const projectSort: SidebarProjectSort = "manual";
+  const projectSort: SidebarProjectSort =
+    saved?.projectSort === "updated" ||
+    saved?.projectSort === "manual" ||
+    saved?.projectSort === "name" ||
+    saved?.projectSort === "created"
+      ? saved.projectSort
+      : "updated";
   const manualOrder: Record<string, string[]> = {};
   if (saved?.manualOrder && typeof saved.manualOrder === "object") {
     for (const [scope, ids] of Object.entries(saved.manualOrder)) {
@@ -372,7 +377,7 @@ export function mergePersistedOrganization(
       customSections.push({
         id: entry.id,
         name,
-        sort: readSort(entry.sort, "manual"),
+        sort: readSort(entry.sort, "updated"),
         ...(readTime(entry.createdAt) ? { createdAt: entry.createdAt } : {}),
         ...(readTime(entry.modifiedAt) ? { modifiedAt: entry.modifiedAt } : {}),
       });
@@ -447,7 +452,7 @@ export const useSidebarOrganizationStore = create<SidebarOrganizationState>()(
       organizeBy: "project",
       chatSort: "updated",
       pinnedSort: "manual",
-      projectSort: "manual",
+      projectSort: "updated",
       manualOrder: {},
       customSections: [],
       sectionByChatId: assignmentMap(),
@@ -485,7 +490,7 @@ export const useSidebarOrganizationStore = create<SidebarOrganizationState>()(
           const at = firstCustom !== -1 ? firstCustom : order.indexOf(PINNED_SECTION_KEY) + 1;
           return {
             customSections: [
-              { id, name: clean, sort: "manual", createdAt: Date.now(), modifiedAt: Date.now() },
+              { id, name: clean, sort: "updated", createdAt: Date.now(), modifiedAt: Date.now() },
               ...state.customSections,
             ],
             sectionOrder: [...order.slice(0, at), id, ...order.slice(at)],
