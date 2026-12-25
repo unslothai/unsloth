@@ -7,6 +7,7 @@ and a load that decodes to 16 bit (GPUs without FP8) left the scales out: the ex
 Here the scales turn with their weights, or both are decoded together before the turn."""
 
 import functools
+import weakref
 
 import torch
 
@@ -54,14 +55,15 @@ def _turn_scale_op():
             **kwargs,
         ):
             scale = _first(next(iter(input_dict.values())))
-            weight = _shape_of(model, full_layer_name[: -len(_SCALE)])
-            want = _shape_of(model, full_layer_name)
-            if tuple(scale.shape) == want and want[1] == want[2] and weight[1] != weight[2]:
+            # Only rows and columns: expert parallel may have cut the expert count of a tensor already set.
+            weight = _shape_of(model, full_layer_name[: -len(_SCALE)])[1:]
+            want, stored = _shape_of(model, full_layer_name)[1:], tuple(scale.shape[1:])
+            if stored == want and want[0] == want[1] and weight[0] != weight[1]:
                 raise RuntimeError(
                     f"Unsloth: `{full_layer_name}` has as many rows as columns, so its layout in this FP8 checkpoint "
                     "cannot be told. Load the 16-bit version of this model instead."
                 )
-            if tuple(scale.shape) != want:
+            if stored != want:
                 scale = scale.transpose(1, 2).contiguous()
             return {target_patterns[0]: scale}
 
@@ -81,6 +83,9 @@ def decode_and_turn_op(
     from transformers.core_model_loading import ConversionOps, _IdentityOp
 
     class DecodeAndTurnExperts(ConversionOps):
+        # Set, transformers hands over codes and scales as stored, not rounded to the model's dtype.
+        hf_quantizer = True
+
         def convert(
             self,
             input_dict,
@@ -106,7 +111,6 @@ def decode_and_turn_op(
                     )
                 weight = weight.transpose(1, 2).contiguous() if turn else weight
                 return {target_patterns[0]: weight.to(kind)}
-            # The codes may arrive cast to 16 bit already (a load that decodes); that is exact, the scale is still owed.
             rows, cols = weight.shape[1:]
             out = torch.empty(want, dtype = kind, device = weight.device)
             for expert in range(want[0]):
@@ -157,8 +161,9 @@ def _with_scales(quantizer, conversions, model, names):
             put_in[id(rule)] = None
             # First: releases before 5.21 let the weight's own rule match the longer name too.
             out += [rule, converter]
-        rule.scope_prefix = getattr(converter, "scope_prefix", None)
-        rule.base_model_prefix = getattr(converter, "base_model_prefix", "")
+        for name in ("scope_prefix", "base_model_prefix"):
+            if hasattr(converter, name):
+                setattr(rule, name, getattr(converter, name))
     return out, put_in
 
 
@@ -171,26 +176,56 @@ def install_fp8_turned_experts() -> bool:
         return False
     if getattr(FineGrainedFP8HfQuantizer, "_unsloth_turned_experts", False):
         return True
-    update = getattr(FineGrainedFP8HfQuantizer, "update_weight_conversions", None)
-    if update is None:
-        return False
     before = FineGrainedFP8HfQuantizer._process_model_before_weight_loading
     after = FineGrainedFP8HfQuantizer._process_model_after_weight_loading
 
+    def with_scales(quantizer, conversions, model):
+        if model is None or not getattr(quantizer, "pre_quantized", False):
+            return conversions
+        conversions, quantizer._unsloth_turned_rules = _with_scales(
+            quantizer, conversions, model, [name for name, _ in model.named_parameters()]
+        )
+        return conversions
+
     @functools.wraps(before)
     def _process_model_before_weight_loading(self, model, *args, **kwargs):
-        self._unsloth_turned_model = model
+        # Weak: transformers deep-copies the quantizer, and all it holds, once per checkpoint key.
+        self._unsloth_turned_model = weakref.ref(model)
         return before(self, model, *args, **kwargs)
 
-    @functools.wraps(update)
-    def update_weight_conversions(self, weight_conversions, *args, **kwargs):
-        # transformers before 5.21 does not pass the model.
-        model = getattr(self, "_unsloth_turned_model", None)
-        if model is not None and getattr(self, "pre_quantized", False):
-            weight_conversions, self._unsloth_turned_rules = _with_scales(
-                self, weight_conversions, model, [name for name, _ in model.named_parameters()]
-            )
-        return update(self, weight_conversions, *args, **kwargs)
+    update = getattr(FineGrainedFP8HfQuantizer, "update_weight_conversions", None)
+    if update is not None:
+
+        @functools.wraps(update)
+        def update_weight_conversions(self, weight_conversions, *args, **kwargs):
+            # transformers before 5.21 does not pass the model.
+            model = getattr(self, "_unsloth_turned_model", None)
+            weight_conversions = with_scales(self, weight_conversions, model and model())
+            return update(self, weight_conversions, *args, **kwargs)
+
+        FineGrainedFP8HfQuantizer.update_weight_conversions = update_weight_conversions
+    else:
+        # transformers before 5.8: a quantizer can only add rules, so take the load's finished list.
+        from transformers import modeling_utils
+
+        mapping = getattr(modeling_utils, "get_model_conversion_mapping", None)
+        if mapping is None:
+            return False
+
+        @functools.wraps(mapping)
+        def get_model_conversion_mapping(
+            model,
+            key_mapping = None,
+            hf_quantizer = None,
+            *args,
+            **kwargs,
+        ):
+            conversions = mapping(model, key_mapping, hf_quantizer, *args, **kwargs)
+            if isinstance(hf_quantizer, FineGrainedFP8HfQuantizer):
+                conversions = with_scales(hf_quantizer, conversions, model)
+            return conversions
+
+        modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
 
     @functools.wraps(after)
     def _process_model_after_weight_loading(self, model, *args, **kwargs):
@@ -206,7 +241,6 @@ def install_fp8_turned_experts() -> bool:
     FineGrainedFP8HfQuantizer._process_model_before_weight_loading = (
         _process_model_before_weight_loading
     )
-    FineGrainedFP8HfQuantizer.update_weight_conversions = update_weight_conversions
     FineGrainedFP8HfQuantizer._process_model_after_weight_loading = (
         _process_model_after_weight_loading
     )

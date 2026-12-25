@@ -13,7 +13,7 @@ if not hasattr(torch, "float8_e4m3fn"):
     pytest.skip("needs FP8 tensors", allow_module_level = True)
 
 import transformers
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 
 import unsloth  # noqa: F401
 from unsloth.models._fp8_turned_experts import install_fp8_turned_experts, turned_expert_sources
@@ -149,14 +149,24 @@ def test_a_decoded_load_applies_the_scales(checkpoint, monkeypatch, tmp_path):
     for name, values in want.items():
         got = params[name]
         values = _same_layout(values, got.shape)
-        assert torch.allclose(got.float(), values, rtol = 1e-2, atol = 1e-6), name
+        assert torch.allclose(got.float(), values, rtol = 4e-3, atol = 1e-6), name
     # A save writes the model's own names, without scales.
     model.save_pretrained(str(tmp_path / "saved"))
-    again = transformers.Qwen3VLMoeForConditionalGeneration.from_pretrained(
-        str(tmp_path / "saved"), dtype = torch.bfloat16
+    saved = load_file(str(tmp_path / "saved" / "model.safetensors"))
+    assert {name for name in saved if ".experts." in name} == set(want)
+    for name in want:
+        assert torch.equal(saved[name], params[name]), name
+
+
+@pytest.mark.parametrize("decode", [True, False])
+def test_the_model_is_not_copied_with_the_quantizer(checkpoint, monkeypatch, decode):
+    def copied(self, memo):
+        raise AssertionError("the load deep-copied the model")
+
+    monkeypatch.setattr(
+        transformers.Qwen3VLMoeForConditionalGeneration, "__deepcopy__", copied, raising = False
     )
-    for name, value in again.named_parameters():
-        assert torch.equal(value, params[name]), name
+    _load(checkpoint[0], monkeypatch, decode = decode)
 
 
 def test_a_kept_load_turns_the_scales(checkpoint, monkeypatch):
@@ -176,6 +186,10 @@ def test_a_kept_load_turns_the_scales(checkpoint, monkeypatch):
 def test_a_4bit_load_quantizes_the_scaled_values(checkpoint, monkeypatch):
     F = pytest.importorskip("bitsandbytes.functional")
     pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils_bnb4bit")
+    from unsloth.models.fp8_to_nf4 import fp8_to_nf4_unavailable_reason
+
+    if fp8_to_nf4_unavailable_reason() is not None:
+        pytest.skip(reason = f"no FP8 to 4-bit load here: {fp8_to_nf4_unavailable_reason()}")
     path, want = checkpoint
     monkeypatch.setenv("UNSLOTH_FP8_TO_NF4", "1")
     quantization_config = transformers.BitsAndBytesConfig(
@@ -216,6 +230,14 @@ def test_installing_twice_changes_nothing():
     from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
 
     assert install_fp8_turned_experts()
-    update = FineGrainedFP8HfQuantizer.update_weight_conversions
+
+    def hooks():
+        return (
+            FineGrainedFP8HfQuantizer._process_model_before_weight_loading,
+            getattr(FineGrainedFP8HfQuantizer, "update_weight_conversions", None),
+            transformers.modeling_utils.get_model_conversion_mapping,
+        )
+
+    first = hooks()
     assert install_fp8_turned_experts()
-    assert FineGrainedFP8HfQuantizer.update_weight_conversions is update
+    assert hooks() == first
