@@ -142,7 +142,6 @@ def test_the_time_limit_names_the_file_that_was_running(repo):
 
 
 def test_a_second_interrupt_does_not_end_the_report(repo):
-    # `timeout` sends SIGINT to its child, then to the whole group.
     (repo / "tests/test_slow.py").write_text(
         "import time\ndef test_slow(): time.sleep(600)\n", encoding = "utf-8"
     )
