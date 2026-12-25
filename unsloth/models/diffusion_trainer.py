@@ -123,7 +123,7 @@ class DiffusionTrainer(UnslothTrainer):
         args._unsloth_noise_rank = None  # args from an earlier run may still carry one
         super().__init__(model, args, *pos, **kwargs)
         if args.world_size > 1:
-            # Tensor parallel peers hold the same rows, so they must also share their noise.
+            # TP peers hold the same rows, so they must share their noise.
             layout = getattr(self.accelerator, "parallelism_config", None)
             peers = layout.non_data_parallel_size if layout is not None else 1
             ranks, rank = self.accelerator.__dict__.get("_unsloth_tp_data") or (
