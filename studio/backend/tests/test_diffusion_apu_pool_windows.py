@@ -98,6 +98,14 @@ def test_a_streamed_transformer_is_not_put_back_in_one_piece(monkeypatch):
         dm._APU_POOL_CARD.reset(token)
     assert plan().offload_policy == "model"  # a graphics card of that size keeps its way
 
+    def load():
+        if not dm.apu_pool_is_card():
+            raise dm.ApuPoolReplan
+        return plan().offload_policy
+
+    assert dm.replans_on_apu_pool(load)() == "group"
+    assert dm.replans_on_apu_pool(load, "video")() == "model"
+
 
 STILL_REFUSED = {
     "too little RAM": dict(ram_free_gib = 18),

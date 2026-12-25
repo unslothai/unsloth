@@ -1137,7 +1137,7 @@ def install(
             stats["calls"] += 1
             from .rocm_card_room import ram_is_limited
 
-            if ram_is_limited():
+            if ram_is_limited() and (z.dim() == 4 or z.shape[2] == 1):  # a picture
                 # The steps leave PyTorch's cache cut up, and under this limit a 4.5 GiB block did not fit beside it.
                 _empty_cache(_device_of(z))
             tiled_now = bool(getattr(vae, "use_tiling", False))

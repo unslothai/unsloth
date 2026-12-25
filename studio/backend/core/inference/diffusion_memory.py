@@ -3747,8 +3747,9 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
 
 # "0" refuses such a load, as on every other unified-memory device.
 APU_POOL_OFFLOAD_ENV = "UNSLOTH_DIFFUSION_APU_POOL_OFFLOAD"
-# None outside a load, False in its first run, True in the second one, which plans the GPU's pool as a card.
-_APU_POOL_CARD: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+# None outside a load, False in its first run, True in the second one, which plans the GPU's pool as a card ("video"
+# for a video model).
+_APU_POOL_CARD: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "unsloth_diffusion_apu_pool_card", default = None
 )
 
@@ -3761,7 +3762,7 @@ def apu_pool_is_card() -> bool:
     return bool(_APU_POOL_CARD.get())
 
 
-def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
+def replans_on_apu_pool(fn: Callable[..., Any], as_pool: Any = True) -> Callable[..., Any]:
     """Run a refused load or download plan once more with the GPU's pool as a card, when ``apu_pool_offload_fits``.
     The outermost wrapped call does it; a load that is not refused runs once, as before."""
 
@@ -3769,7 +3770,7 @@ def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
     def _wrapper(*args: Any, **kwargs: Any) -> Any:
         if _APU_POOL_CARD.get() is not None:
             return fn(*args, **kwargs)
-        for as_card in (False, True):
+        for as_card in (False, as_pool):
             token = _APU_POOL_CARD.set(as_card)
             try:
                 return fn(*args, **kwargs)
@@ -3782,8 +3783,8 @@ def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def replans_on_linux_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """``replans_on_apu_pool`` for loads that were measured under Linux only: elsewhere their refusal stands."""
-    replanned = replans_on_apu_pool(fn)
+    """``replans_on_apu_pool`` for video loads, measured under Linux only: elsewhere their refusal stands."""
+    replanned = replans_on_apu_pool(fn, "video")
 
     @functools.wraps(fn)
     def _wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -3803,8 +3804,13 @@ def _pool_too_small_for_denoiser(
     budget_mib: Optional[int],
 ) -> bool:
     """Whether whole-module offload, which copies the denoiser to the GPU in one piece, leaves no room for the steps.
-    FLUX.2 klein 4B in 16-bit (7,393 MiB) on a 32 GB PC under Windows: pictures of 1536 and 2048 px ran out of memory."""
-    if not apu_pool_is_card() or None in (model_dense_mib, companion_dense_mib, budget_mib):
+    FLUX.2 klein 4B in 16-bit (7,393 MiB) on a 32 GB PC under Windows: pictures of 1536 and 2048 px ran out of memory.
+    Not for video, where the size given here can be two denoisers that go to the GPU one at a time."""
+    if _APU_POOL_CARD.get() is not True or None in (
+        model_dense_mib,
+        companion_dense_mib,
+        budget_mib,
+    ):
         return False
     denoiser = int(model_dense_mib) - int(companion_dense_mib)
     return denoiser > 0 and denoiser + int(base_overhead_mib) > int(budget_mib)
