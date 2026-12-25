@@ -8,7 +8,7 @@ import { stripRemoteDiagramImages } from "../src/components/assistant-ui/mermaid
 import { findCodeBlockRegions, preprocessLaTeX } from "../src/lib/latex.ts";
 import { markdownPluginNeeds } from "../src/lib/markdown-plugins.ts";
 
-// CPU time, far above what is needed and far below what the old patterns took (5 to 20 s).
+// CPU time: the old patterns took 5 s or more.
 const LIMIT_MS = 2_000;
 
 function cpuMs(run: () => unknown): number {

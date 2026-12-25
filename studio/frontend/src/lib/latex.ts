@@ -680,8 +680,7 @@ function mergeRegions(
 }
 
 const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
-// The blanks between two markers must have one reading: a space that could end one quote marker or start
-// the next doubled the time per marker.
+// Blanks between markers need one reading: a space either marker could take doubles the time per marker.
 const FENCE_CANDIDATE_RE =
   /(^|\r\n|\n|\r)((?: {0,3}>(?:(?:\t {0,3}| {0,4})>)*)?(?:[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t])(?:[ \t]+>(?:(?:\t {0,3}| {0,4})>)*)?)*[ \t]*)(`{3,}|~{3,})([^\r\n]*)/g;
 const INDENTED_CODE_CANDIDATE_RE =
