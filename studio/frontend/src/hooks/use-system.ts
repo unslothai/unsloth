@@ -71,6 +71,8 @@ export interface SystemInfoResponse {
   dense_quant_supported?: boolean;
   /** Best first. Absent on older backends, where readers default to []. */
   dense_quant_schemes?: string[];
+  /** Repo id -> slow on this card, where the lists' own rule is wrong. Absent on older backends. */
+  slow_media_rows?: Record<string, boolean>;
   /** Absent on older backends, where readers treat it as off. */
   nvfp4_diffusion?: boolean;
   /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") every card runs natively. Absent on older backends. */

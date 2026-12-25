@@ -18432,7 +18432,6 @@ class VideoBackend:
                 speed_on = effective_speed != SPEED_OFF,
                 hosted_int8 = transformer_quant_engaged == "int8",
                 comfy_checkpoint = bool(comfy_checkpoint),
-                adapters = bool(baked_loras or lora_specs),
                 capability = cuda_capability(
                     str(getattr(umem_target, "torch_device", None) or device)
                 ),
@@ -18514,7 +18513,7 @@ class VideoBackend:
                 int8_auto
                 and _enabled(STRIDED_ATTN_ENV)
                 and h3_int8_gate.exact_steps >= 2
-                and denoiser_component == "transformer"
+                and denoiser_component in ("transformer", "transformer_ref")
                 and attention_engaged in (None, "native", "flash")
                 and hasattr(getattr(pipe, "scheduler", None), "_step_index")
             ):
@@ -18526,6 +18525,7 @@ class VideoBackend:
                     h3_policy,
                     logger,
                     resident = bool(denoiser_pinned) and not denoiser_streamed,
+                    component = denoiser_component,
                 )
                 if h3_int8_modules:
                     h3_attn_levers += ("h3_strided_attn",)

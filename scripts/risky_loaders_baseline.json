@@ -499,6 +499,14 @@
       "reason": "Iterates two fixed module:attr strings for the active diffusion and video engines."
     },
     {
+      "file": "studio/backend/integrations/blender/launcher.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "0a6d040365aa4517",
+      "count": 1,
+      "reason": "Loads only Studio's own utils/mcp_without_pywin32.py, by a path built from __file__ and literal names; the runtime folder argument does not reach it."
+    },
+    {
       "file": "studio/backend/routes/inference.py",
       "rule": "trust-remote-code",
       "sink": "item",
