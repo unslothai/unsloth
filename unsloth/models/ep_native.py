@@ -75,6 +75,18 @@ _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world),
 _EP_LORA_B = "_unsloth_ep_lora_b_layout"  # on each sharded expert lora_B: the UNSLOTH_MOE_LORA_B_LAYOUT it was cut by
 
 
+def fsdp2_offload_hint(model):
+    """One line for a LoRA run with ep=N,fsdp=1: FSDP2 gathers every frozen layer over PCIe in each step, while
+    offload_layers copies them from host RAM (61 against 9 ms per Qwen4-35B layer on two RTX 3090). Else None."""
+    ep = ep_env_size()
+    if ep <= 1 or not getattr(model, "peft_config", None):
+        return None
+    return (
+        f'Unsloth: on GPUs linked by PCIe, UNSLOTH_PARALLEL="ep={ep}" with offload_layers = N in from_pretrained saves '
+        "about as much GPU memory as fsdp=1 and takes less time per step, if the system RAM holds those layers."
+    )
+
+
 def ep_env_size():
     try:
         return int(os.environ.get(_EP_ENV, "1") or 1)

@@ -317,6 +317,7 @@ def _tight(
     auto,
     *free,
     ddp_streams = False,
+    host = 64,
     **ep,
 ):
     """auto's choice on ranks with `free` GiB each; the ranks are played one after another, as _gather sees them."""
@@ -324,7 +325,7 @@ def _tight(
     mp.setenv("WORLD_SIZE", "2")
     mp.setattr(auto, "_local_world", lambda: 2)
     mp.setattr(auto, "_gpu_link", lambda: (False, "NVLink", "NVML"))
-    mp.setattr(auto, "_host_share", lambda: 64 * _GiB)
+    mp.setattr(auto, "_host_share", lambda: host * _GiB)
     facts = dict(ep = {**_QWEN4[1], "refusal": None, **ep}, refusal = None if ddp_streams else "a test")
     entries = []
 
@@ -411,3 +412,26 @@ def test_a_load_that_picks_streamed_expert_parallel_asks_for_the_layers(clean):
     kwargs = {"load_in_4bit": True}
     got = auto.resolve_for_load(lambda model_name, load_in_4bit = True, **k: None, (QWEN,), kwargs)
     assert got == "ep" and 0 < kwargs["offload_layers"] < L, auto._STATE["reason"]
+
+
+def test_too_little_system_ram_keeps_fsdp2_and_says_what_to_free(clean, capsys):
+    """At 20 GiB free, 12 layers of 0.27 GiB per process need 8.9 GiB of system RAM each."""
+    mp, _, auto = clean
+    mp.setenv("RANK", "0")
+    got, reason = _tight(mp, auto, 20.0, 20.0, host = 6)
+    assert got == "fsdp2" and "host RAM per local rank is 6.00 GiB" in reason, reason
+    said = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if "would train this model faster" in line
+    ]
+    assert len(said) == 1 and "free 2.34 GiB more on each GPU" in said[0], said
+    assert "or 5.7" in said[0] and "of system RAM" in said[0], said
+
+
+def test_no_advice_where_expert_parallel_is_ruled_out(clean, capsys):
+    mp, _, auto = clean
+    mp.setenv("RANK", "0")
+    assert auto._ep_advice([dict(need = 1, capacity = 0, ep_why = "vLLM is on")]) is None
+    assert _tight(mp, auto, 20.0, 20.0)[0] == "ep"
+    assert "would train this model faster" not in capsys.readouterr().out

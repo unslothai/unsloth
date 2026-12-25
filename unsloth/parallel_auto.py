@@ -774,6 +774,11 @@ def _checkpoint_block_swap_refusal(name, call, revision, tensors, model_types):
     return None
 
 
+def _host_want(streamed):
+    """Host RAM one local rank needs to stream this many bytes."""
+    return int(_OFFLOAD_HOST_FACTOR * streamed) + _OFFLOAD_HOST_RESERVE
+
+
 def _offload_plan(weights, need, capacity, refusal):
     """(True, why) when DDP + offload_layers = "auto" should replace sharded FSDP2 on this rank, else (False, why)."""
     if refusal:
@@ -789,7 +794,7 @@ def _offload_plan(weights, need, capacity, refusal):
     if _world(os.environ) != _local_world():
         return False, "the launch spans more than one node"
     host = _host_share()
-    want = int(_OFFLOAD_HOST_FACTOR * over) + _OFFLOAD_HOST_RESERVE
+    want = _host_want(over)
     if host < want:
         return (
             False,
@@ -804,17 +809,18 @@ def _offload_plan(weights, need, capacity, refusal):
 
 
 def _ep_offload_plan(ep, need, capacity):
-    """(N, why) when expert parallel with offload_layers = N fits this rank, else (None, why). The swap starts after
-    the experts are cut, so the rank's whole part must fit while it loads."""
+    """(N, why, missing host RAM) when expert parallel with offload_layers = N fits this rank, else (None, why, ...).
+    The swap starts after the experts are cut, so the rank's whole part must fit while it loads."""
     if ep.get("refusal"):
-        return None, ep["refusal"]
+        return None, ep["refusal"], 0
     if ep["weights"] + ep["state"] > capacity:
-        return None, "one rank's part does not fit while it loads"
+        return None, "one rank's part does not fit while it loads", 0
     count = -(-(int(need) - int(capacity)) // max(int(ep["layer"]), 1)) + _EP_SWAP_SLOTS
     if count >= ep["layers"]:
-        return None, f"it would take {count} of the {ep['layers']} layers"
-    fits, why = _offload_plan(ep["weights"], capacity + count * ep["layer"], capacity, None)
-    return (count if fits else None), why
+        return None, f"it would take {count} of the {ep['layers']} layers", 0
+    streamed = count * ep["layer"]
+    fits, why = _offload_plan(ep["weights"], capacity + streamed, capacity, None)
+    return (count if fits else None), why, max(0, _host_want(streamed) - _host_share())
 
 
 def _offload_reserve(entry, offload):
@@ -909,7 +915,8 @@ def _resolve(
                 entry["ep_why"] = (
                     f"expert parallel ep={ep['size']} would still need {_gib(ep_need)} of {_gib(capacity)}"
                 )
-                layers, why = _ep_offload_plan(ep, ep_need, capacity)
+                layers, why, host_short = _ep_offload_plan(ep, ep_need, capacity)
+                entry.update(ep_short = ep_need - capacity, host_short = 0 if layers else host_short)
                 if layers:
                     entry.update(ep_offload = layers, ep_offload_size = ep["size"])
                 else:
@@ -966,6 +973,9 @@ def _resolve(
         install_native_fsdp2_trainer_init()
     if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
         print(reason)
+        advice = _ep_advice(entries) if choice == FSDP2 else None
+        if advice:
+            print(advice)
     return choice
 
 
@@ -1027,6 +1037,22 @@ def _resolve_ep(
     if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
         print(reason)
     return EP
+
+
+def _ep_advice(entries):
+    """What the user can do when expert parallel, faster than FSDP2, misses only some memory. None when it is ruled out."""
+    if not all("ep_need" in e for e in entries):
+        return None
+    short = max(e.get("ep_short", 0) for e in entries)
+    if short <= 0:
+        return None
+    ram = max(e.get("host_short", 0) for e in entries) * _local_world()
+    return (
+        f"Unsloth: expert parallel would train this model faster than FSDP2. For that, free {_gib(short)} more on each "
+        "GPU (close other programs that use it)"
+        + (f", or {_gib(ram)} of system RAM (it then offloads some layers)" if ram else "")
+        + "."
+    )
 
 
 def _describe(
