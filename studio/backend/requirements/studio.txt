@@ -10,6 +10,7 @@ uvicorn==0.39.0; python_version < "3.10"
 pydantic==2.13.4
 packaging==26.3
 matplotlib==3.10.9; sys_platform != "win32"  # Windows: see extras.txt
+pillow>=8; sys_platform == "win32"  # the backend opens pictures with it; matplotlib brings it elsewhere
 # Held at 2.3.3 rather than the 3.0.x line: single-env/constraints.txt pins
 # pandas==2.3.3, and 2.3.3 is also the newest release that still installs on
 # 3.9. Bump both together. Windows on ARM is the exception: win_arm64 pandas wheels

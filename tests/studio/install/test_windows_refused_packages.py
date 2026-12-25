@@ -84,7 +84,10 @@ def test_windows_gets_matplotlib_without_contourpy():
     with_dependencies = _names("extras.txt", "win32") | _names("studio.txt", "win32")
     assert not with_dependencies & {"matplotlib", "contourpy"}
     assert "matplotlib" in _names("extras-no-deps.txt", "win32")
-    # What matplotlib imports at the start; NumPy, Pillow, packaging and python-dateutil come with others.
+    assert "pillow" in _names(
+        "studio.txt", "win32"
+    ), "the backend needs it, and only matplotlib brought it"
+    # What matplotlib imports at the start; NumPy, packaging and python-dateutil come with others.
     assert {"cycler", "kiwisolver", "pyparsing", "fonttools"} <= with_dependencies
 
 
