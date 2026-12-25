@@ -10233,9 +10233,12 @@ main()
         $result = [pscustomobject]@{ PreserveSpec = $DefaultSpec; NewInstall = $false }
         if (-not (Test-Cu130Torch213Platform -IndexUrl $IndexUrl -PythonExe $PythonExe)) { return $result }
         $result.PreserveSpec = "torch>=2.4,<$($script:Cu130TorchCeiling)"
-        if ($PackageName -eq "unsloth" -and (-not $ExistingInstall -or $env:UNSLOTH_TORCH_UPGRADE -eq '1') -and
-                (Test-PypiUnslothAdmitsTorch -Want $script:Cu130NewInstallFloor)) {
-            $result.NewInstall = $true
+        if ($PackageName -eq "unsloth" -and (-not $ExistingInstall -or $env:UNSLOTH_TORCH_UPGRADE -eq '1')) {
+            $result.NewInstall = Test-PypiUnslothAdmitsTorch -Want $script:Cu130NewInstallFloor
+            # An asked-for upgrade that cannot happen says why.
+            if (-not $result.NewInstall -and $env:UNSLOTH_TORCH_UPGRADE -eq '1' -and "$script:PrevTorchVer" -notmatch '^2\.1[4-9]') {
+                substep "[WARN] not upgrading PyTorch to 2.14: $script:TorchRouteClosed" "Yellow"
+            }
         }
         return $result
     }
@@ -10291,20 +10294,55 @@ main()
         return $true
     }
 
+    # Not Invoke-RestMethod: in Windows PowerShell 5.1 it neither unpacks gzip nor limits the time the body takes.
+    function Get-UnslothReleaseJson {
+        param([Parameter(Mandatory = $true)][string]$Url, [int]$Seconds = 15)
+        Add-Type -AssemblyName System.Net.Http
+        # 5.1 may pin TLS 1.0/1.1, which PyPI and the mirrors refuse.
+        $savedProtocol = [System.Net.ServicePointManager]::SecurityProtocol
+        if ([int]$savedProtocol -ne 0) { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 }
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip
+        $client = New-Object System.Net.Http.HttpClient -ArgumentList $handler
+        try {
+            $client.Timeout = [TimeSpan]::FromSeconds($Seconds)
+            # The mirror answers 403 without a User-Agent.
+            $client.DefaultRequestHeaders.Add('User-Agent', 'unsloth-installer')
+            return ($client.GetStringAsync($Url).GetAwaiter().GetResult() | ConvertFrom-Json)
+        } finally {
+            $client.Dispose()
+            [System.Net.ServicePointManager]::SecurityProtocol = $savedProtocol
+        }
+    }
+
     # `studio update` re-resolves under the INSTALLED release's cap, so only a release admitting $Want
-    # opens the route. Any failure, offline mode, upload cutoff or other index answers no.
+    # opens the route. A closed route leaves the reason in $script:TorchRouteClosed.
     function Test-PypiUnslothAdmitsTorch {
         param([Parameter(Mandatory = $true)][string]$Want)
-        if (Test-UvEnvFlag -Name "UV_OFFLINE") { return $false }
-        if ($env:UV_EXCLUDE_NEWER -or $env:UV_EXCLUDE_NEWER_PACKAGE) { return $false }
-        if ($script:UvIndexByUser -ne $false -and (Test-MirrorConfigured -Tool uv)) { return $false }
-        $url = if ($env:UNSLOTH_PYPI_JSON_URL) { $env:UNSLOTH_PYPI_JSON_URL } else { "https://pypi.org/pypi/unsloth/json" }
-        try {
-            $info = (Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop).info
-            return (Test-RequiresDistAdmitsTorch -RequiresDist @($info.requires_dist) -Want $Want)
-        } catch {
+        $script:TorchRouteClosed = $null
+        if (Test-UvEnvFlag -Name "UV_OFFLINE") { $script:TorchRouteClosed = "offline mode is on (UV_OFFLINE)"; return $false }
+        if ($env:UV_EXCLUDE_NEWER -or $env:UV_EXCLUDE_NEWER_PACKAGE) { $script:TorchRouteClosed = "an upload cutoff is set (UV_EXCLUDE_NEWER)"; return $false }
+        if ($script:UvIndexByUser -ne $false -and (Test-MirrorConfigured -Tool uv)) { $script:TorchRouteClosed = "uv is set to use your own package index"; return $false }
+        $urls = @("https://pypi.org/pypi/unsloth/json")
+        $noAnswer = "PyPI did not answer"
+        if ($env:UNSLOTH_PYPI_JSON_URL) {
+            $urls = @($env:UNSLOTH_PYPI_JSON_URL)
+            $noAnswer = "UNSLOTH_PYPI_JSON_URL did not answer"
+        } elseif ($script:UvIndexByUser -eq $false -and $env:UV_DEFAULT_INDEX -match '^(.+/pypi/web)/simple$') {
+            # uv installs from the mirror the fallback picked, so ask it first. Its /pypi/unsloth/json is a copy from 2024.
+            $urls = @("$($Matches[1])/json/unsloth") + $urls
+            $noAnswer = "neither the PyPI mirror nor PyPI answered"
+        }
+        foreach ($url in $urls) {
+            try { $requires = @((Get-UnslothReleaseJson -Url $url).info.requires_dist) } catch { continue }
+            # An answer without one torch requirement says nothing.
+            if (@($requires | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' }).Count -ne 1) { continue }
+            if (Test-RequiresDistAdmitsTorch -RequiresDist $requires -Want $Want) { return $true }
+            $script:TorchRouteClosed = "the newest Unsloth release does not allow it yet"
             return $false
         }
+        $script:TorchRouteClosed = $noAnswer
+        return $false
     }
 
     $TorchIndexPinned = (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_TORCH_INDEX_URL)) -or `
