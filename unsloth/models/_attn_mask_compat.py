@@ -50,12 +50,6 @@ except ImportError:
         return is_torchdynamo_compiling()
 
 
-def _is_full(attention_mask):
-    """No padding. generate() marks the masks of its steps, others are read (the host waits for the GPU)."""
-    full = getattr(attention_mask, "_unsloth_full", None)
-    return torch.all(attention_mask == 1) if full is None else full
-
-
 @dataclass
 class AttentionMaskConverter:
     is_causal: bool
@@ -224,7 +218,7 @@ class AttentionMaskConverter:
         elif sliding_window is None or key_value_length < sliding_window:
             if len(attention_mask.shape) == 4:
                 return False
-            elif not is_tracing_ and _is_full(attention_mask):
+            elif not is_tracing_ and torch.all(attention_mask == 1):
                 if query_length == 1 or key_value_length == query_length:
                     ignore_causal_mask = True
 

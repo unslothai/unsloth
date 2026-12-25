@@ -2128,7 +2128,7 @@ def _decode_step_mask(self, attention_mask, bsz, q_len, X, seq_len):
     """The decode step's attention mask: None, or a bool keep mask for every layer."""
     if attention_mask is None:
         return None
-    attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+    attention_mask = _decode_graphs.step_sdpa_mask(
         attention_mask,
         (bsz, q_len),
         X,
@@ -2184,7 +2184,7 @@ def _LlamaModel_fast_forward_inference(
             # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
             attention_mask = None
         elif attention_mask is not None:
-            attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask = _decode_graphs.step_sdpa_mask(
                 attention_mask,
                 (bsz, q_len),
                 X,

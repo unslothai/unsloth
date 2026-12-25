@@ -418,6 +418,32 @@ def step_positions(position_ids):
     return int(position_ids.max()) + 1 if end is None else end
 
 
+def step_sdpa_mask(
+    attention_mask,
+    input_shape,
+    inputs_embeds,
+    past_length,
+    sliding_window = None,
+):
+    """_prepare_4d_causal_attention_mask_for_sdpa of a decode step, without its host read where full_mask() knows."""
+    from . import _attn_mask_compat as compat
+
+    full = getattr(attention_mask, "_unsloth_full", None)
+    length = input_shape[-1] + past_length
+    if full is None or input_shape[-1] != 1:
+        return compat._prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask, input_shape, inputs_embeds, past_length, sliding_window = sliding_window
+        )
+    if full and (sliding_window is None or length < sliding_window):
+        return None
+    dtype = inputs_embeds.dtype
+    converter = compat.AttentionMaskConverter(is_causal = True, sliding_window = sliding_window)
+    mask = converter.to_4d(attention_mask, 1, dtype = dtype, key_value_length = length)
+    if mask.device.type in ("cuda", "xpu"):
+        mask = converter._unmask_unattended(mask, min_dtype = torch.finfo(dtype).min)
+    return mask
+
+
 def call_plan():
     """Graph or eager for this thread's generate(), None outside it; policies read this, not enabled()."""
     if torch.compiler.is_compiling():

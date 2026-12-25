@@ -260,3 +260,20 @@ def test_mask_length_is_not_taken_as_a_position():
     position_ids = torch.tensor([[4], [2]])
     position_ids._unsloth_position_bound = 9
     assert G.step_positions(position_ids) == 5
+
+
+@pytest.mark.parametrize("sliding_window", [None, 4, 9])
+@pytest.mark.parametrize("padded", [False, True])
+def test_step_mask_is_the_stock_one(padded, sliding_window):
+    from unsloth.models._attn_mask_compat import _prepare_4d_causal_attention_mask_for_sdpa
+
+    mask = torch.ones(2, 7, dtype = torch.long)
+    if padded:
+        mask[0, :3] = 0
+    embeds = torch.zeros(2, 1, 4)
+    stock = _prepare_4d_causal_attention_mask_for_sdpa(mask, (2, 1), embeds, 6, sliding_window)
+    mask._unsloth_full = not padded
+    with _HostReads() as reads:
+        known = G.step_sdpa_mask(mask, (2, 1), embeds, 6, sliding_window)
+    assert reads.count == 0
+    assert (known is None) == (stock is None) and (stock is None or torch.equal(known, stock))
