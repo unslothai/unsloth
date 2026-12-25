@@ -149,10 +149,20 @@ _CONTROL = {"<s>": 1, "<|turn|>": 2, "<|end|>": 3, "<|end|>!": 4, "<mask>": 5}
 _TURNS = [f"<|turn|>user\n{'word ' * n}<|end|>{'!' * (n % 2)} \n" for n in range(12)]
 
 
-def _tokenizer(*, front = (), end = (), named = True):
+def _tokenizer(
+    *,
+    front = (),
+    end = (),
+    named = True,
+):
     """Like llama-server: cut at control tokens first, longest first, each run of text on its own."""
 
-    def tokens(text, add_special = True, parse_special = True, with_pieces = False):
+    def tokens(
+        text,
+        add_special = True,
+        parse_special = True,
+        with_pieces = False,
+    ):
         marks = "|".join(map(re.escape, sorted(_CONTROL, key = len, reverse = True)))
         pieces = list(front) * add_special
         cut = re.split(f"({marks})", text) if parse_special else [text]
@@ -164,7 +174,9 @@ def _tokenizer(*, front = (), end = (), named = True):
             pieces += [part] if known else re.findall(r"(?s).{1,2}", part)
         pieces += list(end) * add_special
         ids = [_CONTROL.get(p, 9 + len(p)) for p in pieces]
-        return [{"id": i, "piece": p} for i, p in zip(ids, pieces)] if with_pieces and named else ids
+        return (
+            [{"id": i, "piece": p} for i, p in zip(ids, pieces)] if with_pieces and named else ids
+        )
 
     return tokens
 
