@@ -1122,13 +1122,15 @@ function hasPickedApps(state: ChatRuntimeStore): boolean {
   return state.mcpChatServerIds !== undefined && !defaultAppLists.has(state.mcpChatServerIds);
 }
 
+/** Pills clicked in a temporary chat: settings still loading must not undo them on screen. */
+const temporaryPillEdits = new Set<string>();
+
 /** New chats start with the MCP choice last made in any chat but a temporary one. */
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
   const { incognito, mcpEnabledForChat, deepResearchEnabled, params } = useChatRuntimeStore.getState();
   const defaults = changedPills("mcpEnabledForChat", enabled);
   if (incognito) {
-    // Settings still loading must not undo the click.
-    for (const key of MODEL_PILL_KEYS) if (key in defaults) scalarSettingMutationVersions[key] += 1;
+    for (const key of Object.keys(defaults)) temporaryPillEdits.add(key);
     return;
   }
   const raw = ids && MCP_SERVER_IDS_SETTING.encode(ids);
@@ -4949,6 +4951,7 @@ function getHydratedSettingsState(
       continue;
     }
     if (appSelectionOwnsPill(state, key)) continue;
+    if (state.incognito && temporaryPillEdits.has(key)) continue;
     if (key === "mcpChatServerIds") {
       if (
         value !== undefined &&

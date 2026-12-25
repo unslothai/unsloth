@@ -363,7 +363,6 @@ test("MCP turned on while settings load keeps the saved app list", async (t) => 
 test("MCP switched off in a temporary chat stays off when settings finish loading", async (t) => {
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
-  storage.set("unsloth_chat_mcp_enabled", "true");
   settingsHttp.settings = { mcpEnabledForChat: true, rememberParamsPerModel: false };
   settingsHttp.hold();
   const runtime = (await import(`${runtimeUrl}?scenario=temporary-off`)) as RuntimeModule;
@@ -376,6 +375,7 @@ test("MCP switched off in a temporary chat stays off when settings finish loadin
   settingsHttp.gate = null;
   await hydration;
   assert.equal(state().mcpEnabledForChat, false);
+  // The saved default still arrives, for the next normal chat.
   assert.equal(storage.get("unsloth_chat_mcp_enabled"), "true");
 });
 
