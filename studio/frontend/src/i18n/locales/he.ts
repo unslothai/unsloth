@@ -8425,8 +8425,6 @@ export const he = {
     loadingSelectedGguf: "טוען את מודל ה-GGUF המקומי שנבחר.",
     loadingDroppedGguf: "טוען את מודל ה-GGUF המקומי שנגרר.",
     replacingWithDroppedGguf: "מחליף במודל ה-GGUF המקומי שנגרר.",
-    imageSnippet: "תמונה",
-    audioSnippet: "אודיו",
     project: {
       newChatIn: "צ'אט חדש ב-{name}",
       chats: "צ'אטים",

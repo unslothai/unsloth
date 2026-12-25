@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import struct
+import sys
 import time
 from contextlib import closing
 from itertools import chain
@@ -29,10 +30,14 @@ _BATCH_ROWS = 200
 _READ_AHEAD_BYTES = 1 << 20
 # integrity_check also lists rows that break a NOT NULL, CHECK or type rule; that is not damage.
 _ROW_RULE_FINDING = re.compile(r" value in |^CHECK constraint failed")
-_CORRUPT_CODES = frozenset((sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB))
+# SQLITE_CORRUPT and SQLITE_NOTADB; Python 3.10's sqlite3 has neither name.
+_CORRUPT_CODES = frozenset((11, 26))
 
 
 def is_corruption_error(exc: BaseException) -> bool:
+    if sys.version_info < (3, 11):
+        # No error code there, but every error that is not damage has a subclass.
+        return type(exc) is sqlite3.DatabaseError
     return (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in _CORRUPT_CODES
 
 

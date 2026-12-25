@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_transformers_bnb_dense_checkpoint_linears
+
+fix_transformers_bnb_dense_checkpoint_linears()
+del fix_transformers_bnb_dense_checkpoint_linears
+
 from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
 
 fix_transformers_awq_gptqmodel_meta_import()
@@ -155,6 +160,11 @@ from .import_fixes import fix_transformers_torchao_buffer_init
 
 fix_transformers_torchao_buffer_init()
 del fix_transformers_torchao_buffer_init
+
+from .import_fixes import fix_transformers_torchao_checkpoint_message
+
+fix_transformers_torchao_checkpoint_message()
+del fix_transformers_torchao_checkpoint_message
 
 from .import_fixes import patch_peft_lora_only_bias
 

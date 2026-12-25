@@ -8463,8 +8463,6 @@ export const fr = {
     loadingSelectedGguf: "Chargement du modèle GGUF local sélectionné.",
     loadingDroppedGguf: "Chargement du modèle GGUF local déposé.",
     replacingWithDroppedGguf: "Remplacement par le modèle GGUF local déposé.",
-    imageSnippet: "Image",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "Nouveau chat dans {name}",
       chats: "Chats",
