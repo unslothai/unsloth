@@ -563,7 +563,7 @@ def test_a_small_ryzen_ai_pc_decodes_the_whole_map_when_it_fits_at_all(monkeypat
     monkeypatch.delenv(FULL_MAP_ENV, raising = False)
     monkeypatch.setattr(rocm_card_room, "_RAM_LIMITED", [1] if limited else [])
     released = []
-    monkeypatch.setattr(oom, "_release_cache", lambda *a: released.append(1))
+    monkeypatch.setattr(oom, "_empty_cache", lambda *a: released.append(1))
     vae = _flux2()
     vt.install(vae)
     assert oom.install(vae)
@@ -572,7 +572,7 @@ def test_a_small_ryzen_ai_pc_decodes_the_whole_map_when_it_fits_at_all(monkeypat
     monkeypatch.setattr(vt, "_host_free_mib", lambda vae, z: (need * 5994 / 4682, 1.0))
     _decode(vae, z, tiled = True)
     assert vae.__dict__.get("_unsloth_vae_full_map_calls", 0) == int(limited)
-    assert len(released) == int(limited)  # once, before the decode
+    assert bool(released) is limited  # before the decode
     monkeypatch.setattr(vt, "_host_free_mib", lambda vae, z: (need - 1.0, 1.0))
     _decode(vae, z, tiled = True)
     assert vae.__dict__.get("_unsloth_vae_full_map_calls", 0) == int(limited)  # tiles

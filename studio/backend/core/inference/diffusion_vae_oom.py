@@ -1139,7 +1139,7 @@ def install(
 
             if ram_is_limited():
                 # The steps leave PyTorch's cache cut up, and under this limit a 4.5 GiB block did not fit beside it.
-                _release_cache(z, vae)
+                _empty_cache(_device_of(z))
             tiled_now = bool(getattr(vae, "use_tiling", False))
             one_tile = _one_tile(vae, z)
             steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)
