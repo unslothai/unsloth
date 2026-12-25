@@ -2317,6 +2317,9 @@ def test_a_cursor_no_result_gave_and_a_question_not_said_word_for_word_still_fin
     # Literal search stays literal.
     exact = tools_mod._search_conversation({**asked, "exact": True}, scope)
     assert exact == conversation_archive.NO_TURNS_MATCHED
+    # Without words there is nothing else to look up.
+    no_words = tools_mod._search_conversation({"query": "", "role": "tool"}, scope)
+    assert no_words == conversation_archive.NO_TURNS_MATCHED
     # A cursor of the right form is used as before.
     past_the_end = {"query": "pelicans", "cursor": "9.1.0"}
     assert (

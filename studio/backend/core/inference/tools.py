@@ -17260,6 +17260,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         # A question is hardly ever in the chat word for word: without "exact" it is looked up as one.
         if (
             page != conversation_archive.NO_TURNS_MATCHED
+            or not query.strip()
             or arguments.get("exact") is True
             or conversation_archive.is_cursor(arguments.get("cursor"))
         ):
