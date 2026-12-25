@@ -23,6 +23,7 @@ import {
   isTestFixtureRepo,
   SECTION_LABEL,
   localSection,
+  mergeChanged,
   orderBySection,
   pickerAlignOffset,
   pickerDropOffset,
@@ -513,7 +514,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   const from = picker.indexOf("  const quantReads = useRef");
-  const end = "  }, [open, prefetch, rows, cachedRefresh, loraModels]);";
+  const end = "  }, [open, prefetch, rows, cachedRefresh, loraList]);";
   const to = picker.indexOf(end, from);
   assert.ok(from > 0 && to > from);
   const render = new Function(
@@ -528,7 +529,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
   let failStalled = () => {};
   const refs: { current: unknown }[] = [];
   const seen: unknown[][] = [];
-  const loraModels: unknown[] = [];
+  const loraList = {};
   const rows = [
     { key: "export", kind: "localGguf" },
     { key: "repo", kind: "gguf" },
@@ -542,7 +543,8 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
       prefetch: false,
       rows,
       cachedRefresh,
-      loraModels,
+      loraList,
+      mergeChanged,
       INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
       QUANT_READ_CHUNK: 64,
       QUANT_READ_WORKERS: 6,

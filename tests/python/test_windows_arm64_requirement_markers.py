@@ -346,7 +346,7 @@ def test_x64_python_on_an_arm64_pc_gets_the_x64_pyarrow(monkeypatch, arm64_pc, n
     assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)
 
 
-def test_pip_install_unsloth_takes_studios_pyarrow_on_windows():
+def test_pip_install_unsloth_takes_a_pyarrow_windows_knows():
     rows = [Requirement(line) for line in _pyproject()["dependencies"]]
     rows = [row for row in rows if row.name == "pyarrow"]
     for plat, py, env in ENVS:
@@ -355,6 +355,6 @@ def test_pip_install_unsloth_takes_studios_pyarrow_on_windows():
             assert not live, f"{plat[0]}/{plat[2]} must stay as it was"
             continue
         pins = [r for r in _live(_rows(REQ_FILES[2]), env) if r.name == "pyarrow"]
-        (cap,), ((pinned,),) = live, [[s.version for s in r.specifier] for r in pins]
-        following = f"{int(pinned.split('.')[0]) + 1}.0.0"
-        assert cap.specifier.contains(pinned) and not cap.specifier.contains(following)
+        (cap,), ((studio,),) = live, [[s.version for s in r.specifier] for r in pins]
+        allowed = [v for v in (studio, "24.0.0", "25.0.0", "27.0.0") if cap.specifier.contains(v)]
+        assert allowed == [studio, "24.0.0"]
