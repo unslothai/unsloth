@@ -91,6 +91,9 @@ case "${UNSLOTH_INSTALL_NO_ROLLBACK:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_ROLLBA
 case "${UNSLOTH_INSTALL_SYSTEMD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_SYSTEMD=true ;; esac
 case "${UNSLOTH_INSTALL_LAUNCHD:-}" in 1|true|TRUE|yes|YES|on|ON) _INSTALL_LAUNCHD=true ;; esac
 [ -z "$_USER_PYTHON" ] && [ -n "${UNSLOTH_PYTHON:-}" ] && _USER_PYTHON="$UNSLOTH_PYTHON"
+# Input from /dev/null: nobody answers, even where a terminal is attached (`curl | sh` has a pipe here).
+_UNATTENDED=false
+if [ /dev/stdin -ef /dev/null ]; then _UNATTENDED=true; fi
 
 if [ "$_VERBOSE" = true ]; then
     export UNSLOTH_VERBOSE=1
@@ -1439,7 +1442,7 @@ _apt_distro_description() {
 # `test -r` passes in containers where open() fails with ENXIO, so probe with a real open.
 # Subshell required: in dash a failed redirection on `:` exits the script.
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "${_UNATTENDED:-false}" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _resolve_systemd_install_script() {
@@ -8800,6 +8803,7 @@ if [ "$STUDIO_LOCAL_INSTALL" = true ]; then
     UNSLOTH_NO_TORCH="$SKIP_TORCH" \
     UNSLOTH_LOCAL_LLAMA_CPP_DIR="$_WITH_LLAMA_CPP_DIR" \
     UNSLOTH_TAURI_MODE="$TAURI_MODE" \
+    _UNSLOTH_UNATTENDED="$_UNATTENDED" \
     bash "$SETUP_SH" </dev/null || _SETUP_EXIT=$?
 else
     # Reset STUDIO_LOCAL_* so a stale value cannot flip a normal install onto the local-dev path.
@@ -8812,6 +8816,7 @@ else
     UNSLOTH_NO_TORCH="$SKIP_TORCH" \
     UNSLOTH_LOCAL_LLAMA_CPP_DIR="$_WITH_LLAMA_CPP_DIR" \
     UNSLOTH_TAURI_MODE="$TAURI_MODE" \
+    _UNSLOTH_UNATTENDED="$_UNATTENDED" \
     bash "$SETUP_SH" </dev/null || _SETUP_EXIT=$?
 fi
 

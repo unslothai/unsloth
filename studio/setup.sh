@@ -100,9 +100,12 @@ setup_fail() {
 
 # ── Helper: can the controlling terminal actually be opened for reading? ──
 # `test -r` passes in containers where open() fails with ENXIO; probe with a real open.
-# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process).
+# Mirrors install.sh's _can_read_tty (setup.sh runs as its own process). Not this script's own
+# input: install.sh always gives it /dev/null, and says here whether its own input was that too.
+_UNATTENDED="${_UNSLOTH_UNATTENDED:-false}"
+unset _UNSLOTH_UNATTENDED
 _can_read_tty() {
-    ( : </dev/tty ) >/dev/null 2>&1
+    [ "$_UNATTENDED" != true ] && ( : </dev/tty ) >/dev/null 2>&1
 }
 
 _is_verbose() {
