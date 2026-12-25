@@ -3897,7 +3897,7 @@ def _gguf_active_tool_names(active_tools: list[dict]) -> list[str]:
 
 
 # Lookbehind excludes the Mistral [CALL_ID]...[ARGS] shape.
-_GGUF_REHEARSAL_ARGS_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]+)\[ARGS\]")
+_GGUF_REHEARSAL_ARGS_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]{1,128})\[ARGS\]")
 
 
 def _gguf_rehearsal_signal_pos(text: str, active_tools: list[dict]) -> int:

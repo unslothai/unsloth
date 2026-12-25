@@ -7892,7 +7892,7 @@ _TOOL_XML_RE = _re.compile(
     # Named / v11 forms and bare rehearsal; arms aligned with the parser regexes.
     r"|\[TOOL_CALLS\]\s*[\w-]+(?=\[(?:CALL_ID|ARGS)|(?:\.[\w-]+)*\s*(?:\[ARGS\]\s*)?(?:\{|(?:\[[A-Z_]*)?\Z))(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
     # Rehearsal: match only at EOS so prose like foo[ARGS] survives; NAME captured as reh.
-    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]+)\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
+    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]{1,128})\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
     # DeepSeek envelopes, Kimi blocks and bare Kimi calls; a call-shaped lookahead keeps prose safe.
     r"|"
     + _DS_OPEN_SRC
@@ -8158,9 +8158,11 @@ _PENDING_INLINE_MAX_CHARS = 4096
 _PENDING_MASK_WINDOW = 2048
 _PENDING_THINK_WINDOW = 65536
 # Call-shaped only: the strip removes ``NAME[ARGS]{``, never a bare ``NAME[ARGS]`` mention.
-_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]+)\[ARGS\]\s*\{")
+_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]{1,128})\[ARGS\]\s*\{")
 # A name, or a name and part of ``[ARGS]`` before its ``{``, that the next chunk could still make call-shaped.
-_PENDING_REHEARSAL_TAIL_RE = _re.compile(r"\b([\w-]+)(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z")
+_PENDING_REHEARSAL_TAIL_RE = _re.compile(
+    r"\b([\w-]{1,128})(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z"
+)
 
 
 _CALL_OPENERS = (
