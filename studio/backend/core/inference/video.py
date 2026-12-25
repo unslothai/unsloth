@@ -927,6 +927,15 @@ def _video_comfy_key_map(fam: Any) -> Any:
     return None
 
 
+def _local_file_mark(repo_id: str, filename: Optional[str]) -> Optional[tuple[int, int]]:
+    """Size and time of ``filename`` in a local folder: a file exported again is another model. None for a Hub pick."""
+    try:
+        st = (Path(repo_id).expanduser() / str(filename)).stat() if filename else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return st and (st.st_size, st.st_mtime_ns)
+
+
 def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
     """ComfyUI's 8 steps for a loaded MiniMax-H3 PDD head bank whatever the file is called, else ``default_steps``."""
     if getattr(fam, "name", None) != "minimax-h3" or pipe is None:
@@ -9698,6 +9707,7 @@ class VideoBackend:
         # As asked: the automatic card and precision can settle differently next to the resident model.
         lora_request = (
             (repo_id, resolve_video_model_kind(gguf_filename, model_kind), family_override),
+            (gguf_filename, base_repo, _local_file_mark(repo_id, gguf_filename)),
             (h3_task, tuple(gpu_ids or ()), memory_mode, speed_mode, bool(allow_oversized_load)),
             (transformer_quant, text_encoder_quant, attention_backend, int8_policy),
             (transformer_cache, transformer_cache_threshold),
@@ -16867,6 +16877,11 @@ class VideoBackend:
                     logger = logger,
                 ),
             )
+            if baked_loras and kind == "gguf":
+                # After the placement and the replica above: both decide whether a strength can change in place.
+                video_lora.record_packed_source(
+                    pipe, _lora_request, lora_specs, [e[1] for e in baked_loras]
+                )
             # Opt-in (UNSLOTH_DIFFUSION_BG_COMPILE=1): off by default so the same seed twice repeats.
             from . import diffusion_bg_compile as bg_compile
 
@@ -17179,7 +17194,7 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes LoRA strengths to the resident MiniMax-H3 build. False: load as usual."""
+        """Apply a load that only changes LoRA strengths to the resident build. False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):

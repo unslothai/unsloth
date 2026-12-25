@@ -6,6 +6,7 @@ LTX-2.5 pipeline through the real VideoBackend; the load test runs the real ``lo
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 
@@ -407,11 +408,13 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     monkeypatch.setattr(video_ltx25, "load_ltx25_transformer", lambda *a, **k: dit)
     monkeypatch.setattr(video_ltx25, "load_latent_upsampler", lambda *a, **k: None)
     path = str(tmp_path / "style.safetensors")
+    Path(path).write_bytes(b"factors")
     monkeypatch.setattr(video_lora, "resolve", lambda specs, **k: (("style", path, 0.8, None),))
     asked = []
 
     def attach(module, files, **kwargs):
         asked.append((module is dit, list(files), kwargs["family"], kwargs["packed"]))
+        monkeypatch.setattr(module, video_lora.SIDE_BRANCH_ATTR, 1, raising = False)
         return 1
 
     monkeypatch.setattr(video_lora, "bake_into_module_", attach)
@@ -427,5 +430,320 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     assert status["loaded"] and status["model_kind"] == "gguf" and status["lora_refusal"] is None
     assert asked == ([(True, [(path, 0.8)], "ltx-2.5", True)] if loras else [])
     assert status["baked_loras"] == (["style"] if loras else [])
+    # the next strength needs no load
+    assert status["lora_strength_in_place"] is bool(loras)
     # a memory peak measured without the LoRA, or with another one, is not read for a load with it
     assert video_mod._memory_levers_key(backend._state).get("loras") == ("style" if loras else None)
+
+
+# ---- a new strength without a load -------------------------------------------------------------
+
+REQUEST = ("unsloth/LTX-2.5-GGUF", "Q4_K_M")
+_LAYERS = [
+    "transformer_blocks.0.attn1.to_q",
+    "transformer_blocks.0.attn1.to_k",
+    "transformer_blocks.0.ff.net.0.proj",
+    "proj_out",
+]
+
+
+def _factor_file(
+    tmp_path,
+    dit,
+    name,
+    rank,
+    dtype,
+    scale = None,
+    names = _LAYERS,
+):
+    """A LoRA whose strength is not a clean number in its dtype; ``scale``: how the file states its alpha."""
+    g = torch.Generator().manual_seed(rank)
+    st, metadata = {}, None
+    for n in names:
+        layer = dit.get_submodule(n)
+        a, b = (rank, layer.in_features), (layer.out_features, rank)
+        st[f"transformer.{n}.lora_A.weight"] = torch.randn(a, generator = g).to(dtype)
+        st[f"transformer.{n}.lora_B.weight"] = torch.randn(b, generator = g).to(dtype)
+        if scale == "alpha":
+            st[f"transformer.{n}.alpha"] = torch.tensor(3.7)
+    if scale == "patterns":
+        config = {
+            "r": 7,
+            "lora_alpha": 5,
+            "rank_pattern": {names[0]: rank},
+            "alpha_pattern": {names[0]: 11, names[-1]: 1.3},
+            "use_rslora": True,
+        }
+        metadata = {"lora_adapter_metadata": json.dumps(config)}
+    path = tmp_path / f"{name}.safetensors"
+    save_file(st, str(path), metadata = metadata)
+    if scale == "sidecar":
+        sidecar = {"lora_rank": rank, "lora_alpha": 3}
+        path.with_suffix(".json").write_text(json.dumps(sidecar), encoding = "utf-8")
+    return str(path)
+
+
+def _loaded(
+    dit,
+    connectors,
+    files,
+    request = REQUEST,
+):
+    """The pipe a GGUF load ends with: the real attach, then the record of where the factors came from."""
+    pipe = types.SimpleNamespace(transformer = dit, connectors = connectors)
+    specs, baked = _asked(files)
+    fam = _family("ltx-2.5")
+    video_mod.VideoBackend._bake_video_loras(pipe, baked, specs, fam = fam, packed = True)
+    recorded = video_lora.record_packed_source(pipe, request, specs, [e[1] for e in baked])
+    assert recorded == video_lora.strength_in_place(pipe)
+    return pipe
+
+
+def _asked(files):
+    specs = [(Path(path).stem, w) for path, w in files]
+    return specs, tuple((i, path, w, None) for (i, w), (path, _w) in zip(specs, files) if w)
+
+
+def _factors(dit):
+    return {
+        f"{n}.{side}": getattr(m, f"lora_{side}")[video_lora.SIDE_BRANCH_ADAPTER].weight
+        for n, m in dit.named_modules()
+        if hasattr(m, "lora_B")
+        for side in "AB"
+    }
+
+
+def _same_bits(got, want):
+    assert got.keys() == want.keys()
+    for k, w in want.items():
+        assert got[k].dtype == w.dtype and torch.equal(got[k], w), k
+
+
+def _change(
+    monkeypatch,
+    backend,
+    files,
+    request = REQUEST,
+):
+    paths = {Path(path).stem: path for path, _w in files}
+    monkeypatch.setattr(
+        video_lora, "resolve", lambda specs, **k: tuple((i, paths[i], w, None) for i, w in specs)
+    )
+    asked = {"loras": _asked(files)[0], "_lora_request": request}
+    return backend._change_lora_strength(_family("ltx-2.5"), asked, None)
+
+
+def _resident(pipe):
+    backend = video_mod.VideoBackend()
+    backend._state = types.SimpleNamespace(pipe = pipe, h3_task = None, family = _family("ltx-2.5"))
+    return backend
+
+
+@pytest.mark.parametrize("scale", [None, "alpha", "patterns", "sidecar"])
+@pytest.mark.parametrize("stored", ["bfloat16", "float16", "float32"])
+@pytest.mark.parametrize("compute", ["bfloat16", "float16", "float32"])
+def test_a_new_strength_is_the_fresh_load_bit_for_bit(
+    monkeypatch, tmp_path, compute, stored, scale
+):
+    dtype = getattr(torch, compute)
+    dit, connectors = _models("2.5")
+    one = _factor_file(tmp_path, dit, "one", 3, getattr(torch, stored), scale)
+    two = _factor_file(tmp_path, dit, "two", 5, torch.float32, None, _LAYERS[1:3])
+    _pack(dit, dtype)
+
+    def files(first, second):
+        return [(one, first), (two, second)]
+
+    def fresh(*weights):
+        other, more = _models("2.5")
+        return _factors(_loaded(_pack(other, dtype), more, files(*weights)).transformer)
+
+    pipe = _loaded(dit, connectors, files(1.0, 0.35))
+    backend = _resident(pipe)
+    held = _factors(dit)
+    where = {k: p.data_ptr() for k, p in held.items()}
+    _same_bits(held, fresh(1.0, 0.35))
+    for weights in ((0.5, 0.35), (0.5, -0.8), (1.3, 0.1), (0.07, 1.9), (1.3, 0.35)):
+        assert _change(monkeypatch, backend, files(*weights))
+        now = _factors(dit)
+        _same_bits(now, fresh(*weights))
+        # Same parameters in the same storage: nothing compiled, pinned or captured goes stale.
+        assert all(now[k] is held[k] and now[k].data_ptr() == where[k] for k in held)
+    # One of two at 0: its rows add nothing, the other's are the fresh load's.
+    assert _change(monkeypatch, backend, files(0.0, 0.6))
+    want = fresh(0.0, 0.6)
+    now = _factors(dit)
+    for n in _LAYERS:
+        b = now[f"{n}.B"]
+        assert not b[:, :3].any()
+        assert n not in _LAYERS[1:3] or torch.equal(b[:, 3:], want[f"{n}.B"])
+    assert not _change(monkeypatch, backend, files(0.0, 0.6))  # an unchanged load is a real one
+
+
+def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved, tmp_path):  # noqa: F811
+    """Frames and soundtrack, through the real render; at 0 they are the model's own."""
+    from core.inference import video_ltx25
+
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, "1")
+    real = ltx._ltx2_modules()
+    wide = dict(attention_head_dim = 32, cross_attention_dim = 64)
+
+    def modules():
+        got = types.SimpleNamespace(**vars(real))
+        got.transformer = lambda **k: real.transformer(**{**k, **wide})
+        return got
+
+    monkeypatch.setattr(ltx, "_ltx2_modules", modules)
+
+    path = _ltx_lora(tmp_path, ltx._backend(monkeypatch, [])._state.pipe.transformer, 0.2)
+
+    def loaded(strength):
+        backend = ltx._backend(monkeypatch, [])
+        pipe = backend._state.pipe
+        _pack(pipe.transformer.transformer_blocks)
+        if strength:
+            specs, baked = _asked([(path, strength)])
+            fam = _family("ltx-2.5")
+            backend._bake_video_loras(pipe, baked, specs, fam = fam, packed = True)
+            assert video_lora.record_packed_source(pipe, REQUEST, specs, [path])
+        return backend
+
+    def clip(backend, name):
+        ltx._solo(backend, "a cat on a sofa", 11, name)
+        return ltx._clip(saved, name)
+
+    def same(a, b):
+        return all((x is None and y is None) or (x == y).all() for x, y in zip(a, b))
+
+    backend = loaded(1.0)
+    first = clip(backend, "first")
+    for strength in (0.4, 0.0, 1.3):
+        assert _change(monkeypatch, backend, [(path, strength)])
+        got = clip(backend, f"changed{strength}")
+        assert same(got, clip(loaded(strength), f"fresh{strength}")), strength
+        assert not same(got, first)
+
+
+def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp_path):
+    from core.inference import diffusion_layer_split_plan
+
+    def pipe(names = _LAYERS):
+        dit, connectors = _models("2.5")
+        whole = torch.nn.ModuleDict({"connectors": connectors})
+        path = tmp_path / "a.safetensors"
+        st = {}
+        for n in names:
+            layer = (whole if n.startswith("connectors.") else dit).get_submodule(n)
+            st[f"transformer.{n}.lora_A.weight"] = torch.randn(2, layer.in_features)
+            st[f"transformer.{n}.lora_B.weight"] = torch.randn(layer.out_features, 2)
+        save_file(st, str(path))
+        return _loaded(_pack(dit), connectors, [(str(path), 1.0)])
+
+    held = pipe()
+    assert video_lora.strength_in_place(held)
+    connector = next(
+        f"connectors.{n}"
+        for n, m in _models("2.5")[1].named_modules()
+        if isinstance(m, torch.nn.Linear)
+    )
+    merged = pipe([*_LAYERS, connector])
+    assert video_lora.lora_fuse_status(merged) == "side_branch"
+    assert not video_lora.strength_in_place(merged)
+    path = str(tmp_path / "a.safetensors")
+    assert not _change(monkeypatch, _resident(merged), [(path, 0.5)])
+
+    def again():
+        delattr(held, video_lora.SIDE_BRANCH_SOURCE_ATTR)
+        specs, _baked = _asked([(path, 1.0)])
+        return video_lora.record_packed_source(held, REQUEST, specs, [path])
+
+    assert again()
+    held.transformer._unsloth_cfg_router = object()  # a copy of the denoiser on a second card
+    assert not again()
+    del held.transformer._unsloth_cfg_router
+    setattr(held, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
+    with monkeypatch.context() as m:
+        m.setattr(diffusion_layer_split_plan, "is_layer_split", lambda pipe: pipe is held)
+        assert not again()
+    setattr(held, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
+    Path(path).unlink()
+    assert not again()
+
+
+def test_a_cast_denoiser_loads_again(monkeypatch, tmp_path):
+    dit, connectors = _models("2.5")
+    path = _factor_file(tmp_path, dit, "one", 3, torch.float32)
+    pipe = _loaded(_pack(dit, torch.bfloat16), connectors, [(path, 1.0)])
+    layer = dit.get_submodule(_LAYERS[0])
+    layer.to(torch.float32)
+    before = {k: v.clone() for k, v in _factors(dit).items()}
+    assert not _change(monkeypatch, _resident(pipe), [(path, 0.3)])
+    _same_bits(_factors(dit), before)
+
+
+def test_the_factors_are_read_as_stored_and_one_layer_at_a_time(monkeypatch, tmp_path):
+    """A 5 GB LoRA in fp32 next to itself is what a 32 GB PC does not have."""
+    dit, connectors = _models("2.5")
+    path = _factor_file(tmp_path, dit, "one", 3, torch.bfloat16)
+    _pack(dit, torch.bfloat16)
+    pipe = _loaded(dit, connectors, [(path, 1.0)])
+    read, widened = [], []
+    real_read, real_stack = video_lora.read_deltas, video_lora._stacked_b
+
+    def reading(*args, **kwargs):
+        read.append(real_read(*args, **kwargs))
+        return read[-1]
+
+    def stacking(terms):
+        # the layer before this one is already in place
+        widened.append([bool(p.any()) for k, p in _factors(dit).items() if k.endswith("B")])
+        return real_stack(terms)
+
+    monkeypatch.setattr(video_lora, "read_deltas", reading)
+    monkeypatch.setattr(video_lora, "_stacked_b", stacking)
+    for k, p in _factors(dit).items():
+        if k.endswith("B"):
+            p.data.zero_()
+    assert _change(monkeypatch, _resident(pipe), [(path, 0.3)])
+    assert {t.dtype for terms in read[0].values() for a, b, _s in terms for t in (a, b)} == {
+        torch.bfloat16
+    }
+    assert [sum(row) for row in widened] == [0, 1, 2, 3]
+
+
+def test_another_gguf_is_not_a_strength_change(monkeypatch, tmp_path):
+    """The next quant in the same folder, or the same file exported again, is another model."""
+    backend = video_mod.VideoBackend()
+    asked = []
+    monkeypatch.setattr(backend, "validate_load_request", lambda *a, **k: _family("ltx-2.5"))
+    monkeypatch.setattr(video_mod, "refuse_without_guardrail_access", lambda *a, **k: None)
+    monkeypatch.setattr(video_mod, "assert_video_precision_available", lambda *a, **k: None)
+    monkeypatch.setattr(video_mod, "_ltx23_prequant_serves_on_card", lambda *a, **k: False)
+    monkeypatch.setattr(video_mod, "auto_cuda_ordinal_for_load", lambda: None)
+    monkeypatch.setattr(backend, "_run_load", lambda **k: asked.append(k["_lora_request"]))
+    monkeypatch.setattr(
+        video_mod,
+        "account_thread",
+        lambda target, kwargs, daemon: types.SimpleNamespace(start = lambda: target(**kwargs)),
+    )
+    monkeypatch.setattr(backend, "status", lambda: {})
+
+    def request(name, base = "Lightricks/LTX-2.5-Diffusers"):
+        backend._loading = None
+        backend.begin_load(
+            str(tmp_path),
+            gguf_filename = name,
+            model_kind = "gguf",
+            base_repo = base,
+            loras = [{"id": "a", "weight": 1.0}],
+        )
+        return asked[-1]
+
+    for name in ("a-Q4_K_M.gguf", "a-Q6_K.gguf"):
+        (tmp_path / name).write_bytes(b"weights")
+    first = request("a-Q4_K_M.gguf")
+    assert request("a-Q4_K_M.gguf") == first
+    assert request("a-Q6_K.gguf") != first
+    assert request("a-Q4_K_M.gguf", base = str(tmp_path)) != first
+    (tmp_path / "a-Q4_K_M.gguf").write_bytes(b"new weights")
+    assert request("a-Q4_K_M.gguf") != first

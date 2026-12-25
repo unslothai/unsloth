@@ -1080,22 +1080,22 @@ def side_branch_enabled(fam: Any = None) -> bool:
     )
 
 
-def _side_branch_factors(
+def _side_branch_deltas(
     module: Any,
     files: Iterable[tuple[str, float]],
     *,
     label: str,
     family: Optional[str],
-    keep_zero: bool = False,
+    **read: Any,
 ) -> dict:
-    """``{layer: (A, B)}``, validated and stacked along the rank."""
+    """``read_deltas`` by layer name, every one checked against ``module``."""
     import torch
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
 
     modules = dict(module.named_modules())
     deltas = {}
-    for m, terms in read_deltas(files, family = family, keep_zero = keep_zero).items():
+    for m, terms in read_deltas(files, family = family, **read).items():
         layer = modules.get(m)
         # a small-M int8 layer sits inside a row-padding wrapper (diffusion_quant_pad.PadToMinM): adapt its Linear
         while (
@@ -1120,12 +1120,23 @@ def _side_branch_factors(
             got = (int(b.shape[0]), int(a.shape[1]))
             if got != want or b.shape[1] != a.shape[0]:
                 raise ValueError(f"LoRA for {m} is {got}, the {label} layer is {want}")
-    factors = {}
-    for m, terms in deltas.items():
-        a = torch.cat([t[0].float() for t in terms], dim = 0)
-        b = torch.cat([t[1].float() * float(t[2]) for t in terms], dim = 1)
-        factors[m] = (a, b)
-    return factors
+    return deltas
+
+
+def _stacked_b(terms: Iterable[tuple]) -> Any:
+    import torch
+    return torch.cat([b.float() * float(scale) for _a, b, scale in terms], dim = 1)
+
+
+def _side_branch_factors(
+    module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
+) -> dict:
+    """``{layer: (A, B)}``, validated and stacked along the rank."""
+    import torch
+    return {
+        m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
+        for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
+    }
 
 
 def attach_side_branch_(
@@ -1197,6 +1208,8 @@ def attach_side_branch_(
 STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
 # (what the load asked for, ((id, path, size, time), ...) in stacking order)
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
+# On an adapted GGUF layer: the dtype its B was rounded to at load.
+SIDE_BRANCH_DTYPE_ATTR = "_unsloth_side_branch_dtype"
 
 
 def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tuple:
@@ -1207,8 +1220,28 @@ def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tupl
     return (request, tuple(marks))
 
 
+def record_packed_source(pipe: Any, request: tuple, specs: Any, paths: Iterable[str]) -> bool:
+    """Let a placed GGUF build take other strengths in place, unless they also sit where ``rescale_side_branch_`` does
+    not write: merged into the text connectors, or in the denoiser's parts on another card."""
+    from .diffusion_layer_split_plan import is_layer_split
+
+    denoiser = getattr(pipe, "transformer", None)
+    if (
+        not getattr(denoiser, SIDE_BRANCH_ATTR, 0)
+        or getattr(getattr(pipe, "connectors", None), LORAS_BAKED_ATTR, False)
+        or getattr(denoiser, "_unsloth_cfg_router", None) is not None
+        or is_layer_split(pipe)
+    ):
+        return False
+    try:
+        setattr(pipe, SIDE_BRANCH_SOURCE_ATTR, side_branch_source(request, specs, paths))
+    except OSError:  # a file deleted since it was read: the next strength is a load
+        return False
+    return True
+
+
 def strength_in_place(pipe: Any) -> bool:
-    """Whether the build can take other strengths without a load (a GGUF's side branch cannot)."""
+    """Whether the build can take other strengths without a load."""
     import os
 
     switch = (os.environ.get(STRENGTH_IN_PLACE_ENV) or "").strip().lower()
@@ -1253,23 +1286,36 @@ def rescale_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
 ) -> int:
-    """Rewrite every ``B`` in its own storage, device and host copies alike, as ``attach_side_branch_`` would build it
-    for ``files`` (in the attached order). Not while a render runs. Raises before the first write on a mismatch."""
+    """Rewrite every ``B`` in its own storage, device and host copies alike, as ``attach_side_branch_`` (a GGUF:
+    ``video_gguf_lora.attach_``) would build it for ``files`` (in the attached order). Not while a render runs. Raises
+    before the first write on a mismatch."""
     import torch
 
-    from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
+    from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
-    factors = _side_branch_factors(module, files, label = label, family = family, keep_zero = True)
-    if not factors or len(factors) != getattr(module, SIDE_BRANCH_ATTR, 0):
+    # As stored, and one layer at a time below: a multi-GB LoRA is never in RAM twice.
+    deltas = _side_branch_deltas(
+        module, files, label = label, family = family, keep_zero = True, as_stored = True
+    )
+    if not deltas or len(deltas) != getattr(module, SIDE_BRANCH_ATTR, 0):
         raise ValueError(f"the {label}'s LoRA layers are not the ones of this selection")
     modules = dict(module.named_modules())
     writes = []
-    for m, (_a, b) in factors.items():
+    for m, terms in deltas.items():
         weight = modules[m].lora_B[SIDE_BRANCH_ADAPTER].weight
-        if tuple(weight.shape) != tuple(b.shape):
-            raise ValueError(f"{m}: the LoRA has rank {b.shape[1]}, not {weight.shape[1]}")
-        writes.append((weight, b.to(weight.dtype)))
+        rank = sum(int(b.shape[1]) for _a, b, _scale in terms)
+        if weight.shape[1] != rank:
+            raise ValueError(f"{m}: the LoRA has rank {rank}, not {weight.shape[1]}")
+        if weight.is_meta or weight.dtype != getattr(
+            modules[m], SIDE_BRANCH_DTYPE_ATTR, weight.dtype
+        ):
+            raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
+        writes.append((weight, terms))
+    kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
+    pinner = kept.get("pinner") and kept["pinner"]()
+    if pinner is not None:
+        pinner.wait(module)
     groups = _offload_groups(module)
     for group in groups:
         # A pin in progress copies the old values: let it finish.
@@ -1279,13 +1325,21 @@ def rescale_side_branch_(
     prefetcher = module_prefetcher(module)
     if prefetcher is not None:
         prefetcher.drop_carried()
-    held = [getattr(group, "cpu_param_dict", None) or {} for group in groups]
+    held = [
+        getattr(group, name, None) or {}
+        for group in groups
+        for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
+    ]
+    # Whole-module offload goes back to these unless it sees the card's copy change, which a write below hides from it.
+    whole = kept.get("host") or {}
+    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
     # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
     with torch.inference_mode():
         if torch.cuda.is_available():
             torch.cuda.synchronize()
-        for weight, b in writes:
+        for weight, terms in writes:
+            b = _stacked_b(terms).to(weight.dtype)
             copies = [weight.data, swapped.get(id(weight)), *(cpu.get(weight) for cpu in held)]
             for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
                 copy.copy_(b)

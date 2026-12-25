@@ -109,6 +109,7 @@ def attach_(module: Any, deltas: dict) -> None:
             held.weight = torch.nn.Parameter(value, requires_grad = False)
             held.out_features, held.in_features = value.shape
         layer.r[adapter] = layer.lora_alpha[adapter] = int(a.shape[0])
+        setattr(layer, video_lora.SIDE_BRANCH_DTYPE_ATTR, dtype)
     module.requires_grad_(False)
     setattr(module, video_lora.SIDE_BRANCH_ATTR, count)
     # Read by every cache writer keyed on the base's files: an adapted denoiser is never served as the base.
