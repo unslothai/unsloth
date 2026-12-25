@@ -78,10 +78,11 @@ SHORT_FULL, SHORT_PADDED = [12, 12], [12, 7]
         (SHORT_PADDED, FULL),
         (PADDED, SHORT_FULL),
         (FULL, SHORT_FULL),
+        (PADDED, FULL, SHORT_FULL),
     ],
-    ids = lambda pair: "-then-".join("full" if a == b else "padded" for a, b in pair)
-    + str(pair[0][0])
-    + str(pair[1][0]),
+    ids = lambda batches: "-then-".join(
+        ("full" if a == b else "padded") + str(a) for a, b in batches
+    ),
 )
 @pytest.mark.parametrize(
     "warm", [[], [FULL], [PADDED], [PADDED, FULL], [FULL, SHORT_PADDED]], ids = str
@@ -109,7 +110,9 @@ def test_gradients_match_the_uncompiled_model(kind, warm, pair, monkeypatch):
         return [x.detach() for x in losses], {n: p.grad for n, p in net.named_parameters()}
 
     steps = [*warm, pair]
-    want_loss, want = run(reference, steps)
+    # Unsloth compiles small functions of its own inside some layers: not in the reference.
+    with torch.compiler.set_stance("force_eager"):
+        want_loss, want = run(reference, steps)
     torch._dynamo.reset()
     try:
         M._wrap(layer_class, {})

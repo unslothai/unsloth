@@ -6796,7 +6796,9 @@ def _wrap(
                 if cls.__name__ in _FULL_BLOCKS and _recompute_runs_stock(self, original):
                     return original(self, hidden_states, *args, **kwargs)
                 if _set_lru_cache is None and _second_forward_runs_stock(self):
-                    return original(self, hidden_states, *args, **kwargs)
+                    # The small compiled functions inside the layer have the same fault with a third forward.
+                    with torch.compiler.set_stance("force_eager"):
+                        return original(self, hidden_states, *args, **kwargs)
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
                     # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.
