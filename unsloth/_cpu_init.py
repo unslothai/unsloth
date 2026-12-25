@@ -989,6 +989,8 @@ try:
 except ImportError:
     pass
 
+_load_by_file("_token_budget", "utils", "token_budget.py").patch_length_grouped_samplers()
+
 
 import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
 import unsloth.optimizers.adamw_4bit  # noqa: E402,F401

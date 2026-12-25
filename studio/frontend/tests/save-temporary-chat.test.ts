@@ -110,6 +110,7 @@ const originals = loadWithStubs<{
   "./api/chat-api": {},
   "@/lib/audio-utils": {},
   "@/lib/base64-bytes": {},
+  "./utils/project-files": {},
 });
 const docx: Original = { sha256: "a".repeat(64), sizeBytes: 36_587 };
 
