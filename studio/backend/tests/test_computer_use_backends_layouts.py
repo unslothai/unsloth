@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -218,10 +219,12 @@ def test_x11_a_modifier_the_layout_lacks_leaves_none_down(xvfb):  # noqa: F811
 def test_x11_a_lost_display_does_not_end_the_process(xvfb, meanwhile):  # noqa: F811
     # Its own process and server: Xlib would end this one.
     script = (
-        "import os, subprocess\n"
+        "import atexit, os, subprocess\n"
         "read, write = os.pipe()\n"
         "command = ['Xvfb', '-displayfd', str(write), '-nolisten', 'tcp']\n"
-        "server = subprocess.Popen(command, pass_fds = (write,), stderr = subprocess.DEVNULL)\n"
+        "null = subprocess.DEVNULL\n"
+        "server = subprocess.Popen(command, pass_fds = (write,), stdout = null, stderr = null)\n"
+        "atexit.register(server.kill)\n"
         "os.close(write)\n"
         "os.environ['DISPLAY'] = ':' + os.fdopen(read).readline().strip()\n"
         "from core.inference.computer_use.backends.linux import LinuxBackend\n"
@@ -240,7 +243,13 @@ def test_x11_a_lost_display_does_not_end_the_process(xvfb, meanwhile):  # noqa: 
         "backend._give_back()\n"
         "print(backend.unavailable_reason())\n"
     )
-    done = subprocess.run([sys.executable, "-c", script], capture_output = True, text = True)
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output = True,
+        text = True,
+        cwd = Path(__file__).resolve().parents[1],
+        timeout = 120,
+    )
     if "old Xlib" in done.stdout:
         pytest.skip("this Xlib always exits")
     assert done.returncode == 0 and "went away" in done.stdout, done.stderr
