@@ -18674,7 +18674,7 @@ def _hybrid_keep_budget(
     return (need, left) if left >= _HYBRID_KEEP_MIN_CHECKPOINTS else None
 
 
-# Windows, a card that holds the whole model: keep the host-RAM prompt cache, sized as everywhere else; "off" is
+# Windows, model whole on the card: the host-RAM prompt cache is sized as everywhere else; "off" is
 # --cache-ram 0. #5749 turned the cache off together with the checkpoints for a CPU load that its thread limits fixed.
 # RTX 5090, Windows: back to a 29K chat 3.76 -> 0.25 s, less CPU time, the cache commits what it holds and nothing more.
 _WIN_FULL_PROMPT_CACHE_ENV = "UNSLOTH_WINDOWS_PROMPT_CACHE"
@@ -55305,8 +55305,7 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
-                    # ROCm attention reads every chat's cells, so idle chats go to RAM, as on Linux: beside 8K / 40K idle
-                    # tokens an R9700 wrote Gemma 4 1.27x / 1.47x faster.
+                    # ROCm reads every chat's cells: idle chats go to RAM. R9700, Gemma 4 with 8K/40K idle: 1.27x/1.47x faster.
                     _win_radeon_parks = (
                         sys.platform == "win32"
                         and not is_vulkan_backend

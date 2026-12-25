@@ -167,12 +167,11 @@ def radeon(monkeypatch):
 def test_a_windows_radeon_parks_idle_chats_in_ram(launch, radeon):
     cmd = win(launch, n_parallel = 2)
     assert last(cmd, "--cache-ram") == last(launch(n_parallel = 2), "--cache-ram")
-    assert IDLE not in cmd  # the server frees the cells of an idle chat only without this flag
+    assert IDLE not in cmd
 
 
 @pytest.mark.parametrize("avail_mib", [9 * 1024, 6 * 1024, 2048])
 def test_a_radeon_pc_short_of_ram_keeps_idle_chats_on_the_card(launch, radeon, avail_mib):
-    # A chat larger than a lowered cache would be gone from the card and from RAM.
     assert cache_ram_flags(win(launch, n_parallel = 2, avail_mib = avail_mib)) == ["0"]
 
 
