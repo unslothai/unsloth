@@ -1101,8 +1101,6 @@ const remeasureWindows = (): void => {
   }
 };
 
-export const fencePrinting = (): boolean => printing;
-
 const FIND_BAR_FLAG = "data-find-bar-open";
 
 const findBarOpen = (): boolean =>

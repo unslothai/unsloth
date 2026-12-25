@@ -228,18 +228,6 @@ def checkpoint_format(
     return "bf16"
 
 
-def repo_is_fp8(
-    repo_id: str,
-    hf_token: Optional[str] = None,
-    local_files_only: bool = False,
-) -> bool:
-    """True for the vendor fp8 layout; any failure reads as not fp8 (the dense path then decides)."""
-    try:
-        return checkpoint_format(repo_id, hf_token, local_files_only = local_files_only) == "fp8"
-    except Exception:  # noqa: BLE001 -- an unreadable / absent transformer is not fp8
-        return False
-
-
 def _nf4_state(raw: Mapping, key: str) -> dict:
     blob = raw[key + _NF4_STATE_SUFFIX]
     return json.loads(bytes(blob.flatten().tolist()).decode("utf-8"))

@@ -500,22 +500,6 @@ export async function listChatImageModels(): Promise<ChatImageModel[]> {
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
-export interface DiffusionInferenceInfo {
-  family: string;
-  transformer_bf16_gb: number;
-  text_encoders_bf16_gb: number;
-  vae_bf16_gb: number;
-  estimated_resident_gb: Record<string, number>;
-}
-
-export interface DiffusionInferenceInfoResponse {
-  families: DiffusionInferenceInfo[];
-}
-
-export async function getDiffusionInferenceInfo(): Promise<DiffusionInferenceInfoResponse> {
-  return parseJson(await authFetch("/api/inference/images/info"));
-}
-
 export async function getDiffusionLoadProgress(
   signal?: AbortSignal,
 ): Promise<DiffusionLoadProgress> {
