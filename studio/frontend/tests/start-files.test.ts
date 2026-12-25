@@ -16,6 +16,7 @@ import { test } from "node:test";
 
 import { type Rolldown, build } from "vite";
 import {
+  asciiOnly,
   cutIntoParts,
   joinStartFiles,
   runOrder,
@@ -154,7 +155,7 @@ void import("./features/chat/chat-page");
 if (location.hash) void import("./hub");`,
   "src/log.ts":
     "export const log = (...of: unknown[]) => { (globalThis as Record<string, unknown>).seen = of; };",
-  "src/icon.ts": 'export const icon = "icon-module";',
+  "src/icon.ts": 'export const icon = "icon-module \u2192 \u{1f9a5}";',
   // The cycle breaker of the app: import() of a module the start already carries.
   "src/auth.ts": `export const sign = "auth-module";
 export const again = () => import("./icon");`,
@@ -171,7 +172,7 @@ export const thread = "thread-module";`,
 import { shared } from "./shared";
 import { card } from "./hub-card";
 log("hub-module", shared, card);`,
-  "src/hub-card.ts": 'export const card = "hub-card-module";',
+  "src/hub-card.ts": 'export const card = "hub-card-module \u2192";',
 };
 
 async function buildApp(smallest?: number) {
@@ -249,6 +250,29 @@ test("a start in parts loads them in the order they run", async () => {
   for (const name of ran.slice(0, -1)) {
     assert.ok(html.includes(`rel="modulepreload" crossorigin href="/${name}"`));
   }
+});
+
+test("the start files are ASCII, a page's own files keep their text", async () => {
+  const { chunks } = await buildApp();
+  const code = (text: string) =>
+    chunks.find((chunk) => chunk.code.includes(text))?.code ?? "";
+  const isAscii = (text: string) =>
+    [...text].every((character) => character < "\u0080");
+  assert.ok(isAscii(code("icon-module")));
+  assert.ok(isAscii(code("thread-module")));
+  assert.ok(code("hub-card-module").includes("\u2192"));
+});
+
+test("escaped code does the same, and text a program can see stays", () => {
+  const source =
+    "/*! @license \u00a9 */const raw=String.raw`\u2192`;out=[`\u2192 ${1} \u{1f9a5}`,raw,/^[\u2192\u{1f9a5}]$/u.test('\u{1f9a5}'),{\u00e9:2}.\u00e9,'\\u2192'.length];";
+  const run = (code: string) =>
+    new Function(`let out;${code};return out`)() as unknown[];
+  const escaped = asciiOnly("a.js", source);
+  assert.deepEqual(run(escaped), run(source));
+  assert.deepEqual(run(source), ["\u2192 1 \u{1f9a5}", "\u2192", true, 2, 1]);
+  assert.ok(escaped.includes("@license \u00a9"));
+  assert.throws(() => asciiOnly("broken.js", "let = ;;("), /broken\.js/);
 });
 
 test("the vite build joins the start files", () => {
