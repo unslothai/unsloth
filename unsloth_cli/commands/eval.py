@@ -317,7 +317,14 @@ def _adapter_header(adapter_dir: str) -> dict:
     file = Path(adapter_dir) / "adapter_model.safetensors"
     try:
         with open(file, "rb") as f:
-            header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+            prefix = f.read(8)
+            size = int.from_bytes(prefix, "little")
+            if len(prefix) != 8 or not 0 < size <= 100_000_000:
+                return {}  # safetensors' own header size limit
+            raw = f.read(size)
+            if len(raw) != size:
+                return {}
+            header = json.loads(raw)
     except (OSError, ValueError):
         return {}
     return header if isinstance(header, dict) else {}
