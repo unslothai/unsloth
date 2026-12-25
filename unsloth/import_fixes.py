@@ -14682,6 +14682,75 @@ def fix_peft_torchao_missing_tensor_subclass():
     return patched
 
 
+def torchao_install_hint(upgrade = False):
+    """The command that installs torchao. PyTorch's own index has no current torchao for Windows, so there it must
+    come from PyPI."""
+    command = "pip install --upgrade torchao" if upgrade else "pip install torchao"
+    hint = f"`{command}` (with uv: `uv {command}`), then restart Python."
+    if sys.platform == "win32":
+        hint += (
+            " On Windows torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
+            "PyTorch's own index has no current torchao for Windows."
+        )
+    return hint
+
+
+def require_torchao(feature):
+    """Raise an ImportError that names the install command unless a real torchao imports. A stand-in (Windows
+    ROCm without torchao) answers every import, so it counts as missing."""
+    error = None
+    missing = f"which is not installed. Install it with {torchao_install_hint()}"
+    try:
+        import torchao
+    except Exception as exc:
+        error = exc
+        try:
+            version = importlib_version("torchao")
+        except Exception:
+            version = None
+        if version is None:
+            problem = missing
+        elif TORCHAO_DISABLED_FOR_OLD_TORCH:
+            problem = (
+                f"but torchao {version} does not support this torch. The message printed while importing "
+                "unsloth names the versions that work together."
+            )
+        else:
+            problem = (
+                f"but torchao {version} does not import here ({type(exc).__name__}: {exc}). "
+                f"Reinstall it with {torchao_install_hint(upgrade = True)}"
+            )
+    else:
+        if not (
+            hasattr(torchao, "_unsloth_stub")
+            or isinstance(getattr(torchao, "quantize_", None), type)
+        ):
+            return
+        problem = missing
+    raise ImportError(f"Unsloth: {feature} needs torchao, {problem}", name = "torchao") from error
+
+
+def fix_transformers_torchao_checkpoint_message():
+    """transformers imports torchao while it reads a torchao checkpoint's config, so without torchao every loader
+    stopped at a bare "No module named 'torchao'". True when patched."""
+    try:
+        from transformers import TorchAoConfig
+        original = TorchAoConfig.from_dict.__func__
+    except Exception:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return False
+
+    @functools.wraps(original)
+    def from_dict(cls, *args, **kwargs):
+        require_torchao("loading a checkpoint that was saved with torchao")
+        return original(cls, *args, **kwargs)
+
+    from_dict.__unsloth_patched__ = True
+    TorchAoConfig.from_dict = classmethod(from_dict)
+    return True
+
+
 def fix_transformers_torchao_buffer_init():
     """Fill the non-persistent buffers of a module whose weight is loaded as, or quantized to, a torchao tensor.
 

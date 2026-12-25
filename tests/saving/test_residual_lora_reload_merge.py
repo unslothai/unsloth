@@ -116,7 +116,7 @@ def test_merged_save_after_reload_keeps_trained_weights(tmp_path, monkeypatch, p
         "load_config": PeftConfig.from_pretrained(adapter_dir),
         "peft_load_kwargs": {},
         "token": None,
-        "revision": None,
+        "adapter_commit": None,
         "local_files_only": True,
         "trust_remote_code": False,
         "fast_pissa": False,

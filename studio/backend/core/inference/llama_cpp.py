@@ -15324,6 +15324,35 @@ def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -
     return dict(_KV_LEND_KEEP_SETS)
 
 
+# Room for a prompt group's two staging buffers, which llama.cpp does not count. The CUDA graphs must leave as much, or they take it.
+_QWEN4_PROMPT_ROOM = {
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+    "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
+}
+
+
+def _qwen4_prompt_room_env(
+    cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
+) -> dict[str, str]:
+    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    pool, graphs = _QWEN4_PROMPT_ROOM
+    if (
+        _moe_switch("UNSLOTH_MOE_PROMPT_FREE_FLOOR") == "off"
+        or not _x86_64_linux()
+        or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or any(name in env for name in (*_QWEN4_PROMPT_ROOM, _LM_GROW_FLOOR_ENV))
+        or not _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, pool)
+        or not _lib_reads_env(lib_dir, _GGML_CUDA_LIB_GLOBS, graphs)
+    ):
+        return {}
+    return dict(_QWEN4_PROMPT_ROOM)
+
+
 def _kv_resident_flags(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -60170,6 +60199,7 @@ class LlamaCppBackend:
                             _attempt_env = {
                                 **env,
                                 **_qwen4_keep_env(run_cmd, env, _llama_lib_dir(binary)),
+                                **_qwen4_prompt_room_env(run_cmd, env, _llama_lib_dir(binary)),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
                             }
@@ -76007,6 +76037,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
+_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(
