@@ -62708,7 +62708,7 @@ async def _run_queued_image_job(job) -> list[str]:
         DiffusionModelReplacedError,
         pin_checkpoint,
     )
-    from core.inference import media_keepwarm
+    from core.inference import finished_images, media_keepwarm
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import JobCancelled
@@ -62732,7 +62732,11 @@ async def _run_queued_image_job(job) -> list[str]:
             raise
         try:
             account_access.require_live_account()
-            with generation_ticket(job.ticket), pin_checkpoint(job.load[1]):
+            with (
+                generation_ticket(job.ticket),
+                pin_checkpoint(job.load[1]),
+                finished_images.ids_kept_in(job.image_ids),
+            ):
                 response = await _generate_diffusion_image_core(
                     job.request, job.load[0], queue_job = job if job.pair is not None else None
                 )

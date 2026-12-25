@@ -188,14 +188,8 @@ _LOCAL_ONLY_FIELDS = frozenset(
 
 
 def peer_body(request: Any) -> dict[str, Any]:
-    import secrets
-
     body = request.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
-    body = {k: v for k, v in body.items() if k not in _LOCAL_ONLY_FIELDS}
-    if body.get("seed") is None and not body.get("seeds"):
-        # Drawn here so a finished picture can be told from another one there.
-        body.update(seed = secrets.randbelow(2**32), seed_is_random = True)
-    return body
+    return {k: v for k, v in body.items() if k not in _LOCAL_ONLY_FIELDS}
 
 
 _RECIPE_FIELDS = (
@@ -519,27 +513,9 @@ class RemoteImageRun:
             raise self._error(502, "The finished image could not be copied from it.")
         return Picture(image_id, data, recipe)
 
-    def _is_ours(self, recipe: Mapping[str, Any]) -> bool:
-        body = self._body
-        seed = recipe.get("batch_seed")
-        seed = recipe.get("seed") if seed is None else seed
-        return recipe.get("prompt") in (body.get("prompts") or [body["prompt"]]) and seed in (
-            body.get("seeds") or [body.get("seed")]
-        )
-
     async def _finished_before_the_end(self, job: dict) -> list[Picture]:
-        """Read from the gallery there: a job that did not finish does not name the pictures it saved."""
-        began = job.get("started_at")
-        if not isinstance(began, (int, float)):
-            return []
-        try:
-            response = await self._call("GET", "/gallery", params = {"limit": "64"})
-            rows = response.json()["images"] if response.status_code == 200 else []
-            ours = [r["id"] for r in rows if r["created_at"] >= began and self._is_ours(r)]
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            return []
         kept = []
-        for image_id in reversed(self._ids(ours)):
+        for image_id in self._ids(job.get("image_ids")):
             try:
                 kept.append(await self._picture(image_id))
             except (RemoteImageError, httpx.HTTPError):
@@ -559,7 +535,6 @@ class RemoteImageRun:
         self.stop()
         try:
             job = await self._follow(await self._sending)
-            ids = self._ids(job.get("image_ids"))
-            await self._delete(ids or [p.id for p in await self._finished_before_the_end(job)])
+            await self._delete(self._ids(job.get("image_ids")))
         except (RemoteImageError, httpx.HTTPError, httpx.InvalidURL) as exc:
             logger.info("remote_images.abandon_failed: %s", type(exc).__name__)
