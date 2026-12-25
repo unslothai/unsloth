@@ -1782,19 +1782,13 @@ def _no_output_capture(layer):
 _HIDDEN_STATES_EXPOSED = [False]
 
 
-# Objects whose `router_logits` (a list, or None: not collecting) a router's hook appends to: pipeline stages.
 ROUTER_COLLECTORS = weakref.WeakSet()
 _NO_SCRATCH = contextlib.nullcontext()
 
 
 @contextlib.contextmanager
 def _router_scratch(layer):
-    """One compiled block call with its router logits in an empty list of its own, moved to the real list after it.
-
-    The hook is traced into the block: on the real list Dynamo guards its length (one graph per layer index), and a
-    checkpoint recompute, which runs after the stage stopped collecting, would take a graph without that output and
-    save other tensors than the forward pass did (CheckpointError). So a recompute gets the forward's layout back,
-    and its logits, like those of the trial call, are dropped."""
+    """Scratch list for router logits: Dynamo guards a real list's length; recomputes must keep the forward's layout."""
     recompute = torch._C._current_graph_task_id() != -1
     hosts = [(host, host.router_logits) for host in list(ROUTER_COLLECTORS)]
     if not recompute:
@@ -5495,7 +5489,7 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         return kwargs
     materialised = getattr(mask, _MATERIALISED_ATTR, False)
     if materialised and not (
-        layer.__dict__.get(_INTERVALS_SEEN, False) and _layer_is_causal(layer) is True
+        _seen_by_forward(layer, hidden_states, _INTERVALS_SEEN) and _layer_is_causal(layer) is True
     ):
         return kwargs
     lh = sys.modules.get(_LH_MODULE)
@@ -5640,7 +5634,7 @@ def _segment_mask(layer, hidden_states, kwargs):
         return kwargs
     materialised = getattr(mask, _MATERIALISED_ATTR, False)
     if materialised and not (
-        layer.__dict__.get(_SEGMENTS_SEEN, False)
+        _seen_by_forward(layer, hidden_states, _SEGMENTS_SEEN)
         and _layer_is_causal(layer) is True
         # Transformers drops the window only when the sequence fits in it, so a rebuilt mask is causal only then.
         and mask.shape[-1] <= window
@@ -5792,16 +5786,22 @@ def _materialise_mask(layout, causal, batch, seq_len, device):
     return mask
 
 
-# On a block's input: (mask layout, mask flags) its forward pass without a mask ran with. A checkpoint recompute gets
-# the same input back, but the layer's own record may be of a later batch by then (pipeline stages run several
-# micro-batches forward before the first one's backward), and another mask saves other tensors (CheckpointError).
+# Replay record of a block's forward (mask layout, mask flags, *_SEEN): a recompute may see a later batch's (CheckpointError).
 _MASK_REPLAY = "_unsloth_block_mask_replay"
+_SEEN_RECORDS = (_INTERVALS_SEEN, _SEGMENTS_SEEN)
 
 
 def _mask_replay(hidden_states):
     if torch._C._current_graph_task_id() == -1:
         return None
     return hidden_states.__dict__.get(_MASK_REPLAY)
+
+
+def _seen_by_forward(layer, hidden_states, name):
+    replay = _mask_replay(hidden_states)
+    if replay is not None:
+        return replay[2 + _SEEN_RECORDS.index(name)]
+    return layer.__dict__.get(name, False)
 
 
 def _normalise_mask(layer, hidden_states, kwargs):
@@ -5821,7 +5821,8 @@ def _normalise_mask(layer, hidden_states, kwargs):
     if replay is not None:
         layout = replay[0]
     elif torch.is_grad_enabled() and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint():
-        hidden_states.__dict__[_MASK_REPLAY] = (layout, None)
+        seen = (layer.__dict__.get(name, False) for name in _SEEN_RECORDS)
+        hidden_states.__dict__[_MASK_REPLAY] = (layout, None, *seen)
     if layout is None or kwargs.get("is_causal") is not None:
         return kwargs
     causal = _layer_is_causal(layer) if layout[0] == 4 else None
@@ -5855,7 +5856,7 @@ def _settle_mask_flags(layer, kwargs, hidden_states):
     noted = hidden_states.__dict__.get(_MASK_REPLAY)
     if noted is not None and replay is None and not _IN_TRIAL[0]:
         settled = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
-        hidden_states.__dict__[_MASK_REPLAY] = (noted[0], settled)
+        hidden_states.__dict__[_MASK_REPLAY] = (noted[0], settled, *noted[2:])
 
 
 # Mode of the block being traced (_SPLIT: flex_attention outside); dynamo guards on it.
@@ -6332,6 +6333,19 @@ def _skip_down_eligible(layer, original):
         return False
 
 
+_FORWARD_THREADS = [0]
+
+
+def _keep_forward_thread_count():
+    """Dynamo guards on torch.get_num_threads(). Autograd's CUDA thread starts with the count any thread set last, and
+    the pin-memory thread of a DataLoader with workers sets 1: each layer's recompute then compiled graphs of its own."""
+    threads = torch.get_num_threads()
+    if torch._C._current_graph_task_id() == -1:
+        _FORWARD_THREADS[0] = threads
+    elif _FORWARD_THREADS[0] not in (0, threads):
+        torch.set_num_threads(_FORWARD_THREADS[0])
+
+
 def _replays(layer):
     try:
         return _fast_lora()._replay_module() is layer
@@ -6585,6 +6599,7 @@ def _wrap(
         skip_down = False,
         trial = False,
     ):
+        _keep_forward_thread_count()
         kwargs, shared = _shared_kv_scratch(self, kwargs)
         flag = _kv_flag_of_one_graph(self, shared, kwargs)
         if skip_down:

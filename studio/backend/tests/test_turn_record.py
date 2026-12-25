@@ -1441,6 +1441,39 @@ def test_without_a_reset_a_prompt_that_fits_is_left_alone():
     assert without_reset(chat, TurnRecord(lambda: chat)) is None
 
 
+@pytest.mark.parametrize("policy, kept", [(None, True), ("rolling", False)])
+def test_a_temporary_chat_keeps_the_users_words_and_the_dropped_results(policy, kept):
+    from core.inference import llama_cpp
+
+    request = [
+        {"role": "system", "content": "Be helpful."},
+        {"role": "user", "content": "Remember that my boat is called Marigold."},
+        {"role": "assistant", "content": FILLER * 40},
+        {"role": "user", "content": "What is the harbour fee for my boat?"},
+    ]
+    branch, messages, cuts = list(request), request, 0
+    record = TurnRecord(lambda: branch)
+    for exchange in reads(9, {0: "Harbour fee: 412 euros"}):
+        branch += exchange
+        messages, report = llama_cpp._fit_context(
+            [*messages, *exchange],
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = count,
+            estimate_message = lambda message: count([message]),
+            checkpoint_source = request,
+            turn_record = record,
+            context_policy = policy,
+            protected_message_ids = {id(request[-1])},
+        )
+        assert count(messages) <= 4096
+        cuts += bool(report)
+        system = messages[0]["content"]
+        assert system.count("<carried_forward>") == ("Marigold" in system) == (kept and cuts > 0)
+    assert cuts >= 2
+    assert "Harbour fee: 412 euros" in left(record, messages)
+
+
 def test_a_long_run_of_spaces_in_a_result_is_read_in_one_pass():
     text = "The apple shop\n" + " " * 60_000 + "\nPrice of the apple: 3"
     started = time.process_time()

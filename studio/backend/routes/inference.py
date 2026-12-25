@@ -30289,6 +30289,9 @@ def _prepare_runtime_fallback_checkpoint(
     from core.inference import stt_ggml_sidecar, stt_sidecar
 
     if stt_ggml_sidecar.runtime_inference_failure() is None:
+        if account_access.account_scope() is None:
+            from utils.whisper_cpp_update import heal_missing_install
+            heal_missing_install(model or stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL)
         return
     if stt_sidecar.is_model_downloaded(model):
         return
@@ -34523,6 +34526,7 @@ def _fit_external_context(
             context_length = context_length,
             max_tokens = max_tokens,
             count_tokens = _count,
+            thread_id = thread_id,
             keeps_boundary = _keeps_compaction_boundary(thread_id),
             recall_offered = recall_offered,
             reserve_tokens = _conversation_recall_reserve(thread_id),
@@ -52019,6 +52023,7 @@ def _count_chat_context_tokens(
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
                 **recap,
+                thread_id = thread_id,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
