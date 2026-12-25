@@ -125,6 +125,23 @@ def test_pp2_sft_with_another_loss_matches_one_process(args, tmp_path):
     same_training(two, one)
 
 
+@pytest.mark.parametrize(
+    "family, fast", [("qwen3", ("qwen3", "FastQwen3Model")), ("llama", ("llama", "FastLlamaModel"))]
+)
+def test_pp2_rollouts_take_the_fast_step(family, fast, tmp_path):
+    """Unsloth's own forwards, as on a GPU. Generate passed arguments the step did not know, so every token ran the
+    whole forward on every stage, and nothing said so."""
+    pytest.importorskip("trl")
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = "grpo", args = GRPO, fast = fast)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    stats = two[1]["driver"]
+    assert stats["fast_decode_steps"] == stats["decode_steps"] > 0, stats
+    same_training(two, one, limit = 2e-4, loss = 1e-4)
+
+
 @pytest.mark.parametrize("trainer", ["rloo", "cpo"])
 def test_pp2_more_trainers_match_one_process(trainer, tmp_path):
     pytest.importorskip("trl")

@@ -144,3 +144,29 @@ def test_the_driver_takes_the_step_with_the_arguments_of_unsloths_generate():
             )
             is None
         )
+
+
+def test_a_stage_reads_like_a_model_for_captured_steps():
+    """What _decode_graphs reads of a model: this stage's weights only, and hidden states for the token."""
+    from unsloth.models import _decode_graphs, pp_driver
+
+    model = _model(torch.float32)
+    decoder, layers = model.model, model.model.layers
+    views = []
+    for start, end in ((0, 2), (2, LAYERS)):
+        stage = types.SimpleNamespace(
+            start = start, end = end, is_first = start == 0, is_last = end == LAYERS
+        )
+        parts = types.SimpleNamespace(inner = model, decoder = decoder, layers = layers)
+        driver = types.SimpleNamespace(view = None, stage = stage, parts = parts)
+        views.append(pp_driver.PipelineDriver._stage_view(driver))
+        assert driver.view is views[-1]
+    first, last = ({id(p) for p in view.parameters()} for view in views)
+    assert not first & last
+    assert first | last == {id(p) for p in decoder.parameters()}
+    assert _decode_graphs._host_embedding(views[0]) is None
+    entry = _decode_graphs._host_embedding(views[1])
+    entry.hidden = torch.ones(ROWS, 1, HIDDEN)
+    assert entry(torch.zeros(ROWS, 1, dtype = torch.long)) is entry.hidden
+    # Freed with the model's own decode memory before training.
+    assert list(_decode_graphs._states(model)) == [_decode_graphs._state(views[1])]

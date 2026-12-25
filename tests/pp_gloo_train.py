@@ -64,6 +64,15 @@ if towers and not gpu:  # the class a GPU run loads: on a CPU the loader prefers
     cpu_loader._causal_lm_from_pretrained = lambda name, load, kw: cpu_loader._load_with_its_weights(
         AutoModelForImageTextToText, name, **load, **kw)
 gc = {} if cfg.get("gc") == "default" else {"use_gradient_checkpointing": cfg.get("gc", False)}
+if cfg.get("fast"):  # Unsloth's own forwards and one-token step, which a CPU load leaves out
+    import importlib
+    from unsloth.models import llama as L
+    patcher = getattr(importlib.import_module("unsloth.models." + cfg["fast"][0]), cfg["fast"][1])
+    L.DEVICE_COUNT = 1
+    before = L._snapshot_transformers_modules(patcher)
+    patcher.pre_patch()
+    L._record_pre_patch_changes(before)
+    L._gate_pre_patch_to_unsloth_models(before)
 model, tok = FastLanguageModel.from_pretrained(
     path, max_seq_length = cfg.get("max_seq_length", 128), dtype = torch.float32, load_in_4bit = four,
     full_finetuning = bool(cfg.get("full")), **gc,
@@ -74,6 +83,12 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
+if cfg.get("fast"):
+    L.mark_unsloth_fast_path(model)
+    decoder = next(m for m in model.modules() if hasattr(m, "embed_tokens"))
+    for m in model.modules():
+        if type(m).__name__.endswith("Attention"):
+            m.apply_qkv, m.apply_o, m.rotary_emb = L.original_apply_qkv, L.original_apply_o, decoder.rotary_emb
 if cfg.get("double"):
     model.double()
 if cfg.get("words"):  # some model types pick a tokenizer class that does not read a word level file

@@ -400,6 +400,17 @@ class _StageGeneration(_decode_graphs.rl_generation):
     __slots__ = ()
 
 
+# What generate passes for one token. The last three follow from the cache's length.
+_DECODE_ARGUMENTS = {
+    "input_ids",
+    "attention_mask",
+    "position_ids",
+    "cache_position",
+    "next_sequence_length",
+    "is_first_iteration",
+}
+
+
 def _last_hidden(model, hidden):
     return hidden  # the driver's model computes the logits
 
@@ -420,6 +431,7 @@ class PipelineDriver:
         self.decoder_forward = None
         self.layer_work = None
         self.decode_step = None
+        self.told_slow = False
         self.view = None
         self.graphs = None  # the scope of a generate whose decode steps may be captured
         self.keeper = next(
@@ -1080,12 +1092,17 @@ class PipelineDriver:
 
     def _decode(self, cache, kwargs):
         """One token for every row through the stages, or None when the whole forward has to run it."""
-        given = {k for k, v in kwargs.items() if v is not None}
+        unknown = {k for k, v in kwargs.items() if v is not None} - _DECODE_ARGUMENTS
         mask = kwargs.get("attention_mask")
+        if self._decode_step() is not None and unknown and not self.told_slow:
+            self.told_slow = True
+            print(
+                f"Unsloth: pipeline generation passes {sorted(unknown)}, which the fast one-token step does not take: "
+                "every token runs the whole forward, which is slower."
+            )
         if (
             self._decode_step() is None
-            # Unsloth's generate always adds cache_position: the cache's length again.
-            or not given <= {"input_ids", "attention_mask", "position_ids", "cache_position"}
+            or unknown
             or torch.is_grad_enabled()
             # A multimodal wrapper hands on masks it has built, one per kind of layer.
             or (mask is not None and not (isinstance(mask, torch.Tensor) and mask.dim() == 2))
@@ -1167,7 +1184,8 @@ class PipelineDriver:
     def _stage_view(self):
         """This stage's part of the model as the one-process decode step (and its CUDA graphs) reads a model."""
         if self.view is None:
-            from ._utils import _get_dtype, dtype_from_config
+            from unsloth_zoo.hf_utils import dtype_from_config
+            from unsloth_zoo.utils import _get_dtype
 
             stage, inner, decoder = self.stage, self.parts.inner, self.parts.decoder
             own = list(self.parts.layers[stage.start : stage.end])
