@@ -196,7 +196,8 @@ def _fma_gguf_experts(model):
 def default_covers(model):
     """Whether graph decode chosen by the unset default was measured for this model. On ROCm that is a model whose
     projections run as one launch each: 16-bit weights (rocm_skinny_linear), NF4 weights with LoRA, where a few layers
-    may be 16-bit (nf4_lora_rows_hip), or packed GGUF ones (gguf_lora_rows_hip). The rest decodes eagerly there unless UNSLOTH_DECODE_CUDA_GRAPHS=1.
+    may be 16-bit (nf4_lora_rows_hip), or packed GGUF ones without expert stacks (gguf_lora_rows_hip). The rest decodes
+    eagerly there unless UNSLOTH_DECODE_CUDA_GRAPHS=1.
     On NVIDIA CUDA a packed GGUF MoE below sm80 decodes eagerly too (_fma_gguf_experts)."""
     if ENABLED is not None:
         return True
@@ -234,10 +235,15 @@ def _projections(model):
 
 def _projection_kind(model):
     """ "16bit": all projections hold plain 16-bit weights, "nf4": bitsandbytes NF4 ones too, "gguf": all are packed GGUF
-    ones of a type with a one-launch kernel on Radeon, "other": anything else."""
+    ones of a type with a one-launch kernel on Radeon and no experts are packed, "other": anything else."""
     kinds = {_weight_kind(base) for base in _projections(model)} or {"16bit"}
     if kinds == {"16bit", "nf4"}:
         return "nf4"
+    # Captured, packed experts take another grouped kernel than eagerly: not measured on Radeon.
+    if kinds == {"gguf"} and any(
+        getattr(p, "packed_format", None) == "gguf" and p.dim() == 3 for p in model.parameters()
+    ):
+        return "other"
     return kinds.pop() if len(kinds) == 1 else "other"
 
 

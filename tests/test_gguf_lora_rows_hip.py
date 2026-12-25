@@ -168,6 +168,65 @@ def test_decode_graphs_know_these_models(monkeypatch):
     assert G._projection_kind(mixed) == "other"
 
 
+def test_graphs_are_the_default_without_packed_experts(monkeypatch):
+    import unsloth.models._decode_graphs as G
+    from unsloth.models import gguf_packed as P
+
+    class Experts(torch.Tensor):
+        packed_format = "gguf"
+
+    monkeypatch.setattr(G, "ENABLED", None)
+    monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS", raising = False)
+    monkeypatch.setattr(torch.version, "hip", "7.1.0", raising = False)
+    monkeypatch.setattr(G, "_card", lambda proj: 0)
+
+    def model(experts):
+        m = torch.nn.Module()
+        m.q_proj = P.UnslothGGUFLinear.from_packed(_packed(12, 8, 256), 12, 256, 8)
+        if experts:
+            blocks = torch.zeros(2, 4, 144, dtype = torch.uint8).as_subclass(Experts)
+            m.experts = torch.nn.Parameter(blocks, requires_grad = False)
+        return m
+
+    for runs in (True, False):
+        monkeypatch.setattr(G, "_rocm_gguf_ok", lambda index, on = runs: on)
+        assert G.default_covers(model(experts = False)) is runs
+        assert G.default_covers(model(experts = True)) is False
+
+
+@pytest.mark.parametrize("rows", [1, 4, 16])
+def test_every_layer_of_a_chain_takes_it(monkeypatch, taken, rows):
+    """As in a decode step: each result lies in a wider buffer and is the next layer's input."""
+    from unsloth.kernels import utils as U
+    from unsloth.models import gguf_packed as P
+
+    def on_card(X, state, A, B, scale, bias, out):
+        card = types.SimpleNamespace(
+            packed = _on_card(state.packed), ggml_type = state.ggml_type, shape = state.shape,
+            input_permutation = state.input_permutation,
+        )  # fmt: skip
+        return L.gguf_lora_linear(
+            _on_card(X), card, _on_card(A), _on_card(B), scale, bias, _on_card(out)
+        )
+
+    monkeypatch.setattr(U, "_gguf_lora_linear", on_card)
+    monkeypatch.setattr(U, "_has_active_dora_adapter", lambda proj: False)
+    monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: proj.parts)
+    order = (12, 14, 13, 12, 8, 14)
+    X, A, B = _tensors(256, 256, 16, rows)
+    with torch.no_grad():
+        for i, ggml_type in enumerate(order):
+            layer = P.UnslothGGUFLinear.from_packed(
+                _packed(ggml_type, 256, 256), ggml_type, 256, 256
+            )
+            lora = (A, B) if i % 3 else (None, None)
+            layer.parts = (layer.weight_packed, layer.mxfp4_quant_state(), *lora, 1.0, None)
+            out = torch.zeros(rows, 1, 512 if i % 2 else 300, dtype = X.dtype)[:, :, :256]
+            X = U.fast_linear_forward(layer, X, out = out).as_subclass(torch.Tensor)
+            assert X.data_ptr() == out.data_ptr()
+    assert [call[1] for call in taken] == list(order) and L.STATS["refused"] == 0
+
+
 def _radeon():
     if torch.version.hip is None or not torch.cuda.is_available():
         return False
