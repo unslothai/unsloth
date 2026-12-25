@@ -4043,8 +4043,7 @@ class FastModel(FastBaseModel):
             ):
                 _set_partial_compile_disable()
         elif "nemochonk," in model_types_all:
-            # Compiled blocks were traced again for most batch lengths: 3.4 s per step instead of 0.5 s on an RTX 3090.
-            # nemochonk/fused_steps.py fuses the operations between the matrix products instead.
+            # Block compile recompiled 666 times in 26 steps (3.4 s per step, not 0.5); fused_steps.py fuses instead.
             _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
