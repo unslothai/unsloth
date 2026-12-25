@@ -6707,18 +6707,21 @@ def _same_content_groups(
 def _chat_attachment_version_groups(
     conn: sqlite3.Connection, of: Optional[tuple[str, str]] = None
 ) -> list[list]:
-    chat = "COALESCE(NULLIF(t.pair_id, ''), m.thread_id)"
-    in_chat = f"""
-        WHERE i.attachment_id = ? AND {chat} = (
-            SELECT {chat} FROM chat_messages m
-            LEFT JOIN chat_threads t ON t.id = m.thread_id WHERE m.id = ?
+    in_chat = """
+        WHERE i.attachment_id = ?1 AND m.thread_id IN (
+            SELECT thread_id FROM chat_messages WHERE id = ?2
+            UNION
+            SELECT side.id FROM chat_messages sent
+            JOIN chat_threads own ON own.id = sent.thread_id
+            JOIN chat_threads side ON side.pair_id = own.pair_id
+            WHERE sent.id = ?2 AND own.pair_id != ''
         )
     """
     held: dict[tuple, list] = {}
     for row in conn.execute(
         f"""
         SELECT i.attachment_id, i.name, m.id, m.thread_id, m.created_at,
-               {chat} AS chat
+               COALESCE(NULLIF(t.pair_id, ''), m.thread_id) AS chat
         FROM chat_attachment_inventory i
         JOIN chat_messages m ON m.id = i.message_id
         LEFT JOIN chat_threads t ON t.id = m.thread_id
