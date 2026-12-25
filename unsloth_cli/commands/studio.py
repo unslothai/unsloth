@@ -4532,8 +4532,7 @@ _DOCKER_UPDATER = Path("/usr/local/bin/unsloth-studio-update")
 
 
 def _update_docker_image_install() -> None:
-    """Our Docker image has its own updater. setup.sh would run npm in the notebooks' environment, where this
-    CLI lives, and uv over CUDA folders that Studio's environment shares with it."""
+    """Instead of setup.sh, which would run npm in the notebooks' environment and uv over shared CUDA folders."""
     if not _DOCKER_UPDATER.is_file():
         image = _DOCKER_IMAGE_FILE.read_text(encoding = "utf-8").strip()
         typer.echo(

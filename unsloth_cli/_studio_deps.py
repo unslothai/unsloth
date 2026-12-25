@@ -541,8 +541,7 @@ def installed_metadata_conflicts(
 
 
 def _in_linked_folder(target, rel: str) -> bool:
-    """No installer links a folder: our Docker image does, to a copy without the libraries nothing loads.
-    A link to a folder that is gone is damage."""
+    """Our Docker image links folders: a file missing under one is not damage; a dangling link is."""
     folder = Path(target).parent
     folders = [folder, *folder.parents][: rel.count("/")]
     return folder.is_dir() and any(path.is_symlink() for path in folders)
@@ -607,8 +606,7 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
                 # A trailing slash is a directory entry, which has nothing to check.
                 if not rel or rel.endswith("/"):
                     continue
-                # Installer-owned metadata drifts from its recorded size; .pyc is regenerated; nothing loads a .a,
-                # so our Docker image leaves them out.
+                # Installer metadata drifts from its recorded size; .pyc is regenerated; nothing loads .a.
                 if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith((".pyc", ".a")):
                     continue
                 try:

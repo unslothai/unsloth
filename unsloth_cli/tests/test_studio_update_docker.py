@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth studio update` inside our Docker image hands over to the image's own updater."""
-
 from __future__ import annotations
 
 import os
@@ -26,7 +24,6 @@ class SetupReached(Exception):
 
 @pytest.fixture
 def update(tmp_path, monkeypatch):
-    """Runs the command as root in an image whose updater leaves a note and exits 3."""
     marker, updater = tmp_path / "unsloth-studio-image", tmp_path / "unsloth-studio-update"
     marker.write_text("unsloth/unsloth\n")
     updater.write_text(f'#!/bin/sh\necho "$# arguments" > {tmp_path}/ran\nexit 3\n')
