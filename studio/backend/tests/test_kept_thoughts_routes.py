@@ -234,7 +234,9 @@ def test_a_short_request_costs_no_count_and_a_failed_count_drops_the_thoughts(mo
         return "without"
 
     def fit():
-        return asyncio.run(inf._anthropic_messages_that_fit(backend, payload, kept, None, without))
+        return asyncio.run(
+            inf._anthropic_messages_that_fit(backend, payload, None, kept, None, None, without)
+        )
 
     assert fit() is kept and not counted
     backend.context_length = 2
@@ -253,5 +255,61 @@ def test_a_picture_costs_its_tokens_not_its_text(monkeypatch, pictures, kept):
     async def without(preserve_thinking):
         return "without"
 
-    fit = asyncio.run(inf._anthropic_messages_that_fit(backend, payload, messages, None, without))
+    fit = asyncio.run(
+        inf._anthropic_messages_that_fit(backend, payload, None, messages, None, None, without)
+    )
     assert (fit is messages) is kept
+
+
+@pytest.mark.parametrize("server_tools", [False, True])
+def test_what_studio_adds_to_the_prompt_counts_too(monkeypatch, server_tools):
+    sent = []
+
+    def count(
+        messages,
+        _system = None,
+        tools = None,
+        **kwargs,
+    ):
+        return _count(messages) + _tokens(str(tools or ""))
+
+    def generate(
+        messages = None,
+        tools = None,
+        **kwargs,
+    ):
+        sent.append((messages, count(messages, None, tools)))
+        yield {"type": "content", "text": "done"} if tools else "done"
+
+    async def switch(*args, **kwargs):
+        return None
+
+    backend = _mock_backend(
+        monkeypatch,
+        count_chat_tokens = count,
+        generate_chat_completion = generate,
+        generate_chat_completion_with_tools = generate,
+        supports_reasoning = True,
+        context_length = 1_000_000,
+    )
+    monkeypatch.setattr(inf, "_maybe_auto_switch_model", switch)
+    monkeypatch.setattr(inf, "current_date_prompt_line", lambda **k: "Today is a day. " * 9)
+    monkeypatch.setattr(inf, "_date_gate_blocks", lambda *a: False)
+    app = FastAPI()
+    app.include_router(inf.router, prefix = "/v1")
+    app.dependency_overrides[inf.get_current_subject] = lambda: "test"
+    body = {"model": "m", **REQUESTS["/v1/messages"], "max_tokens": 1}
+    if server_tools:
+        body |= {"tools": [{"type": "web_search_20250305", "name": "web_search"}]}
+    with TestClient(app) as client:
+
+        def send(window):
+            backend.context_length = window
+            assert client.post("/v1/messages", json = body).status_code == 200
+            tokens = client.post("/v1/messages/count_tokens", json = body).json()["input_tokens"]
+            assert tokens == sent[-1][1]
+            return any(m.get("reasoning_content") for m in sent[-1][0]), tokens
+
+        size = send(1_000_000)[1]
+        assert send(size + 1) == (True, size)
+        assert send(size)[0] is False

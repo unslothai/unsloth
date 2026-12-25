@@ -5781,7 +5781,41 @@ def _anthropic_preserve_thinking(payload) -> bool:
     return payload.preserve_thinking is not False
 
 
-async def _anthropic_messages_that_fit(llama_backend, payload, messages, tools, translate):
+async def _anthropic_studio_prompt(llama_backend, payload, request, messages, server_tools):
+    """The messages and server tools with what Studio adds to a request it does not pass through."""
+    messages = _prepend_current_date_to_messages(
+        messages,
+        request,
+        include_api_key = bool(server_tools),
+    )
+    if not server_tools:
+        return messages, None
+    full_access = bool(getattr(payload, "bypass_permissions", False))
+    if full_access:
+        from core.inference.tools import apply_full_access_tool_descriptions
+        server_tools = apply_full_access_tool_descriptions(server_tools)
+    elif sys.platform == "win32":
+        from core.inference.tools import apply_terminal_profile_for_request
+        server_tools = await asyncio.to_thread(
+            apply_terminal_profile_for_request,
+            server_tools,
+            getattr(payload, "sandbox_level", None),
+        )
+    nudge = _build_tool_action_nudge(
+        tools = server_tools,
+        model_name = _llama_public_model_id(llama_backend, payload.model),
+        full_access = full_access,
+        user_folder = await _tools_run_in_user_folder(payload, server_tools),
+    )
+    messages = _append_to_system_message(messages, nudge)
+    from core.inference.tool_loop_controller import restore_replayed_tool_results
+
+    return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
+
+
+async def _anthropic_messages_that_fit(
+    llama_backend, payload, request, messages, client_tools, server_tools, translate
+):
     """``messages`` while they leave the reply its room, else the request without its earlier thoughts.
 
     All of them at once: every later request of the task is over the line too and starts the same.
@@ -5797,18 +5831,21 @@ async def _anthropic_messages_that_fit(llama_backend, payload, messages, tools, 
         return messages
     # Agents ask for a max_tokens far above what they write, often the whole window.
     room = window - min(payload.max_tokens or window, window // 2)
+    prompt, tools = messages, client_tools
+    if not client_tools:
+        prompt, tools = await _anthropic_studio_prompt(
+            llama_backend, payload, request, messages, server_tools
+        )
     images = _anthropic_image_allowance(llama_backend, messages)
     # Two characters per token overprices, so a short request is not counted.
-    estimate = estimate_messages_tokens_conservative(
-        [*messages, {"tools": tools}], dense_ascii = True
-    )
+    estimate = estimate_messages_tokens_conservative([*prompt, {"tools": tools}], dense_ascii = True)
     if estimate + images <= room:
         return messages
     try:
-        args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, messages)
+        args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
         count = await asyncio.to_thread(
             lambda: llama_backend.count_chat_tokens(
-                messages,
+                prompt,
                 None,
                 tools or None,
                 strict = True,
@@ -53752,8 +53789,10 @@ async def anthropic_count_tokens(
     openai_messages = await _anthropic_messages_that_fit(
         llama_backend,
         payload,
+        request,
         openai_messages,
-        _count_selected_server_tools if _count_server_tools else openai_tools,
+        openai_tools,
+        _count_selected_server_tools if _count_server_tools else None,
         _translated,
     )
     if _count_client_tools:
@@ -53770,40 +53809,18 @@ async def anthropic_count_tokens(
             forced_tool_catalog(_count_openai_tool_choice, _count_safe_tools) or openai_tools
         )
     else:
-        openai_messages = _prepend_current_date_to_messages(
-            openai_messages,
+        openai_messages, openai_tools = await _anthropic_studio_prompt(
+            llama_backend,
+            payload,
             request,
-            include_api_key = _count_server_tools,
+            openai_messages,
+            _count_selected_server_tools if _count_server_tools else None,
         )
-    if _count_server_tools:
-        openai_tools = _count_selected_server_tools
-        _count_full_access = bool(getattr(payload, "bypass_permissions", False))
-        if _count_full_access:
-            # Same schemas /messages renders under Full access, or the count prices a different prompt.
-            from core.inference.tools import apply_full_access_tool_descriptions
-            openai_tools = apply_full_access_tool_descriptions(openai_tools)
-        elif sys.platform == "win32":
-            from core.inference.tools import apply_terminal_profile_for_request
-            openai_tools = await asyncio.to_thread(
-                apply_terminal_profile_for_request,
-                openai_tools,
-                getattr(payload, "sandbox_level", None),
-            )
-        _count_nudge = _build_tool_action_nudge(
-            tools = openai_tools,
-            model_name = _llama_public_model_id(llama_backend, payload.model),
-            full_access = _count_full_access,
-            user_folder = await _tools_run_in_user_folder(payload, openai_tools),
-        )
-        openai_messages = _append_to_system_message(openai_messages, _count_nudge)
 
     # Render with the same reasoning controls generation will use: on switchable
     # templates thinking / reasoning_effort / preserve_thinking change the
     # rendered prompt, so counting the load-time default would under- or
     # over-count the request the client is about to send.
-    if _count_server_tools:
-        from core.inference.tool_loop_controller import restore_replayed_tool_results
-        openai_messages = await asyncio.to_thread(restore_replayed_tool_results, openai_messages)
     # Off the loop: first use probes the template.
     _reasoning_args = await _resolved_anthropic_reasoning_args_async(
         llama_backend, payload, openai_messages
@@ -54681,8 +54698,10 @@ async def anthropic_messages(
     openai_messages = await _anthropic_messages_that_fit(
         llama_backend,
         payload,
+        request,
         openai_messages,
-        selected_server_tools if server_tools else openai_client_tools if client_tools else None,
+        openai_client_tools if client_tools else None,
+        selected_server_tools if server_tools else None,
         _translated,
     )
     # The client-tool passthrough forwards the caller's request verbatim; other branches compose.
