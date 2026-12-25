@@ -43,7 +43,7 @@ function load() {
         isPastedTextContent: () => false,
         parseAttachmentText: () => ({ label: null }),
         attachmentBodyText: (text: string) => text,
-        isServerDocumentAttachmentName: () => false,
+        isServerReadAttachmentName: () => false,
         isToolOnlyAttachmentName: () => false,
       },
       "@/components/file-viewer/kind": fileKinds,
