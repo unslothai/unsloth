@@ -23021,6 +23021,9 @@ class VideoBackend:
         what the gallery persists. A MiniMax-H3 pipeline gets the reference workflow's
         save settings (encode_x264 reference=True: CRF 18, BT.709, float AAC)."""
         reference = type(getattr(pipe, "vae", None)).__name__ == "AutoencoderKLMiniMaxH3"
+        # diffusers scales by 32767 in the sound's own dtype: 16-bit floats round that to 32768, which wraps to -32768.
+        if str(getattr(audio, "dtype", "")) in ("torch.float16", "torch.bfloat16"):
+            audio = audio.detach().cpu().float()
         if audio is None:
             streamed = claim_stream(video_frames, fps)
             if streamed is not None:

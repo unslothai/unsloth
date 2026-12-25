@@ -10396,6 +10396,18 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     return os.pathsep.join(deduped), git_ext
 
 
+# Studio (or the user) sets these where torch would otherwise crash or return wrong numbers, so torch in a tool call
+# needs them too.
+_TORCH_SAFETY_ENV = (
+    "ONEDNN_MAX_CPU_ISA",  # broken AMX on virtual machines: unsloth/_onednn_amx_env.py
+    "DNNL_MAX_CPU_ISA",
+    "GPU_PINNED_MIN_XFER_SIZE",  # Ryzen AI, Linux: unsloth/_rocm_shared_ram_copies.py
+    "UNSLOTH_ROCM_PIN_COPIES",
+    "PAL_DISABLE_SDMA",  # ROCm on Windows: utils/rocm_pal_env.py
+    "AMD_SERIALIZE_COPY",
+)
+
+
 def _build_safe_env(
     workdir: str,
     shell: "str | None" = None,
@@ -10423,6 +10435,7 @@ def _build_safe_env(
         # Read by sandbox_site: refuses connects to cloud-metadata addresses at runtime.
         "_UNSLOTH_SANDBOX_BLOCK_METADATA": "1",
     }
+    env.update((name, os.environ[name]) for name in _TORCH_SAFETY_ENV if name in os.environ)
     if venv:
         env["VIRTUAL_ENV"] = venv
     if private_temp_dir is not None or sys.platform == "win32":
@@ -10430,10 +10443,6 @@ def _build_safe_env(
     # Windows needs SystemRoot for Python/subprocess to work.
     if sys.platform == "win32":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
-        # unsloth/_onednn_amx_env.py sets it where AMX is broken: torch in the child would die on a bfloat16 product.
-        for name in ("ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA"):
-            if name in os.environ:
-                env[name] = os.environ[name]
         # Path.home() ignores HOME on Windows; a workdir USERPROFILE would instead send pip's cache to .\pip in the cwd.
         env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(workdir)
         # Restrict PATHEXT so cwd .BAT/.CMD cannot hijack bare names (#7317).
@@ -17634,7 +17643,8 @@ def _document_chunks(text: str) -> list[tuple[str, str]]:
 def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
     """The passages a search finds in a sent document, under the numbers already cited."""
     # On, the search has no budget of its own, which would charge turns the prompt has dropped.
-    scope = {**(rag_scope or {}), "autoinject": True}
+    # The passages are looked up in the document by their stored text.
+    scope = {**(rag_scope or {}), "autoinject": True, "column_names": False}
     found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
@@ -18117,6 +18127,8 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        # A long document may be shortened later, by the stored text of its passages.
+                        column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -18134,6 +18146,8 @@ def _build_rag_autoinject(
         return None
 
     def retrieve(*, max_tokens = None, **scope):
+        if rag_scope.get("column_names") is False:
+            scope["column_names"] = False
         found = search_for_autoinject(query = query, top_k = top_k, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
