@@ -2763,8 +2763,8 @@ def _loading_model_matches_deleted_path(loading_model: object, deleted_path: Pat
 
 
 def _active_diffusion_backend():
-    """The live Images engine, or None when this install has no diffusion stack. Fails OPEN on import: a
-    chat-only install (no diffusers) must still be able to delete its fine-tuned models. Reading the
+    """The live Images engine, or None when it was never used or this install has no diffusion stack. Fails
+    OPEN on import: a chat-only install must still be able to delete its fine-tuned models. Reading the
     returned backend's state is what fails closed."""
     try:
         from core.inference.gpu_arbiter import DIFFUSION

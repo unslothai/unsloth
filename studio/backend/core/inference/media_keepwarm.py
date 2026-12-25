@@ -198,7 +198,10 @@ def end_request(owner: str, *, counted: bool = True) -> None:
 
 def _diffusion_engine() -> Any:
     # Via the router (sd.cpp must unload sd-server); skip if neither module is imported, avoids torch
-    if not {"core.inference.diffusion", "core.inference.sd_cpp_backend"} & set(sys.modules):
+    if (
+        "core.inference.diffusion" not in sys.modules
+        and "core.inference.sd_cpp_backend" not in sys.modules
+    ):
         return None
     from core.inference.diffusion_engine_router import (
         ENGINE_DIFFUSERS,
