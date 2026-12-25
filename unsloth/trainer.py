@@ -245,10 +245,27 @@ _AUTO_PADDING_FREE_ENV_DISABLED = os.environ.get(
 
 PADDING_FREE_BLOCKLIST = {
     "gemma2",  # - gemma2:  Uses slow_attention_softcapping which has torch.compile issues
-    "gpt_oss",  # - gpt_oss: Uses Flex Attention which doesn't handle padding_free correctly
+    "gpt_oss",  # - gpt_oss: its own attention kept no document borders before unsloth_zoo's packed_documents
 }
 # Hybrid linear-attention / SSM models leak recurrent and conv1d state across packed sequences;
 # detected structurally by _is_hybrid_linear_attention_model.
+
+
+def _gpt_oss_keeps_documents_apart() -> bool:
+    """True when the zoo's gpt-oss attention is in use and takes the document lengths of a packed row."""
+    try:
+        from unsloth_zoo.flex_attention.flash_sink import packed_documents  # noqa: F401
+        from unsloth_zoo.temporary_patches import gpt_oss
+    except Exception:
+        return False
+    return bool(getattr(gpt_oss, "_GPT_OSS_FLEX_SINK_ATTENTION_INSTALLED", False))
+
+
+def _in_padding_free_blocklist(model_types) -> bool:
+    return any(
+        x in PADDING_FREE_BLOCKLIST and not (x == "gpt_oss" and _gpt_oss_keeps_documents_apart())
+        for x in model_types
+    )
 
 
 def _should_pack(config) -> bool:
@@ -2197,7 +2214,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 model_config = _resolve_string_model_config(model, config_arg)
             if model_config is not None:
                 model_types = get_transformers_model_type(model_config)
-                is_unsupported_model = any(x in PADDING_FREE_BLOCKLIST for x in model_types)
+                is_unsupported_model = _in_padding_free_blocklist(model_types)
                 is_vlm = _is_vlm_config(model_config, model_types)
                 is_encoder_decoder = bool(getattr(model_config, "is_encoder_decoder", False))
             hybrid_target = (
