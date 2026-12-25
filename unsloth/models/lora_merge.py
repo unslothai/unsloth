@@ -125,11 +125,12 @@ def _densify_fp8_stack(experts, name, dtype):
 
 def _restore_fp8_stack(experts, name):
     stacks = experts.__dict__.get(_FP8_STACKS) or {}
-    saved = stacks.pop(name, None)
-    if not stacks:
-        experts.__dict__.pop(_FP8_STACKS, None)
-    if saved is None:
+    saved = stacks.get(name)
+    if not saved:  # {}: a final merge freed the codes, the stack stays dense
         return
+    del stacks[name]
+    if not stacks:
+        del experts.__dict__[_FP8_STACKS]
     device = experts._parameters.pop(name).device
     for key, param in saved.items():
         if param is not None and param.device != device:

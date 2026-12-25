@@ -208,3 +208,26 @@ def test_a_refused_merge_leaves_the_codes(checkpoint):
     assert getattr(experts, wrapper.parameter_name).dtype == torch.float8_e4m3fn
     assert f"{wrapper.parameter_name}_scale_inv" in experts._parameters
     assert lora_merge._FP8_STACKS not in experts.__dict__
+
+
+def test_unmerge_after_a_final_merge_that_stopped_halfway(checkpoint):
+    model = _lora(checkpoint)
+    base = {
+        (i, name): _dense(experts, name)
+        for i, experts in enumerate(_experts(model))
+        for name in ("gate_up_proj", "down_proj")
+    }
+    last = [m for m in model.modules() if isinstance(m, layer_module.ParamWrapper)][-1]
+    last.lora_B["default"].weight.data[:] = float("nan")
+    with pytest.raises(ValueError, match = "NaN"):
+        model.merge_and_unload(safe_merge = True)
+    merged = [
+        (LAYERS - 1, m.parameter_name)
+        for m in model.modules()
+        if isinstance(m, layer_module.ParamWrapper) and m.merged_adapters
+    ]
+    assert len(merged) == 1
+    model.unmerge_adapter()
+    i, name = merged[0]
+    got = getattr(_experts(model)[i], name)
+    torch.testing.assert_close(got.float(), base[i, name], rtol = 2**-6, atol = 5e-3)
