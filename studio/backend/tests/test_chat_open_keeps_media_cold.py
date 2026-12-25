@@ -4,6 +4,7 @@
 """Opening Chat asks both media status routes; while no image or video model was ever used they answer
 without importing the media backends, and answer exactly what the imported, unloaded backends do."""
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -152,7 +153,8 @@ def test_the_cold_answer_is_the_full_answer(fresh_process):
     assert cold == full
     videos = {text for path, (_, text) in cold.items() if path.endswith("/video/status")}
     answers = [json.loads(text) for text in videos]
-    assert all(answer["supported_families"] for answer in answers)
+    if importlib.util.find_spec("diffusers") and importlib.util.find_spec("torch"):
+        assert all(answer["supported_families"] for answer in answers)
     if any(answer["modular_families"] for answer in answers):
         # Only with a diffusers that has the modular families does Apple's list differ.
         assert len(videos) == 2, "Apple's shorter family list was never compared"
