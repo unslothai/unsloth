@@ -212,6 +212,69 @@ def compare(engine: str, label: str, verdict: dict, native: str) -> list[str]:
     return []
 
 
+STEPS = (
+    '<ol start="1"><li>Mix.</li>'
+    '<li>Read the <a href="https://example.com/flour" style="color:red">guide</a>.</li>'
+    "<li>Wait <em>one</em> day.</li><li>Bake.</li></ol>"
+)
+
+STEPS_HTML = (
+    '<ol start="2"><li>Read the <a href="https://example.com/flour">guide</a>.</li>'
+    "<li>Wait <em>one</em> day.</li><li>Bake.</li></ol>"
+)
+
+
+SELECT_STEPS = (
+    "const li = document.querySelectorAll('li');"
+    " getSelection().setBaseAndExtent(li[1], 0, li[3], li[3].childNodes.length);"
+)
+
+SPACED = (
+    '<p style="white-space:pre-wrap">x    y\tz</p><ul><li>a</li><li>b</li></ul>'
+    '<div class="aui-reasoning-code-first" data-language="python">'
+    '<div class="aui-reasoning-code-lines" style="white-space:pre-wrap">'
+    "<code><span>def f():\n    return 1</span><span>\n\tpass</span></code></div></div>"
+)
+
+SPACED_HTML = (
+    '<p>x&nbsp;&nbsp;&nbsp;&nbsp;y<span style="white-space: pre">\t</span>z</p>'
+    "<ul><li>a</li><li>b</li></ul>"
+    '<pre><code class="language-python">def f():\n    return 1\n\tpass</code></pre>'
+)
+
+FORMATTED = {
+    "steps": (STEPS, SELECT_STEPS, STEPS_HTML),
+    "spaces": (SPACED, SELECT_ALL, SPACED_HTML),
+}
+
+
+def check_formatted(engine: str, page, candidate: str, name: str) -> list[str]:
+    """The formatted copy keeps its structure, without styles, next to the browser's own plain text."""
+    body, restore, expected = FORMATTED[name]
+    page.set_content(PAGE.replace("__BODY__", body))
+    page.add_script_tag(content = candidate)
+    if not page.evaluate("() => SBFastCopy.engineClipboardIsMapped(window)"):
+        return []
+    sentinel = f"__{name}__"
+    prime_clipboard(page, sentinel)
+    native = read_clipboard(page, sentinel, restore)
+    page.evaluate("""() => {
+      SBFastCopy.attachThreadFastCopy(document.getElementById('v'));
+      document.getElementById('sink').addEventListener('paste', (event) => {
+        window.__html = event.clipboardData.getData('text/html');
+      });
+    }""")
+    prime_clipboard(page, sentinel)
+    plain = read_clipboard(page, sentinel, restore)
+    html = page.evaluate("() => window.__html") or ""
+    problems = []
+    if plain != native:
+        problems.append(f"{engine}/{name}: plain text {plain!r}, not the browser's {native!r}")
+    if not html.replace("\u00a0", "&nbsp;").endswith(expected):
+        problems.append(f"{engine}/{name}: formatted {html!r}, not {expected!r}")
+    return problems
+
+
 # A run that skipped every comparison would print CLEAN having proven nothing.
 EXPECTED_VERDICTS = len(CONSTRUCTS) - len(MUST_REFUSE) - len(NO_COPY)
 
@@ -346,6 +409,9 @@ def check(engine: str, candidate: str) -> Tally:
             if native is None:
                 continue
             tally.record(engine, name, verdict, native)
+
+        for name in FORMATTED:
+            problems += check_formatted(engine, page, candidate, name)
 
         safe = "".join(
             body
