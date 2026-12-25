@@ -418,6 +418,22 @@ def test_a_line_break_does_not_hide_where_a_table_starts(passage_with, heading):
     assert "\nBob90,990,90" in passage_with("Bob90", "Salary of Bob90?", "s.csv", text)
 
 
+def test_counts_that_look_like_the_years_above_them_are_no_heading(passage_with):
+    rows = [f"shop{i} | {i} | {i * 2}" for i in range(200)]
+    rows[50] = "Red Garage | 2025 | 2030"
+    text = "\n".join(["Sheet: Sales", "Shop | 2025 | 2026", *rows])
+    passage = passage_with("shop150", "Sales of shop150?", "sales.xlsx", text)
+    assert "Shop: shop150; 2025: 150; 2026: 300" in passage
+
+
+def test_missing_values_do_not_hide_where_a_table_starts(passage_with):
+    shops = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
+    staff = "\n".join(f"Ann{i} | {i + 900 if i > 5 else 'n/a'} | n/a" for i in range(150))
+    text = f"Sheet: S\nShop | Orders | Returns\n{shops}\nEmployee | Salary | Bonus\n{staff}"
+    row = "Ann90 | 990 | n/a"
+    assert row in passage_with("Ann90", "Salary of Ann90?", "s.xlsx", text)
+
+
 def test_numbers_under_a_cover_line_are_not_given_names(passage_with):
     row = "asset{i} | {i} | {i} | {i} | {i} | {i}"
     rows = "\n".join(row.format(i = i) for i in range(200))

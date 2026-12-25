@@ -8,6 +8,7 @@ import os
 import re
 from bisect import bisect_right
 from collections import Counter
+from functools import cached_property
 from itertools import accumulate, zip_longest
 from statistics import median
 from typing import NamedTuple
@@ -16,7 +17,7 @@ from . import store
 
 _DELIMITERS = {".csv": ",;\t|", ".tsv": "\t", ".psv": "|"}
 _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)?[%$€£¥]?\)?")
-_NUMBER_CELL = re.compile(r"(?:^|[,;\t|])\s*(?:[^\w\s]{1,2}\s*)?\d")
+_NUMBER_CELL = re.compile(r"(?:^|[,;\t|]) *(?:[^\w\s]{1,2} *)?\d")
 _UNIT = re.compile(r"(?<=\d)\s?[^\W\d_]{1,4}[²³.]?$")
 _STARTS_WITH_NUMBER = re.compile(r"[^\w\s]{0,2}\s?[$€£¥]?\s?\d")
 _YEAR = re.compile(r"(?:19|20)\d\d")
@@ -121,7 +122,9 @@ def _heading(
 
 
 def _shares_name(row: list[str], names: list[str]) -> bool:
-    return any(cell and cell == name for cell, name in zip(row, names))
+    return any(
+        cell and cell == name and not _YEAR.fullmatch(cell) for cell, name in zip(row, names)
+    )
 
 
 def _names_over_numbers(row: list[str], below: list[str]) -> list[str]:
@@ -172,7 +175,6 @@ class _Sheet:
         end = rf" ?(?:{mark}|$)"
         cell = rf"(?! ?(?!(?:19|20)\d\d{end})\d[\d.]*{end})[^{mark}\n]*"
         worded = re.compile(rf"^{cell}(?:{mark}{cell})*$", re.MULTILINE)
-        remarks: set[str] = set()
         for match in worded.finditer(text, self.tables[0].body):
             i = bisect_right(self.starts, match.start()) - 1
             row = self._row(i) or self.broken.get(i) or []
@@ -185,32 +187,35 @@ class _Sheet:
             shared = _shares_name(row, names)
             if shared and self._add_table(i):
                 names = self.tables[-1].names
-            elif shared or (
-                self.tables[-1].names and self._ends_table(i, row, text, mark, remarks)
-            ):
+            elif shared or (self.tables[-1].names and self._ends_table(i, row)):
                 self.tables.append(
                     _Table(self.starts[i], self.starts[i + 1], "", [], 0, frozenset())
                 )
 
-    def _ends_table(self, i: int, row: list[str], text: str, mark: str, remarks: set[str]) -> bool:
-        # The row below can be broken up by a line break in one of its cells.
-        ahead = [j for j in range(i + 1, min(i + 9, len(self.lines))) if j not in self.broken][:3]
-        found = (
-            _names_over_numbers(row, self._row(j))
-            for j in ahead
-            if _NUMBER_CELL.search(self.lines[j])
-        )
+    def _ends_table(self, i: int, row: list[str]) -> bool:
+        # The rows below can be broken up by a line break in a cell, or miss their numbers.
+        k = bisect_right(self._with_numbers, i)
+        found = (_names_over_numbers(row, self._row(j)) for j in self._with_numbers[k : k + 3])
         named = next(filter(None, found), [])
         if len(named) != 1:
             return bool(named)
         # One word over a number can be a remark such as "closed", which other rows have too.
-        if any(named[0] in table.names for table in self.tables):
-            return True
-        if named[0] not in remarks:
-            cell = rf"(?:^|{mark}) ?{re.escape(named[0])} ?(?:{mark}|$)"
-            if len(re.findall(cell, text, re.MULTILINE)) > text.count(self.lines[i]):
-                remarks.add(named[0])
-        return named[0] not in remarks
+        name = named[0]
+        known = any(name in table.names for table in self.tables)
+        return known or self._held_by[row.index(name), name] < 2
+
+    @cached_property
+    def _with_numbers(self) -> list[int]:
+        return [
+            i
+            for i, line in enumerate(self.lines)
+            if i not in self.broken and _NUMBER_CELL.search(line)
+        ]
+
+    @cached_property
+    def _held_by(self) -> Counter:
+        rows = (_cells(line, self.delimiter) for line in set(self.lines))
+        return Counter(cell for row in rows for cell in enumerate(row))
 
     def _broken_lines(self) -> dict[int, list[str]]:
         broken: dict[int, list[str]] = {}
