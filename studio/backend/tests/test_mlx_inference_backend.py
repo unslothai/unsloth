@@ -14739,7 +14739,7 @@ def test_an_allowed_vlm_reasoning_block_keeps_its_opener_when_the_closer_is_spec
 def test_a_document_keeps_text_that_spells_a_block_end(monkeypatch):
     pytest.importorskip("llguidance")
     wrapper = pytest.importorskip("mlx_lm.tokenizer_utils").TokenizerWrapper
-    from test_mlx_incremental_decode import _byte_level, _Resp, _text_backend
+    from .test_mlx_incremental_decode import _byte_level, _Resp, _text_backend
 
     tokenizer = _byte_level()
     framing = ["<|start|>", "<|message|>", "<|eom|>", "<|eot|>"]
