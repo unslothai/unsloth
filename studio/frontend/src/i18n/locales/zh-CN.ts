@@ -5944,6 +5944,7 @@ export const zhCN = {
     dropFile: "拖入文件以翻译其中的文本",
     fileNotText: "此文件中没有可翻译的文本。",
     truncated: "仅保留了前 {max} 个字符。",
+    textReplaced: "你的文本已被替换。",
     copy: "复制译文",
     copied: "已复制",
     useAsSource: "翻译此文本",
@@ -8062,6 +8063,7 @@ export const zhCN = {
       clear: "清除",
       changed: "聊天或提示词已更改。请重新打开编辑器后再保存。",
       characterChat: "角色回复不使用此提示词；“查看提示词”会显示它们实际使用的内容。深度研究仍会读取它。",
+      assistantChat: "此处的回复和深度研究遵循助手的指令，而不是此提示词；“查看提示词”会显示它们实际使用的内容。",
     },
     sampling: {
       temperature: "温度",
@@ -9364,6 +9366,7 @@ export const zhCN = {
         group: "已检查后台任务 {count} 次",
       },
       tool: { done: "已使用 {subject}", running: "正在使用 {subject}…", group: "已使用 {subject} {count} 次" },
+      denied: "未获允许：{subject}",
       stopped: "已停止",
       side: "正在侧边对话中回答…",
       failed: {

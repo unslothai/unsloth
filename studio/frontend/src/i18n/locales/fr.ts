@@ -6164,6 +6164,7 @@ export const fr = {
     dropFile: "Déposez un fichier pour traduire son texte",
     fileNotText: "Ce fichier ne contient aucun texte à traduire.",
     truncated: "Seuls les {max} premiers caractères ont été conservés.",
+    textReplaced: "Votre texte a été remplacé.",
     copy: "Copier la traduction",
     copied: "Copié",
     useAsSource: "Traduire ce texte",
@@ -8324,6 +8325,7 @@ export const fr = {
       clear: "Effacer",
       changed: "Le chat ou le prompt a changé. Rouvrez l'éditeur avant d'enregistrer.",
       characterChat: "Les réponses des personnages n'utilisent pas ce prompt ; « Voir le prompt » montre ce qu'elles utilisent. La recherche approfondie le lit toujours.",
+      assistantChat: "Ici, les réponses et la recherche approfondie suivent l'assistant, pas ce prompt ; « Voir le prompt » montre ce qu'elles utilisent.",
     },
     sampling: {
       temperature: "Température",
@@ -9645,6 +9647,7 @@ export const fr = {
         group: "A vérifié les tâches en arrière-plan {count} fois",
       },
       tool: { done: "A utilisé {subject}", running: "Utilisation de {subject}…", group: "A utilisé {subject} {count} fois" },
+      denied: "Non autorisé : {subject}",
       stopped: "arrêté",
       side: "Réponse dans le chat latéral…",
       failed: {

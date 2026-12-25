@@ -8,6 +8,7 @@ import {
   type TokenizerAndRendererExtension,
   type Tokens,
 } from "marked";
+import { cjkEmphasisForMarked } from "../../../lib/cjk-emphasis.ts";
 import {
   type ConversationMarkdownMessage,
   roleLabel,
@@ -72,6 +73,7 @@ function safeHref(raw: string): string | null {
 const MARKED_OPTIONS: MarkedExtension = {
   async: false,
   gfm: true,
+  ...cjkEmphasisForMarked,
   renderer: {
     html({ text }: Tokens.HTML | Tokens.Tag): string {
       return escapeHtml(text).replace(ALLOWED_RAW_TAG_PATTERN, "<$1$2>");

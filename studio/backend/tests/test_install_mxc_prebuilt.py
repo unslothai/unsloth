@@ -1278,3 +1278,111 @@ def test_a_wrong_sized_body_is_rejected_without_reading_it_all(
     assert destination.read_bytes() == b"archive"
     assert reply.served <= len(b"archive") + 1
     assert [url.startswith(_PUBLIC) for url in requested] == [False, True]
+
+
+def test_the_runtime_is_staged_in_a_folder_that_inherits_the_studio_permissions(
+    tmp_path, monkeypatch, official_release
+):
+    staged = []
+    real = installer.make_staging_dir
+    monkeypatch.setattr(
+        installer, "make_staging_dir", lambda *args: staged.append(real(*args)) or staged[-1]
+    )
+    assert installer.install_mxc_release(tmp_path / "rt" / "windows-x86_64")
+    assert len(staged) == 1 and staged[0].parent == (tmp_path / "rt").resolve()
+
+
+def test_a_runtime_this_account_cannot_read_is_replaced(tmp_path, monkeypatch, official_release):
+    install_dir = tmp_path / "rt" / "windows-x86_64"
+    assert installer.install_mxc_release(install_dir)
+    locked = (install_dir / "wxc-exec.exe").resolve()
+    real, denied = Path.is_file, [True]
+
+    def is_file(self, *args, **kwargs):
+        if denied[0] and self == locked:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    with pytest.raises(installer.mxc_runtime.MxcRuntimeUnavailable, match = "unreadable"):
+        installer.mxc_runtime.selected_runtime(package_root = install_dir)
+    swap = installer.swap_into_place
+
+    def swapped(stage, target):
+        denied[0] = False  # the new folder inherits the Studio folder's permissions
+        swap(stage, target)
+
+    monkeypatch.setattr(installer, "swap_into_place", swapped)
+    assert installer.install_mxc_release(install_dir) is True
+    assert installer.mxc_runtime.selected_runtime(package_root = install_dir)
+
+
+@pytest.mark.parametrize(
+    ("elevated", "blocked", "rebuilt"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_an_elevated_rerun_shares_a_runtime_only_administrators_can_read(
+    tmp_path, monkeypatch, official_release, elevated, blocked, rebuilt
+):
+    install_dir = tmp_path / "rt" / "windows-x86_64"
+    assert installer.install_mxc_release(install_dir)
+    before = {path.name: path.read_bytes() for path in install_dir.iterdir()}
+    monkeypatch.setattr(installer, "_is_elevated", lambda: elevated)
+    monkeypatch.setattr(installer, "_acl_blocks_inheritance", lambda _path: blocked)
+    monkeypatch.setattr(installer, "_download", lambda *_: pytest.fail("downloaded again"))
+    inode = install_dir.stat().st_ino
+    assert installer.install_mxc_release(install_dir) is rebuilt
+    assert (install_dir.stat().st_ino != inode) is rebuilt
+    assert {path.name: path.read_bytes() for path in install_dir.iterdir()} == before
+    assert [path.name for path in install_dir.parent.iterdir() if path.is_dir()] == [
+        install_dir.name
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason = "Windows permissions")
+def test_the_installed_runtime_inherits_its_permissions(tmp_path, official_release):
+    import tempfile
+
+    install_dir = tmp_path / "rt" / "windows-x86_64"
+    assert installer.install_mxc_release(install_dir)
+    assert not installer._acl_blocks_inheritance(install_dir)
+    # Positive control: mkdtemp folders block inheritance since Python 3.12.4.
+    assert installer._acl_blocks_inheritance(Path(tempfile.mkdtemp(dir = tmp_path)))
+
+
+def test_a_folder_only_administrators_can_read_gives_way_to_one_beside_it(
+    tmp_path, monkeypatch, official_release, capsys
+):
+    runtime = installer.mxc_runtime
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime, "_windows_release", lambda: (1, 29000, 1))
+    pin = runtime.target_pin()
+    monkeypatch.setattr(runtime, "selection", lambda: (pin, "test"))
+    first = tmp_path / "mxc-runtime" / "windows-x86_64"
+    assert installer.main(["--install-dir", str(first)]) == 0
+    assert runtime._installed_package_root() == first
+
+    real, closed = os.stat, [True]
+
+    def stat_(path, *args, **kwargs):
+        if closed[0] and Path(str(path)).parent == first:
+            raise PermissionError(13, "Access is denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(runtime.os, "stat", stat_)
+    monkeypatch.setattr(
+        installer,
+        "swap_into_place",
+        lambda stage, target, swap = installer.swap_into_place: (
+            pytest.fail("touched the closed folder") if target == first else swap(stage, target)
+        ),
+    )
+    spare = first.with_name("windows-x86_64-user")
+    assert installer.main(["--install-dir", str(first)]) == 0
+    assert "only administrators can read" in capsys.readouterr().out
+    assert runtime._installed_package_root() == spare
+    assert runtime.selected_runtime(pin = pin).path.parent == spare.resolve()
+
+    closed[0] = False
+    assert installer.main(["--install-dir", str(first)]) == 0
+    assert runtime._installed_package_root() == first and not spare.exists()
