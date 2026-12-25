@@ -23,6 +23,7 @@ from core.inference import video_minimax_h3_residency as residency_mod  # noqa: 
 from core.inference.diffusion_memory import DeviceMemory  # noqa: E402
 from test_h3_video_carve_out_host_ram import _Admitted, _cuda_torch  # noqa: E402
 from test_h3_video_preload_host_ram import GB, H3, _target, host  # noqa: E402,F401
+from utils.paths import path_utils  # noqa: E402
 from test_video_backend import (  # noqa: E402,F401
     _FakeComponentsManager,
     _FakeModularPipeline,
@@ -39,6 +40,7 @@ def _linux_nvidia(monkeypatch):
     monkeypatch.delenv(ENV, raising = False)
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: False)
+    monkeypatch.setattr(path_utils, "_is_wsl", lambda: False)
 
 
 @pytest.fixture
@@ -60,6 +62,13 @@ def _gate(**kwargs):
 
 @pytest.mark.parametrize("total_mib", [24576, 24564, 32607])  # RTX 3090, 4090, 5090
 def test_a_32_gb_pc_with_a_24_or_32_gb_card_may_load(host, card, total_mib):
+    host(total_gb = 33.4, available_gb = 29.0)
+    card(total_mib)
+    _gate()
+
+
+@pytest.mark.parametrize("total_mib", [15849, 16303, 16376])  # RTX 5060 Ti, 5080, 4060 Ti / 4080
+def test_a_32_gb_pc_with_a_16_gb_card_may_load(host, card, total_mib):
     host(total_gb = 33.4, available_gb = 29.0)
     card(total_mib)
     _gate()
@@ -134,17 +143,24 @@ def test_the_plan_the_page_downloads_first_says_so_too(
     assert ("about 40 GB of system RAM" in plan.get("incompatible_reason", "")) is refused
 
 
-def test_ram_that_other_programs_hold_does_not_count(host, card):
+@pytest.mark.parametrize("total_mib, needs", [(24576, 26), (16376, 29)])
+def test_ram_that_other_programs_hold_does_not_count(host, card, total_mib, needs):
     host(total_gb = 33.4, available_gb = 22.0)
-    card(24576)
-    with pytest.raises(RuntimeError, match = r"about 26 GB of free system RAM.*22\.5 GB of 33\.4"):
+    card(total_mib)
+    with pytest.raises(
+        RuntimeError, match = rf"about {needs} GB of free system RAM.*22\.5 GB of 33\.4"
+    ):
         _gate()
 
 
 @pytest.mark.parametrize(
     "total_gb, total_mib, kwargs, system",
     [
-        (33.4, 16376, {}, "Linux"),  # 16 GB card: too few blocks stay on it
+        (33.4, 12288, {}, "Linux"),  # 12 GB card: too few blocks stay on it
+        (33.4, 16376, {}, "40 GB set"),
+        (33.4, 16376, {}, "WSL2"),
+        (33.4, 16376, {}, "Windows"),
+        (33.4, 16376, {}, "AMD"),
         (25.2, 24576, {}, "Linux"),  # 24 GB of RAM: no such load was measured
         (33.4, 98304, {}, "Linux"),  # placed whole, not block by block
         (33.4, 24576, {"transformer_quant": "none"}, "Linux"),
@@ -162,6 +178,10 @@ def test_every_other_small_host_is_refused_as_before(
     card(total_mib)
     if system == "switch":
         monkeypatch.setenv(ENV, "0")
+    if system == "40 GB set":
+        monkeypatch.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
+    if system == "WSL2":
+        monkeypatch.setattr(path_utils, "_is_wsl", lambda: True)
     if system == "merged LoRA":
         monkeypatch.setenv(v.video_lora.SIDE_BRANCH_ENV, "0")
     monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: system == "AMD")
@@ -175,7 +195,8 @@ def test_every_other_small_host_is_refused_as_before(
     [
         (24.8, True, {}, None),  # the RTX 3090's log
         # another program holds part of the card
-        (14.0, True, {}, "36 GB of free system RAM with the 14 GB free"),
+        (14.0, True, {}, "30 GB of free system RAM with the 14 GB free"),
+        (11.0, True, {}, "39 GB of free system RAM with the 11 GB free"),
         (24.8, False, {}, "40 GB of free system RAM"),  # a hosted component fell back to bf16
         (None, True, {}, None),
         (14.0, True, {"total_gb": 67.4}, None),
@@ -200,7 +221,7 @@ def test_the_loras_own_memory_counts(host, monkeypatch):
     free = int(24.8 * GB)
     v._h3_refuse_unreleased_load(_target(), True, free, int(0.7 * GB))
     with pytest.raises(RuntimeError, match = "about 29 GB of free system RAM"):
-        v._h3_refuse_unreleased_load(_target(), True, free, 4 * GB)
+        v._h3_refuse_unreleased_load(_target(), True, free, int(9.7 * GB))
 
 
 def test_side_branch_bytes(tmp_path):
@@ -303,6 +324,82 @@ def test_the_default_clip_renders(host, fake_runtime, monkeypatch, lora_gb, bloc
     assert residency.moves == [(32, blocks)]
 
 
+@pytest.mark.parametrize(
+    "size, blocks", [((864, 480, 124), 15), ((960, 544, 124), 14), ((1344, 768, 124), None)]
+)
+def test_a_16_gb_card_renders_on_a_32_gb_pc(host, fake_runtime, monkeypatch, size, blocks):
+    host(total_gb = 33.3, available_gb = 8.0, held_gb = 21.6)
+    residency = _Residency(on_card = 7)
+    if blocks is None:  # too few blocks stay on the card for this size
+        with pytest.raises(RuntimeError, match = "needs about 37 GB available system RAM"):
+            _render(monkeypatch, residency, *size, usable_gb = 15.6)
+        return
+    with pytest.raises(_Admitted):
+        _render(monkeypatch, residency, *size, usable_gb = 15.6)
+    assert residency.moves == [(7, blocks)]
+    monkeypatch.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
+    with pytest.raises(RuntimeError, match = "GB available system RAM"):
+        _render(monkeypatch, _Residency(on_card = 7), *size, usable_gb = 15.6)
+
+
+@pytest.mark.parametrize(
+    "total_gb, env, system, size",
+    [
+        (33.3, {}, "Linux", (864, 480)),
+        (67.4, {}, "Linux", (1024, 1024)),
+        (33.3, {"UNSLOTH_H3_HOST_RELEASED_SET": "0"}, "Linux", (1024, 1024)),
+        (33.3, {ENV: "0"}, "Linux", (1024, 1024)),
+        (33.3, {}, "Windows", (1024, 1024)),
+    ],
+)
+def test_a_small_host_loads_with_the_blocks_of_the_default_clip_on_the_card(
+    host, monkeypatch, total_gb, env, system, size
+):
+    """The load gate counts on the default clip's released copies, so the load itself has to release them."""
+    host(total_gb = total_gb, available_gb = 28.0)
+    monkeypatch.setattr(platform, "system", lambda: system)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    asked = []
+
+    def budget(residency, device, *, width, height, **_kwargs):
+        asked.append((width, height))
+        return 0
+
+    monkeypatch.setattr(v, "_h3_residency_budget_bytes", budget)
+    v._h3_resident_pin_deferral(
+        H3,
+        types.SimpleNamespace(parameters = list, buffers = list),
+        "cuda",
+        te_streamed = True,
+        te_scheme = "int8",
+    )
+    assert asked == [size]
+
+
+@pytest.mark.parametrize("total_gb, deferred", [(33.3, (15, TOP + 15 * BLOCK)), (67.4, None)])
+def test_a_small_host_does_not_pin_the_blocks_a_16_gb_card_keeps(
+    host, monkeypatch, total_gb, deferred
+):
+    host(total_gb = total_gb, available_gb = 28.0)
+    monkeypatch.setattr(residency_mod, "_on_rocm", lambda: False)
+    budget = int(6.8 * GB)  # what the default clip leaves of a 16 GB card
+    assert residency_mod.h3_deferred_prefix(TOP, [BLOCK] * 50, budget) == deferred
+
+
+def test_long_clips_count_their_frames():
+    assert vmh3.h3_clip_beyond_default_gb(864, 480, 124) == 0.0
+    longest = vmh3.h3_clip_beyond_default_gb(1344, 768, 345)
+    assert longest == pytest.approx(0.914, abs = 0.01)
+    assert vmh3.h3_released_host_ram_gb(4.0, longest) == pytest.approx(31.8, abs = 0.1)
+    assert vmh3.h3_released_host_ram_gb(4.0, 50.0) == 36.0
+    assert vmh3.h3_released_host_ram_gb(0.0) == 40.0
+    assert vmh3.h3_released_host_ram_gb(3.9) == pytest.approx(36.1)
+    # 24 and 32 GB cards keep today's price for the default clip
+    assert vmh3.h3_released_host_ram_gb(14.0) == 26.0
+    assert vmh3.h3_released_host_ram_gb(19.3) == pytest.approx(20.7)
+
+
 @pytest.mark.parametrize("roomy", [False, True])
 def test_a_clip_that_needs_blocks_back_in_ram_is_refused_before_they_move(
     host, fake_runtime, monkeypatch, roomy
@@ -315,7 +412,7 @@ def test_a_clip_that_needs_blocks_back_in_ram_is_refused_before_they_move(
         assert residency.moves == [(39, 11)]
         return
     _small_host(host)
-    with pytest.raises(RuntimeError, match = "needs about 36 GB available system RAM"):
+    with pytest.raises(RuntimeError, match = "needs about 32 GB available system RAM"):
         _render(monkeypatch, residency, 1344, 768, 345)
     assert residency.moves == []
 
@@ -354,13 +451,19 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("UNSLOTH_H3_DIFFUSERS_12GB_TIER", "0")
     usual = vmh3.h3_diffusers_fit_tiers()
-    (row,) = vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :]
+    rows = vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :]
     gib = 1024**3 / GB
-    floor = vmh3.H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
-    assert (
-        floor - vmh3.h3_predicted_released_gb(row["gpu_gb"] * gib)
-        <= row["system_ram_gb"] * gib + 0.5
-    )
+    # what the smallest card of each row reads as in torch: RTX 4090, RTX 5060 Ti 16 GB
+    for row, card_gib in zip(rows, (24564 / 1024, 15849 / 1024), strict = True):
+        assert row["gpu_gb"] < card_gib
+        released = vmh3.h3_predicted_released_gb(card_gib * gib)
+        assert vmh3.h3_released_host_ram_gb(released) <= row["system_ram_gb"] * gib + 0.5
+    with monkeypatch.context() as m:
+        m.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
+        assert vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :] == rows[:1]
+    with monkeypatch.context() as m:
+        m.setattr(path_utils, "_is_wsl", lambda: True)
+        assert vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual) :] == rows[:1]
     host(total_gb = 30.1, available_gb = 29.0)  # the load refuses this PC
     assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == usual
     host(total_gb = 32.0, available_gb = 28.0)
@@ -405,7 +508,7 @@ def test_unload_after_a_refused_clip_frees_the_model(host, fake_runtime, monkeyp
     backend, weights, cleared = _loaded(
         monkeypatch, _Residency(on_card = 39), vmh3.h3_host_ram_shortfall
     )
-    with pytest.raises(RuntimeError, match = "needs about 36 GB") as refused:
+    with pytest.raises(RuntimeError, match = "needs about 32 GB") as refused:
         backend.generate(prompt = "a fox", steps = 2, width = 1344, height = 768, num_frames = 345)
     del refused
     backend.unload()
