@@ -66,6 +66,7 @@ import { grammarWarmed } from "@/components/assistant-ui/code-fence-defer";
 import {
   createGrammarPrewarm,
   type GrammarPrewarm,
+  PREWARM_DONE_MARK,
 } from "@/components/assistant-ui/grammar-prewarm";
 import { streamActive } from "@/components/assistant-ui/use-reasoning-highlight";
 import { scheduleQuietIdleTask } from "@/lib/schedule-idle-task";
@@ -2552,6 +2553,7 @@ const startGrammarPrewarm = (): void => {
         && !inputPointerHeld()
         && performance.now() - lastInputAt >= PREWARM_INPUT_QUIET_MS,
       skip: grammarWarmed,
+      finished: () => performance.mark(PREWARM_DONE_MARK),
     },
   );
   grammarPrewarm.start();
