@@ -18,7 +18,7 @@ import unsloth.models._decode_graphs as G
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 # The unset default turns graphs on for NVIDIA CUDA and gfx1151 ROCm; other ROCm archs need the flag at 1.
 rl_default = pytest.mark.skipif(
-    not G._DEFAULT_OK, reason = "RL default is NVIDIA CUDA / gfx1151 only"
+    not G._DEFAULT_OK, reason = "no visible card has decode graphs on by default for RL"
 )
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 PROMPTS = ["Once upon a time there was", "def f(x):"]
