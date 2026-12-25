@@ -292,6 +292,15 @@ def _archive_is_degraded() -> bool:
         return False
 
 
+def _archive_known_degraded() -> bool:
+    """For the price of a result: a short chat never needs the embedder, which loads for seconds."""
+    try:
+        from core.rag import conversation_archive
+        return conversation_archive.known_degraded()
+    except Exception:  # noqa: BLE001 -- unreadable flag counts as healthy
+        return False
+
+
 def _archive_write_failed() -> bool:
     try:
         from core.rag import conversation_archive
@@ -73001,7 +73010,7 @@ class LlamaCppBackend:
                         return (
                             not _iteration_can_reset
                             or not _request_uses_checkpoint(context_policy)
-                            or _archive_is_degraded()
+                            or _archive_known_degraded()
                         )
 
                     def _drop_preview(pending, headroom):
