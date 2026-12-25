@@ -36,10 +36,11 @@ def _worker(kind, root, ready):
     tempfile.tempdir = str(root / "tmp")
     reap._registry = lambda: root / "reap_staging.json"
     if kind == "audio":
-        from core.training.trainer import UnslothTrainer
+        sys.path.insert(0, str(Path(__file__).parent))
+        from test_audio_rows_arrow import tmod  # its trainer import works without Unsloth installed
 
         trainer = SimpleNamespace()
-        rows = UnslothTrainer._audio_rows(trainer, writer_batch_size = 1)
+        rows = tmod.UnslothTrainer._audio_rows(trainer, writer_batch_size = 1)
         for index in range(20):
             rows.append({"input_values": [float(index)] * 1000})
         # Open while the process is killed, as in a run; the folder goes with its trainer.
@@ -107,6 +108,11 @@ def _folders(root, kind):
 
 @pytest.mark.parametrize("kind", _KINDS)
 def test_a_force_stop_removes_only_the_stopped_runs_folder(running, kind):
+    for needed in {
+        "audio": ("torch", "transformers", "datasets"),
+        "early_stopping": ("torch",),
+    }.get(kind, ()):
+        pytest.importorskip(needed)
     proc, folder = running(kind)
     # A folder of an earlier version has no owner marker: it may be anything, so it stays.
     unmarked = folder.with_name(_KINDS[kind] + "old")
@@ -123,8 +129,8 @@ def test_a_force_stop_removes_only_the_stopped_runs_folder(running, kind):
 def test_a_crashed_run_is_cleaned_when_its_exit_is_seen(running, monkeypatch):
     import queue
 
-    proc, folder = running("audio")
-    other, live = running("audio")
+    proc, folder = running("s3")
+    other, live = running("s3")
     proc.kill()
     proc.join()
     backend = training.TrainingBackend()
@@ -133,25 +139,25 @@ def test_a_crashed_run_is_cleaned_when_its_exit_is_seen(running, monkeypatch):
     backend._proc, backend._event_queue = proc, queue.Queue()
     backend._pump_loop()
     assert not folder.exists()
-    assert other.is_alive() and list(live.glob("*.arrow")), "a second Studio's run lost its rows"
+    assert other.is_alive() and list(live.rglob("*.jsonl")), "a second Studio's run lost its files"
 
 
 def test_the_next_run_removes_what_a_power_loss_left(running):
-    proc, folder = running("audio")
+    proc, folder = running("s3")
     proc.kill()
     proc.join()
-    _, live = running("audio")
+    _, live = running("s3")
     assert not folder.exists() and live.is_dir()
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "Windows has no pid namespaces")
 def test_a_container_under_the_same_host_name_never_calls_a_live_run_dead(running, monkeypatch):
-    proc, folder = running("audio")
+    proc, folder = running("s3")
     # What a container with its own process list sees: the owner's pid does not exist there.
     monkeypatch.setattr("psutil.pid_exists", lambda pid: False)
     reap.sweep_reap_staging()
     reap.sweep_reap_staging(dead_pid = proc.pid)
-    assert list(folder.glob("*.arrow"))
+    assert list(folder.rglob("*.jsonl"))
     proc.kill()
     proc.join()
     reap.sweep_reap_staging()
