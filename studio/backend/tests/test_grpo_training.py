@@ -2215,7 +2215,6 @@ def test_grpo_reads_the_letter_of_the_right_option_from_correct(options, prompts
     assert list(mapped["answer"]) == letters
     assert _score(spec, [letters[0]] * 2, list(mapped["answer"])) == [1.0, 0.0]
     if "А" not in options[0]:
-        # Typed in by hand: no second label either.
         typed = g.build_prompt_dataset(rows, answer_column = "correct", rewards = [spec])[0]
         assert [p[-1]["content"] for p in typed["prompt"]] == prompts
 
