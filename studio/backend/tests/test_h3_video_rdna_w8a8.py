@@ -459,7 +459,16 @@ def test_a_lora_side_branch_attaches_to_the_native_linears(monkeypatch, release,
         },
         str(lora),
     )
+    # each read of a native layer's weight rebuilds all of it: 20 reads per layer made a real load 20 minutes long
+    reads, rebuild = [], type(attn.to_q).dequantized_weight
+    monkeypatch.setattr(
+        type(attn.to_q),
+        "dequantized_weight",
+        lambda self, dtype: reads.append(1) or rebuild(self, dtype),
+    )
     assert video_lora.attach_side_branch_(model, [(str(lora), 0.5)], family = "minimax-h3") == 3
+    assert not reads
+    assert attn.to_q.lora_A[video_lora.SIDE_BRANCH_ADAPTER].weight.dtype == torch.bfloat16
     out = attn.to_q.out_features
     for i, n in enumerate(("to_q", "to_k", "to_v")):
         layer = getattr(attn, n)

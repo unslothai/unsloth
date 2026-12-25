@@ -651,6 +651,7 @@ dist.destroy_process_group()
     "other, expected", [("8,8", (1, 1)), ("4,5,3,6,2,4,6,4,6", (3, 3)), ("4,4,4", (3, 3))]
 )
 def test_ddp_ranks_split_only_when_every_rank_can_reach_the_same_count(tmp_path, other, expected):
+    from spawned_exit import rank_command
     import subprocess
 
     from tests._rendezvous_port import free_port
@@ -665,7 +666,7 @@ def test_ddp_ranks_split_only_when_every_rank_can_reach_the_same_count(tmp_path,
     env.pop("UNSLOTH_TOKEN_BALANCE", None)
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", _DDP_WORKER, str(_PATH), other],
+            rank_command("-c", _DDP_WORKER, str(_PATH), other),
             env = dict(env, RANK = str(rank)),
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,

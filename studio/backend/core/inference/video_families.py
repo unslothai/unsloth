@@ -750,6 +750,9 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # Gemma3 TE counted at bf16 resident (~24.4), not its fp32 hub size.
         bf16_components_gb = (37.8, 24.4, 5.5),
         gguf_repo = "unsloth/LTX-2.3-GGUF",
+        # The repo root holds the dev files: 40 steps of four passes each, against 8 single ones for distilled/.
+        gguf_default_subdir = "distilled",
+        gguf_root_label = "dev",
         # pre-cast Gemma3-12B TE (fp32 ~49 GB on the hub, pre-cast ~13.2 GB): the biggest download win
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/LTX-2-FP8"),),
         # fp8 default; ComfyUI uses gemma_3_12B_it_fp4_mixed; hosted layerwise fp8 is nearest.

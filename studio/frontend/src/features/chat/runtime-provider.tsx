@@ -179,6 +179,7 @@ import {
   temporaryChatSettingsForRow,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { adoptChatMaxTokens, compareRowSaved, compareSettingsForRow } from "./stores/compare-settings-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 import {
   ensureResearchRunFollowed,
@@ -209,6 +210,7 @@ import {
 import {
   generationChunkCountsTowardTiming,
   generationChunkHasSubstantiveDelta,
+  generationChunksWereDropped,
   generationIsCorroboratedLive,
   generationIsSettled,
   generationReplayMetadata,
@@ -285,6 +287,7 @@ import {
   awaitStoredChatThreadWrites,
   deleteStoredChatThreads,
   ensureStoredChatThread,
+  getSettledReply,
   getStoredChatMessage,
   getStoredChatThread,
   getStoredChatThreadReadResult,
@@ -324,6 +327,7 @@ import {
   pastedTextOf,
 } from "./utils/pasted-text";
 import { annotationsOfFile } from "./utils/document-annotations";
+import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
 import {
   adoptPreStreamRunReservation,
@@ -408,7 +412,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
       toast.error(reason, { description: UNSUPPORTED_ATTACHMENT_HINT });
       throw new Error(reason);
     }
-    if (file !== state.file) state = { ...state, file };
+    if (file !== state.file) state = { ...state, file: withProjectPlace(file, projectPlaceOf(state.file)) };
     // A composite picks its adapter synchronously from the name and MIME type, and both say "video"
     // for an audio-only 3GP recording or a TypeScript .ts, so settle that from the file's own bytes
     // first, as the native readers do. Every other file goes straight through.
@@ -421,7 +425,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   private async addInspected(state: {
     file: File;
   }): Promise<PendingAttachment> {
-    const file = await classifiedAttachmentFile(state.file);
+    const file = withProjectPlace(await classifiedAttachmentFile(state.file), projectPlaceOf(state.file));
     const added = await this.delegate.add({ ...state, file });
     if (Symbol.asyncIterator in added) {
       let last: PendingAttachment | undefined;
@@ -1573,9 +1577,9 @@ function scheduleGenerationRecovery(
       nextMetadata: Record<string, unknown>,
       running: boolean,
       save = true,
+      content = rebuild(),
     ) => {
       currentMetadata = nextMetadata;
-      const content = rebuild();
       if (save) {
         await saveStoredChatMessage({
           id: storedMessage.id,
@@ -1640,6 +1644,7 @@ function scheduleGenerationRecovery(
           isMlx: runModel?.isMlx === true,
           maxTokens: run.requestPayload.max_tokens,
           completionTokens,
+          finishReason: run.finishReason,
         });
       let nextMetadata = generationRecoveryMetadata({
         current: currentMetadata,
@@ -1745,6 +1750,14 @@ function scheduleGenerationRecovery(
             identityValidated = true;
           }
           lastRun = update.run;
+          if (update.event && generationChunksWereDropped(cursor, update.event.seq)) {
+            const saved = await getSettledReply(threadId, storedMessage.id);
+            if (saved) {
+              forgetServerActiveGenerationRun(runId);
+              await commit(saved.metadata ?? {}, false, false, saved.content);
+              return;
+            }
+          }
           let advanced = false;
           let recoveredProviderCompaction: ReturnType<
             typeof toolRecovery.apply
@@ -2067,7 +2080,7 @@ function scheduleGenerationRecovery(
 
 const temporaryThreadCreation = new Map<
   string,
-  { modelId: string; modelGgufVariant: string | null | undefined; createdAt: number }
+  { modelId: string; modelGgufVariant: string | null | undefined; createdAt: number; memoryOff?: boolean }
 >();
 
 export async function ensureThreadRecord({
@@ -2082,6 +2095,7 @@ export async function ensureThreadRecord({
   createdAt,
   title,
   settings,
+  memoryOff,
 }: {
   threadId: string;
   modelType: ModelType;
@@ -2094,6 +2108,7 @@ export async function ensureThreadRecord({
   createdAt?: number;
   title?: string;
   settings?: ThreadRecord["settings"];
+  memoryOff?: boolean;
 }): Promise<void> {
   if (isChatThreadDeleted(threadId)) {
     return;
@@ -2107,11 +2122,13 @@ export async function ensureThreadRecord({
       ? modelGgufVariant
       : runtimeStateAtInit.activeGgufVariant;
   const createdAtInit = createdAt ?? Date.now();
+  const settingsAtInit = settings ?? (pairId ? compareSettingsForRow(pairId, threadId) : undefined);
   // Gate on the caller knowing the thread is new: `__LOCALID_` ids are permanent for all chats.
   const creation = {
     modelId: modelIdAtInit,
     modelGgufVariant: modelGgufVariantAtInit,
     createdAt: createdAtInit,
+    memoryOff,
   };
   if (incognitoAtInit && neverSent) {
     markThreadIncognito(threadId);
@@ -2142,11 +2159,13 @@ export async function ensureThreadRecord({
     projectId: projectId ?? null,
     archived: false,
     createdAt: createdAtInit,
-    ...(settings && { settings }),
+    ...(settingsAtInit && { settings: settingsAtInit }),
+    ...(memoryOff && { memoryOff }),
   };
 
   try {
     await saveStoredChatThread(record);
+    if (pairId) compareRowSaved(pairId);
   } catch (error) {
     // assistant-ui can overlap first-message persistence, so a concurrent create is success.
     const existingAfterRace = await getStoredChatThread(threadId).catch(
@@ -2194,6 +2213,7 @@ export async function persistTemporaryThread({
       ...(creation && {
         modelId: creation.modelId,
         modelGgufVariant: creation.modelGgufVariant,
+        memoryOff: creation.memoryOff,
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
@@ -2304,6 +2324,8 @@ function createStudioDbAdapter(
         : runtimeStateAtInit.activeGgufVariant;
       const createdAtInit = claim ? claim.createdAt : Date.now();
       const projectIdAtInit = claim ? claim.projectId : projectId;
+      const memoryOffAtInit =
+        claim && !pairId ? claim.memoryOff : runtimeStateAtInit.draftMemoryOff.includes(pairId ?? "");
       trackStoredChatThreadRecord(threadId, () =>
         ensureThreadRecord({
           threadId,
@@ -2316,6 +2338,7 @@ function createStudioDbAdapter(
           modelId: modelIdAtInit,
           modelGgufVariant: modelGgufVariantAtInit,
           createdAt: createdAtInit,
+          memoryOff: memoryOffAtInit,
         }),
       );
       // Re-key handles a running stream filed under "__default".
@@ -3943,7 +3966,7 @@ function ThreadScopedSettingsSync({
       return;
     }
     if (!enabled) {
-      // Compare panes share one composer, so they use installation defaults.
+      // Compare panes share one composer, so they start on installation defaults.
       applyThreadScopedSettings(null, null);
       return;
     }
@@ -4037,6 +4060,7 @@ function ThreadScopedSettingsSync({
             return;
           }
           paired = true;
+          adoptChatMaxTokens(activeThreadId, thread.settings);
           // Omitted fields come back as null, which is not a value to apply.
           applyThreadScopedSettings(
             activeThreadId,
@@ -4101,6 +4125,7 @@ function ThreadScopedSettingsSync({
           if (cancelled || read.signal.aborted) return;
           if (version !== getThreadSettingsEditVersion()) continue;
           if (!thread || !cacheable) return;
+          adoptChatMaxTokens(activeThreadId, thread.settings);
           applyThreadScopedSettings(
             activeThreadId,
             thread.settings ? sanitizeThreadScopedSettings(thread.settings) : null,

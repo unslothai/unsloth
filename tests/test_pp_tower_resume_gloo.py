@@ -93,6 +93,7 @@ def _train(
     tower = 0.0,
 ):
     """(first rank's result, the saved adapter)."""
+    from spawned_exit import rank_command
     from safetensors.torch import load_file
 
     drop = (
@@ -126,7 +127,7 @@ def _train(
     script, out = os.path.join(tmp, "run.py"), os.path.join(tmp, name)
     with open(script, "w") as f:
         f.write(RUN)
-    command = [sys.executable, script, os.path.join(tmp, "model"), out, resume or "-", str(tower)]
+    command = rank_command(script, os.path.join(tmp, "model"), out, resume or "-", str(tower))
     logs = [open(f"{out}.{rank}.log", "w+") for rank in range(stages)]
     procs = [
         subprocess.Popen(

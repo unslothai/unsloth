@@ -40,6 +40,14 @@ from ._optimizer_groups import (
     _trainable_token_row_ids,
 )
 
+from ._packed_rows import (
+    _PROCESSOR_TEXT_PACKING_MROPE_MODELS,
+    _dpo_padding_free_allowed,  # noqa: F401
+    _is_hybrid_linear_attention_model,
+    _packed_rows_verdict,
+    _uses_multimodal_rope,
+)
+
 # Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from .models._utils import is_bfloat16_supported
 import unsloth.optimizers.muon  # noqa: F401  (side effect: HfArgumentParser accepts --optim muon)
@@ -73,7 +81,7 @@ from unsloth.utils.packing import (
     set_relayout_min_rows,
     splits_rows_per_document,
 )
-from unsloth.utils.token_budget import install_token_budget
+from unsloth.utils.token_budget import install_token_budget, patch_length_grouped_samplers
 from unsloth_zoo.training_utils import (
     unsloth_train as _unsloth_train,
 )
@@ -96,6 +104,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+patch_length_grouped_samplers()
 
 
 class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
@@ -546,13 +556,6 @@ def _responses_only_masks_packed_rows() -> bool:
     return ok
 
 
-def _pipeline_parallel_env_requested() -> bool:
-    try:
-        return int(os.environ.get("UNSLOTH_PP_SIZE", "1").strip() or 1) > 1
-    except ValueError:
-        return False
-
-
 def _env_size_above_one(name) -> bool:
     try:
         return int(os.environ.get(name, "1").strip() or 1) > 1
@@ -916,131 +919,6 @@ def _is_text_only_eval_dataset(dataset) -> bool:
     return _is_text_only_dataset(dataset)
 
 
-def _uses_multimodal_rope(model_config) -> bool:
-    """mRoPE models build a packed mask only from 4-row position_ids; 2D ids leak across docs."""
-    if model_config is None:
-        return True  # unknown: assume the worst
-    try:
-        stack = [model_config.to_dict()]
-    except Exception:
-        return True
-    seen = 0
-    while stack:
-        node = stack.pop()
-        seen += 1
-        if seen > 10_000:
-            return True
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in ("mrope_section", "mrope_interleaved"):
-                    return True
-                if key in ("rope_type", "type") and value == "mrope":
-                    return True
-                if isinstance(value, (dict, list, tuple)):
-                    stack.append(value)
-        elif isinstance(node, (list, tuple)):
-            stack.extend(x for x in node if isinstance(x, (dict, list, tuple)))
-    return False
-
-
-_KNOWN_MODEL_PACKAGES = ("transformers", "unsloth", "unsloth_zoo", "peft")
-
-
-def _packed_rows_verdict(
-    model,
-    model_config,
-    packed_lengths = True,
-):
-    """Whether packed rows keep documents apart: None (cannot be checked), "as_is", "text_prepended" or "mixes"."""
-    import torch
-
-    if model is None or isinstance(model, str) or not isinstance(model, torch.nn.Module):
-        return None
-    target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
-    mrope = _uses_multimodal_rope(model_config)
-    known = type(target).__module__.split(".")[0] in _KNOWN_MODEL_PACKAGES
-    # The hybrid varlen shim wraps the outermost forward, so only a call through it is a packed training forward.
-    hybrid = getattr(model, "_unsloth_varlen_forward_wrapped", False)
-    if known and not hybrid and _is_hybrid_linear_attention_model(target):
-        return None
-    if splits_rows_per_document(target):
-        return None
-    config = getattr(target, "config", None)
-    text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
-    vocab = getattr(text_config, "vocab_size", None)
-    if next(target.parameters(), None) is None or not isinstance(vocab, int) or vocab < 20:
-        return None
-    if known and any(p.is_meta or hasattr(p, "ds_id") for p in target.parameters()):
-        # Offloaded or ZeRO-3 weights: a forward outside the trainer's own wrappers cannot run.
-        model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
-        if mrope and model_type not in _PROCESSOR_TEXT_PACKING_MROPE_MODELS:
-            raise RuntimeError("the weights of this mRoPE model are offloaded or partitioned")
-        return None
-    cache = getattr(target, "_unsloth_packed_rows_verdicts", None)
-    key = (getattr(text_config, "_attn_implementation", None), bool(hybrid), packed_lengths)
-    if isinstance(cache, dict) and key in cache:
-        return cache[key]
-    from .models.rl import _packing_honored, _text_prepended_position_ids
-    from .utils.packing import _install_packed_mask_position_ids
-
-    # What packing itself installs for OPT-like models, whose mask builder never sees position_ids.
-    _install_packed_mask_position_ids(target)
-
-    # Known classes probe the backbone (its head cannot mix rows); others run whole (their head may drop position_ids).
-    probes = [model if hybrid else target]
-    if known and not hybrid:
-        backbone = getattr(target, "model", None)
-        if not isinstance(backbone, torch.nn.Module):
-            backbone = getattr(target, "base_model", target)
-        if backbone is not target:
-            probes.insert(0, backbone)
-
-    def honored(position_transform):
-        for index, probe in enumerate(probes):
-            try:
-                return _packing_honored(
-                    probe,
-                    position_transform,
-                    packed_lengths = packed_lengths,
-                    compiled_blocks = not known,
-                )
-            except Exception:
-                if index == len(probes) - 1:
-                    raise
-
-    verdict = "mixes"
-    if honored(None):
-        verdict = "as_is"
-    elif mrope and honored(_text_prepended_position_ids):
-        verdict = "text_prepended"
-    try:
-        target._unsloth_packed_rows_verdicts = {**(cache or {}), key: verdict}
-        target._unsloth_packed_rows_verdict = verdict
-    except Exception:
-        pass
-    return verdict
-
-
-def _dpo_padding_free_allowed(model):
-    """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
-    if model is None or isinstance(model, str):
-        return True
-    base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
-    try:
-        # Nothing hands packed_seq_lengths to the hybrid shim or expands mRoPE position_ids on this route.
-        mixes = _is_hybrid_linear_attention_model(base) or _packed_rows_verdict(
-            model, getattr(base, "config", None), packed_lengths = False
-        ) in ("mixes", "text_prepended")
-    except Exception as error:
-        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
-        mixes = True
-    if mixes:
-        logger.warning(
-            f"Unsloth: padding_free=True ignored ({type(base).__name__} mixes tokens across packed documents)."
-        )
-    return not mixes
-
-
 def _install_text_prepended_position_ids(model):
     """Packed batches (they carry packed_seq_lengths) reach the model with [4, B, T] position_ids."""
     if getattr(model, "_unsloth_text_prepended_position_ids", False):
@@ -1059,13 +937,6 @@ def _install_text_prepended_position_ids(model):
     model.register_forward_pre_hook(pre_hook, with_kwargs = True)
     model._unsloth_text_prepended_position_ids = True
 
-
-# mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+),
-# so packed text rows get the per-document mask, exactly as with processing_class=processor.tokenizer.
-# qwen4_exp / qwen4_moe: their QSA indexer reads that mask, so block selection stays per document.
-_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset(
-    {"qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"}
-)
 
 _PROCESSOR_TEXT_PACKING_MODELS = (
     frozenset(
@@ -1110,14 +981,6 @@ _TRL_VLM_PACKING_REJECTIONS = (
 def _is_trl_vlm_packing_rejection(exc: Exception) -> bool:
     message = str(exc).lower()
     return any(msg in message for msg in _TRL_VLM_PACKING_REJECTIONS)
-
-
-_HYBRID_CONFIG_MARKERS = (
-    "linear_conv_kernel_dim",
-    "linear_key_head_dim",
-    "linear_value_head_dim",
-    "full_attention_interval",
-)
 
 
 def _delegating_module_wrappers():
@@ -1351,57 +1214,6 @@ def _is_streaming_dataset(dataset) -> bool:
     except Exception:
         pass
     return any(cls.__name__ == "IterableDataset" for cls in type(dataset).__mro__)
-
-
-def _is_hybrid_linear_attention_model(model) -> bool:
-    """Hybrid linear-attention/state-space models with causal conv1d leak state across packed
-    sequences, so they must not be packed; detected by structural evidence, not model name."""
-    if model is None:
-        return False
-
-    # Config-level: explicit hybrid layer schedule or linear-attn markers.
-    for config in (
-        getattr(model, "config", None),
-        getattr(getattr(model, "config", None), "text_config", None),
-    ):
-        if config is None:
-            continue
-        layer_types = getattr(config, "layer_types", None)
-        if isinstance(layer_types, (list, tuple)) and any(
-            isinstance(t, str) and "linear_attention" in t for t in layer_types
-        ):
-            return True
-        if any(hasattr(config, marker) for marker in _HYBRID_CONFIG_MARKERS):
-            return True
-
-    # Module-level: any recurrent / causal-conv mixer, whether or not the varlen shim can serve it.
-    modules = getattr(model, "modules", None)
-    if modules is None:
-        return _config_has_stateful_mixer(
-            getattr(model, "config", None),
-            trust_remote_code = bool(getattr(model, "trust_remote_code", False)),
-        )
-    return any(_stateful_mixer_kind(module) is not None for module in modules())
-
-
-def _config_has_stateful_mixer(config, trust_remote_code = False) -> bool:
-    # A string model= only has its config here: build it on the meta device and classify its modules.
-    if config is None or not hasattr(config, "model_type"):
-        return False
-    try:
-        import torch
-        from transformers import AutoModel, AutoModelForCausalLM
-        with torch.device("meta"):
-            try:
-                model = AutoModelForCausalLM.from_config(
-                    config, trust_remote_code = trust_remote_code
-                )
-            except Exception:
-                model = AutoModel.from_config(config, trust_remote_code = trust_remote_code)
-    except Exception:
-        # Unclassifiable remote code may hide a recurrent mixer: fail closed.
-        return bool(trust_remote_code and getattr(config, "auto_map", None))
-    return any(_stateful_mixer_kind(module) is not None for module in model.modules())
 
 
 def _resolve_string_model_config(model_name, config_arg):
@@ -2498,20 +2310,29 @@ def _patch_sft_trainer_auto_packing(trl_module):
         eval_logits_wanted = os.environ.get(
             "UNSLOTH_RETURN_LOGITS", "0"
         ) == "1" or _wants_eval_logits(original_init, args, kwargs)
-        # UNSLOTH_PP_SIZE: packed rows are not carried between pipeline stages yet (models/pp_env.py).
-        is_pipeline_parallel_env = _pipeline_parallel_env_requested()
         # Auto-off only: an explicit packing / padding_free = True is left for the capability check to refuse.
         auto_off_cp_tp = (
             _tp_cp_env_requested(cp_size)
             and not getattr(config_arg, "packing", False)
             and getattr(config_arg, "padding_free", None) is not True
         )
+        pipeline_keeps_padding = False
+        if _env_size_above_one("UNSLOTH_PP_SIZE"):
+            from .parallel_capabilities import pipeline_packs_rows
+            pipeline_keeps_padding = not pipeline_packs_rows(
+                type(self),
+                model,
+                config_arg,
+                kwargs.get("peft_config"),
+                asked = bool(getattr(config_arg, "packing", False))
+                or getattr(config_arg, "padding_free", None) is True,
+            )
         blocked = (
             (data_collator is not None)
             or is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
             or auto_off_cp_tp
+            or pipeline_keeps_padding
             or (is_processor and not processor_text_only)
             or is_auto_processor_vlm
             or is_vision_dataset
@@ -2605,7 +2426,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if (
             is_ring_context_parallel
             or ulysses_packing_blocker is not None
-            or is_pipeline_parallel_env
+            or pipeline_keeps_padding
             or boundary_blocker is not None
         ) and getattr(config_arg, "eval_packing", None):
             setattr(config_arg, "eval_packing", False)
@@ -2635,8 +2456,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 reason = (
                     f"Ulysses context parallelism: {ulysses_packing_blocker} refuses packed batches"
                 )
-            elif is_pipeline_parallel_env:
-                reason = "pipeline parallel (UNSLOTH_PP_SIZE)"
+            elif pipeline_keeps_padding:
+                reason = "pipeline parallel trains this model with padded rows only"
             elif boundary_blocker is not None:
                 reason = f"{boundary_blocker} mixes tokens across packed documents"
             elif forward_rejects_packing:
