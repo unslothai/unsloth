@@ -443,6 +443,47 @@ def test_auto_evaluation_starts_only_when_batches_wait(make, monkeypatch):
         assert trainer.data_collator.threads == threads
 
 
+def _timed_run(
+    monkeypatch,
+    without,
+    ahead,
+    steps = 40,
+):
+    """An evaluation whose steps take `without` seconds, or `ahead` once the thread prepares the batches."""
+    now = [0.0]
+    monkeypatch.setattr(prefetch.time, "perf_counter", lambda: now[0])
+    run = prefetch._Run("auto", 1, compare = True)
+    ran_ahead = 0
+    for k in range(steps):
+        with_thread = run.engaged and run.refused is None
+        ran_ahead += with_thread
+        run.waited = 0.001 if with_thread else 0.02
+        now[0] += (ahead if with_thread else without) + (5.0 if k == 0 else 0.001 * (k % 3))
+        run.step_end()
+    return run, ran_ahead
+
+
+def test_evaluation_keeps_the_thread_only_when_steps_get_shorter(monkeypatch):
+    run, ran_ahead = _timed_run(monkeypatch, 0.20, 0.18)
+    assert run.refused is None and ran_ahead == 36
+    run, ran_ahead = _timed_run(monkeypatch, 0.20, 0.21)
+    assert run.refused == "steps do not get shorter" and ran_ahead == 5
+
+
+def test_batches_stay_in_order_when_evaluation_drops_the_thread():
+    run = prefetch._Run("auto", 1, compare = True)
+    ahead = prefetch.BatchesAhead(iter(range(12)), run)
+    out = [next(ahead), next(ahead)]
+    run.engage()
+    out += [next(ahead), next(ahead)]
+    ahead.wait_idle()
+    assert len(ahead._ready) == 1
+    run.refused = "steps do not get shorter"
+    out += list(ahead)
+    ahead.close()
+    assert out == list(range(12))
+
+
 def test_arrays_and_images_count_towards_the_ram_limit():
     np = pytest.importorskip("numpy")
     image = pytest.importorskip("PIL.Image").new("RGB", (20, 10))
