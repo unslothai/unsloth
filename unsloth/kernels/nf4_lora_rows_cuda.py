@@ -43,7 +43,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     const u16* __restrict__ X, const u8* __restrict__ W, const void* __restrict__ absmax,
     const float* __restrict__ code2, const float* __restrict__ absmax2, const float* __restrict__ offset,
     const float* __restrict__ levels, const u16* __restrict__ bias, u16* __restrict__ Y,
-    const u16* __restrict__ A, const u16* __restrict__ B, float alpha,
+    const u16* __restrict__ A, const u16* __restrict__ B, const float* __restrict__ low_rank, float alpha,
     int M, int N, int K, int nested, int R, int stride, int step) {
   __shared__ u32 lut[256];
   __shared__ float scale2[256];
@@ -162,14 +162,51 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     const u16* b = B + (size_t)c * R;
     for (int q = 0; q < R; q++) lora += rank[0][q][m] * widen(b[q]);
     sum += alpha * lora;
+#elif PRE
+    float lora = 0.0f;
+    const u16* b = B + (size_t)c * R;
+    for (int q = 0; q < R; q++) lora += low_rank[8 * q + m] * widen(b[q]);
+    sum += alpha * lora;
 #endif
     if (bias) sum += widen(bias[c]);
     Y[(size_t)m * stride + c] = round16(sum);
   }
 }
+
+#if PRE
+// low_rank [R, 8] = (X @ A.T).T, 16 of R per block.
+extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_low(
+    const u16* __restrict__ X, const u16* __restrict__ A, float* __restrict__ low_rank, int M, int K, int R, int step) {
+  __shared__ float rank[SPLIT][16][8];
+  const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, g = lane >> 2, t = lane & 3, units = K / 64;
+  const u16* x = X + (size_t)min(g, M - 1) * step + 16 * t;
+  const u16* a = A + (size_t)min(16 * (int)blockIdx.x + g, R - 1) * K + 16 * t;
+  const u16* b = A + (size_t)min(16 * (int)blockIdx.x + g + 8, R - 1) * K + 16 * t;
+  float low[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  for (int u = wave; u < units; u += SPLIT) {
+    const uint4 v[2] = {*(const uint4*)(x + 64 * u), *(const uint4*)(x + 64 * u + 8)};
+    const uint4 p[2] = {*(const uint4*)(a + 64 * u), *(const uint4*)(a + 64 * u + 8)};
+    const uint4 q[2] = {*(const uint4*)(b + 64 * u), *(const uint4*)(b + 64 * u + 8)};
+#pragma unroll
+    for (int j = 0; j < 8; j += 2)
+      product(low, word(p, j), word(q, j), word(p, j + 1), word(q, j + 1), word(v, j), word(v, j + 1));
+  }
+#pragma unroll
+  for (int j = 0; j < 4; j++) rank[wave][g + 8 * (j >> 1)][2 * t + (j & 1)] = low[j];
+  __syncthreads();
+  for (int o = threadIdx.x; o < 128; o += SPLIT * 32) {
+    const int r = 16 * blockIdx.x + (o >> 3);
+    if (r >= R) continue;
+    float sum = 0.0f;
+#pragma unroll
+    for (int w = 0; w < SPLIT; w++) sum += rank[w][o >> 3][o & 7];
+    low_rank[8 * r + (o & 7)] = sum;
+  }
+}
+#endif
 """
 
-_FORCED = None  # (column tiles, splits of K, read ahead), for timing
+_FORCED = None  # (column tiles, splits of K, read ahead, X @ A in a launch before), for timing
 
 
 def _config(N, K, capability):
@@ -178,32 +215,44 @@ def _config(N, K, capability):
     units, split = K // 64, 8
     while split > 1 and units < 2 * split:
         split //= 2
-    return (2, split, 1)
+    return (2, split, 1, 0)
 
 
-def _kernel(index, bf16, config, rank_tiles):
-    wn, split, ahead = config
+def _function(name, index, bf16, config, rank_tiles):
+    wn, split, ahead, before = config
     return C.function(
         _KERNELS,
-        (index, bf16, config, rank_tiles),
+        (name, index, bf16, config, rank_tiles),
         index,
-        "nf4_lora_rows",
+        name,
         C.MATRIX_OPS + _BODY,
-        {"BF16": bf16, "WN": wn, "SPLIT": split, "AHEAD": ahead, "RT": rank_tiles},
+        _defines(bf16, config, rank_tiles),
     )
 
 
-class _Launch:
-    """Launch arguments of one weight with its adapters: only X, out and their row strides change between calls.
-    CUDA copies the values at the launch; PyDLL keeps the GIL, so no other thread writes them in between."""
+def _defines(bf16, config, rank_tiles):
+    wn, split, ahead, before = config
+    before = int(before and rank_tiles > 0)
+    return {
+        "BF16": bf16,
+        "WN": wn,
+        "SPLIT": split,
+        "AHEAD": ahead,
+        "PRE": before,
+        "RT": 0 if before else rank_tiles,
+    }
+
+
+class _Arguments:
+    """One kernel's launch: CUDA copies the values at the launch; PyDLL keeps the GIL, so no other thread writes them in
+    between."""
 
     __slots__ = ("function", "blocks", "threads", "slots", "pointers", "launch")
 
-    def __init__(self, function, blocks, threads, addresses, scale, numbers):
-        self.slots = [ctypes.c_void_p(a) for a in addresses] + [ctypes.c_float(scale)]
-        self.slots += [ctypes.c_int(n) for n in numbers]
-        self.pointers = (ctypes.c_void_p * len(self.slots))(
-            *(ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in self.slots)
+    def __init__(self, function, blocks, threads, slots):
+        self.slots = slots
+        self.pointers = (ctypes.c_void_p * len(slots))(
+            *(ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in slots)
         )
         self.function, self.blocks, self.threads = function, blocks, threads
         self.launch = C.library("cuda").cuLaunchKernel
@@ -213,23 +262,29 @@ class _Launch:
             *([ctypes.c_void_p] * 3),
         ]
 
-    def __call__(self, x, out, stride, step):
-        slots = self.slots
-        slots[0].value, slots[8].value, slots[17].value, slots[18].value = x, out, stride, step
+    def __call__(self, stream):
         code = self.launch(
-            self.function,
-            self.blocks,
-            1,
-            1,
-            self.threads,
-            1,
-            1,
-            0,
-            torch.cuda.current_stream().cuda_stream,
-            self.pointers,
-            None,
+            self.function, self.blocks, 1, 1, self.threads, 1, 1, 0, stream, self.pointers, None
         )
         C.check(code, "cuLaunchKernel")
+
+
+class _Launch:
+    """The kernel for one weight with its adapters: only X, out and their row strides change between calls."""
+
+    __slots__ = ("main", "low", "scratch")
+
+    def __init__(self, main, low, scratch):
+        self.main, self.low, self.scratch = main, low, scratch
+
+    def __call__(self, x, out, stride, step):
+        stream = torch.cuda.current_stream().cuda_stream
+        low, slots = self.low, self.main.slots
+        if low is not None:
+            low.slots[0].value, low.slots[6].value = x, step
+            low(stream)
+        slots[0].value, slots[8].value, slots[18].value, slots[19].value = x, out, stride, step
+        self.main(stream)
 
 
 def _address(t):
@@ -238,18 +293,27 @@ def _address(t):
 
 def _prepare(index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias):
     R = 0 if A is None else A.shape[0]
-    config = _config(N, K, C.arch(index))
+    config, tiles = _config(N, K, C.arch(index)), -(R // -16)
+    pointer, number = ctypes.c_void_p, ctypes.c_int
+    low = scratch = None
     with torch.cuda.device(index):
-        function = _kernel(index, bf16, config, -(R // -16))
-    tensors = (None, W, absmax, code2, absmax2, offset, levels, bias, None, A, B)
-    return _Launch(
-        function,
-        -(N // -(16 * config[0])),
-        32 * config[1],
-        [_address(t) for t in tensors],
-        scale,
-        (M, N, K, int(code2 is not None), R, 0, 0),
-    )
+        function = _function("nf4_lora_rows", index, bf16, config, tiles)
+        if config[3] and R:
+            with torch.inference_mode(False):
+                scratch = torch.empty((R, 8), dtype = torch.float32, device = A.device)
+            values = [pointer(None), pointer(A.data_ptr()), pointer(scratch.data_ptr())]
+            values += [number(n) for n in (M, K, R, 0)]
+            low = _Arguments(
+                _function("nf4_lora_low", index, bf16, config, tiles),
+                tiles,
+                32 * config[1],
+                values,
+            )
+    tensors = (None, W, absmax, code2, absmax2, offset, levels, bias, None, A, B, scratch)
+    values = [pointer(_address(t)) for t in tensors] + [ctypes.c_float(scale)]
+    values += [number(n) for n in (M, N, K, int(code2 is not None), R, 0, 0)]
+    main = _Arguments(function, -(N // -(16 * config[0])), 32 * config[1], values)
+    return _Launch(main, low, scratch)
 
 
 def nf4_lora_rows(

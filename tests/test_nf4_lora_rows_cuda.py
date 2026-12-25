@@ -32,8 +32,7 @@ def _nvrtc():
 def test_the_kernel_builds(capability, bf16, rank_tiles):
     if torch.version.cuda is None or _nvrtc() is None:
         pytest.skip("this torch brings no NVRTC")
-    wn, split, ahead = L._config(1536, 1536, capability)
-    defines = dict(BF16 = bf16, WN = wn, SPLIT = split, AHEAD = ahead, RT = rank_tiles)
+    defines = L._defines(bf16, L._config(1536, 1536, capability), rank_tiles)
     assert len(C._compile(C.MATRIX_OPS + L._BODY, C.options_for(capability, defines))) > 1000
 
 
