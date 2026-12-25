@@ -246,6 +246,24 @@ def record(examples):
     return batch
 if kind == "sft":
     trainer.data_collator = record
+cut_forwards = 0
+if cfg.get("cut"):  # one process whose training batches are cut as the pipeline driver cuts them
+    from unsloth.models.pp_driver import _hidden, cut, plan_cuts
+    from transformers.modeling_outputs import BaseModelOutputWithPast
+    decoder = next(m for m in model.modules() if hasattr(m, "embed_tokens") and hasattr(m, "layers"))
+    whole_forward = decoder.forward
+    def in_pieces(input_ids = None, **kwargs):
+        global cut_forwards
+        kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        if kwargs.get("use_cache") or input_ids is None or {"past_key_values", "inputs_embeds"} & set(kwargs):
+            return whole_forward(input_ids = input_ids, **kwargs)
+        kwargs["input_ids"], rows = input_ids, input_ids.shape[0]
+        cuts = plan_cuts(kwargs, rows, input_ids.shape[1], 4)
+        pieces = [_hidden(whole_forward(**part)) for part in cut(kwargs, cuts, rows)]
+        cut_forwards += len(pieces) > 1
+        dim = 1 if cuts is not None and cuts[0] == "documents" else 0
+        return BaseModelOutputWithPast(last_hidden_state = torch.cat(pieces, dim = dim))
+    decoder.__dict__["forward"] = in_pieces
 trainer.train()
 evals = {}
 predict = trainer.prediction_step
@@ -263,7 +281,7 @@ from unsloth.models._block_compile import get_block_compile_stats
 torch.save(
     dict(
         times = times, compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
-        layer_runs = layer_runs,
+        layer_runs = layer_runs, cut_forwards = cut_forwards,
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
         weights = {n: whole(p.detach()) for n, p in named().items()},
         stage = str(stage), fold = dict(getattr(stage, "__dict__", {}).get("_unsloth_fold_stats") or {}),
@@ -461,12 +479,11 @@ def same_training(
     one,
     limit = 2e-5,
     loss = 1e-5,
-    later = None,
 ):
-    """`later`: the limit once the weights have been updated, where rounding has already moved them apart."""
+    """`limit`: one number, or one per update (rounding moves the weights apart), the last for the weights too."""
     import pytest
 
-    later = limit if later is None else later
+    limits = limit if isinstance(limit, tuple) else (limit,)
 
     assert one["loss"]
     for res in ranks:
@@ -477,6 +494,6 @@ def same_training(
         assert ("eval_loss" in res["evals"]) == ("eval_loss" in one["evals"])
     assert one["grads"]
     for step, want in one["grads"].items():
-        allowed = later if step else limit
+        allowed = limits[min(step, len(limits) - 1)]
         close(merged(ranks, "grads", step), want, allowed, f"gradients of step {step}")
-    close(merged(ranks, "weights"), one["weights"], later, "weights")
+    close(merged(ranks, "weights"), one["weights"], limits[-1], "weights")

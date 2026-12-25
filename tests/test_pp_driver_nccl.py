@@ -20,9 +20,9 @@ needs_two_gpus = pytest.mark.skipif(
 GRPO = dict(
     num_generations = 4, max_completion_length = 12, max_prompt_length = 64, beta = 0.1, learning_rate = 1e-2
 )
-# One GPU alone, its batches cut into the micro-batches of the two stages, drifts by 3.01% of the gradient norm after two
-# updates (Gemma 3 GRPO, bf16, RTX 3090). The two stages gave the same bits as that run.
-AFTER_UPDATE = 3.5e-2
+# What cutting its batches alone moves one GPU by after 0, 1 and 2 updates: 0.36%, 1.65% and 3.01% of the gradient norm
+# (Gemma 3 GRPO, bf16, RTX 3090). Two stages gave the same bits as that cut run.
+CUT_DRIFT = (5e-3, 2e-2, 3.5e-2)
 CASES = {
     "sft_padding_free": (
         "sft",
@@ -61,7 +61,12 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
     ):  # rollouts take the fast one-token step on every stage
         stats = two[1]["driver"]
         assert stats["fast_decode_steps"] == stats["decode_steps"] > 0, stats
-    same_training(two, one, limit = 3e-2, loss = 5e-3, later = AFTER_UPDATE)
+    if trainer != "sft" and family not in MOE:
+        # Same micro-batches, same bits: what two stages add on their own.
+        [cut] = train(str(tmp_path), "cut", path, gpus = "0", cut = True, **kw)
+        assert cut["cut_forwards"] > 0
+        same_training(two, cut, limit = 1e-3, loss = 1e-5)
+    same_training(two, one, limit = CUT_DRIFT if trainer == "grpo" else 3e-2, loss = 5e-3)
 
 
 @needs_two_gpus
@@ -75,4 +80,4 @@ def test_pp2_multimodal_checkpoint_on_text_matches_one_gpu(trainer, family, tmp_
     kw = dict(trainer = trainer, args = GRPO if trainer == "grpo" else {}, rows = 40, gc = "default")
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
-    same_training(two, one, limit = 3e-2, loss = 5e-3, later = AFTER_UPDATE)
+    same_training(two, one, limit = CUT_DRIFT if trainer == "grpo" else 3e-2, loss = 5e-3)
