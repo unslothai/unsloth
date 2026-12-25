@@ -35,7 +35,6 @@ def test_every_install_in_the_code_is_read():
     assert not ds.stale_versions(REPO_ROOT), "a pin moved: update dependency_snapshot_reviewed.json"
 
     files = {site.file for site in sites}
-    # A finder that stops reading one of the languages must not pass on an empty list.
     for expected in (
         "install.sh",
         "install.ps1",
@@ -97,7 +96,6 @@ def test_a_new_install_is_found(tmp_path, file, code):
 UNREADABLE = [
     (PYTHON_FILE, 'subprocess.run([sys.executable, "-m", "pip", "install", pick_a_package()])'),
     (PYTHON_FILE, 'def h(names):\n    subprocess.run(["pip", "install", *names])'),
-    # A name that leads nowhere, and an expression that only looks like an index address.
     (
         PYTHON_FILE,
         'def k(x):\n    for x in x:\n        subprocess.run(["pip", "install", "-U", x])\nk(k)',
@@ -105,7 +103,6 @@ UNREADABLE = [
     (PYTHON_FILE, 'subprocess.run(["pip", "install", specs_for(index_url)])'),
     ("install.sh", 'uv pip install "$(pick_a_package)"'),
     ("studio/setup.ps1", "Fast-Install $pickedAtRunTime"),
-    # Readable, but without a version: a person decides once whether that is meant.
     ("install.sh", "uv pip install fake-package"),
 ]
 
@@ -337,7 +334,6 @@ def test_the_workflow_is_safe_to_hold_a_write_token():
     assert set(triggers) == {"push", "schedule", "workflow_dispatch"}
     assert set(triggers["push"]["branches"]) == {"main", "pip"}
     assert document["permissions"] == {"contents": "read"}
-    # Runs of `main`, `pip` and the schedule replace each other's snapshot, so they share one queue.
     assert document["concurrency"] == {
         "group": "${{ github.workflow }}",
         "cancel-in-progress": False,
@@ -345,7 +341,6 @@ def test_the_workflow_is_safe_to_hold_a_write_token():
     build, submit = document["jobs"]["build"], document["jobs"]["submit"]
     assert "permissions" not in build and submit["permissions"] == {"contents": "write"}
     assert submit["needs"] == "build"
-    # The pip branch is data: nothing in it is run, and it never reaches the job that can write.
     runs = [step.get("run", "") for step in build["steps"]]
     assert sum("pip-branch" in run for run in runs) == 1
     assert not any("pip-branch/" in run for run in runs)

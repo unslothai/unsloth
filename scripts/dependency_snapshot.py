@@ -4,8 +4,7 @@
 
 """Finds Python installs in code, and submits them with the `pip` branch to Dependabot.
 
-Dependabot alerts read only the default branch's manifests, so this also reads the `pip` branch
-and the installs in our code. The scanned trees are only parsed, never imported or run."""
+The scanned trees are only parsed, never imported or run."""
 
 from __future__ import annotations
 
@@ -65,7 +64,6 @@ NOT_A_PACKAGE = re.compile(
 )
 
 
-# A requirement file, or the same words again in a retry callback.
 NO_WORD = re.compile(r"'-r', |^\*retry$")
 
 
@@ -127,7 +125,6 @@ def read_tokens(tokens: list) -> tuple[list, list, list, bool]:
     dropped = []
     skip = False
     names = reviewed()["unpinned_packages"]
-    # The command itself, when it was read as part of a variable.
     while "install" in tokens and tokens[tokens.index("install") - 1] == "pip":
         at = tokens.index("install")
         tokens = tokens[: at - (2 if tokens[at - 2 : at - 1] == ["uv"] else 1)] + tokens[at + 1 :]
@@ -162,7 +159,6 @@ def read_tokens(tokens: list) -> tuple[list, list, list, bool]:
         else:
             unread.append(word)
     if not (specs or unread or params):
-        # Nothing is left of this command: say so, unless it was a requirement file or our own package.
         unread = [t for t in dropped if not re.search(r"\.txt'|^f?[\"']?unsloth", t)]
     return list(dict.fromkeys(specs)), list(dict.fromkeys(unread)), params, no_deps
 
@@ -462,7 +458,7 @@ class Reader:
             if isinstance(above, ast.Lambda):
                 a = above.args
                 if node.id in [p.arg for p in (*a.args, *a.kwonlyargs, a.vararg) if p]:
-                    return []  # a retry callback: it gets the same words again
+                    return []
             above = scope.module.parent.get(above)
         values, where = self._values(node.id, scope)
         out = [t for v in values for t in self.read(v, where)]
@@ -658,7 +654,6 @@ def python_sites(tree: Tree) -> list:
         tokens = [t for e in first for t in reader.read(e, scope)]
         extra, returned = _follow(reader, module, node, scope) if is_command else ([], False)
         if not returned and all(isinstance(t, str) and t.startswith("-") for t in tokens + extra):
-            # Only options were read: a word that led nowhere must not look like an empty install.
             words = [e for e in first if not isinstance(e, ast.Constant)]
             tokens += [Unread(t) for t in map(reader._text, words) if not NO_WORD.search(t)]
         site, params = _site(module, node, tokens + extra)
@@ -935,7 +930,6 @@ def _expand(
             full = word[: match.start()] + value + word[match.end() :]
             out += _expand(full, names, depth + 1) if SHELL_VARIABLE.search(full) else [full]
     out = list(dict.fromkeys(out))[:MAX_CHOICES]
-    # A list in one string (`PINS="a==1 b==2"`) is several packages.
     out = [
         w
         for t in out
@@ -945,7 +939,6 @@ def _expand(
     ]
     if depth:
         return out or [Unread(word)]
-    # Other values of a variable are often tests or messages: keep what reads as a requirement.
     plausible = [t for t in out if isinstance(t, str) and not t.startswith("-") and _plausible(t)]
     flags = [t for t in out if isinstance(t, str) and re.fullmatch(r"--?[a-z][\w-]*(=.*)?", t)]
     if plausible or flags:
@@ -976,7 +969,6 @@ def shell_installs(
     names: dict | None,
     command = SHELL_INSTALL,
 ) -> list:
-    """Token lists of every install command in one logical line (names None: a line Python runs)."""
     out = []
     for match in command.finditer(line):
         if names is not None and _quoted(line, match.end() - 1):
@@ -1028,7 +1020,6 @@ def shell_sites(root: Path) -> list:
                         done.add(where)
                         caller = re.compile(rf"(?<![\w-]){re.escape(where)}(?![\w-])")
                         pending.append((caller, where))
-        # Python embedded in a script: the reader above does not parse it.
         for number, line, where in owners:
             if re.search(r"[\"']pip[\"'],\s*[\"']install[\"']", line):
                 sites.append(Site(rel, number, where, [], ["embedded Python install"]))
@@ -1122,7 +1113,6 @@ def normalize(spec: str) -> str | None:
 
 
 def pin_pairs(text: str) -> set:
-    """(name, version) of each `name==version` line, without its +local part. A name can have several versions."""
     found = re.findall(rf"^({NAME})(?:\[[^\]]*\])?==([^\s;\\]+)", text, re.M)
     return {(canonical(name), version.split("+")[0]) for name, version in found}
 
@@ -1160,7 +1150,6 @@ class Resolver:
                 env = {
                     **os.environ,
                     "MACOSX_DEPLOYMENT_TARGET": "15.0",
-                    # Any Python can resolve for another one; the workflow's egress block refuses the download.
                     "UV_PYTHON_DOWNLOADS": "never",
                 }
                 done = subprocess.run(command, capture_output = True, text = True, env = env, cwd = tmp)
@@ -1204,9 +1193,7 @@ class Resolver:
                     # Recorded, so the build fails rather than passing without this platform.
                     self.failed.append(f"{specs}: {platform}: {problem[-600:]}")
                     return found
-            if (
-                found or not problems
-            ):  # nothing found, no problem: its markers name no platform here
+            if found or not problems:
                 return found
         exact = parse_pins("\n".join(specs))
         if len(exact) == len(specs):
@@ -1236,7 +1223,6 @@ def resolve_sites(sites: list, resolver: Resolver) -> dict:
     return out
 
 
-# cuXXX extras are left out: they only repeat torch pins that main's pyproject.toml has too.
 PIP_BRANCH_EXTRAS = (
     "studio", "s3", "gguf", "triton", "huggingface", "huggingfacenotorch", "base", "eval",
     "windows", "amd", "intel-gpu-torch",
@@ -1359,7 +1345,6 @@ def build_manifests(
     sites, unknown = tree_installs(main_tree)
     unknown_all += [f"main: {u}" for u in unknown]
     covered = main_requirement_pins(main_tree)
-    # Versions main's alerts already name are left out of the pip lists.
     on_main = set(covered)
     listed: set = set()
     for file, rows in resolve_sites(sites, resolver).items():
@@ -1386,7 +1371,6 @@ def build_manifests(
         specs = [s for s in map(normalize, specs) if s]
         if not no_deps:
             return kind, specs, resolver.resolve(specs, list(PLATFORMS), False, limit)
-        # Pins for different platforms may exclude each other: read them one by one.
         found = [resolver.resolve([s], list(PLATFORMS), True) for s in specs]
         return kind, specs, set().union(*found)
 
