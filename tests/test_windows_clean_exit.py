@@ -47,7 +47,7 @@ def run(
 def old_torch(tmp_path):
     folder = tmp_path / "torch" / "_dynamo"
     folder.mkdir(parents = True)
-    (tmp_path / "torch" / "__init__.py").write_text("")
+    (tmp_path / "torch" / "__init__.py").write_text("__version__ = '2.11.0+rocm7.14.0'\n")
     (folder / "__init__.py").write_text("from . import config\n")
     (folder / "config.py").write_text("use_recursive_dict_tags_for_guards = True\nother = True\n")
     return tmp_path
@@ -76,6 +76,12 @@ def test_the_option_is_off_once_the_compiler_loads(old_torch, platform):
         "other": True,
         "left": 0,
     }
+
+
+@pytest.mark.parametrize("version, on", [("2.9.1", False), ("2.12.0", True), ("3.1.0a0", True)])
+def test_only_the_versions_that_crash(old_torch, version, on):
+    (old_torch / "torch" / "__init__.py").write_text(f"__version__ = '{version}'\n")
+    assert run(LATER, folder = old_torch)["option"] is on
 
 
 def test_it_also_works_after_the_compiler_loaded(old_torch):

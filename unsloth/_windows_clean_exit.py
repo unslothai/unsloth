@@ -5,6 +5,7 @@
 trained with torch.compile. The place is the callback of one guard option, which PyTorch 2.12 turned off again."""
 
 import importlib.util
+import re
 import sys
 
 CONFIG = "torch._dynamo.config"
@@ -12,6 +13,9 @@ OPTION = "use_recursive_dict_tags_for_guards"
 
 
 def turn_option_off(config):
+    version = re.match(r"(\d+)\.(\d+)", str(getattr(sys.modules.get("torch"), "__version__", "")))
+    if version is None or not (2, 9) <= (int(version[1]), int(version[2])) <= (2, 11):
+        return
     if getattr(config, OPTION, False) is True:
         setattr(config, OPTION, False)
 
