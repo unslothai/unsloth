@@ -34,10 +34,12 @@ class Tokenizer:
 
 @pytest.fixture(autouse = True)
 def _no_card(monkeypatch, tmp_path):
-    import torchao.float8.inference as hardware
+    import torchao.float8.inference as inference
+    import torchao.quantization.quant_api as quant_api
 
-    for check in ("is_sm_at_least_89", "is_MI300"):
-        monkeypatch.setattr(hardware, check, lambda: True, raising = False)
+    for module in (inference, quant_api):  # each holds its own reference
+        for check in ("is_sm_at_least_89", "is_MI300"):
+            monkeypatch.setattr(module, check, lambda: True, raising = False)
     monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *args, **kwargs: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "NoGPU")
     monkeypatch.setattr(zoo_saving, "_active_merge_device", lambda: "cpu")
