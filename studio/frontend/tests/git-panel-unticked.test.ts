@@ -133,6 +133,7 @@ function openStudio(folders: Record<string, Folder>) {
       "../stores/diff-prefs-store": {
         useDiffPrefsStore: Object.assign(() => ({}), { setState() {} }),
       },
+      "../utils/moved-files-toast": {},
       "../utils/project-files": {
         splitProjectPath: (path: string) => ({ name: path, dir: "" }),
       },

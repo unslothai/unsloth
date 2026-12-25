@@ -30,7 +30,6 @@ def _gate(**kw):
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = False,
         capability = (8, 9),
     )
     args.update(kw)
@@ -105,11 +104,7 @@ def test_explicit_off_still_wins(monkeypatch, env, pick):
         ),
         (
             dict(hosted_int8 = False),
-            "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser without adapters",
-        ),
-        (
-            dict(adapters = True),
-            "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser without adapters",
+            "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser",
         ),
     ],
 )
@@ -261,6 +256,34 @@ def test_first_steps_run_the_16bit_kernel_then_int8(monkeypatch):
     pipe.scheduler._step_index = None
     calls.clear()
     assert _equal(_run(model), ref) and not calls
+
+
+def test_the_int8_kernel_gets_the_lora_projections(monkeypatch):
+    # side-branch LoRA: the wrapped projections run before the attention call, so INT8 sees what 16-bit attention sees
+    peft = pytest.importorskip("peft")
+    model, off, calls = _int8_model(monkeypatch)
+    native, seen = I8.int8_attention_impl, []
+    monkeypatch.setattr(
+        I8, "int8_attention_impl", lambda *a, **k: seen.append(a[:3]) or native(*a, **k)
+    )
+    _run(model)
+    plain = seen[:]
+    seen.clear()
+    config = peft.LoraConfig(r = 2, target_modules = ["to_q", "to_k", "to_v"], init_lora_weights = False)
+    for m in (model, off):
+        torch.manual_seed(3)
+        peft.inject_adapter_in_model(config, m)
+    _run(model)
+    exact = []
+    for m in A._h3_attention_modules(off):
+        for name in ("to_q", "to_k", "to_v"):
+            getattr(m, name).register_forward_hook(lambda _m, _a, out: exact.append(out))
+    _run(off)
+    # value reaches the kernel exactly as the wrapped projection returned it (query and key get norm + RoPE on top)
+    assert len(seen) == len(plain) == 3 and len(exact) == 9
+    first = seen[0][2].flatten(2)
+    assert torch.equal(first, exact[2])
+    assert not torch.equal(first, plain[0][2].flatten(2))
 
 
 def test_a_render_that_begins_later_still_runs_n_exact_steps(monkeypatch):
@@ -718,6 +741,14 @@ def _windows_probe_runs_at_the_first_render(monkeypatch, model, saved, check, in
     assert load() == 50 and len(probes) == 2 and A.run_gfx1151_video_probe(model, log) is None
 
 
+class _SideBranch(torch.nn.Module):
+    """What PEFT's LoRA layer looks like from outside: the wrapped layer is ``base_layer``."""
+
+    def __init__(self, base):
+        super().__init__()
+        self.base_layer = base
+
+
 def _gfx1151_video_load(monkeypatch, times):
     import logging
     import sys
@@ -866,6 +897,25 @@ def test_other_rocm_cards_keep_16_bit_attention_over_a_streamed_denoiser(monkeyp
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
     assert install(resident = False) == 0 and not raced
     assert install() == (50 if arch == "gfx1151" else 0)
+
+
+def test_gfx1151_video_takes_int8_with_a_side_branch_lora(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
+    # the hosted W8A8 layers are the wrapped ones: the PEFT layer itself is no RDNA linear and has no codes
+    monkeypatch.setattr(gemm, "rdna_native_rotated", lambda p: hasattr(p, "weight_q"))
+    for attn in saved:
+        for name in ("to_q", "to_k", "to_v"):
+            setattr(attn, name, _SideBranch(getattr(attn, name)))
+    assert install() == 50 and len(raced) == 1
+    for m, proc in saved.items():
+        m.set_processor(proc)
+    first = next(iter(saved))
+    first.to_q.base_layer.weight_q = SimpleNamespace(device = torch.device("cuda:0"))
+    assert install() == 0  # the codes of one layer sit on another card
 
 
 def test_gfx1151_video_race_reruns_when_the_kernel_layout_changes(monkeypatch):

@@ -10,6 +10,8 @@ import operator
 import re
 import secrets
 import unicodedata
+from bisect import bisect_left
+from collections import defaultdict
 from collections.abc import Callable
 from contextvars import ContextVar
 from html.parser import HTMLParser
@@ -3306,6 +3308,86 @@ def _read_disclosures(
     return opened, closed
 
 
+# React sends late parts hidden, then a script call names the placeholder each one replaces
+_REACT_MOVE = re.compile(r'\$R([CRS])\("([^"]+)","([^"]+)"')
+_REACT_TOKEN = re.compile(
+    r'<(?:!--(?:(?P<end>/[$&]-->)|[$&][?!~]?-->(?P<slot><template id="([^"]+)"></template>)?)?'
+    r'|template id="(?P<segment>[^"]+)"></template>'
+    r"|(?P<raw>script|style|textarea|title)\b"
+    r"|(?P<close>/?)(?P<tag>div|table|tbody|tr|colgroup|svg|math)\b)",
+    re.IGNORECASE,
+)
+_REACT_PART = re.compile(
+    r"<(?:(?:div|table) hidden|(?<=<table hidden><)(?:tbody|tr|colgroup)"
+    r'|(?:svg|math) aria-hidden="true" style="display:none") id="([^"]+)">'
+)
+
+
+def _place_streamed_parts(source_html: str) -> str:
+    if _REACT_MOVE.search(source_html) is None:
+        return source_html
+    part_for: dict[str, str] = {}
+    slots: dict[str, tuple[int, int]] = {}
+    parts: dict[str, tuple[int, int, int, int]] = {}
+    boundaries: list[tuple[str, int] | None] = []
+    open_tags: dict[str, list[tuple[str, int, int] | None]] = defaultdict(list)
+    pos = 0
+    while (token := _REACT_TOKEN.search(source_html, pos)) is not None:
+        start, pos = token.span()
+        if token["raw"]:
+            end = re.compile(f"</{token['raw']}", re.IGNORECASE).search(source_html, pos)
+            if end is None:
+                break
+            if token["raw"].lower() == "script":
+                for kind, first, second in _REACT_MOVE.findall(source_html, pos, end.start()):
+                    slot, part = (second, first) if kind == "S" else (first, second)
+                    part_for.setdefault(slot, part)
+            pos = end.end()
+        elif token["tag"]:
+            opened = open_tags[token["tag"].lower()]
+            if not token["close"]:
+                part = _REACT_PART.match(source_html, start)
+                opened.append((part[1], start, part.end()) if part else None)
+            elif opened and (part := opened.pop()):
+                parts.setdefault(
+                    part[0], (*part[1:], start, source_html.find(">", pos, pos + 99) + 1 or pos)
+                )
+        elif token["segment"]:
+            slots.setdefault(token["segment"], (start, pos))
+        elif token["end"]:
+            if boundaries and (slot := boundaries.pop()):
+                slots.setdefault(slot[0], (slot[1], start))
+        elif token[0] != "<!--":
+            boundaries.append((token[3], token.start("slot")) if token["slot"] else None)
+        else:
+            pos = source_html.find("-->", start + 2) + 3
+            if pos < 3:
+                break
+
+    slot_for = {part: slot for slot, part in part_for.items() if slot in slots and part in parts}
+    cuts = []
+    for part, slot in slot_for.items():
+        opening, inner, closing, closed = parts[part]
+        cuts += [(*slots[slot], (inner, closing)), (opening, closed, None)]
+    cuts.sort()
+    starts = [cut[0] for cut in cuts]
+    out = []
+    spans = [(0, len(source_html))]
+    while spans:
+        lo, hi = spans.pop()
+        at = bisect_left(starts, lo)
+        if at == len(cuts) or starts[at] >= hi:
+            out.append(source_html[lo:hi])
+            continue
+        start, end, moved_in = cuts[at]
+        cuts[at] = (start, end, None)
+        out.append(source_html[lo:start])
+        spans.append((end, hi))
+        if moved_in:
+            spans.append(moved_in)
+    return "".join(out)
+
+
 def html_to_markdown(
     source_html: str,
     *,
@@ -3315,6 +3397,7 @@ def html_to_markdown(
 ) -> str:
     """convert HTML to Markdown; main_content prefers a dominant article or main subtree, site_links records same-site links without changing output, and max_span_chars limits generated table cells."""
     source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
+    source_html = _place_streamed_parts(source_html)
     source_html = _LONG_DECIMAL_REF.sub(_short_decimal_ref, source_html)
     span_limit = 2 * len(source_html)
     if max_span_chars is not None:

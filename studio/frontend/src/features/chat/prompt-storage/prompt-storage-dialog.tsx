@@ -24,6 +24,7 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { authFetch } from "@/features/auth";
 import {
   SANDBOX_FILE_TOOLS,
+  folderSession,
   isSandboxToolResult,
   sandboxFilePath,
 } from "@/components/assistant-ui/sandbox-files";
@@ -691,11 +692,11 @@ async function withSandboxImages(content: unknown): Promise<unknown> {
       ) {
         return [part];
       }
-      const { sessionId, images } = result as { text: string; sessionId: string; images: unknown[] };
+      const { images } = result as typeof result & { images: unknown[] };
       const pictures = await Promise.all(
         images
           .filter((name): name is string => typeof name === "string" && name.length > 0)
-          .map((name) => sandboxImageMarkdown(sessionId, name)),
+          .map((name) => sandboxImageMarkdown(folderSession(result), name)),
       );
       return [part, ...pictures.map((text) => ({ type: "text", text }))];
     }),
