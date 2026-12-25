@@ -156,16 +156,17 @@ def _active(layer: Any, x: Any) -> Any:
 
 def _owns_output(base: Any) -> bool:
     """Whether ``base`` allocates every output it returns and nothing can have kept it: a Linear class whose forward we
-    know, with no hook and no forward of its own (either may hold, share or return a view of a buffer)."""
+    know, with no forward of its own and no hook, global ones included."""
     import torch
 
     known = type(base) is torch.nn.Linear or type(base).__name__ in _ALLOCATING
-    return known and "forward" not in base.__dict__ and not _hooked(base)
+    if not known or "forward" in base.__dict__ or _hooked(base):
+        return False
+    return not torch.nn.modules.module._global_forward_hooks
 
 
 def _in_place(out: Any) -> bool:
-    """Radeon only: its addmm spends most of its time on the copy (gfx1151). An RTX 4080 Super gains nothing in compiled
-    layers and loses 8% in eager ones, so NVIDIA, CPU and MPS keep ``torch.addmm``."""
+    """Radeon only: an RTX 4080 Super gains nothing in compiled layers and loses 8% in eager ones."""
     return _OP[0] is not None and out.device.type == "cuda"
 
 
@@ -176,9 +177,8 @@ def _addmm(
     own: bool,
     alpha: float = 1,
 ) -> Any:
-    """``out + alpha * h @ up^T`` with ``torch.addmm``'s bits. Out of place, addmm first copies ``out`` (its GEMM reads
-    and writes the result), so on Radeon the GEMM runs on ``out`` directly where nothing else can read it. Eager: only
-    with ``own``. Compiled: the copy is written down and Inductor drops it when it can prove that."""
+    """``out + alpha * h @ up^T`` with ``torch.addmm``'s bits, on Radeon without its copy of ``out`` where nothing else
+    can read it: eager with ``own``; compiled, Inductor drops the ``clone`` when it can prove that."""
     import torch
 
     compiling = _thread_compiling()

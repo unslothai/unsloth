@@ -373,11 +373,14 @@ def _radeon(monkeypatch):
     monkeypatch.setattr(la, "_in_place", lambda out: True)
 
 
-def _keeps(base, kind):
+def _keeps(monkeypatch, base, kind):
     """Make ``base`` hand out a tensor something else still reads; what it reads."""
     kept = []
     if kind == "hook":
         base.register_forward_hook(lambda _m, _a, out: kept.append(out))
+    elif kind == "global hook":
+        keep = lambda m, _a, out: kept.append(out) if m is base else None  # noqa: E731
+        monkeypatch.setattr(torch.nn.modules.module, "_global_forward_hooks", {0: keep})
     elif kind == "own forward":  # a shared buffer, returned as a view
         buf = base(torch.randn(6, 64)).detach()
         kept.append(buf)
@@ -430,12 +433,12 @@ def test_the_sum_runs_in_the_base_outputs_memory_with_the_same_bits(
     assert torch.equal(got, want)
 
 
-@pytest.mark.parametrize("kind", ["hook", "own forward", "subclass"])
+@pytest.mark.parametrize("kind", ["hook", "global hook", "own forward", "subclass"])
 def test_a_base_output_with_another_reader_is_not_written(monkeypatch, kind):
     _radeon(monkeypatch)
     m = _model()
     x = torch.randn(6, 64)
-    want_kept = _keeps(m[0].base_layer, kind)
+    want_kept = _keeps(monkeypatch, m[0].base_layer, kind)
     with torch.no_grad():
         first = m(x)
         before = want_kept[0].clone()
