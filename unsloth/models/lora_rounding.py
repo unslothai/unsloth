@@ -175,6 +175,51 @@ def int_grid(bits):
     return (None, 1.0, -(2.0 ** (bits - 1)), 2.0 ** (bits - 1) - 1)
 
 
+@torch.no_grad()
+def int4_scales(merged, delta, size):
+    """The scale that each group of `size` weights of a row was stored with in symmetric INT4: NaN for a group that was not, 0
+    for zeros. `merged`: 16-bit rows of that base plus `delta`, the LoRA's part of them, or None for a layer without a LoRA."""
+    want = merged.float()
+    base = want if delta is None else want - delta
+    want, base = (x.reshape(len(x), -1, size) for x in (want, base))
+    # Storing the base in 16 bits moved a weight by half a step of bf16 at most, and a merge that rounds by chance by one more;
+    # near 0 the steps of fp16 stay at 2**-24. Weights trained in another way than by a LoRA are further off.
+    slack = want.abs() * ((0.51 if delta is None else 1.51) / 128) + 2.0**-23
+    top = base.abs().amax(2, keepdim = True)
+    scale = torch.full_like(top, math.nan)
+    for largest in (7, 8):
+        codes = (base * (largest / top)).nan_to_num_(nan = 0.0).round_()
+        # Each weight leaves a range for the scale: one scale has to be in all of them.
+        low = ((base.abs() - slack) / codes.abs()).amax(2, keepdim = True)
+        high = ((base.abs() + slack) / codes.abs()).amin(2, keepdim = True)
+        found = (low <= high) & (codes.amax(2, keepdim = True) < 8)
+        squares = codes.square().sum(2, keepdim = True).clamp_(min = 1)
+        fit = (base * codes).sum(2, keepdim = True) / squares
+        scale = torch.where(found, fit.clamp(low, high), scale)
+    return scale[..., 0]
+
+
+@torch.no_grad()
+def keep_int4_scales(merged, delta_rows, scale):
+    """`scale` ([rows, groups]), which a quantizer chose for `merged` = INT4 base + LoRA, with the scales of the base put back;
+    None for another base. The quantizer divides the largest weight by 7.5, which no code reaches: INT4 weights would move
+    to a grid that is 7% off. A group that outgrew its scale by more than a code keeps the new one."""
+    rows, cols = merged.shape
+    out = scale.clone()
+    step = max(1, (_CHUNK_ELEMENTS >> 3) // cols)
+    for start in range(0, rows, step):
+        part = slice(start, min(start + step, rows))
+        delta = delta_rows(part.start, part.stop).to(merged.device) if delta_rows else None
+        old = int4_scales(merged[part], delta, cols // scale.shape[1]).to(scale.dtype)
+        # The first rows decide for the tensor.
+        if start == 0 and old.isnan().float().mean() > 0.1:
+            return None
+        lowest, highest = merged[part].float().reshape(*old.shape, -1).aminmax(dim = 2)
+        fits = (old > 0) & (lowest >= -9 * old) & (highest <= 8 * old)
+        out[part] = torch.where(fits, old, scale[part])
+    return out
+
+
 def _step(values, grid):
     """Distance to the next value of `grid` away from zero, for float32 values."""
     if grid[0] is None:

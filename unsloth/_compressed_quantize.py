@@ -375,6 +375,69 @@ def _lora_rounding():
     return rounding
 
 
+def _linear_layers(model, path):
+    """(name, module, weight, LoRA rows) of the merged model's Linear layers: rows start to stop of the LoRA merged into the
+    weight, or None for a layer without one. `path`: the factors of that LoRA, if any."""
+    import contextlib
+    import torch
+    from safetensors import safe_open
+
+    with safe_open(path, "pt") if path else contextlib.nullcontext({}) as factors:
+        names = set(factors.keys())
+        for name, module in model.named_modules():
+            if not isinstance(module, torch.nn.Linear):
+                continue
+            weight, lora = module.weight, None
+            if f"{name}.lora_A" in names:
+                A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
+                if tuple(weight.shape) != (B.shape[0], A.shape[1]):
+                    continue
+                lora = lambda start, stop, A = A, B = B: B[start:stop] @ A
+            yield name, module, weight, lora
+
+
+def _is_int4(args):
+    return (
+        str(getattr(args.type, "value", args.type)) == "int"
+        and args.num_bits == 4
+        and args.symmetric
+    )
+
+
+def _base_groups(model, path, scheme):
+    """`scheme` with the groups of a base that was stored in INT4 with smaller groups, else None. Gemma 4 QAT has a scale for
+    every 32 weights, the W4A16 preset one for 128: no scale of 128 weights gives those back."""
+    import torch
+    from collections import Counter
+    from compressed_tensors.quantization import preset_name_to_scheme
+
+    layout, rounding = preset_name_to_scheme(scheme, ["Linear"]), _lora_rounding()
+    size, found = layout.weights.group_size, Counter()
+    if not (_is_int4(layout.weights) and rounding.keep_lora_enabled()):
+        return None
+    with torch.no_grad():
+        for _, _, weight, lora in _linear_layers(model, path):
+            if weight.is_meta:
+                continue
+            rows = weight[:64]
+            delta = lora(0, len(rows)) if lora else None
+            for groups in (size, size // 2, size // 4):
+                if rows.shape[1] % groups:
+                    continue
+                if rounding.int4_scales(rows, delta, groups).isnan().float().mean() <= 0.1:
+                    found[groups] += 1
+                    break
+    kept = max(found, key = found.get, default = size)
+    if kept == size:
+        return None
+    print(
+        f"Unsloth: this model came with a scale for every {kept} weights: kept in the export.",
+        flush = True,
+    )
+    layout.weights.group_size = kept
+    return layout
+
+
 def _grid(module, rounding):
     """(scale per weight, grid) of a module's quantized weight, or None for a format not known here."""
     import torch
@@ -411,26 +474,33 @@ def _grid(module, rounding):
 
 def _keep_lora(model, path):
     """Round the merged weights of a base that already sat on the export's grid so that the LoRA in `path` survives.
-    Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are."""
+    Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are.
+    INT4 layers first get the scales of their base back, with or without a LoRA."""
     import torch
     from compressed_tensors.utils import update_offload_parameter
-    from safetensors import safe_open
 
     rounding = _lora_rounding()
+    layers = [m for m in model.modules() if getattr(m, "weight_scale", None) is not None]
+    int4 = any(_is_int4(m.quantization_scheme.weights) for m in layers)
+    if not (rounding.keep_lora_enabled() and (path or int4)):
+        return 0
     done = 0
-    with safe_open(path, "pt") as factors, torch.no_grad():
-        names = {key[: -len(".lora_A")] for key in factors.keys() if key.endswith(".lora_A")}
-        for name, module in model.named_modules():
-            if name not in names or getattr(module, "weight_scale", None) is None:
+    with torch.no_grad():
+        for name, module, weight, lora in _linear_layers(model, path):
+            scale = getattr(module, "weight_scale", None)
+            if scale is None:
                 continue
-            weight, grid = module.weight, _grid(module, rounding)
-            A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
-            if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):
+            args = module.quantization_scheme.weights
+            groups = weight.shape[1] // (args.group_size or weight.shape[1])
+            if _is_int4(args) and scale.shape == (len(weight), groups):
+                scale = rounding.keep_int4_scales(weight.data, lora, scale.data)
+                if scale is not None:
+                    update_offload_parameter(module, "weight_scale", scale)
+            grid = _grid(module, rounding) if lora else None
+            if grid is None:
                 continue
             scale, grid = grid
-            rounded = rounding.round_merged_on_grid(
-                weight.data, lambda start, stop: B[start:stop] @ A, scale, grid, name
-            )
+            rounded = rounding.round_merged_on_grid(weight.data, lora, scale, grid, name)
             if rounded is not None:
                 if type(module._parameters) is dict and not hasattr(module, "_hf_hook"):
                     # Not a copy into the old weight, whose pages are those of the checkpoint file.
@@ -550,7 +620,21 @@ def _export(args):
     ignore = compressed_ignore_patterns(config)
     moe_kwargs = {"moe_calibrate_all_experts": True} if is_moe else {}
 
+    try:
+        groups = _base_groups(model, args.lora, args.scheme)
+    except Exception as e:
+        if args.or_cpu and _out_of_memory(e):
+            raise
+        groups = None
+        print(
+            f"Unsloth: could not look for the groups of an INT4 model ({type(e).__name__}: {e}); "
+            f"the export uses those of {args.scheme}.",
+            flush = True,
+        )
+
     def _make_recipe():
+        if groups is not None:
+            return QuantizationModifier(config_groups = {"group_0": groups}, ignore = ignore)
         return QuantizationModifier(targets = "Linear", scheme = args.scheme, ignore = ignore)
 
     if args.needs_calibration:
@@ -607,23 +691,24 @@ def _export(args):
         # Without a processor, oneshot loads the tokenizer a second time.
         oneshot(model = model, recipe = _make_recipe(), processor = tokenizer)
 
-    if args.lora:
-        try:
-            kept = _keep_lora(model, args.lora)
-        except Exception as e:
-            if args.or_cpu and _out_of_memory(e):
-                raise
-            kept = 0
-            print(
-                f"Unsloth: could not round for the LoRA ({type(e).__name__}: {e}); a small LoRA can be rounded away "
-                "when the model was trained on weights of this same format.",
-                flush = True,
-            )
-        if kept:
-            print(
-                f"Unsloth: {kept} layers already were in this format before training; rounded them so that the LoRA is kept.",
-                flush = True,
-            )
+    try:
+        kept = _keep_lora(model, args.lora)
+    except Exception as e:
+        if args.or_cpu and _out_of_memory(e):
+            raise
+        kept = 0
+        print(
+            f"Unsloth: could not round for the LoRA ({type(e).__name__}: {e}); a small LoRA can be rounded away "
+            "when the model was trained on weights of this same format."
+            if args.lora
+            else f"Unsloth: could not keep the scales of an INT4 model ({type(e).__name__}: {e}); it gets new ones.",
+            flush = True,
+        )
+    if kept:
+        print(
+            f"Unsloth: {kept} layers already were in this format before training; rounded them so that the LoRA is kept.",
+            flush = True,
+        )
 
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}

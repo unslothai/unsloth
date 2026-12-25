@@ -3,7 +3,10 @@
 
 """FP8 / FP4 / INT8 exports of a model that was trained in that very format keep a LoRA smaller than half a step."""
 
+import argparse
 import importlib.util
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -216,3 +219,104 @@ def test_the_report_leaves_out_layers_that_are_kept(on_grid):
     assert len(survival.lora_quant_survival(net, "FP8_DYNAMIC")) == 1
     kept = survival.lora_quant_survival(net, "FP8_DYNAMIC", keeps_on_grid = True)
     assert (kept is None) == on_grid
+
+
+def _int4_layer(weight, size = 128):
+    """A model with `weight` and the scales the quantizer gives it, and a function for the weights it then writes."""
+    quantization = pytest.importorskip("compressed_tensors.quantization")
+    from compressed_tensors.quantization.lifecycle.forward import fake_quantize
+    from compressed_tensors.quantization.utils import calculate_qparams
+
+    args = quantization.QuantizationArgs(
+        num_bits = 4, type = "int", symmetric = True, strategy = "group", group_size = size
+    )
+    groups = weight.reshape(len(weight), -1, size)
+    scale = calculate_qparams(groups.amin(-1), groups.amax(-1), args)[0].to(torch.bfloat16)
+    model = nn.Module()
+    model.proj = nn.Linear(weight.shape[1], len(weight), bias = False, dtype = torch.bfloat16)
+    model.proj.weight.data = weight.to(torch.bfloat16)
+    model.proj.weight_scale = nn.Parameter(scale, requires_grad = False)
+    model.proj.quantization_scheme = quantization.QuantizationScheme(
+        targets = ["Linear"], weights = args
+    )
+
+    def written():
+        weight, scale = model.proj.weight.data.float(), model.proj.weight_scale.data.float()
+        return fake_quantize(weight, scale, torch.zeros_like(scale), args)
+
+    return model, written
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("size", [32, 128])
+@pytest.mark.parametrize("lora", [0.0, 0.003])
+def test_an_int4_export_keeps_the_scales_of_its_base(tmp_path, lora, size, dtype):
+    child = _load("_compressed_quantize.py")
+    weight = _weight()
+    weight[48:] = 0
+    first, written = _int4_layer(weight, size)
+    base, scale = written(), first.proj.weight_scale.data
+    factors, delta = _factors(base, lora, "proj")
+    safetensors.save_file(factors, tmp_path / "lora.safetensors")
+    merged = base.to(dtype)
+    if lora:
+        # A merge rounds a light LoRA by chance.
+        merged = rounding.round_16bit(base + delta, rounding.sample_rows(base), dtype, "proj")
+    model, written = _int4_layer(merged.float(), size)
+    assert not torch.equal(model.proj.weight_scale.data, scale)
+    child._keep_lora(model, str(tmp_path / "lora.safetensors") if lora else "")
+    kept = (model.proj.weight_scale.data == scale)[:48].float().mean()
+    if lora:
+        assert kept > 0.9 and 0.85 < _share(written(), base, delta) < 1.15
+    else:
+        assert kept == 1 and torch.equal(written(), base)
+
+
+def test_int4_scales_that_do_not_fit_stay_new():
+    first, written = _int4_layer(_weight())
+    base, scale = written(), first.proj.weight_scale.data
+    delta = torch.zeros_like(base)
+    delta[3, 5] = 20 * scale[3, 0].float()
+    new = _int4_layer(base + delta)[0].proj.weight_scale.data
+    merged = (base + delta).to(torch.bfloat16)
+    kept = rounding.keep_int4_scales(merged, lambda i, j: delta[i:j], new)
+    assert kept[3, 0] == new[3, 0] != scale[3, 0]
+    assert (kept == scale).sum() == scale.numel() - 1
+    # Weights that were never INT4, and an update without its factors (DoRA, full finetuning), which must not be rounded away.
+    assert rounding.keep_int4_scales(_weight().to(torch.bfloat16), None, new) is None
+    trained = (base + _factors(base, 0.003, "proj")[1]).to(torch.bfloat16)
+    assert rounding.keep_int4_scales(trained, None, new) is None
+
+
+@pytest.mark.parametrize("size", [32, 128, None])
+def test_an_int4_export_keeps_the_groups_of_its_base(tmp_path, size, monkeypatch):
+    child = _load("_compressed_quantize.py")
+    model, written = _int4_layer(_weight(), size or 128)
+    if size is not None:
+        model.proj.weight.data = written().to(torch.bfloat16)
+    seen = {}
+    fake = types.ModuleType("llmcompressor.modifiers.quantization")
+    fake.QuantizationModifier = lambda **recipe: seen.update(recipe)
+    fake.oneshot = lambda **_: None
+    for name in ("llmcompressor", "llmcompressor.modifiers", fake.__name__):
+        monkeypatch.setitem(sys.modules, name, fake)
+    monkeypatch.setattr(child, "_use_the_cpu_without_a_card", lambda: False)
+    monkeypatch.setattr(child, "_from_pretrained", lambda *_: model)
+    monkeypatch.setattr(child, "_keep_lora", lambda model, path: seen.update(path = path) or 0)
+    model.save_pretrained = lambda out, **_: Path(out, "config.json").write_text(
+        '{"quantization_config": {}}'
+    )
+
+    def export(scheme):
+        seen.clear()
+        names = "is_vlm trust_remote_code trust_remote_code_tokenizer needs_calibration or_cpu"
+        args = dict.fromkeys(names.split(), False) | dict(lora = "", variant = "", scheme = scheme)
+        child._export(argparse.Namespace(model = str(tmp_path), out = str(tmp_path / "out"), **args))
+        assert seen["path"] == ""
+        return seen
+
+    groups = export("W4A16").get("config_groups")
+    assert (groups and groups["group_0"].weights.group_size) == (32 if size == 32 else None)
+    assert export("W8A16")["scheme"] == "W8A16"
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
+    assert export("W4A16")["scheme"] == "W4A16"
