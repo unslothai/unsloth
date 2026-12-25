@@ -20,6 +20,7 @@ _NUMBER = re.compile(r"[-+(]?\s*(?:[$€£¥]\s*)?\d[\d.,\s]*(?:[eE][-+]?\d+\s*)
 _NUMBER_CELL = re.compile(r"(?:^|[,;\t|]) *(?:[^\w\s]{1,2} *)?\d")
 _UNIT = re.compile(r"(?<=\d)\s?[^\W\d_]{1,4}[²³.]?$")
 _STARTS_WITH_NUMBER = re.compile(r"[^\w\s]{0,2}\s?[$€£¥]?\s?\d")
+_DATE = re.compile(r"\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b|\d{1,2}:\d\d\b")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _MISSING = frozenset(
     "n/a na nan none null unknown tbd - -- – — ? #n/a #null! #num! #name? #ref! #div/0! #value!".split()
@@ -82,6 +83,8 @@ def _heading(
     if end is None or any(_is_amount(cell) or cell.lower() in _MISSING for cell in rows[end - 1]):
         return None
     names, first = rows[end - 1], end - 1
+    if any(_DATE.match(c) and _DATE.match(v) for row in rows[end:] for c, v in zip(names, row)):
+        return None
     for row in rows[end:]:
         if any(map(_is_number, row)) or not any(
             cell and _is_number(value)
@@ -128,7 +131,12 @@ def _shares_name(row: list[str], names: list[str]) -> bool:
 
 
 def _names_over_numbers(row: list[str], below: list[str]) -> list[str]:
-    named = [cell for cell, value in zip(row, below) if cell and _is_amount(value)]
+    # A date over a date is a row of the table; over a number it can be a column name.
+    named = [
+        cell
+        for cell, value in zip(row, below)
+        if cell and (_is_amount(value) or (_DATE.match(value) and not _DATE.match(cell)))
+    ]
     lowered = {cell.lower() for cell in named}
     if len(lowered) < len(named) or lowered & _MISSING:
         return []
@@ -341,7 +349,7 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
         if any(
             i in table.numeric
             and cell.lower() not in _MISSING
-            and not _STARTS_WITH_NUMBER.match(cell)
+            and (_DATE.match(cell) or not _STARTS_WITH_NUMBER.match(cell))
             for i, (_, cell) in enumerate(named)
             if cell
         ):

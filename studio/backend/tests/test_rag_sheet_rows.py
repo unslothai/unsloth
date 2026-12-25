@@ -434,6 +434,27 @@ def test_missing_values_do_not_hide_where_a_table_starts(passage_with):
     assert row in passage_with("Ann90", "Salary of Ann90?", "s.xlsx", text)
 
 
+def test_a_later_table_of_dates_ends_the_first(passage_with):
+    shops = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
+    staff = "\n".join(f"Ann{i} | 1990-01-{i % 28 + 1:02} | 2025-01-01" for i in range(150))
+    text = f"Sheet: S\nShop | Orders | Returns\n{shops}\nEmployee | Born | Started\n{staff}"
+    row = "Ann90 | 1990-01-07 | 2025-01-01"
+    assert row in passage_with("Ann90", "When did Ann90 start?", "s.xlsx", text)
+
+
+def test_a_first_row_of_dates_is_no_heading(passage_with):
+    rows = "\n".join(f"Ann{i} | 1990-01-{i % 28 + 1:02} | 2025-01-01" for i in range(150))
+    text = f"Sheet: S\nEmployee\n{rows}"
+    assert passage_with("Ann90", "When did Ann90 start?", "s.xlsx", text) in text
+
+
+def test_dates_are_column_names_over_numbers_and_values_in_rows(passage_with):
+    rows = "\n".join(f"shop{i} | 2026-03-{i % 28 + 1:02} | {i} | {i * 2}" for i in range(200))
+    text = f"Sheet: S\nShop | Opened | 2026-01-01 | 2026-02-01\n{rows}"
+    passage = passage_with("shop150", "Sales of shop150?", "s.xlsx", text)
+    assert "Shop: shop150; Opened: 2026-03-11; 2026-01-01: 150; 2026-02-01: 300" in passage
+
+
 def test_numbers_under_a_cover_line_are_not_given_names(passage_with):
     row = "asset{i} | {i} | {i} | {i} | {i} | {i}"
     rows = "\n".join(row.format(i = i) for i in range(200))
