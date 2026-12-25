@@ -10,7 +10,13 @@ import sys
 import sysconfig
 from typing import Callable, Optional
 
-from utils.hardware.windows_repair import _UV_INDEX_LINE, _UV_TRUE, _dist_version, _release
+from utils.hardware.windows_repair import (
+    _UV_INDEX_LINE,
+    _UV_TRUE,
+    _dist_version,
+    _release,
+    _user_index_in_env,
+)
 
 # First torch with the fused MPS (prefill) attention kernel; diffusion_attention.mps_prefill_supported agrees.
 MAC_FUSED_ATTENTION_TORCH = (2, 13)
@@ -77,10 +83,7 @@ def _installer_admits_managed_torch(environ = os.environ) -> bool:
         return False
     if environ.get("UV_EXCLUDE_NEWER") or environ.get("UV_EXCLUDE_NEWER_PACKAGE"):
         return False
-    if any(
-        environ.get(name)
-        for name in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
-    ):
+    if _user_index_in_env(environ):
         return False
     for path in _uv_config_files(environ):
         try:

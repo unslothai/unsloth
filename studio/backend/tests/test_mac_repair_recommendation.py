@@ -120,6 +120,15 @@ def test_an_index_pin_mirror_or_offline_uv_closes_the_route(monkeypatch, tmp_pat
     assert _route(monkeypatch, {"HOME": str(tmp_path), **extra}) is False
 
 
+def test_a_mirror_inherited_from_the_installer_is_not_the_users(monkeypatch, tmp_path):
+    env = {
+        "HOME": str(tmp_path),
+        "UV_DEFAULT_INDEX": "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple",
+    }
+    assert _route(monkeypatch, env) is False
+    assert _route(monkeypatch, {**env, "_UNSLOTH_MIRROR_PROBED": "1"}) is True
+
+
 @pytest.mark.parametrize(
     "where",
     ["user", "explicit", "project", "xdg_dirs"],

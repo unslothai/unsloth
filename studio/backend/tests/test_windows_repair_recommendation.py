@@ -150,6 +150,40 @@ def test_a_package_mirror_or_offline_uv_closes_the_route(monkeypatch, env):
     assert wr._managed_route_host(env) is False
 
 
+_MIRROR = wr._INSTALLER_PYPI_MIRROR
+
+
+@pytest.mark.parametrize(
+    ("env", "eligible"),
+    [
+        ({"UV_DEFAULT_INDEX": _MIRROR, "_UNSLOTH_MIRROR_PROBED": "1"}, True),
+        ({"UV_DEFAULT_INDEX": _MIRROR}, False),
+        ({"UV_DEFAULT_INDEX": "https://own.example/simple", "_UNSLOTH_MIRROR_PROBED": "1"}, False),
+        (
+            {
+                "UV_DEFAULT_INDEX": _MIRROR,
+                "_UNSLOTH_MIRROR_PROBED": "1",
+                "UV_INDEX": "https://own.example",
+            },
+            False,
+        ),
+    ],
+)
+def test_a_mirror_inherited_from_the_installer_is_not_the_users(monkeypatch, env, eligible):
+    # A Studio the installer starts keeps the installer's UV_DEFAULT_INDEX.
+    monkeypatch.setattr(wr._platform, "machine", lambda: "AMD64")
+    assert wr._managed_route_host(env) is eligible
+
+
+@pytest.mark.parametrize(
+    "script", ["install.ps1", "install.sh", "studio/setup.ps1", "studio/setup.sh"]
+)
+def test_the_installer_mirror_is_the_one_the_installers_pick(script):
+    source = (Path(__file__).resolve().parents[3] / script).read_text(encoding = "utf-8")
+    host = _MIRROR.removesuffix("/pypi/web/simple")
+    assert host in source and "/pypi/web/simple" in source
+
+
 def test_an_index_in_the_uv_config_file_closes_the_route(monkeypatch, tmp_path):
     monkeypatch.setattr(wr._platform, "machine", lambda: "AMD64")
     (tmp_path / "uv").mkdir()
