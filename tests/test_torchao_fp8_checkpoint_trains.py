@@ -87,11 +87,19 @@ def _adapter(folder, checkpoint):
 def test_both_loaders_prepare_the_checkpoint(
     monkeypatch, tmp_path, no_hardware_check, fresh_allow_list, entry, mode, adapter
 ):
-    from transformers import Qwen3ForCausalLM
+    from transformers import Qwen3ForCausalLM, Trainer
 
     checkpoint = _checkpoint(tmp_path, mode)
     name = _adapter(tmp_path, checkpoint) if adapter else checkpoint
     fresh_allow_list.ALLOWED_CLASSES.pop("PerBlock", None)
+
+    # What the real FastLanguageModel load leaves behind and attaching an adapter checks.
+    def _fast_inner_training_loop(*_args, **_kwargs):
+        raise AssertionError("no training here")
+
+    monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")
+    if entry == "FastLanguageModel":
+        monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
 
     # The part that needs an accelerator, reduced to what it does to the weights.
     def load(model_name, **_kwargs):
