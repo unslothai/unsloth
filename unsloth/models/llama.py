@@ -4116,8 +4116,7 @@ def restore_transformers_family(model_types):
 
 @contextlib.contextmanager
 def stock_transformers_family(model_types):
-    """transformers' own classes while FastModel compiles a family. Afterwards the gated methods go back for a model
-    FastLanguageModel loaded earlier; the new model never runs them (they act on marked modules only)."""
+    """transformers' own classes while FastModel compiles a family; then the gated methods return if a loaded model uses them."""
     removed = restore_transformers_family(model_types)
     try:
         yield

@@ -6825,7 +6825,7 @@ def _is_full_finetuning(model):
 
 
 def _mark_new_model_path(model, new_model_path):
-    """Record which loader built this model. UNSLOTH_USE_NEW_MODEL is process wide and every load rewrites it, so with two models (a DPO / GRPO reference, a teacher) the first one took the second one's LoRA path: its layers then ran Unsloth's fast forwards without the rotary embedding those need."""
+    """Record which loader built this model: UNSLOTH_USE_NEW_MODEL is process wide and every load rewrites it."""
     try:
         model._unsloth_new_model_path = bool(new_model_path)
     except Exception:
@@ -6834,7 +6834,7 @@ def _mark_new_model_path(model, new_model_path):
 
 
 def _is_new_model_path(model):
-    """The model's own answer when the stamp exists; UNSLOTH_USE_NEW_MODEL describes the last load, so it is only the fallback for a model this process never stamped."""
+    """The model's own stamp; UNSLOTH_USE_NEW_MODEL (the last load) decides only for a model without one."""
     new_model_path = getattr(model, "_unsloth_new_model_path", None)
     if new_model_path is None:
         return os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1"
