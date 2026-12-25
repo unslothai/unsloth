@@ -161,7 +161,8 @@ def test_finished_training_results_remain_private_and_successor_clears_them(trai
     backend.loss_history.append(4.0)
     jobs.refresh_job_owner(backend)
     assert backend.job_account is None
-    assert run_as(BOB, backend.get_training_status)[1].loss != 4.0
+    assert run_as(BOB, lambda: backend.trainer.training_progress).loss != 4.0
+    assert run_as(ALICE, lambda: backend.trainer.training_progress).loss == 4.0
     run_as(BOB, backend.reserve_start_request, "bob", "b")
     assert backend.loss_history == []
     assert backend._progress.status_message != "Alice done"
