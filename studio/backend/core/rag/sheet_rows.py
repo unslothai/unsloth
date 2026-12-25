@@ -35,8 +35,12 @@ def _cells(line: str, delimiter: str | None) -> list[str]:
     return [cell.strip() for cell in re.sub(r"^\| ", " | ", line).split(" | ")]
 
 
+def _is_count(cell: str) -> bool:
+    return bool(_NUMBER.fullmatch(cell))
+
+
 def _is_number(cell: str) -> bool:
-    return bool(_NUMBER.fullmatch(cell)) and not _YEAR.fullmatch(cell)
+    return _is_count(cell) and not _YEAR.fullmatch(cell)
 
 
 class _Table(NamedTuple):
@@ -45,6 +49,7 @@ class _Table(NamedTuple):
     heading: str
     names: list[str]
     width: int
+    numeric: frozenset[int]
 
 
 def _may_continue(rows: list[list[str]], i: int, width: int) -> bool:
@@ -59,7 +64,7 @@ def _may_continue(rows: list[list[str]], i: int, width: int) -> bool:
 
 def _heading(
     lines: list[str], delimiter: str | None, above: list[list[str]]
-) -> tuple[int, list[str], int] | None:
+) -> tuple[int, list[str], int, frozenset[int]] | None:
     rows = [_cells(line, delimiter) for line in lines]
     filled = [[i for i, cell in enumerate(row) if cell] for row in rows]
     wide = median([columns[-1] for columns in filled if len(columns) > 1] or [0])
@@ -99,7 +104,13 @@ def _heading(
             worded and len(halves) == 2 and halves[0] == halves[1] and sum(halves) - 1 == width
         ):
             return None
-    return end, names, width
+    columns = [
+        [cell for cell in column if cell] for column in zip_longest(*rows[end:], fillvalue = "")
+    ]
+    numeric = frozenset(
+        i for i, cells in enumerate(columns) if sum(map(_is_count, cells)) * 2 > len(cells)
+    )
+    return end, names, width, numeric
 
 
 def _shares_name(row: list[str], names: list[str]) -> bool:
@@ -149,7 +160,7 @@ class _Sheet:
         self.broken = self._broken_lines()
         if not self._add_table(0):
             # Its rows still keep near matches in other sheets from being written out.
-            self.tables.append(_Table(0, 0, "", [], 0))
+            self.tables.append(_Table(0, 0, "", [], 0, frozenset()))
             return
         names, mark = self.tables[0].names, re.escape(self.delimiter or "|")
         end = rf" ?(?:{mark}|$)"
@@ -172,7 +183,9 @@ class _Sheet:
                 (self._row(i + 1) if i + 1 < len(self.lines) else None) or [],
                 above is not None and sum(map(bool, above)) < 2,
             ):
-                self.tables.append(_Table(self.starts[i], self.starts[i + 1], "", [], 0))
+                self.tables.append(
+                    _Table(self.starts[i], self.starts[i + 1], "", [], 0, frozenset())
+                )
 
     def _broken_lines(self) -> set[int]:
         broken: set[int] = set()
@@ -196,10 +209,12 @@ class _Sheet:
         above = [self._row(i) or [] for i in range(max(0, first - 3), first)]
         found = _heading(lines, self.delimiter, above)
         if found:
-            end, names, width = found
+            end, names, width, numeric = found
             heading = "\n".join(lines[:end]).strip("\n")
             body = self.starts[first + end]
-            self.tables.append(_Table(body - len(heading) - 1, body, heading, names, width))
+            self.tables.append(
+                _Table(body - len(heading) - 1, body, heading, names, width, numeric)
+            )
         return bool(found)
 
     def table_at(self, offset: int) -> _Table:
@@ -285,6 +300,13 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
         named = list(zip_longest(table.names, cells, fillvalue = ""))
         # Under a cover line or a merged heading some columns of numbers have no name.
         if any(_is_number(cell) and not name for name, cell in named[1:]):
+            continue
+        # A word below numbers belongs to another table, or a mark inside a cell moved it there.
+        if any(
+            i in table.numeric and cell.lower() not in _MISSING and not re.search(r"\d", cell)
+            for i, (_, cell) in enumerate(named)
+            if cell
+        ):
             continue
         line = "; ".join(f"{name}: {cell}" if name else cell for name, cell in named if cell)
         if len(line) <= room:

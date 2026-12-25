@@ -253,6 +253,7 @@ def test_a_quote_never_closed_does_not_stop_the_search(passage_with):
         "Blue Garage | Moved from\nRed Garage, last month | 7 | 8",
         "Blue Garage | Moved from\nthe old\nRed Garage, last month | 7 | 8",
         "Red Garage | North | East | 7 | 8 | 9",
+        "Red Garage | North | East | 7 | 8",
     ],
 )
 def test_marks_inside_a_cell_do_not_shift_the_names(passage_with, row):
@@ -322,6 +323,21 @@ def test_a_row_without_numbers_does_not_end_the_table(passage_with, remark):
     text = "\n".join(["Sheet: Shops", "Shop | Orders | Returns", *rows])
     passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
     assert "Shop: shop150; Orders: 150; Returns: 300" in passage
+
+
+def test_words_below_numbers_are_not_given_their_names(passage_with):
+    rows = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(150))
+    staff = "\n".join(f"Ann{i} | {i} | Engineer" for i in range(150))
+    text = f"Sheet: S\nShop | Orders | Returns\n{rows}\nEmployee | Age | Role\n{staff}"
+    assert "\nAnn140 | 140 | Engineer\n" in passage_with("Ann140", "Age of Ann140?", "s.xlsx", text)
+
+
+def test_missing_values_and_years_below_numbers_are_named(passage_with):
+    rows = [f"shop{i} | {i} | {i * 2} | {i}" for i in range(200)]
+    rows[150] = "shop150 | 2039 | n/a | 12 kg"
+    text = "\n".join(["Sheet: Shops", "Shop | Orders | Returns | Weight", *rows])
+    passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
+    assert "Shop: shop150; Orders: 2039; Returns: n/a; Weight: 12 kg" in passage
 
 
 def test_numbers_under_a_cover_line_are_not_given_names(passage_with):
