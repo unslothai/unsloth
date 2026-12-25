@@ -11,7 +11,7 @@ __all__ = ["Adagrad", "Adagrad8bit", "Adagrad32bit"]
 class _AdagradBase(OneState):
     _NAMES = ("adagrad",)
     _TORCH_STATE = "sum"
-    _TORCH_BETAS = ()
+    _TORCH_BETAS = (None, None)  # always 0
 
     def _build(
         self,

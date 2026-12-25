@@ -52,9 +52,13 @@ _OPTIMS = {
     "ademamix_8bit": ("AdEMAMix", {"optim_bits": 8}, True),
     "ademamix_8bit_sched": ("AdEMAMix", {"optim_bits": 8, "t_alpha": 5, "t_beta3": 5}, True),
     "ademamix_32bit": ("AdEMAMix", {"optim_bits": 32}, False),
+    "sgd_8bit": ("SGD", {"optim_bits": 8, "momentum": 0.9}, True),
+    "sgd_32bit": ("SGD", {"optim_bits": 32, "momentum": 0.9}, False),
+    "rmsprop_8bit": ("RMSprop", {"optim_bits": 8}, True),
+    "adagrad_8bit": ("Adagrad", {"optim_bits": 8}, True),
 }
 # fp32 elementwise updates: the shards' result equals one process over the full tensors, bit for bit.
-_EXACT = ("lion_32bit", "ademamix_32bit")
+_EXACT = ("lion_32bit", "ademamix_32bit", "sgd_32bit")
 
 
 def _build(name, groups):
@@ -587,6 +591,9 @@ def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
         (bnb.optim.AdEMAMix, {"optim_bits": 32}),
         (bnb.optim.PagedAdEMAMix8bit, {}),
         (bnb.optim.AdamW8bit, {}),
+        (bnb.optim.SGD8bit, {"lr": 1e-3, "momentum": 0.9}),
+        (bnb.optim.RMSprop8bit, {}),
+        (bnb.optim.Adagrad8bit, {}),
     ):
         assert supports_local_shards(cls(p, **kwargs)), cls.__name__
     # Per-tensor trust ratios (LAMB, LARS) are not shard local.

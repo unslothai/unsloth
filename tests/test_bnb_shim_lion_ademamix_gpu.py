@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The bitsandbytes stand-in's Lion and AdEMAMix on a GPU: the Triton kernels against the torch path
+"""The bitsandbytes stand-in's Lion, AdEMAMix, SGD, RMSprop, Adagrad, LARS and LAMB on a GPU: the Triton kernels against the torch path
 and a float64 oracle (fast-math PTX and IEEE routes), against an installed bitsandbytes bit for bit
 (optimizer classes, checkpoints handed over in both directions), compiled variants and
 torch.compile. Fresh interpreters, installer by path."""
@@ -73,12 +73,12 @@ import bitsandbytes as bnb
 cls_name, kwargs, out_path, save_path, resume_path, steps, save_at = sys.argv[1:8]
 kwargs, steps, save_at = json.loads(kwargs), int(steps), int(save_at)
 dev = "cuda"
-lion = "Lion" in cls_name
-SPECS = [("w1", (300, 256), torch.bfloat16), ("w2", (4097,) if lion else (4352,), torch.float16),
-         ("w3", (64, 128), torch.float32), ("b1", (300,), torch.bfloat16), ("b2", (77,), torch.float32)]
+new = not ("Lion" in cls_name or "AdEMAMix" in cls_name)
+SPECS = [("w1", (300, 256), torch.bfloat16), ("w2", (4352,) if "AdEMAMix" in cls_name else (4097,), torch.float16),
+         ("w3", (64, 128), torch.float32), ("b1", (300,), torch.float16 if new else torch.bfloat16), ("b2", (77,), torch.float32)]
 gen = torch.Generator(device = dev).manual_seed(1234)
 params = {n: torch.nn.Parameter((torch.randn(s, generator = gen, device = dev) * 0.1).to(d)) for n, s, d in SPECS}
-groups = [{"params": [params[n] for n in ("w1", "w2", "w3", "b2")], "weight_decay": 0.01},
+groups = [{"params": [params[n] for n in ("w1", "w2", "w3", "b2")], "weight_decay": kwargs.pop("group_decay", 0.01)},
           {"params": [params["b1"]], "weight_decay": 0.0, "lr": 3e-4}]
 opt = getattr(bnb.optim, cls_name)(groups, **kwargs)
 base = [g["lr"] for g in opt.param_groups]
@@ -117,6 +117,18 @@ CASES = [
     ("AdEMAMix8bit", {"lr": 1e-3, "t_alpha": 40, "t_beta3": 40}),
     ("PagedAdEMAMix8bit", {"lr": 1e-3, "betas": [0.9, 0.99, 0.999], "alpha": 8.0, "t_alpha": 30}),
     ("AdEMAMix", {"lr": 1e-3, "optim_bits": 32, "t_beta3": 25}),
+    ("SGD8bit", {"lr": 1e-2, "momentum": 0.9}),
+    # bitsandbytes' 8-bit RMSprop / Adagrad step with the undecayed gradient, the stand-in with the decayed one
+    ("RMSprop8bit", {"lr": 1e-3, "group_decay": 0.0}),
+    ("Adagrad8bit", {"lr": 1e-2, "group_decay": 0.0}),
+]
+# bitsandbytes has no bfloat16 kernel for the 32-bit state of these
+CASES_32 = [
+    ("SGD32bit", {"lr": 1e-2, "momentum": 0.9}),
+    ("RMSprop", {"lr": 1e-3}),
+    ("Adagrad32bit", {"lr": 1e-2}),
+    ("LARS", {"lr": 0.1, "momentum": 0.9}),
+    ("LAMB32bit", {"lr": 1e-2}),
 ]
 
 
@@ -157,6 +169,15 @@ def _bits(x):
     return x
 
 
+def _assert_near(a, b, label):
+    # LARS / LAMB: bitsandbytes adds the update norm's blocks in any order, so its own runs differ in the last bits
+    for n in a["params"]:
+        pairs = [(a["params"][n], b["params"][n])]
+        pairs += [(v, b["state"][n][k]) for k, v in a["state"][n].items() if torch.is_tensor(v)]
+        for x, y in pairs:
+            assert (x.float() - y.float()).norm() <= 1e-4 * y.float().norm(), (label, n)
+
+
 def _assert_same(a, b, label):
     for n in a["params"]:
         assert torch.equal(_bits(a["params"][n]), _bits(b["params"][n])), (label, n)
@@ -181,31 +202,34 @@ def test_stand_in_state_kinds():
 
 
 @pytest.mark.skipif(not NVIDIA, reason = "bit-exactness is the NVIDIA PTX path")
-@pytest.mark.parametrize("case", range(len(CASES)), ids = [c[0] for c in CASES])
-def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path, case):
+@pytest.mark.parametrize("cls, kwargs", CASES + CASES_32, ids = [c[0] for c in CASES + CASES_32])
+def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path, cls, kwargs):
     if not _bnb_usable():
         pytest.skip("no working bitsandbytes installed")
-    cls, kwargs = CASES[case]
     kw = json.dumps(kwargs)
+    train = TRAIN
+    if (cls, kwargs) in CASES_32:
+        train = train.replace("torch.bfloat16", "torch.float16")
+    same = _assert_near if cls.startswith(("LARS", "LAMB")) else _assert_same
     load = lambda p: torch.load(p, weights_only = False)
     real, mine = tmp_path / "real.pt", tmp_path / "shim.pt"
     real_ck, mine_ck = tmp_path / "real_ck.pt", tmp_path / "shim_ck.pt"
     order = (
         _order_env()
     )  # the stand-in's AdEMAMix decays on the installed bitsandbytes' side of the step
-    assert not run(TRAIN, shim = False, argv = (cls, kw, str(real), str(real_ck), "-", "100", "50"))[
+    assert not run(train, shim = False, argv = (cls, kw, str(real), str(real_ck), "-", "100", "50"))[
         "shim"
     ]
-    assert run(TRAIN, argv = (cls, kw, str(mine), str(mine_ck), "-", "100", "50"), extra_env = order)[
+    assert run(train, argv = (cls, kw, str(mine), str(mine_ck), "-", "100", "50"), extra_env = order)[
         "shim"
     ]
-    _assert_same(load(real), load(mine), "uninterrupted")
+    same(load(real), load(mine), "uninterrupted")
     # a stand-in checkpoint resumed by bitsandbytes, and the other way round, at step 50 of 100
     a, b = tmp_path / "a.pt", tmp_path / "b.pt"
-    run(TRAIN, shim = False, argv = (cls, kw, str(a), "-", str(mine_ck), "100", "50"))
-    run(TRAIN, argv = (cls, kw, str(b), "-", str(real_ck), "100", "50"), extra_env = order)
-    _assert_same(load(real), load(a), "stand-in checkpoint -> bitsandbytes")
-    _assert_same(load(real), load(b), "bitsandbytes checkpoint -> stand-in")
+    run(train, shim = False, argv = (cls, kw, str(a), "-", str(mine_ck), "100", "50"))
+    run(train, argv = (cls, kw, str(b), "-", str(real_ck), "100", "50"), extra_env = order)
+    same(load(real), load(a), "stand-in checkpoint -> bitsandbytes")
+    same(load(real), load(b), "bitsandbytes checkpoint -> stand-in")
 
 
 KERNEL_VS_TORCH = """
@@ -407,3 +431,114 @@ def test_offsets_past_int32():
         pytest.skip("needs about 11 GB of free GPU memory")
     out = run(INT64)
     assert out == {"p": True, "s1": True, "a1": True}, out
+
+
+NEW_KERNEL_VS_TORCH = """
+import json, torch
+import bitsandbytes as bnb
+from bitsandbytes.optim import _one_state_lamb_torch as T
+from unsloth.kernels import one_state_lamb_8bit as K
+dev = "cuda"
+maps = {f"qmap{i}": bnb.functional.create_dynamic_map(signed = i == 1).to(dev) for i in (1, 2)}
+HYPER = {"momentum": (0.01, 0.9, 0.0), "lars": (0.1, 0.9, 0.0), "rmsprop": (1e-3, 0.99, 1e-8), "adagrad": (1e-2, 0.0, 1e-10)}
+UNORM = {"lars": 0.02, "lamb": 1.0}
+def step(name, arm, p, g, st, t, wd):
+    unorm = UNORM.get(name, 0.0)
+    kw = {} if arm == "triton" else {"compute_dtype": torch.float64 if arm == "f64" else torch.float32}
+    if name == "lamb":
+        (K.lamb_step if arm == "triton" else T.lamb_torch)(p, g, st, t, 1e-2, 0.9, 0.999, 1e-8, wd, unorm, **kw)
+    else:
+        lr, beta, eps = HYPER[name]
+        (K.one_state_step if arm == "triton" else T.one_state_torch)(name, p, g, st, t, lr, beta, eps, wd, unorm, **kw)
+out = {}
+for name in ("momentum", "rmsprop", "adagrad", "lars", "lamb"):
+    for eight in (True, False):
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            for n in (1, 255, 257, 4097, 65549):
+                gen = torch.Generator(device = dev).manual_seed(n)
+                p = (torch.randn(n, generator = gen, device = dev) * 0.1).to(dtype)
+                st = {}
+                for i in (1, 2) if name == "lamb" else (1,):
+                    st[f"state{i}"] = torch.zeros(n, dtype = torch.uint8 if eight else torch.float32, device = dev)
+                    if eight:
+                        st[f"absmax{i}"] = torch.zeros(-(n // -256), device = dev)
+                if name in UNORM:
+                    st["unorm_vec"] = torch.zeros(1, device = dev)
+                worst = dict(p = 0.0, oracle = 0.0, state = 0.0, absmax = 0.0, code = 0, moved = 0.0)
+                for t in range(1, 7):
+                    g = (torch.randn(n, generator = gen, device = dev) * 0.1).to(dtype)
+                    arms = {}
+                    for arm in ("triton", "torch", "f64"):
+                        q, s = p.clone(), {k: v.clone() for k, v in st.items()}
+                        full = {**s, **maps} if eight else s
+                        step(name, arm, q, g, full, t, 0.05 if t % 2 else 0.0)
+                        arms[arm] = (q, {k: full[k] for k in s})
+                    (q, s), (qt, stt), (qo, _) = arms["triton"], arms["torch"], arms["f64"]
+                    # beyond the weight's own rounding (two values), relative to the step
+                    room = 2 * torch.finfo(dtype).eps * p.float().abs().max()
+                    scale = (qt.float() - p.float()).abs().max()
+                    worst["moved"] = max(worst["moved"], scale.item())
+                    for other, key in ((qt, "p"), (qo, "oracle")):
+                        d = ((q.float() - other.float()).abs() - room).clamp_min(0).max() / scale
+                        worst[key] = max(worst[key], d.item())
+                    for k, v in s.items():
+                        if v.dtype == torch.uint8:
+                            worst["code"] = max(worst["code"], (v.int() - stt[k].int()).abs().max().item())
+                        else:
+                            key = "absmax" if k.startswith("absmax") else "state"
+                            d = (v - stt[k]).abs().max() / stt[k].abs().max()
+                            worst[key] = max(worst[key], d.item())
+                    p, st = q, s
+                out[f"{name}-{8 if eight else 32}-{dtype}-{n}"] = worst
+print("OUT " + json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("exact", [True, False], ids = ["ptx_fast_math", "ieee_rocm_path"])
+def test_sgd_rmsprop_adagrad_lars_lamb_match_torch_path_and_float64_oracle(exact):
+    body = NEW_KERNEL_VS_TORCH
+    if not exact:
+        body = body.replace('dev = "cuda"\n', 'dev = "cuda"\nK._EXACT = False\n', 1)
+    for case, w in run(body).items():
+        assert w["moved"] > 0, case
+        assert w["p"] <= 1e-3 and w["oracle"] <= 1e-3, (case, w)
+        assert w["code"] <= 1 and w["absmax"] <= 1e-5 and w["state"] <= 1e-3, (case, w)
+
+
+NEW_CLASSES = """
+import json, torch
+import bitsandbytes as bnb
+from bitsandbytes.optim import optimizer as OO
+dev = "cuda"
+out = {}
+KW = {"SGD8bit": {"momentum": 0.9}, "LARS8bit": {"momentum": 0.9}}
+for cls in ("SGD8bit", "RMSprop8bit", "Adagrad8bit", "LARS8bit", "LAMB8bit"):
+    # LoRA like: an all zero B, bfloat16 weights, small ones with 32-bit state
+    a = torch.nn.Parameter(torch.randn(16, 1024, device = dev, dtype = torch.bfloat16) * 0.02)
+    b = torch.nn.Parameter(torch.zeros(1024, 16, device = dev, dtype = torch.bfloat16))
+    c = torch.nn.Parameter(torch.zeros(64, device = dev, dtype = torch.bfloat16))
+    x = torch.randn(256, 1024, device = dev, dtype = torch.bfloat16)
+    y = x @ (torch.randn(1024, 1024, device = dev, dtype = torch.bfloat16) * 0.01)
+    opt = getattr(bnb.optim, cls)([a, b, c], lr = {"SGD8bit": 0.02, "LARS8bit": 0.5}.get(cls, 3e-3), **KW.get(cls, {}))
+    losses = []
+    for t in range(80):
+        loss = ((x @ a.t() @ b.t()) + c.sum() - y).float().square().mean()
+        loss.backward()
+        losses.append(loss.item())
+        opt.step()
+        opt.zero_grad()
+    out[cls] = [losses[0], losses[-1], str(opt.state[a]["state1"].dtype), bool(b.any()), bool(c.any())]
+out["triton"] = [OO._KERNELS["ok"], OO._KERNELS.get("one_state_lamb") is not None]
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_new_8bit_classes_train_bf16_lora_from_a_zero_b():
+    out = run(NEW_CLASSES)
+    assert out.pop("triton") == ([True, True] if HALF == BF16 else [None, False])
+    for cls, (first, last, dtype, b_moved, c_moved) in out.items():
+        assert last < 0.97 * first and dtype == "torch.uint8" and b_moved and c_moved, (
+            cls,
+            first,
+            last,
+        )

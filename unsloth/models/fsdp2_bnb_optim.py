@@ -55,8 +55,9 @@ def _bnb_base_classes():
 
 
 # optimizer_name per bitsandbytes base class whose update is elementwise (so stepping a shard is exact up to
-# the 8-bit blocks); LAMB / LARS (per-tensor trust ratio) and the rest are not covered.
-_LOCAL_SHARD_NAMES = {"Optimizer2State": ("adam", "ademamix"), "Optimizer1State": ("lion",)}
+# the 8-bit blocks); LAMB / LARS (per-tensor trust ratio) are not covered.
+ONE_STATE_NAMES = ("lion", "momentum", "rmsprop", "adagrad")
+_LOCAL_SHARD_NAMES = {"Optimizer2State": ("adam", "ademamix"), "Optimizer1State": ONE_STATE_NAMES}
 
 
 def _ademamix_class():
@@ -68,7 +69,8 @@ def _ademamix_class():
 
 
 def supports_local_shards(optimizer_or_cls):
-    """bnb Adam/AdamW and AdEMAMix (Optimizer2State) or Lion (Optimizer1State), plain bitsandbytes classes."""
+    """bnb Adam/AdamW and AdEMAMix (Optimizer2State) or Lion, SGD, RMSprop and Adagrad (Optimizer1State), plain
+    bitsandbytes classes."""
     bases = _bnb_base_classes()
     if bases is None:
         return False
@@ -869,8 +871,9 @@ class _LocalShardMixin:
 # Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer
 # through _LocalShardMixin._import_state.
 def _state_keys(optimizer):
-    """The moment keys this optimizer keeps: Lion (Optimizer1State) has state1 only."""
-    return _STATE_KEYS if getattr(optimizer, "optimizer_name", None) != "lion" else _STATE_KEYS[:1]
+    """The moment keys this optimizer keeps: an Optimizer1State has state1 only."""
+    one_state = getattr(optimizer, "optimizer_name", None) in ONE_STATE_NAMES
+    return _STATE_KEYS[:1] if one_state else _STATE_KEYS
 
 
 def _state_lead(optimizer, key):
