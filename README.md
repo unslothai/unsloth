@@ -261,6 +261,7 @@ uv venv unsloth_env --python 3.13
 source unsloth_env/bin/activate
 uv pip install unsloth --torch-backend=auto
 ```
+Without a GPU, use `uv pip install unsloth` instead. With `--torch-backend`, uv finds no recent xformers for the CPU and silently installs Unsloth 2024.8.
 #### Windows:
 ```powershell
 winget install -e --id Python.Python.3.13
@@ -270,7 +271,7 @@ uv venv unsloth_env --python 3.13
 uv pip install torchao
 uv pip install unsloth --torch-backend=auto
 ```
-Install torchao first on Windows: `--torch-backend` looks for it only on the PyTorch index, which has no recent Windows torchao, so a one-step install silently resolves an old Unsloth.
+Install torchao first on Windows: `--torch-backend` looks for it only on the PyTorch index, which has no recent Windows torchao, so a one-step install silently resolves an old Unsloth. Without a GPU, use `uv pip install unsloth` here too.
 
 #### AMD, Intel, DGX Spark, Blackwell:
 See our [Blackwell guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-blackwell-rtx-50-series-and-unsloth) and [DGX Spark guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-nvidia-dgx-spark-and-unsloth). <br>
