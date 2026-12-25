@@ -2461,14 +2461,16 @@ def _graphs_unsafe_int8(layer, note = True):
 
 
 def _packed_base(module):
-    """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats: bitsandbytes 4-bit, packed GGUF, NVFP4 /
+    """Whether a LoRA module's base holds anything but plain 16 / 32-bit floats or bitsandbytes NF4: packed GGUF, NVFP4 /
     MXFP4, FP8, int8. _parameters, not .weight: a packed GGUF linear's weight property unpacks the projection."""
     base = module._modules.get("base_layer")
     weight = getattr(base, "_parameters", {}).get("weight")
+    quant_state = getattr(weight, "quant_state", None)
+    if quant_state is not None:
+        return getattr(quant_state, "quant_type", None) != "nf4"
     return (
         weight is None
         or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
-        or getattr(weight, "quant_state", None) is not None
         or "_unsloth_fp8_lora" in base.__dict__
     )
 
@@ -2501,14 +2503,13 @@ def _dora_block_input(layer, hidden_states):
 
 
 def _graphs_unsafe_dora(layer, note = True):
-    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
-    pipeline and FSDP2 runs), while 16-bit DoRA and 4-bit LoRA were right. The other packed formats, whose
-    weights DoRA has to unpack as well, have not run with graphs: plain until the cause is known."""
+    """An active DoRA adapter on packed weights that are not NF4. NF4 turned the loss NaN while its weight was unpacked in
+    the graph for the norm op; that op unpacks it now (kernels/dora.py). The other formats have not run with graphs."""
     dora = any(map(_packed_base, _dora_modules(layer)))
     if dora and note:
         _rank0_note(
             "dora",
-            "Unsloth: block CUDA graphs do not support DoRA on 4-bit and other packed weights "
+            "Unsloth: block CUDA graphs do not support DoRA on packed GGUF, FP8, NVFP4 or 8-bit weights "
             "(UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored); these blocks run compiled without graphs.",
         )
     return dora

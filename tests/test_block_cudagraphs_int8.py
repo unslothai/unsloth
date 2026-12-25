@@ -3,6 +3,8 @@
 behind a graph break and they reassign weight.data each call, so with graphs on the next graphed
 region raised "storage data ptrs are not allocated in pool" on the third training step."""
 
+import types
+
 import pytest
 import torch
 
@@ -145,7 +147,7 @@ def _lora_layer(base, dora):
 def _pack(linear, base):
     """The marks each loader leaves on a packed linear."""
     if base == "bnb-4bit":
-        linear.weight.quant_state = object()
+        linear.weight.quant_state = types.SimpleNamespace(quant_type = "nf4")
     elif base in ("gguf", "nvfp4"):  # the weight itself is a property that unpacks these blocks
         del linear._parameters["weight"]
         packed = torch.zeros(8, 8, dtype = torch.uint8)
@@ -163,7 +165,7 @@ def test_only_dora_on_packed_weights_never_takes_graphs(base, dora, monkeypatch)
     from unsloth.models import fsdp2_native
 
     layer, notes = _lora_layer(base, dora).base_model.model, []
-    want = "DoRA on packed weights" if dora and base != "16-bit" else None
+    want = "DoRA on packed weights" if dora and base not in ("bnb-4bit", "16-bit") else None
     assert bc._auto_call_reason(layer, torch.zeros(1, 4, 8), (), {}) == want
     assert fsdp2_native._block_never_graphed(layer) == bool(want)
     monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append((key, message)))
@@ -175,7 +177,7 @@ def test_only_dora_on_packed_weights_never_takes_graphs(base, dora, monkeypatch)
 def test_dora_counts_only_while_it_is_the_active_adapter():
     import peft
 
-    model = _lora_layer("bnb-4bit", True)
+    model = _lora_layer("gguf", True)
     layer = model.base_model.model
     assert bc._graphs_unsafe_dora(layer, note = False)
     model.add_adapter("plain", peft.LoraConfig(target_modules = ["down_proj"], r = 2))
@@ -188,7 +190,7 @@ def test_dora_counts_only_while_it_is_the_active_adapter():
 def test_a_block_used_before_it_has_adapters_is_asked_again():
     peft = pytest.importorskip("peft")
     layer = _Layer(torch.nn.Linear(8, 8, bias = False))
-    _pack(layer.mlp.down_proj, "bnb-4bit")
+    _pack(layer.mlp.down_proj, "int8")
     assert not bc._graphs_unsafe_dora(layer)
     config = peft.LoraConfig(target_modules = ["down_proj"], r = 2, use_dora = True)
     assert bc._graphs_unsafe_dora(peft.get_peft_model(layer, config).base_model.model)
@@ -204,18 +206,18 @@ def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
 
     monkeypatch.setattr(torch, "compile", fake_compile)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
-    for dora in (True, False):
+    for base, dora in (("fp8", True), ("fp8", False), ("bnb-4bit", True)):
 
         class Block(_Layer):
             def forward(self, hidden_states, **kwargs):
                 return hidden_states
 
-        Block.__name__ = f"Block{int(dora)}DecoderLayer"
+        Block.__name__ = f"Block{len(base)}{int(dora)}DecoderLayer"
         bc._wrap(Block, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
-        block = Block(_lora_layer("bnb-4bit", dora).base_model.model.mlp.down_proj)
+        block = Block(_lora_layer(base, dora).base_model.model.mlp.down_proj)
         with torch.no_grad():
             block(torch.zeros(1, 4, 8))
-        assert ran.pop() == ("plain" if dora else "graphs")
+        assert ran.pop() == ("plain" if dora and base == "fp8" else "graphs")
 
 
 @pytest.mark.parametrize(
