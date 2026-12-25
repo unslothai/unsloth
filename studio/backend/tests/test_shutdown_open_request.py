@@ -128,13 +128,17 @@ def test_without_an_open_request_nobody_waits_for_the_grace(serve):
     assert time.monotonic() - started < 5
 
 
-def test_a_closed_console_window_waits_for_the_cleanup(serve, monkeypatch):
+@pytest.mark.parametrize("after_ctrl_c", [False, True])
+def test_a_closed_console_window_waits_for_the_cleanup(serve, monkeypatch, after_ctrl_c):
     app = _App(slow = 60)
     server, _thread, _client = serve(app)
     monkeypatch.setattr(run, "_shutdown_event", threading.Event())
     monkeypatch.setattr(run, "_graceful_shutdown", lambda s: setattr(s, "should_exit", True))
     monkeypatch.setattr(run, "_OPEN_REQUEST_GRACE_SHORT", 0.2)
     server.open_request_grace = 60
+    if after_ctrl_c:
+        server.should_exit = True
+        time.sleep(0.5)  # the server is already waiting out the long grace
     run._run_console_shutdown(run._console_shutdown)
     assert run._shutdown_event.is_set()  # ends the waiting loops
     assert app.events == ["cleanup"]  # Windows ends the process as soon as this returns

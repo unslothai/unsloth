@@ -1665,7 +1665,10 @@ def _clean_up_past_open_requests(server):
         await asyncio.shield(cleanup)
 
     async def _after_grace() -> None:
-        await asyncio.sleep(server.open_request_grace)
+        # Reread: a console closed after Ctrl+C shortens the grace that is already running.
+        started = time.monotonic()
+        while time.monotonic() - started < server.open_request_grace:
+            await asyncio.sleep(0.1)
         if cleanup is None:
             logger.info("Cleaning up while a request is still open")
         await _once()
