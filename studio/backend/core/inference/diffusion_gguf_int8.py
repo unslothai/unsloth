@@ -39,8 +39,6 @@ NOT_COMPARED = frozenset(
         "black-forest-labs/FLUX.2-klein-base-4B",
     }
 )
-# Another model that spells the 9B's name and has no base of its own in the family table.
-NOT_COMPARED_NAMES = ("flux2klein9bkv",)
 # Of these families only this release was compared: the first Qwen-Image, Flash and the older Edit files stay as stored.
 COMPARED_RELEASE = {
     "qwen-image": "qwen-image-2512",
@@ -67,10 +65,18 @@ def narrow_enough(gguf_filename: Optional[str]) -> bool:
     return match is not None and int(match.group(1)) <= MAX_GGUF_BITS
 
 
-def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Optional[str]) -> bool:
+def takes(
+    fam: Any,
+    target: Any,
+    gguf_filename: Optional[str],
+    base_repo: Optional[str],
+    *names: Optional[str],
+) -> bool:
+    """``names``: the checkpoint's repo and own base. ``base_repo`` of a klein 9B KV file is the stock 9B, and its
+    pictures were not compared."""
     import torch
 
-    from .diffusion_families import named_variant_base
+    from .diffusion_families import family_pipeline_class, named_variant_base
 
     family = getattr(fam, "name", None)
     return bool(
@@ -81,17 +87,12 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
         and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
-        and not any(
-            name in _fold(n) for n in (base_repo, gguf_filename) for name in NOT_COMPARED_NAMES
-        )
+        and family_pipeline_class(fam, base_repo, gguf_filename, *names)
+        == getattr(fam, "pipeline_class", None)
         and _compared_release(family, gguf_filename, base_repo)
         and _rotated(family)
         and narrow_enough(gguf_filename)
     )
-
-
-def _fold(text: Optional[str]) -> str:
-    return "".join(c for c in (text or "").lower() if c.isalnum())
 
 
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
@@ -100,9 +101,12 @@ def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
     if release is None:
         return True
 
-    model = _fold("qwen-image")
-    named = next((_fold(n) for n in names if model in _fold(n)), "")
-    return _fold(release) in named
+    def fold(text: Optional[str]) -> str:
+        return "".join(c for c in (text or "").lower() if c.isalnum())
+
+    model = fold("qwen-image")
+    named = next((fold(n) for n in names if model in fold(n)), "")
+    return fold(release) in named
 
 
 def _rotated(family: Optional[str]) -> bool:

@@ -15,7 +15,7 @@ np = pytest.importorskip("numpy")
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 if not hasattr(diffusers, "Flux2KleinPipeline"):
-    pytest.skip("this diffusers has no FLUX.2 klein", allow_module_level = True)
+    pytest.skip(reason = "this diffusers has no FLUX.2 klein", allow_module_level = True)
 
 import core.inference.diffusion as d
 from core.inference import diffusion_gguf_compile as gc
@@ -189,5 +189,33 @@ def test_a_tiny_klein_9b_gguf_renders_in_int8(tmp_path, monkeypatch):
         backend.load_pipeline(str(picks), **load)
         off, calls = picture()
         assert calls == 0 and np.array_equal(off, stored)
+    finally:
+        gc.uninstall_all()
+
+
+@pytest.mark.skipif(
+    not hasattr(diffusers, "Flux2KleinKVPipeline"), reason = "this diffusers has no klein 9B KV"
+)
+def test_a_klein_9b_kv_repo_with_a_neutral_file_name_renders_as_stored(tmp_path, monkeypatch):
+    base, picks = tmp_path / "FLUX.2-klein-9B", tmp_path / "FLUX.2-klein-9B-KV-GGUF"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "model-Q4_0.gguf", model)
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    _stand_in_for_the_kernels(monkeypatch)
+    backend = d.DiffusionBackend()
+    try:
+        backend.load_pipeline(
+            str(picks),
+            gguf_filename = "model-Q4_0.gguf",
+            base_repo = str(base),
+            family_override = "flux.2-klein",
+        )
+        assert type(backend._state.pipe).__name__ == "Flux2KleinKVPipeline"
+        before = w8.call_count()
+        backend.generate(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
+        assert w8.call_count() == before
+        assert w8.SPEED_OPTIM not in backend.status()["speed_optims"]
     finally:
         gc.uninstall_all()

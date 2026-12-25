@@ -89,6 +89,20 @@ def test_a_family_member_without_compared_pictures_runs_as_stored(family, base, 
 
 
 @pytest.mark.parametrize(
+    "gguf_name, repo, own_base, taken",
+    [
+        ("m-Q4_K_M.gguf", "x/FLUX.2-klein-9B-GGUF", None, True),
+        ("m-Q4_K_M.gguf", "x/FLUX.2_klein_9b_KV-GGUF", None, False),
+        ("m-Q4_K_M.gguf", "x/some-files", "black-forest-labs/FLUX.2-klein-9b-kv", False),
+        ("klein-9b-kv-Q4_K_M.gguf", "x/some-files", None, False),
+    ],
+)
+def test_klein_9b_kv_beside_the_stock_9b_base_runs_as_stored(gguf_name, repo, own_base, taken):
+    fam, base = _BY_NAME["flux.2-klein"], "black-forest-labs/FLUX.2-klein-9B"
+    assert gi8.takes(fam, _target(), gguf_name, base, repo, own_base) is taken
+
+
+@pytest.mark.parametrize(
     "base",
     [
         "Tongyi-MAI/Z-Image-Turbo",
