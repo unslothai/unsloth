@@ -596,7 +596,12 @@ function fitText(slide: HTMLDivElement | null) {
     // A bottom-aligned title overflows upwards, which scrollHeight leaves out.
     const top = first.offsetTop;
     const bottom = last.offsetTop + last.offsetHeight;
-    const offSlide = top < 0 ? box.offsetTop + top < -1 : box.offsetTop + bottom > slide.clientHeight + 1;
+    // Where the end the text grows towards lands once its box is turned.
+    const { c, d } = new DOMMatrix(getComputedStyle(box).transform);
+    const end = (top < 0 ? top : bottom) - box.offsetHeight / 2;
+    const x = box.offsetLeft + box.offsetWidth / 2 + c * end;
+    const y = box.offsetTop + box.offsetHeight / 2 + d * end;
+    const offSlide = y < -1 || y > slide.clientHeight + 1 || (Math.abs(c) > 0.01 && (x < -1 || x > slide.clientWidth + 1));
     return offSlide || (percent > MIN_FIT && bottom - top > box.clientHeight + 1);
   };
   void document.fonts.ready.then(() => {

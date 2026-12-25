@@ -80,6 +80,12 @@ SLIDES = [
         "late font": (24, shape(RUSSIAN, 24, (40, 60, 500, 330))),
         "deck shrank it": (40, shape(points("Reference", 24), 40, (560, 60, 380, 420))),
     },
+    {
+        "turned room": (18, shape(["Side"] * 32, 18, (444, 20, 72, 960), turn = 90)),
+        "turned back room": (18, shape(["Side"] * 32, 18, (444, -440, 72, 960), turn = 270)),
+        "upside down": (18, shape(points("Under", 24), 18, (700, 300, 200, 200), turn = 180)),
+        "turned off the side": (18, shape(points("Edge", 24), 18, (100, 200, 200, 150), turn = 90)),
+    },
 ]
 
 
@@ -113,7 +119,7 @@ MEASURE = """async ([root, index]) => {
     const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     const find = (n) => [...document.querySelectorAll(`[data-index="${n}"]`)].find((slide) =>
         Boolean(slide.closest('.attachment-card-preview')) === (root === 'card'));
-    for (let n = 0; n <= index; n++) {
+    for (let n = find(index) ? index : 0; n <= index; n++) {
         for (let tries = 0; tries < 200 && !find(n); tries++) await frames();
         find(n).scrollIntoView();
     }
@@ -127,13 +133,14 @@ MEASURE = """async ([root, index]) => {
             const text = document.createRange();
             text.selectNodeContents(p);
             return [...text.getClientRects()].map((line) => {
-                let [top, bottom] = [line.top, line.bottom];
+                let { top, bottom, left, right } = line;
                 for (let around = p.parentElement; around !== face.parentElement; around = around.parentElement) {
                     if (getComputedStyle(around).overflowY === 'visible') continue;
                     const edge = around.getBoundingClientRect();
                     [top, bottom] = [Math.max(top, edge.top), Math.min(bottom, edge.bottom)];
+                    [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)];
                 }
-                return (bottom - top) / line.height;
+                return Math.min((bottom - top) / line.height, (right - left) / line.width);
             });
         });
         const first = box.firstElementChild;
@@ -160,9 +167,9 @@ def problems(name: str, given: int, shown: dict) -> list[str]:
     share = shown["size"] / given
     if shown["seen"] < shown["lines"]:
         found.append(f"only {shown['seen']} of {shown['lines']} lines can be seen")
-    if name == "room" and abs(share - 1) > 0.01:
+    if name.endswith("room") and abs(share - 1) > 0.01:
         found.append(f"its text went from {given} to {shown['size']:.1f} pt")
-    if name == "stale frame" and abs(share - 0.6) > 0.01:
+    if name in ("stale frame", "upside down") and abs(share - 0.6) > 0.01:
         found.append(f"its text is at {share:.0%}, not 60%")
     if name in ("full", "title", "turned", "late font") and shown["over"] > 4:
         found.append(f"it runs {shown['over']:.0f} pt out of its box")
