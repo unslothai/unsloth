@@ -8489,7 +8489,6 @@ def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool, bool]:
 
 
 def _server_waits_for_a_free_row(bin_path: Optional[str]) -> bool:
-    """Whether the server Studio spawns loads a hybrid model's saved chat only once a recurrent state row is free."""
     front, _ = _llama_link_set(bin_path)
     return bool(front) and _files_have_all(front, _preempt.HYBRID_RESTORE_MARKERS)
 
@@ -34050,7 +34049,6 @@ class LlamaCppBackend:
         )
 
     def _keeps_recurrent_rows(self) -> bool:
-        """A hybrid model: recurrent state rows beside the KV cells."""
         return _preempt.has_recurrent_rows(self._architecture) or self._rollback_state_bytes(1) > 0
 
     def _ctx_checkpoint_bytes(
@@ -34835,11 +34833,9 @@ class LlamaCppBackend:
         draft_bytes: Optional[int] = None,
         draft_kv_bytes: Optional[int] = None,
     ) -> int:
-        """``--preempt-ram`` MiB: the target + draft pool per slot at the launch's geometry (resident windows,
-        --swa-full, micro-batch; ``draft_bytes`` = any drafter's state, else the MTP draft pool), bounded by host RAM left after what this
-        load keeps there: offloaded experts (MoE cache / fit spill) and the prompt cache (--cache-ram, None =
-        unbounded, priced at one full-context state). The MoE-cache peak already holds the prompt cache.
-        An unpriceable pool gets the host bound. ``draft_kv_bytes``: the KV inside ``draft_bytes``."""
+        """``--preempt-ram`` MiB: target + draft pool per slot, bounded by host RAM left after offloaded experts and the
+        prompt cache (--cache-ram; None = unbounded, priced at one full-context state). The MoE-cache peak already holds
+        the prompt cache. ``draft_kv_bytes``: the KV inside ``draft_bytes``."""
         target = draft = 0
         if n_ctx and n_ctx > 0:
             try:
@@ -34885,8 +34881,7 @@ class LlamaCppBackend:
         )
 
     def _parking_measured(self, binary: Optional[str]) -> bool:
-        """Parking was measured with Gemma-4 and NVIDIA builds on x86-64 Linux; other models and systems (WSL2 too)
-        park only when the user asks."""
+        """Measured for Gemma-4 on NVIDIA x86-64 Linux (not WSL2) only; elsewhere parking needs the user's ask."""
         return (
             self._architecture in _GEMMA4_ARCHS
             and _x86_64_linux()
@@ -34962,15 +34957,14 @@ class LlamaCppBackend:
         extra_args = None,
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[dict]:
-        """The resident-window cap for a parking launch whose plan is otherwise final (slots, cache types,
-        micro-batch, drafter, placement all as without parking): R and the context it buys in the SAME
+        """The resident-window cap for a parking launch (other flags as without parking): R and the context it buys in the SAME
         memory (cost(ctx', R) <= cost(ctx, uncapped)), so nothing a single user gets is lost.
 
         The user's --kv-resident-seqs (argv or LLAMA_ARG_KV_RESIDENT_SEQS) is priced, never overridden;
-        ``UNSLOTH_KV_RESIDENT_SEQS=N`` is Studio's opt-in count. ``=auto`` prices the throughput-safe count
+        ``UNSLOTH_KV_RESIDENT_SEQS=auto`` prices the throughput-safe count
         (preempt.throughput_safe_resident), 2 and 1 and keeps the uncapped plan unless one gains context
-        (preempt.choose_resident). Unset = no cap: with one window for two slots, chats read at the same time took 41%
-        longer (Gemma 4 26B, RTX 5060 Ti). Only a memory-bound Auto context grows. Sets _kv_resident_seqs_planned
+        (preempt.choose_resident). Unset: no cap (one window for two slots: chats 41% slower, Gemma 4 26B, RTX 5060 Ti).
+        Only a memory-bound Auto context grows. Sets _kv_resident_seqs_planned
         and _kv_resident_plan; None = no cap."""
         env = os.environ if env is None else env
         self._kv_resident_seqs_planned = 0
@@ -44553,9 +44547,8 @@ class LlamaCppBackend:
                 raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
 
             server_caps = _launch_caps(binary)
-            # The child will park (its build carries the preemption marker and nothing opts out). Planning
-            # below is today's (a window per slot, today's slot floors); only the final argv may cap the
-            # resident windows and turn what that frees into context (_plan_kv_resident).
+            # Planning below is today's (a window per slot); only the final argv may cap the resident windows
+            # and spend what that frees on context (_plan_kv_resident).
             _has_preempt, _has_dsv4_pool, _has_resident = _server_preempt_markers(binary)
             _hybrid_unfixed = (
                 _has_preempt
@@ -57103,7 +57096,6 @@ class LlamaCppBackend:
                     spec_flags = _ink_ngram
                     logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
-                # NVIDIA files on a PC without a usable card, or a launch sent to the CPU: not measured.
                 _parking_planned = _parking_planned and (
                     _preempt.parking_asked(extra_args)
                     or (
@@ -57138,8 +57130,7 @@ class LlamaCppBackend:
                         )
 
                     def _preempt_draft_kv_bytes(ctx: int) -> Optional[int]:
-                        # What the server counts of a drafter: its KV, not its weights. An n-gram drafter keeps
-                        # none; None = unsized, so the whole reserve counts.
+                        # The server counts a drafter's KV, not weights; None = unsized: the whole reserve counts.
                         try:
                             if not _mtp_will_engage:
                                 return None if "--model-draft" in spec_flags else 0

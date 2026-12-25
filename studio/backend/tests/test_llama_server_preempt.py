@@ -800,8 +800,6 @@ class TestPreemptRamSizing:
 
     @pytest.mark.parametrize("draft", [0, GIB])
     def test_a_budget_below_one_full_cache_turns_parking_off(self, draft):
-        """The server runs budget / full cache + 1 requests at once: below one full cache that is one at a
-        time, however short the chats, while Studio's fair share runs every slot."""
         kw = dict(target_pool_bytes = 4 * GIB - draft, draft_pool_bytes = draft, slots = 4)
         one = 4096 + preempt.PREEMPT_RAM_SLOT_MARGIN_MIB
 
@@ -813,7 +811,6 @@ class TestPreemptRamSizing:
         assert budget(1536) == 0
 
     def test_a_drafters_weights_are_no_part_of_a_full_cache(self):
-        """The reserve prices weights + KV; the server parks the KV only."""
         kw = dict(target_pool_bytes = 3 * GIB, draft_pool_bytes = 2 * GIB, slots = 2)
         host = dict(available_mib = 4 * 4096, total_mib = 32 * 1024)
         assert preempt.preempt_ram_mib(**kw, **host) == 0

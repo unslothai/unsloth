@@ -197,7 +197,6 @@ def test_a_hybrid_model_on_an_unfixed_build_parks_only_when_asked():
     assert not planned() and not planned(UNSLOTH_KV_RESIDENT_SEQS = "2")
     assert planned(**{preempt.PREEMPT_ENV: "1"})
     assert planned(["--preempt-ram", "4096"]) and planned(LLAMA_ARG_PREEMPT_RAM = "4096")
-    # Parking alone does not stall: only a count somebody names caps the rows.
     assert not capped() and not capped(["--preempt-ram", "4096"])
     assert capped(["--kv-resident-seqs", "2"]) and capped(UNSLOTH_KV_RESIDENT_SEQS = "2")
 
@@ -264,7 +263,6 @@ def test_studio_opt_in():
 _PRE = b"LLAMA_ARG_PREEMPT_RAM\0"
 _RES = b"LLAMA_ARG_KV_RESIDENT_SEQS\0"
 _SRV = preempt.KV_RESIDENT_SERVER_MARKERS[0] + b" %d\0"
-# Contract 2: the same pins before the parking fixes.
 _SRV_UNFIXED = b"recurrent state rows at once, but this server keeps %d\0"
 _LIB = b"".join(preempt.KV_RESIDENT_LIB_MARKERS)
 
@@ -299,7 +297,6 @@ def _without(marker_env: str) -> bytes:
         (_SRV, _PRE + _RES, _LIB, (True, False, True)),
         # r14.2: parking, no resident-window contract.
         (b"", _PRE, b"", (True, False, False)),
-        # Every pin, without the parking fixes.
         (_SRV_UNFIXED, _PRE + _RES, _LIB, (True, False, False)),
         # final2: every pin but not the n_cmpl family guard of final3.
         (b"", _PRE + _RES, _LIB, (True, False, False)),
@@ -324,7 +321,6 @@ def test_resident_contract_needs_every_marker(tmp_path, server, common, core, wa
 
 
 def test_a_build_without_the_lone_chat_attention_path_carries_the_contract(tmp_path):
-    """The LLAMA_KVU_FAST_* pins change no memory, so a build may leave them out, or have them."""
     core = b"LLAMA_KVU_RESIDENT\0LLAMA_KVU_RSROWS\0LLAMA_KVU_QSAPOOL\0"
     binary = _build(tmp_path / "a", server = _SRV, common = _PRE + _RES, core = core)
     assert lc._server_preempt_markers(binary) == (True, False, True)
@@ -540,7 +536,6 @@ def test_opt_in_and_user_counts(monkeypatch):
     assert one["resident"] == 1 and one["studio_flag"]
     two = probe._plan_kv_resident(**kw, env = {preempt.STUDIO_RESIDENT_ENV: "auto"})
     assert one["ctx"] > two["ctx"]
-    # Nobody asked: every chat keeps its window.
     assert probe._plan_kv_resident(**kw, env = {}) is None
     user = probe._plan_kv_resident(**kw, extra_args = ["--kv_resident_seqs", "3"], env = {})
     assert user["resident"] == 3 and not user["studio_flag"]
@@ -708,7 +703,6 @@ EXTRA = (
     ("cuda-win", "gemma4_26b_a4b_q4kxl", 16),
     ("cuda-linux", "inkling2_mini_q4kxl", 16),
 )
-# PCs whose parking budget (25% of what the load leaves) is below one full cache.
 SHORT_RAM = (
     ("cuda-linux@r32", "gemma4_26b_a4b_q4kxl", 16),
     ("cuda-linux@r16", "muse_glimmer_q4kxl", 24),
@@ -721,9 +715,7 @@ SHORT_RAM_PROFILES = (
     "kvpre_r15_user1",
     "kvpre_r15_ram",
 )
-# Qwen3.5's architecture (qwen35moe) with four slots.
 HYBRID = "qwen36_35b_a3b_q4kxl"
-# Launches without parking.
 BASES = ("auto", "pin_oi_lib")
 _PARKING = ("--preempt-ram", "--kv-resident-seqs", "-c", "--ctx-size")
 
@@ -743,7 +735,6 @@ def _keys():
     # A 16 GB host: parking RAM may be gone once the prompt cache and spill are reserved.
     keys += [("cuda-linux@r16", m, 16, p) for m in MODELS for p in ("auto", "kvpre_r15")]
     keys += [(g, m, v, p) for g, m, v in SHORT_RAM for p in SHORT_RAM_PROFILES]
-    # One full cache fits here, but not together with the drafter's weights.
     keys += [("cuda-linux@r32", "muse_glimmer_q4kxl", 24, p) for p in ("auto", "kvpre_r142_on")]
     keys += [(g, m, v, p) for g, m, v in EXTRA for p in ("auto", "kvpre_r15", "kvpre_r15_opt1")]
     keys += [
@@ -843,10 +834,8 @@ def test_parking_without_the_pins_keeps_todays_plan(plans, model):
     ids = lambda k: "|".join(map(str, k)),
 )
 def test_a_parking_plan_never_costs_a_single_user_anything(plans, key):
-    """Rule 5: same slots, context, cache types, drafter, checkpoints, placement and env opt-ins as today; only the
-    parking flags are new. Fewer windows and the longer -c they pay for only when the user asks."""
+    """Rule 5: only parking flags change; fewer windows and the longer -c they buy come only when asked."""
     group, model, vram, profile = key
-    # The build with the released libraries' switches is compared with the same build without parking.
     base = "pin_oi_lib" if profile == "kvpre_r15_pins" else "auto"
     auto = _p(plans, model, base, group, vram)
     plan = plans[key]
@@ -869,14 +858,12 @@ def test_gemma_16gb_parks_with_every_window_and_todays_context(plans):
     auto, on = _p(plans, m, "auto")["argv"], _p(plans, m, "kvpre_r15")["argv"]
     assert H.flag(on, "--parallel", "-np") == "2" and int(H.flag(on, "--preempt-ram")) > 0
     assert "--kv-resident-seqs" not in on and _ctx(on) == _ctx(auto)
-    # Asked for, two slots (W 1024, U 2048) hold one window and spend the other on context.
     fewer = _p(plans, m, "kvpre_r15_auto")["argv"]
     assert H.flag(fewer, "--kv-resident-seqs") == "1" and fewer.count("--kv-resident-seqs") == 1
     assert int(H.flag(fewer, "--preempt-ram")) > 0 and _ctx(fewer) > _ctx(auto)
 
 
 def test_parking_keeps_kv_lending_and_its_reserve(plans):
-    """The launch of a real 16 GB card: the KV cache is lent, so parking must not lose the lending or the larger reserve."""
     m = "gemma4_26b_a4b_q4kxl"
     today, on = _p(plans, m, "pin_oi_lib"), _p(plans, m, "kvpre_r15_pins")
     assert int(H.flag(on["argv"], "--preempt-ram")) > 0
@@ -889,7 +876,6 @@ def test_parking_keeps_kv_lending_and_its_reserve(plans):
 
 
 def test_windows_parks_only_when_asked(plans):
-    """Parking was not measured on Windows: the plans there stay today's. A budget the user typed is kept."""
     m = "muse_glimmer_q4kxl"
     auto = _p(plans, m, "auto", "cuda-win", 24)["argv"]
     assert _p(plans, m, "kvpre_r15", "cuda-win", 24)["argv"] == auto
@@ -900,7 +886,6 @@ def test_windows_parks_only_when_asked(plans):
 
 
 def test_a_launch_on_the_cpu_parks_only_when_asked(tmp_path):
-    """NVIDIA files on a PC without a usable card, or a model the user sends to the CPU."""
     build = {"preempt_lib": True, "kvres_lib": True}
     cpu = ["--device", "none"]
     profiles = {
@@ -921,8 +906,7 @@ def test_a_launch_on_the_cpu_parks_only_when_asked(tmp_path):
 
 @pytest.mark.parametrize("model,vram", [(HYBRID, 24), ("inkling2_mini_q4kxl", 16)])
 def test_a_hybrid_model_keeps_todays_launch(plans, model, vram):
-    """Without the free-row fix a saved chat that goes on can stop every chat for a while; with it hybrid models are
-    still not measured: today's launch to the last flag on both builds, parking only when the user asks."""
+    """Hybrid models are unmeasured even with the free-row fix: today's launch, parking only when asked."""
     auto = _p(plans, model, "auto", vram = vram)
     assert int(H.flag(auto["argv"], "--parallel", "-np")) > 1
     for profile in ("kvpre_r15", "kvpre_rowfix"):
@@ -1003,12 +987,11 @@ def test_a_cap_needs_the_budget_it_rides_on(plans, model):
 
 @pytest.mark.parametrize("group,model,vram", SHORT_RAM)
 def test_a_budget_below_one_full_cache_keeps_todays_plan(plans, group, model, vram):
-    """One request at a time is worse than the fair share: no --preempt-ram, so no cap and no grown context."""
     auto = _p(plans, model, "auto", group, vram)["argv"]
     assert int(H.flag(auto, "--parallel", "-np")) > 1
     for profile in ("kvpre_r142_on", "kvpre_r15", "kvpre_r15_opt1"):
         assert _p(plans, model, profile, group, vram)["argv"] == auto
-    # A typed cap stays in the argv (the server ignores it without a budget) and is not priced.
+    # A typed cap stays in the argv (ignored without a budget) and is not priced.
     typed = _p(plans, model, "kvpre_r15_user1", group, vram)["argv"]
     assert "--preempt-ram" not in typed and H.flag(typed, "--kv-resident-seqs") == "1"
     assert _ctx(typed) == _ctx(auto)
@@ -1023,7 +1006,6 @@ def test_a_typed_budget_is_kept_however_small(plans, group, model, vram):
 def test_enough_host_ram_still_parks(plans):
     argv = _p(plans, "gemma4_26b_a4b_q4kxl", "kvpre_r15")["argv"]
     assert int(H.flag(argv, "--preempt-ram")) > 4096
-    # The drafter's weights stay loaded, so they do not count against one full cache.
     argv = _p(plans, "muse_glimmer_q4kxl", "kvpre_r142_on", "cuda-linux@r32", 24)["argv"]
     assert int(H.flag(argv, "--preempt-ram")) > 0
 

@@ -7,15 +7,11 @@ park grace, RAM sizing.
 A llama-server that parks swaps a sequence's KV to host RAM when the shared ``--kv-unified`` pool is
 full, instead of failing a request; Studio admits by slots once the running server reports it in
 ``/props.preempt``. Studio never changes today's plan for it (slots, cache types, drafter, placement,
-single-slot opt-ins). Only when ``UNSLOTH_KV_RESIDENT_SEQS`` (a count or ``auto``) or the user asks, and the
-build has the resident-window contract (KV_RESIDENT_CONTRACT), it caps the resident sliding windows
-(``--kv-resident-seqs R``) and spends what that frees on context in the same memory.
+single-slot opt-ins), except a resident-window cap the user or ``UNSLOTH_KV_RESIDENT_SEQS`` asks for.
 
 The gate is the server Studio spawns and the libraries it links, read without spawning it. A build
 without the preemption marker gets exactly the non-parking launch. ``UNSLOTH_LLAMA_SERVER_PREEMPT=0``
-(or false / no / off) turns the feature off everywhere; ``1`` also parks on a build without the contract
-and where parking was not measured (all but Gemma 4 on NVIDIA under x86-64 Linux). Parking is by swap
-only: every recompute opt-in is dropped from the final argv and environment.
+(or false / no / off) turns the feature off everywhere; parking is by swap only: recompute opt-ins are dropped.
 """
 
 from __future__ import annotations
@@ -36,33 +32,24 @@ DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
 PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
 DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
 
-# Resident-window contract: --kv-resident-seqs N (#739) with the recurrent rows (#747) and the Qwen4 k-pool
-# (#748) sized for N. Studio caps the resident windows only when the spawned server, its common library
-# and the libllama they link carry every marker below (one library set, never stray siblings).
+# Every marker below must be in the spawned server or the libs it links: one library set, never stray siblings.
 # common/arg.cpp: .set_env("LLAMA_ARG_KV_RESIDENT_SEQS") (server or libllama-common).
 KV_RESIDENT_COMMON_MARKERS = (b"LLAMA_ARG_KV_RESIDENT_SEQS",)
-# libllama kill switches, one per pin: resident windows, recurrent rows (hybrid pricing) and the Qwen4 QSA
-# k-pool. The lone-sequence attention path and the park layout (LLAMA_KVU_FAST_*) are not part of the
-# contract: they change no memory, and a restored chat differs by rounding at most, like any shared batch.
+# One libllama kill switch per pin; the LLAMA_KVU_FAST_* pins stay out: they change no memory.
 KV_RESIDENT_LIB_ENVS = (
     "LLAMA_KVU_RESIDENT",
     "LLAMA_KVU_RSROWS",
     "LLAMA_KVU_QSAPOOL",
 )
 KV_RESIDENT_LIB_MARKERS = tuple(name.encode() + b"\0" for name in KV_RESIDENT_LIB_ENVS)
-# tools/server: the 400 for an n_cmpl family larger than R, in the wording of the builds whose parking is fixed
-# (a waiting prompt cannot block or fail a running one, a parked slot is no prompt donor). Earlier builds say
-# "at once, but this server keeps" there, which Studio releases before this contract look for: parking stays off.
+# The fixed builds' 400 for n_cmpl > R; earlier builds say "at once, but this server keeps" and must not match.
 KV_RESIDENT_SERVER_MARKERS = (b"recurrent state rows in parallel; this server keeps",)
 # Bumped whenever the marker set above changes meaning.
 KV_RESIDENT_CONTRACT = 4
-# tools/server log line of the builds that load a hybrid model's saved chat (one that finished a turn, lies in the
-# RAM prompt cache and goes on) only once a recurrent state row is free. Earlier builds load it at once, fail, and
-# clean up so slowly that no chat gets a token meanwhile: there Studio parks no hybrid model on its own.
+# Log line of builds that hold a hybrid's saved chat until a state row is free; earlier builds stall all chats.
 HYBRID_RESTORE_MARKERS = (
     b"no recurrent state row is free: the saved chat is loaded when the request starts",
 )
-# At 0 in the server's environment: the windows are not capped, so Studio prices a window per slot.
 _KV_RESIDENT_PRICE_KILLS = ("LLAMA_KVU_RESIDENT",)
 KVU_RESIDENT_ENV = "LLAMA_KVU_RESIDENT"
 KV_RESIDENT_ARG_ENV = "LLAMA_ARG_KV_RESIDENT_SEQS"
@@ -70,7 +57,6 @@ PREEMPT_RAM_ARG_ENV = "LLAMA_ARG_PREEMPT_RAM"
 PREEMPT_RECOMPUTE_ARG_ENV = "LLAMA_ARG_PREEMPT_RECOMPUTE"
 # Opt-in: Studio's own resident count (e.g. 1 = most context for one user, others wait in host RAM).
 STUDIO_RESIDENT_ENV = "UNSLOTH_KV_RESIDENT_SEQS"
-# ``auto`` goes below the throughput-safe count only when that leaves less context than this.
 KV_RESIDENT_NEEDED_CTX = 32768
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -154,13 +140,11 @@ def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def parking_asked(extra_args, env: Optional[Mapping[str, str]] = None) -> bool:
-    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1`` or the user's own ``--preempt-ram``: park where it was not measured too."""
     env = os.environ if env is None else env
     return preempt_switch_forced(env) or extra_args_preempt_ram(extra_args, env) is not None
 
 
 def kv_resident_killed(env: Optional[Mapping[str, str]] = None) -> bool:
-    """A kill switch the server inherits turns the resident cap off."""
     env = os.environ if env is None else env
     return any(str(env.get(name) or "").strip() == "0" for name in _KV_RESIDENT_PRICE_KILLS)
 
@@ -364,7 +348,6 @@ def studio_resident_opt_in(env: Optional[Mapping[str, str]] = None) -> Optional[
 
 
 def studio_resident_auto(env: Optional[Mapping[str, str]] = None) -> bool:
-    """``UNSLOTH_KV_RESIDENT_SEQS=auto``: Studio picks the count and spends the windows it saves on context."""
     env = os.environ if env is None else env
     return str(env.get(STUDIO_RESIDENT_ENV) or "").strip().lower() == "auto"
 
@@ -381,13 +364,8 @@ def parking_planned(
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Before launch: the build carries the preemption marker (and, for DeepSeek-V4, the row pool one)
-    and nothing opts out, so Studio names a budget. /props confirms it after launch; admission keeps
-    the fair share until it does. Unset switch: only builds with the resident-window contract, whose
-    markers also name the builds with the parking fixes; =1 parks on any build with the preemption
-    marker. ``measured`` = the model family, system and backend were timed with parking;
-    elsewhere it takes =1 or the user's own --preempt-ram. ``hybrid_unfixed`` = a model with recurrent
-    state rows on a build without HYBRID_RESTORE_MARKERS: the same two ways only."""
+    """Before launch: the preemption marker (DeepSeek-V4: its row pool one too) and no opt-out. /props confirms it
+    after launch; admission keeps the fair share until then. Unmeasured or ``hybrid_unfixed``: only when asked (=1, --preempt-ram)."""
     env = os.environ if env is None else env
     if not preempt_switch_on(env) or not has_preempt_marker:
         return False
@@ -418,8 +396,8 @@ def resident_cap_possible(
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Whether a launch may cap the resident windows: parking, the full contract, no kill switch, not DeepSeek-V4
-    (per-sequence row streams, which libllama refuses to cap). ``hybrid_unfixed`` (parking_planned): only a count
-    the user names, since the stall needs fewer rows than slots."""
+    (per-sequence row streams libllama won't cap). ``hybrid_unfixed``: only a count the user or
+    UNSLOTH_KV_RESIDENT_SEQS names, since fewer rows than slots stall."""
     if (
         hybrid_unfixed
         and user_kv_resident_seqs(extra_args, env) is None
@@ -521,11 +499,7 @@ def preempt_ram_mib(
 ) -> int:
     """``--preempt-ram`` from host RAM (#10301): need = (target + draft pool + 64 MiB) x slots, each slot may
     park the whole pool; bound = min(25% avail, avail - max(4 GiB, 15% total)) after the experts the load keeps
-    in host RAM. 0 turns parking off; unreadable RAM gets the fixed ``unsized_mib``.
-
-    The server runs budget / full state + 1 requests at once, so a budget below one full state means one at a
-    time however short the chats: 0 instead, and Studio's fair share runs every slot. A full state is the
-    target pool + ``draft_kv_bytes`` (the draft pool also holds the drafter's weights; None = all of it)."""
+    in host RAM. 0 turns parking off, as does a budget under one full state (target + draft KV): one request at a time."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0

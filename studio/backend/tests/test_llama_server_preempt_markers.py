@@ -134,7 +134,7 @@ def test_a_rebuilt_library_is_reprobed(tmp_path):
 
 # ------------------------------------------------------------------ launch plans
 
-# (preemption, DeepSeek-V4 row pool, resident-window pins, waits for a free recurrent row). "parking_no_resident" is r14.2: it
+# (preemption, DeepSeek-V4 row pool, resident pins, waits for a free row): "parking_no_resident" is r14.2: it
 # parks, but without --kv-resident-seqs every slot keeps its own sliding window, so Studio stays dormant.
 MARKER_CASES = {
     "neither": (False, False, False, False),

@@ -190,9 +190,7 @@ PROFILES = {
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
     "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
-    # A real package: parking beside the switches of the released libraries, KV lending among them.
     "kvpre_r15_pins": {"preempt_lib": True, "kvres_lib": True, "pin_oi_lib": True},
-    # The next build loads a hybrid model's saved chat only once a state row is free.
     "kvpre_rowfix": {"preempt_lib": True, "kvres_lib": True, "rowfix_lib": True},
     "kvpre_rowfix_on": {
         "preempt_lib": True,
@@ -239,13 +237,11 @@ PROFILES = {
         "kvres_lib": True,
         "extra_args": ["--kv_resident_seqs", "0"],
     },
-    # Studio's opt-in: it picks the count of resident windows and spends the rest on context.
     "kvpre_r15_auto": {
         "preempt_lib": True,
         "kvres_lib": True,
         "env": {"UNSLOTH_KV_RESIDENT_SEQS": "auto"},
     },
-    # Studio's opt-in: one resident window, most context for one user.
     "kvpre_r15_opt1": {
         "preempt_lib": True,
         "kvres_lib": True,
@@ -881,15 +877,12 @@ def cells(full = None):
         for profile in ("kvpre_r15", "kvpre_r15_opt1"):
             add(group, model, vram, 4, 64, profile)
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "kvpre_r15_pins")
-    # Only Gemma-4 was measured with parking: every other model launches as before unless the user asks.
     for profile in ("kvpre_rowfix", "kvpre_rowfix_on"):
         add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, profile)
     for profile in ("kvpre_r15", "kvpre_r15_ram", "kvpre_rowfix", "kvpre_rowfix_on"):
         add("cuda-linux", "qwen36_35b_a3b_q4kxl", 24, 4, 64, profile)
-    # Not measured on Windows: nothing is parked there unless the user names a budget.
     for profile in ("kvpre_r15", "kvpre_r15_ram"):
         add("cuda-win", "muse_glimmer_q4kxl", 24, 4, 64, profile)
-    # Little host RAM: the parking budget is below one full cache.
     add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 32, "kvpre_r142_on")
     add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 16, "auto")
     for model, vram, ram in (("gemma4_26b_a4b_q4kxl", 16, 32), ("muse_glimmer_q4kxl", 24, 16)):
