@@ -1861,12 +1861,7 @@ class InferenceBackend:
             return
 
         if use_adapter is False:
-            if isinstance(model, (PeftModel, PeftModelForCausalLM)):
-                logger.info(
-                    f"Compare mode: disabling adapters on '{base}' for base model generation"
-                )
-                model.base_model.disable_adapter_layers()
-            else:
+            if not isinstance(model, (PeftModel, PeftModelForCausalLM)):
                 logger.info(f"Compare mode: model '{base}' is not a PeftModel, already base")
 
         elif use_adapter is True:
@@ -1887,13 +1882,15 @@ class InferenceBackend:
     @contextlib.contextmanager
     def _adapter_scope(self, use_adapter: Optional[Union[bool, str]]):
         """Must hold _generation_lock. A base-model (False) request re-enables the LoRA on exit: plain requests keep the adapter state."""
-        try:
-            self._apply_adapter_state(use_adapter)
+        self._apply_adapter_state(use_adapter)
+        model = (self.models.get(self.active_model_name) or {}).get("model")
+        if use_adapter is False and isinstance(model, PeftModel):
+            # Not disable_adapter_layers(): it leaves out the part of the base PiSSA and OLoRA keep in the adapter.
+            logger.info("Compare mode: disabling adapters for base model generation")
+            with model.disable_adapter():
+                yield
+        else:
             yield
-        finally:
-            model = (self.models.get(self.active_model_name) or {}).get("model")
-            if use_adapter is False and isinstance(model, PeftModel):
-                model.base_model.enable_adapter_layers()
 
     def image_tokens(self, width: int, height: int) -> Optional[int]:
         """Tokens a screenshot this size adds to the budget; None without an image processor."""
