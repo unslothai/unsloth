@@ -361,6 +361,10 @@ test("a code fence typed around a paste stays with it, and other wrappers keep b
   const twice = `\`\`\`\n${code}\n\`\`\``;
   const both = await enhance(`compare\n${twice}\nto\n${twice}`, ["Compare:\n[pasted text 1]\nwith:\n[pasted text 2]"]);
   assert.equal(both.text, `Compare:\n${twice}\nwith:\n${twice}`);
+  const next = "```\nThe totals above are in euros and leave out the delivery fee, which is charged per order.";
+  pastedText.rememberInlinePaste?.(next);
+  const shared = `\`\`\`\n${code}\n${next}`;
+  assert.equal(pastedText.splitInlinePastes(shared).map((part) => part.text).join(""), shared);
   const quoted = await enhance(`explane "${code}"`, ['Explain "[pasted text 1]"']);
   assert.deepEqual([quoted.requests[0].draft, quoted.text], ['explane "[pasted text 1]"', `Explain "${code}"`]);
 });
