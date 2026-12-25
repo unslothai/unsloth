@@ -1957,7 +1957,7 @@ def _pp_window_step(
                 "tokens with positions restarting per document (UNSLOTH_PP_PACK=0 groups rows by length)."
             )
         with (
-            _pp_step_context(self, model, stage, n) as run,
+            _pp_step_context(self, model, stage, n, scale) as run,
             _whole_batch_router_aux(stage, m if aux else None),
         ):
             if aux:
@@ -1975,7 +1975,7 @@ def _pp_window_step(
         )
     total = None
     with (
-        _pp_step_context(self, model, stage, n) as run,
+        _pp_step_context(self, model, stage, n, scale) as run,
         _whole_batch_router_aux(stage, len(rows) if aux else None),
     ):
         for start, end, m in plan:
@@ -2004,8 +2004,17 @@ def _document_plan(trainer, stage, aux):
 class _pp_step_context:
     """Router aux / CPU chunked CE switches around the schedule steps of one Trainer step."""
 
-    def __init__(self, trainer, model, stage, n):
+    def __init__(
+        self,
+        trainer,
+        model,
+        stage,
+        n,
+        scale = 1.0,
+    ):
         self.trainer, self.model, self.stage, self.n = trainer, model, stage, n
+        # `scale` other than 1 already divides by the accumulation steps.
+        self.window_n = n if scale == 1.0 else None
 
     def __enter__(self):
         trainer, stage = self.trainer, self.stage
@@ -2016,7 +2025,9 @@ class _pp_step_context:
             self.chunked = _cpu_chunked_ce_model(trainer, self.model)
             if self.chunked is not None:
                 self.chunked._unsloth_cpu_chunked_ce_active = True
-            _set_trainer_aux(stage, _trainer_router_aux(trainer, stage, self.n, self.chunked))
+            _set_trainer_aux(
+                stage, _trainer_router_aux(trainer, stage, self.window_n, self.chunked)
+            )
         except BaseException:
             self.__exit__(None, None, None)
             raise

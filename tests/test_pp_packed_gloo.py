@@ -145,6 +145,31 @@ def test_filler_rows_of_a_micro_batch_stay_out_of_the_router_loss():
     assert extra["attention_mask"][-1].tolist() == [1] * 5
 
 
+@pytest.mark.parametrize("packed", [True, False])
+@pytest.mark.parametrize("n, divisor", [(None, 1.0), (15, 4.0)])
+def test_accumulation_divides_the_router_loss_once(n, divisor, packed, monkeypatch):
+    env = _env()
+    ids = torch.arange(1, 16)[None]
+    rows = env._document_rows(ids, ids.clone(), [[(0, 5), (5, 4), (9, 3), (12, 2), (14, 1)]], True)
+    seen = []
+    compute_loss = lambda self: None
+    compute_loss._unsloth_cpu = True
+    trainer = type("T", (), {"compute_loss": compute_loss})()
+    trainer.args = NS(gradient_accumulation_steps = 4)
+    trainer.aux_loss_enabled, trainer.router_aux_loss_coef = True, 0.5
+    ctx = NS(moe = NS(config = NS(router_aux_loss_coef = 0.5)), trainer_aux = None)
+    stage = NS(ctx = ctx, step = lambda *a, **k: seen.append((ctx.trainer_aux, k["loss_scale"])))
+    layout = (1, 32, [0] * 5, 1) if packed else None
+    monkeypatch.setattr(env, "_compute_loss_adds_router_aux", lambda fn: True)
+    monkeypatch.setattr(env, "_cpu_chunked_ce_model", lambda *a: None)
+    monkeypatch.setattr(env, "_refuse_split_router_aux", lambda *a: None)
+    monkeypatch.setattr(env, "_print_rank0", lambda *a: None)
+    monkeypatch.setattr(env, "_router_aux_on", lambda *a: True)
+    monkeypatch.setattr(env, "_window_rows", lambda *a, **k: (rows, 5, [(0, 5, 1)], layout))
+    env._pp_batch_step(trainer, None, stage, None, None, {}, n, rows, None)
+    assert seen == [((0.5, divisor), 0.25 if n is None else 1.0)]
+
+
 @pytest.mark.parametrize("pack", [True, False])
 def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
     # One padded batch per optimizer step: rows of very different lengths run back to back.
