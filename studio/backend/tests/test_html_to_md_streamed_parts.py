@@ -173,6 +173,7 @@ def test_thousands_of_parts_convert_quickly():
     "run",
     [
         '<div hidden id="S:0">',
+        '<div hidden id="S:0"></div ',
         "<div hidden ",
         '<!--$?--><template id="B:0"></template>',
         '<template id="B:0',

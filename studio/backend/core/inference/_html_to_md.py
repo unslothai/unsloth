@@ -3349,7 +3349,9 @@ def _place_streamed_parts(source_html: str) -> str:
                 part = _REACT_PART.match(source_html, start)
                 opened.append((part[1], start, part.end()) if part else None)
             elif opened and (part := opened.pop()):
-                parts.setdefault(part[0], (*part[1:], start, source_html.find(">", pos) + 1 or pos))
+                parts.setdefault(
+                    part[0], (*part[1:], start, source_html.find(">", pos, pos + 99) + 1 or pos)
+                )
         elif token["segment"]:
             slots.setdefault(token["segment"], (start, pos))
         elif token["end"]:
