@@ -35,7 +35,7 @@ from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
-from .fp8 import _is_per_row_scale, fp8_linear_add
+from .fp8 import _FP8_BLOCK_ADD, _SMALL_M_MAX, _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
@@ -386,8 +386,9 @@ def float8_block_linear(
 
 
 def _fp8_add_operands(W, W_quant):
-    """(codes, scales, block rows, block columns) of an FP8 LoRA base for fp8_linear_add, else None: a weight-only
-    Float8Tensor, a fixed input scale, or scales that do not fit the weight keep the base-then-LoRA order."""
+    """(codes, scales, block rows, block columns) of an FP8 LoRA base for fp8_linear_add, else None: a transposed
+    weight (an input gradient, which does not need it), a weight-only Float8Tensor, a fixed input scale, or scales
+    that do not fit the weight keep the base-then-LoRA order."""
     if isinstance(W, Float8Tensor):
         if W.ndim != 2 or W.act_quant_kwargs is None or W.qdata.dtype != torch.float8_e4m3fn:
             return None
@@ -396,8 +397,6 @@ def _fp8_add_operands(W, W_quant):
             block = (128, 128)
         elif block != (128, 128):
             return None
-        elif _nvfp4_is_transposed_view(codes):
-            return codes, scale, 128, 128
     else:
         codes, scale = W, W_quant
         if not isinstance(scale, torch_Tensor) or getattr(W, "input_scale_ub", None) is not None:
@@ -406,11 +405,11 @@ def _fp8_add_operands(W, W_quant):
     if codes.dim() != 2 or len(block) != 2 or _nvfp4_is_transposed_view(codes):
         return None
     n, k = int(block[0]), int(block[1])
-    fits = scale.numel() == 1 or _is_per_row_scale(codes, scale)
-    if not fits:
+    if not _is_per_row_scale(codes, scale):
         grid = (-(-codes.shape[0] // n), -(-codes.shape[1] // k))
-        fits = tuple(scale.shape) == grid
-    return (codes, scale, n, k) if fits else None
+        if scale.numel() != 1 and tuple(scale.shape) != grid or not _FP8_BLOCK_ADD:
+            return None
+    return codes, scale, n, k
 
 
 def QUANT_STATE(W):
@@ -3082,10 +3081,12 @@ def _lora_fused_ok(
     W_quant,
     dtype,
     allow_fp16 = False,
+    fp8 = False,
 ):
     # fp16 keeps the old order: a rank-r term rounded on its own can overflow. Packed weights
     # without lora_first have their own GEMMs. addmm_ is not autocast, so the weight must dequantize to `dtype`.
     # allow_fp16: DoRA, whose PEFT forward already rounds the rank-r term on its own in fp16.
+    # fp8: the forwards, through fp8_linear_add. A fused backward hands the weight itself to addmm_.
     if not LORA_FUSED_PASSES or dtype not in (
         (torch.bfloat16, torch.float32, torch.float16)
         if allow_fp16
@@ -3093,7 +3094,7 @@ def _lora_fused_ok(
     ):
         return False
     if isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn:
-        return dtype == torch.bfloat16 and _fp8_add_operands(W, W_quant) is not None
+        return fp8 and dtype == torch.bfloat16 and _fp8_add_operands(W, W_quant) is not None
     # A DTensor's placements would be lost in the plain accumulator.
     if isinstance(W, _LORA_DTENSOR):
         return False
@@ -3228,7 +3229,7 @@ def matmul_lora(
             or isinstance(B, _LORA_DTENSOR)
             or isinstance(XA, _LORA_DTENSOR)
         )
-        and (fused_checked is dtype or _lora_fused_ok(W, W_quant, dtype))
+        and (fused_checked is dtype or _lora_fused_ok(W, W_quant, dtype, fp8 = True))
         # A caller's buffer must already be the output and must not share storage with a base operand.
         and (
             out is None
@@ -3239,15 +3240,10 @@ def matmul_lora(
             )
         )
     )
-    if (
-        lora_first
-        and isinstance(W, Float8Tensor)
-        and W.block_size[0] == W.shape[0]
-        and W.block_size[1] == 1
-    ):
-        # The input gradient of a row-wise weight: its transposed view has column scales, no FP8 GEMM takes them.
-        W = W.dequantize()
-    if lora_first and (isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn):
+    fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
+    if lora_first and fp8 and not _is_compiling() and X.shape[0] <= _SMALL_M_MAX:
+        lora_first = False  # generation: a few rows have their own kernels
+    if lora_first and fp8:
         delta = _lora_delta(X, A, B, s, XA, dtype)
         codes, scale, block_n, block_k = _fp8_add_operands(W, W_quant)
         done = fp8_linear_add(X, codes, scale, delta, block_n, block_k)

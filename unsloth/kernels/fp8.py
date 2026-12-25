@@ -547,6 +547,10 @@ def _w8a8_block_fp8_matmul(
     stride_As_k,
     stride_Bs_k,
     stride_Bs_n,
+    # Added to the product before the one rounding into C, or None.
+    D,
+    stride_dm,
+    stride_dn,
     BLOCK_SIZE_M: tl.constexpr,  # block size along M (rows)
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
@@ -595,6 +599,16 @@ def _w8a8_block_fp8_matmul(
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
+    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    if LONG_INDEXING:
+        offs_cm = offs_cm.to(tl.int64)
+        offs_cn = offs_cn.to(tl.int64)
+    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
+    if D is not None:
+        d_ptrs = D + stride_dm * offs_cm[:, None] + stride_dn * offs_cn[None, :]
+        accumulator += tl.load(d_ptrs, mask = c_mask, other = 0.0).to(tl.float32)
+
     if C.dtype.element_ty == tl.bfloat16:
         c = accumulator.to(tl.bfloat16)
     elif C.dtype.element_ty == tl.float16:
@@ -602,13 +616,7 @@ def _w8a8_block_fp8_matmul(
     else:
         c = accumulator.to(tl.float32)
 
-    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    if LONG_INDEXING:
-        offs_cm = offs_cm.to(tl.int64)
-        offs_cn = offs_cn.to(tl.int64)
     c_ptrs = C + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
     tl.store(c_ptrs, c, mask = c_mask)
 
 
@@ -828,6 +836,9 @@ def _fp8_tma_gemm_self_check(index):
                 As.stride(-1),
                 Bs.stride(1),
                 Bs.stride(0),
+                None,
+                0,
+                0,
                 BLOCK_SIZE_M = 128,
                 BLOCK_SIZE_N = 128,
                 BLOCK_SIZE_K = 128,
@@ -959,9 +970,23 @@ def w8a8_block_fp8_matmul_triton(
     output_dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
     """Block-wise FP8 matmul."""
-    C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
-    if C is not None:
-        return C
+    return _w8a8_block_matmul(A, B, As, Bs, block_size, output_dtype)
+
+
+def _w8a8_block_matmul(
+    A,
+    B,
+    As,
+    Bs,
+    block_size,
+    output_dtype,
+    delta = None,
+):
+    """A @ B.t(), or delta + A @ B.t() rounded once (delta [M, N])."""
+    if delta is None:
+        C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
+        if C is not None:
+            return C
     if block_size is None:
         block_n, block_k = 128, 128
     else:
@@ -990,7 +1015,9 @@ def w8a8_block_fp8_matmul_triton(
 
     LONG_INDEXING = long_indexing(A, B, C)
     with _fp8_triton_device_context(A):
-        if _fp8_tma_gemm_ok(A, B, C, BLOCK_SIZE_M, block_n, block_k, LONG_INDEXING):
+        if delta is None and _fp8_tma_gemm_ok(
+            A, B, C, BLOCK_SIZE_M, block_n, block_k, LONG_INDEXING
+        ):
             try:
                 _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
                 return C
@@ -1019,6 +1046,9 @@ def w8a8_block_fp8_matmul_triton(
             As.stride(-1),
             Bs.stride(1),
             Bs.stride(0),
+            delta,
+            0 if delta is None else delta.stride(0),
+            0 if delta is None else delta.stride(1),
             BLOCK_SIZE_M = BLOCK_SIZE_M,
             BLOCK_SIZE_N = BLOCK_SIZE_N,
             BLOCK_SIZE_K = BLOCK_SIZE_K,
@@ -1278,6 +1308,18 @@ def _select_fp8_block_matmul():
 # use it for block FP8. Preference: fbgemm (>=1.4.0) > torchao > triton (similar outputs/losses),
 # except where the Triton kernels beat torchao (_prefer_triton_block_matmul_at).
 fp8_block_matmul = _select_fp8_block_matmul()
+
+
+def _fp8_block_add_default():
+    # sm_90 (cuBLAS) and sm_100 (TMA) have faster block GEMMs than the pointer kernel, and neither can add to delta.
+    if _is_rocm_torch(torch) or not torch.cuda.is_available():
+        return True
+    count = torch.cuda.device_count()
+    return all(torch.cuda.get_device_capability(i)[0] not in (9, 10) for i in range(count))
+
+
+# Read once: _fp8_add_operands is traced under torch.compile.
+_FP8_BLOCK_ADD = _fp8_block_add_default()
 
 
 def _rocm_fp8e4nv_kernel_supported(device):
@@ -3314,7 +3356,7 @@ def fp8_linear_add(
 ) -> torch.Tensor:
     """delta + X @ weight.t() for X [M, K], summed in float32 and rounded once. fp8_linear returns the base product
     already rounded: added to that, a LoRA update smaller than half a step of the base output is lost."""
-    from .fp8_lora import _fp8_accum_epilogue, fp8_lora_accum
+    from .fp8_lora import fp8_lora_accum
 
     if X.shape[0] == 0:
         return delta.clone()
@@ -3343,9 +3385,7 @@ def fp8_linear_add(
             if scale.numel() == 1:
                 scale = scale.view(1, 1).expand(grid).contiguous()
             codes, x_scale = act_quant(X, block_k)
-            raw = fp8_block_matmul(codes, weight, x_scale, scale, block, output_dtype = torch.float32)
-            one = _fp8_unit_scale(X.device)
-            return _fp8_accum_epilogue(raw, one, one, delta)
+            return _w8a8_block_matmul(codes, weight, x_scale, scale, block, delta.dtype, delta)
         W = _blockwise_weight_dequant_any_shape(weight, weight_scale, block, X.dtype)
     out = torch.addmm(delta, X, W.t())
     return out if out.dtype == delta.dtype else out.to(delta.dtype)

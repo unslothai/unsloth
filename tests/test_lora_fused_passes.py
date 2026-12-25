@@ -276,8 +276,10 @@ def test_fused_eligibility_is_one_rule(monkeypatch):
     assert ok(u8, SimpleNamespace(dtype = torch.bfloat16), torch.bfloat16)
     assert not ok(u8, SimpleNamespace(dtype = torch.float16), torch.bfloat16)
     assert not ok(u8, [None, None, torch.float16], torch.bfloat16)
-    assert ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16)  # the sum is float32
-    assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.float32)
+    assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16)
+    # The forwards ask with fp8: their FP8 product is summed with the LoRA term in float32.
+    assert ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.bfloat16, fp8 = True)
+    assert not ok(dense(torch.float8_e4m3fn), torch.ones(1), torch.float32, fp8 = True)
     int4 = object.__new__(Int4QuantState)
     w = torch.empty(8, 4, dtype = torch.int8)
     assert not ok(w, int4, torch.bfloat16) and not ok(
