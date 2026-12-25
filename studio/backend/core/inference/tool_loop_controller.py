@@ -2071,6 +2071,9 @@ class ToolLoopController:
 
     def record_noop(self, decision: ToolCallDecision) -> ToolCallCompletion:
         """Record a controller no-op without creating visible tool output."""
+        together = self._batch_start is not None and any(
+            call.key == decision.key for call in self._history[self._batch_start :]
+        )
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -2081,7 +2084,8 @@ class ToolLoopController:
         )
         result = decision.noop_result
         if decision.action == "duplicate":
-            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + 1
+            # Twice in one reply: the model has not seen the first one's result, so it ignored nothing.
+            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + (not together)
             self._duplicate_noop_counts[decision.key] = duplicate_count
             if duplicate_count >= self._duplicate_noop_limit:
                 self._force_final_answer = True
