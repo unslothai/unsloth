@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CUDA install with no cudart anywhere gets NVIDIA's runtime wheels; anything else gets none."""
-
 from __future__ import annotations
 
 import json
@@ -211,7 +209,6 @@ def _arm64_release(*lines):
         )
         for line in lines
     ]
-    # A line that only x64 has must not count.
     artifacts.append(
         ip.PublishedLlamaArtifact(
             "app-b1-linux-x64-cuda12-newer.tar.gz",
@@ -238,7 +235,7 @@ CUDA12 = ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12")
     [
         ((13, 5), ("121",), [], ["cuda13"], CUDA13),
         ((13, 0), ("90",), [], ["cuda13"], CUDA13),
-        ((13, 0), (), [], ["cuda13"], CUDA13),  # unknown GPU: the portable bundle takes it
+        ((13, 0), (), [], ["cuda13"], CUDA13),
         # PyTorch 2.11.0+cu128 on an RTX Spark: its CUDA 12 runtime fits no ARM64 bundle.
         ((13, 5), ("121",), ["cuda12"], ["cuda13"], CUDA13),
         ((13, 5), ("121",), ["cuda12"], ["cuda13", "cuda12"], ()),
@@ -527,7 +524,6 @@ def test_an_arm64_wheel_that_does_not_install_leaves_the_cpu_install(arm64_cpu_i
 
 
 def test_a_pinned_llama_cpp_version_is_the_one_asked_for_a_bundle(arm64_cpu_install):
-    # UNSLOTH_LLAMA_TAG: the newest release says nothing about the bundles of an older one.
     arm64_cpu_install.update("b1")
     assert arm64_cpu_install.asset() == arm64_cpu_install.names[1]
     assert set(arm64_cpu_install.asked) == {"b1"}

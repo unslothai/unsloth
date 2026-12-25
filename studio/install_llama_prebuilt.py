@@ -12323,7 +12323,7 @@ def resolve_backends_payload(
     }
 
 
-# The fork's CUDA bundles lack cudart/cublas except on Windows ARM64; chat-only installs would silently run on the CPU.
+# The fork's CUDA bundles lack cudart/cublas except Windows ARM64; chat-only installs need these wheels.
 _CUDA_RUNTIME_WHEELS = {
     ("windows-cuda", 12): ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12==12.9.2.10"),
     ("windows-cuda", 13): ("nvidia-cuda-runtime", "nvidia-cublas"),
@@ -12333,7 +12333,6 @@ _CUDA_RUNTIME_WHEELS = {
 
 
 def _bare_cuda_install_kind(asset: str) -> str | None:
-    """Install kind from the asset name, since the install marker records none."""
     if not re.search(r"cuda-?\d+", asset) or not re.search(r"-x64[-.]|-linux-arm64[-.]", asset):
         return None
     if re.search(r"-win(dows)?-", asset):
