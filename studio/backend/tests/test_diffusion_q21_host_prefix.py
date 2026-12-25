@@ -7,6 +7,7 @@ memory instead of the edit being refused, and the result has the same bits."""
 from __future__ import annotations
 
 import dataclasses
+import re
 import types
 import weakref
 
@@ -115,6 +116,7 @@ class _Pipe(_Fake21Pipe):
         *,
         prompt = None,
         image = None,
+        negative_prompt = None,
         true_cfg_scale = 1.0,
         height = None,
         width = None,
@@ -195,7 +197,7 @@ def test_one_picture_that_the_check_lets_in(on_card, monkeypatch, streamed, stor
     assert backend._state.pipe.stores == [False]
 
 
-@pytest.mark.parametrize("ram, released", [(24_000, 0), (9_300, 1)])
+@pytest.mark.parametrize("ram, released", [(24_000, 0), (8_500, 1)])
 def test_the_page_locked_memory_is_kept_only_with_ram_to_spare(on_card, monkeypatch, ram, released):
     backend = on_card(CARDS["12 GB"], ram = ram)
     left = iter((ram, ram - 5_000))
@@ -219,6 +221,22 @@ def test_the_store_takes_whole_chunks(monkeypatch):
     assert all(torch.equal(a, b) for a, b in zip(tensors, copies))
     chunks = {c.untyped_storage().data_ptr(): c.untyped_storage().nbytes() for c in copies}
     assert sorted(chunks.values()) == [1 << 12, 1 << 12, 1 << 14 | 6_016]
+
+
+def test_larger_chunks_hold_what_would_waste_half_of_a_small_one(monkeypatch):
+    """Two pictures at 2048 px: 257 MiB per tensor, so a 512 MiB chunk holds one and 4 GiB hold 15."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    monkeypatch.setattr(hp, "_CHUNK_BYTES", 1 << 12)
+    tensors = [torch.randn(1, 2, 130, 4).to(torch.bfloat16) for _ in range(16)]
+    tensors += [torch.randn(1, 2, 132, 4).to(torch.bfloat16) for _ in range(16)]
+    store = hp.Store(0, 16, 2_112)
+    for _ in range(2):
+        copies = [store.copy(t) for t in tensors]
+        assert all(torch.equal(a, b) for a, b in zip(tensors, copies))
+        chunks = {c.untyped_storage().data_ptr(): c.untyped_storage().nbytes() for c in copies}
+        assert sum(chunks.values()) <= sum(store.chunks()) < 0.6 * 32 * (1 << 12)
+        store.end_render()
 
 
 @pytest.mark.parametrize("pictures, stored", [(4, False), (5, True)])
@@ -285,13 +303,13 @@ def test_several_pictures_of_one_request_render_one_by_one(on_card):
 
 @pytest.mark.parametrize("why", ["switch", "little system memory"])
 def test_the_refusal_stays_when_the_store_has_no_place(on_card, monkeypatch, why):
-    backend = on_card(CARDS["12 GB"], ram = 2_000 if why == "little system memory" else 24_000)
+    backend = on_card(CARDS["8 GB"], ram = 2_000 if why == "little system memory" else 24_000)
     if why == "switch":
         monkeypatch.setenv(ENV, "0")
     with pytest.raises(dm.ImageActivationShortfallError, match = "with its input images") as refusal:
         _edit(backend, 2)
     # with room on the card, the refusal names the memory that is missing
-    assert ("9.0 GB of free system memory" in str(refusal.value)) == (why == "little system memory")
+    assert ("7.5 GB of free system memory" in str(refusal.value)) == (why == "little system memory")
     assert backend._state.pipe.stores == []
 
 
@@ -622,7 +640,7 @@ def test_room_that_is_left_keeps_part_of_the_store_on_the_card(
     )
     monkeypatch.setattr(diff.logger, "info", lambda *a, **k: info.append(a), raising = False)
     _edit(backend, pictures)
-    ((keep, entries),) = seen
+    ((keep, entries, _),) = seen
     share = (pictures * 2_048 << 20) // 32
     assert low <= keep // share <= high and entries == 32
     # with what the edit itself needs, never more than the plan has room for
@@ -701,3 +719,187 @@ def test_out_of_memory_gives_the_kept_part_up_once(on_card, monkeypatch, stored)
         return
     assert len(_edit(backend, 2)["images"]) == 1
     assert keeps[0] > 0 and keeps[1:] == [0]
+
+
+# --- the price in system memory is what the store takes
+
+
+class _Tokenizer:
+    """Special tokens, words and signs, one id each; ``1`` marks a picture's place."""
+
+    def __call__(self, text):
+        parts = re.findall(r"<\|\w+\|>|\w+|[^\w\s]", text)
+        return {"input_ids": [1 if p == "<|image_pad|>" else 2 for p in parts]}
+
+
+class _Processor:
+    """The upstream processor's outputs: a picture's place becomes one id per 32 x 32 pixels."""
+
+    tokenizer = _Tokenizer()
+
+    def __call__(self, text, images, **kwargs):
+        sizes, (line,) = iter(images), text
+        ids = []
+        for i in self.tokenizer(line)["input_ids"]:
+            w, h = next(sizes).size if i == 1 else (32, 32)
+            ids += [i] * (w * h // 1024)
+        out = types.SimpleNamespace(
+            input_ids = torch.tensor([ids]), attention_mask = torch.ones(1, len(ids), dtype = torch.long)
+        )
+        out.to = lambda device: out
+        return out
+
+
+def _as_published(pipe):
+    pipe.processor, pipe._drop_idx = _Processor(), 7
+    pipe.prompt_template_ti2i = (
+        "<|im_start|>system\nComprehend.<|im_end|>\n<|im_start|>user\n"
+        "<image1><|vision_start|><|image_pad|><|vision_end|>{}<|im_end|>\n<|im_start|>assistant\n"
+    )
+    return pipe
+
+
+SIDES = [(1024, 1024), (1536, 1024), (1080, 1920), (3000, 500)]
+
+
+@pytest.mark.parametrize("resolution", [512, 1024, 2048])
+@pytest.mark.parametrize("words", [0, 8, 300])
+def test_the_counted_tokens_are_the_ones_the_pipeline_stores(resolution, words):
+    from PIL import Image
+
+    from core.inference import diffusion_q21_host_prefix as hp
+    from diffusers.pipelines.qwenimage21 import pipeline_qwenimage21 as up
+
+    from .test_diffusion_qwenimage21 import _model
+
+    pipe, prompt = _as_published(types.SimpleNamespace()), "word " * words
+    resized = [up.calculate_dimensions(resolution**2, w / h)[:2] for w, h in SIDES]
+
+    class Encoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = torch.nn.Module()
+            self.model.norm = torch.nn.Identity()
+
+        def forward(self, input_ids, **kwargs):
+            return types.SimpleNamespace(hidden_states = [torch.zeros(*input_ids.shape, 1)])
+
+    pipe.text_encoder, pipe._img_token_id = Encoder(), 1
+    pipe._extract_masked_hidden = lambda h, m: up.QwenImage21Pipeline._extract_masked_hidden(
+        pipe, h, m
+    )
+    _, _, pads = up.QwenImage21Pipeline._get_qwen_prompt_embeds(
+        pipe, prompt, [Image.new("RGB", s) for s in resized], torch.device("cpu")
+    )
+    mask = torch.cat([pads, pads.new_ones(1, 16)], dim = 1)
+    shapes = [(1, h // 16, w // 16) for w, h in resized] + [(1, 8, 8)]
+    layout = q._build_layout(_model(), qmod, mask, shapes, torch.device("cpu"))
+    assert hp.prefix_tokens(pipe, [prompt], SIDES, resolution) == layout.prefix_len
+
+
+@pytest.mark.parametrize(
+    "tokens, mib", [(8_192, 4_096), (8_193, 4_608), (16_384, 8_192), (16_385, 8_704)]
+)
+def test_one_token_more_than_a_chunk_holds(tokens, mib):
+    from core.inference import diffusion_q21_host_prefix as hp
+    sizes = dict(width = 2048, height = 2048, reference_pixels = 2 * REF, branches = 1)
+    assert hp.need_mib(_real_sizes(), **sizes, stored_tokens = tokens).host == mib
+
+
+@pytest.fixture
+def stores(monkeypatch):
+    """The store of each edit that was let in with one."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    seen, admit = [], hp.admit
+
+    def noted(pipe, *args, **kwargs):
+        out = admit(pipe, *args, **kwargs)
+        seen.append(pipe.transformer.__dict__.get(hp._ACTIVE_ATTR))
+        return out
+
+    monkeypatch.setattr(hp, "admit", noted)
+    return seen
+
+
+def _locked_mib(store, tokens):
+    """What torch locks for a render of ``store``: a power of two per chunk."""
+    sizes, held = [], []
+    store._new_chunk = lambda size, device: (
+        sizes.append(1 << (size - 1).bit_length()),
+        torch.empty(size, dtype = torch.uint8, device = "meta"),
+    )[1]
+    for count in tokens:
+        share = torch.empty(1, count, 32, 128, dtype = torch.bfloat16, device = "meta")
+        for _ in range(32):
+            entry = types.SimpleNamespace(k = share, v = share)
+            if not store.keeps(entry):
+                held += [store.copy(share), store.copy(share)]
+    store.end_render()
+    return sum(sizes) >> 20
+
+
+@pytest.mark.parametrize("guided", [False, True])
+@pytest.mark.parametrize("words", [8, 1_000])
+@pytest.mark.parametrize(
+    "card, resolution, sides",
+    [
+        ("8 GB", 1024, [(1024, 1024)] * 2),
+        ("10 GB", 1024, [(1536, 1024), (1080, 1920), (1024, 1024)]),
+        ("12 GB", 1024, [(1024, 1024)] * 4),
+        ("12 GB", 2048, [(1536, 1024)]),
+        ("16 GB", 2048, [(1536, 1024)] * 2),
+        ("16 GB", 2048, [(1024, 1024)] * 2),
+        ("24 GB", 2048, [(1024, 1024)] * 4),
+    ],
+)
+def test_an_edit_runs_when_its_store_fits_and_not_with_one_mib_less(
+    on_card, stores, card, resolution, sides, words, guided
+):
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    prompt, negative = "word " * words, "word " * 500
+
+    def edit(ram):
+        backend = on_card(CARDS[card], ram = ram)
+        pipe = _as_published(backend._state.pipe)
+        extra = {"guidance": 4.0, "negative_prompt": negative} if guided else {}
+        backend.generate(
+            prompt = prompt,
+            steps = 3,
+            seed = 1,
+            width = 2048,
+            height = 2048,
+            init_image = _png(sides[0]),
+            reference_images = [_png(s) for s in sides[1:]] or None,
+            reference_resolution = resolution,
+            **extra,
+        )
+        return pipe
+
+    pipe = edit(999_999)
+    texts = [prompt, negative] if guided else [prompt]
+    tokens = [hp.prefix_tokens(pipe, [t], sides, resolution) for t in texts]
+    locked = _locked_mib(
+        stores[-1], [max(tokens)] * len(tokens)
+    )  # both branches as long as the longer one
+    assert 0 < _locked_mib(stores[-1], tokens) <= locked
+    assert edit(locked + 4_096).stores == [True]
+    try:  # an edit that the request check lets in is not refused for this: it runs as before
+        assert edit(locked + 4_095).stores == [False]
+    except dm.ImageActivationShortfallError as refusal:
+        assert "of free system memory" in str(refusal)
+
+
+@pytest.mark.parametrize("ram, more", [(24_000, True), (8_000, False)])
+def test_a_kept_part_that_system_memory_cannot_take_stays_the_error(on_card, stores, ram, more):
+    """The kept part is not counted, so after an out-of-memory error it goes there only if it was found to fit."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    backend = on_card(CARDS["16 GB"], ram = ram)
+    pipe = backend._state.pipe
+    _edit(backend, 4)
+    (store,) = stores
+    assert 0 < [store.keeps(_Entry(1)) for _ in range(32)].count(True)
+    pipe.transformer.__dict__[hp._ACTIVE_ATTR] = store
+    assert hp.give_up_room(pipe) is more
