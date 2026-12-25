@@ -278,8 +278,11 @@ test("chat rows keep one set of actions until their data changes, and it runs th
   // Everything else is only used by the rows.
   const nothing = new Proxy({}, { has: () => true, get: () => () => "" });
   const { ChatsActionsProvider } = loadWithStubs<{
-    ChatsActionsProvider: (props: { value: object }) => {
-      props: { value: { pinned: Set<string>; open: (chat: string) => void } };
+    ChatsActionsProvider: (props: { value: object; clock: string }) => {
+      props: {
+        value: { pinned: Set<string>; open: (chat: string) => void };
+        children: { props: { value: string } };
+      };
     };
   }>(
     library("chats/chats-items.tsx"),
@@ -287,15 +290,20 @@ test("chat rows keep one set of actions until their data changes, and it runs th
   );
   const opened: string[] = [];
   const pinned = new Set(["a"]);
-  const provide = (name: string, pins: Set<string>) => {
+  let dates = "";
+  const provide = (name: string, pins: Set<string>, clock = "12:00") => {
     react.startRender();
     const value = { pinned: pins, dateField: "modified", open: (chat: string) => opened.push(`${name} ${chat}`) };
-    return ChatsActionsProvider({ value }).props.value;
+    const { props } = ChatsActionsProvider({ value, clock });
+    dates = props.children.props.value;
+    return props.value;
   };
   const first = provide("first", pinned);
   assert.equal(provide("second", pinned), first, "a typed letter or a click elsewhere on the page");
   first.open("chat");
   assert.deepEqual(opened, ["second chat"]);
+  assert.equal(provide("second", pinned, "12:01"), first, "a new minute");
+  assert.equal(dates, "12:01", "the dates follow the minute");
 
   const pinnedMore = new Set(["a", "b"]);
   const changed = provide("third", pinnedMore);
@@ -379,8 +387,11 @@ test("the clip list's rows are memoized and get actions that stay the same while
   assert.deepEqual(calls, ["second clip"]);
   assert.deepEqual(Object.keys(first), ["select"], "data is not kept: it would be the first render's");
 
-  const library = readSrc("features/library/chats/chats-library.tsx");
-  assert.match(library, /clock: `\$\{day\} \$\{Math\.floor\(now \/ 60_000\)\}`,/, "a row that says 5 minutes ago is drawn again");
+  assert.match(
+    readSrc("features/library/chats/chats-library.tsx"),
+    /clock=\{`\$\{day\} \$\{Math\.floor\(now \/ 60_000\)\}`\}/,
+    "a row that says 5 minutes ago is drawn again",
+  );
   const source = readSrc("features/audio/pages/tts-workspace.tsx");
   assert.match(source, /const HistoryClipRow = memo\(/);
   assert.match(source, /const actions = useSteadyActions\(\{/);

@@ -128,8 +128,6 @@ export type ChatDestination =
   | { kind: "newSection" };
 
 export interface ChatsActions {
-  /** Changes with the minute, to redraw rows that say "5 minutes ago". */
-  clock: string;
   projects: ProjectRecord[];
   projectNames: ReadonlyMap<string, string>;
   pinned: ReadonlySet<string>;
@@ -173,15 +171,29 @@ export interface ChatsActions {
 }
 
 const ChatsActionsContext = createContext<ChatsActions | null>(null);
+/** Apart from the actions: a new minute redraws the dates, not the rows around them. */
+const ChatsClockContext = createContext("");
 
 /** One object until the data the rows read changes, so a typed letter or a click does not redraw every row. */
-export function ChatsActionsProvider({ value, children }: { value: ChatsActions; children?: ReactNode }) {
+export function ChatsActionsProvider({
+  value,
+  clock,
+  children,
+}: {
+  value: ChatsActions;
+  clock: string;
+  children?: ReactNode;
+}) {
   const steady = useSteadyActions(value);
   const data = Object.values(value).filter((entry) => typeof entry !== "function");
   // biome-ignore lint/correctness/useExhaustiveDependencies: the functions in value are read when they run
   // eslint-disable-next-line react-hooks/exhaustive-deps, react-hooks/use-memo
   const shared = useMemo<ChatsActions>(() => ({ ...value, ...steady }), [steady, ...data]);
-  return <ChatsActionsContext.Provider value={shared}>{children}</ChatsActionsContext.Provider>;
+  return (
+    <ChatsActionsContext.Provider value={shared}>
+      <ChatsClockContext.Provider value={clock}>{children}</ChatsClockContext.Provider>
+    </ChatsActionsContext.Provider>
+  );
 }
 
 function useChatsActions(): ChatsActions {
@@ -756,12 +768,10 @@ function SectionChip({
 export type CollectionRowLayout = "own" | "files" | "location";
 
 function FileColumns({ modified }: { modified: number }) {
-  const locale = useLocale();
-  useTimeFormat();
   return (
     <>
       <span className={cn(FILE_LIST_COLUMNS.modified, FILE_LIST_COLUMNS.cell)}>
-        {modified ? formatCardTime(modified, locale) : ""}
+        <RowDate ts={modified} />
       </span>
       <span className={cn(FILE_LIST_COLUMNS.size, FILE_LIST_COLUMNS.cell)} />
     </>
@@ -812,6 +822,22 @@ function formatDate(
   return field === "created"
     ? formatCardTime(ts, locale)
     : formatActivityTime(ts, locale, t);
+}
+
+function RowDate({
+  ts,
+  field = "created",
+  bucket,
+}: {
+  ts: number;
+  field?: DateField;
+  bucket?: DateBucket["kind"];
+}) {
+  const t = useT();
+  const locale = useLocale();
+  useTimeFormat();
+  useContext(ChatsClockContext);
+  return formatDate(ts, field, bucket, locale, t);
 }
 
 function countLabel(
@@ -1091,8 +1117,6 @@ export const ChatRow = memo(function ChatRow({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   const selection = useChatSelection(chat);
   const model = modelLabel(chat);
@@ -1154,13 +1178,7 @@ export const ChatRow = memo(function ChatRow({
             {chatContentsLabel(contents, t)}
           </span>
           <span className={cn(DATE_COLUMN, CELL)}>
-            {formatDate(
-              chatTime(chat, actions.dateField),
-              actions.dateField,
-              bucket,
-              locale,
-              t,
-            )}
+            <RowDate ts={chatTime(chat, actions.dateField)} field={actions.dateField} bucket={bucket} />
           </span>
         </>
       )}
@@ -1185,8 +1203,6 @@ export const ChatCard = memo(function ChatCard({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   const selection = useChatSelection(chat);
   const selecting = selection?.selecting ?? false;
@@ -1223,14 +1239,14 @@ export const ChatCard = memo(function ChatCard({
       </button>
       <CardFooter
         meta={location}
-        date={formatDate(chatTime(chat, actions.dateField), actions.dateField, bucket, locale, t)}
+        date={<RowDate ts={chatTime(chat, actions.dateField)} field={actions.dateField} bucket={bucket} />}
         className={selecting ? "pe-7" : undefined}
       />
     </div>
   );
 });
 
-function CardFooter({ meta, date, className }: { meta?: ReactNode; date: string; className?: string }) {
+function CardFooter({ meta, date, className }: { meta?: ReactNode; date: ReactNode; className?: string }) {
   return (
     <div
       className={cn(
@@ -1440,8 +1456,6 @@ export const ProjectCard = memo(function ProjectCard({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   const pinned = actions.pinnedProjects.has(project.id);
   return (
@@ -1468,7 +1482,7 @@ export const ProjectCard = memo(function ProjectCard({
       </button>
       <CardFooter
         meta={chatCount(stats?.chats ?? 0, t)}
-        date={formatDate(projectTime(project, stats, actions.dateField), actions.dateField, undefined, locale, t)}
+        date={<RowDate ts={projectTime(project, stats, actions.dateField)} field={actions.dateField} />}
       />
     </div>
   );
@@ -1486,8 +1500,6 @@ export const ProjectRow = memo(function ProjectRow({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   const pinned = actions.pinnedProjects.has(project.id);
   const sectionId = actions.projectSectionOf.get(project.id);
@@ -1559,13 +1571,7 @@ export const ProjectRow = memo(function ProjectRow({
             {chatCount(stats?.chats ?? 0, t)}
           </span>
           <span className={cn(DATE_COLUMN, CELL)}>
-            {formatDate(
-              projectTime(project, stats, actions.dateField),
-              actions.dateField,
-              undefined,
-              locale,
-              t,
-            )}
+            <RowDate ts={projectTime(project, stats, actions.dateField)} field={actions.dateField} />
           </span>
         </>
       )}
@@ -1676,8 +1682,6 @@ export const SectionCard = memo(function SectionCard({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the name button is the keyboard target
@@ -1702,7 +1706,7 @@ export const SectionCard = memo(function SectionCard({
       </button>
       <CardFooter
         meta={sectionCountLabel(stats, t)}
-        date={formatDate(sectionTime(section, stats, actions.dateField), actions.dateField, undefined, locale, t)}
+        date={<RowDate ts={sectionTime(section, stats, actions.dateField)} field={actions.dateField} />}
       />
     </div>
   );
@@ -1720,8 +1724,6 @@ export const SectionRow = memo(function SectionRow({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the name button is the keyboard target
@@ -1760,13 +1762,7 @@ export const SectionRow = memo(function SectionRow({
             {sectionCountLabel(stats, t)}
           </span>
           <span className={cn(DATE_COLUMN, CELL)}>
-            {formatDate(
-              sectionTime(section, stats, actions.dateField),
-              actions.dateField,
-              undefined,
-              locale,
-              t,
-            )}
+            <RowDate ts={sectionTime(section, stats, actions.dateField)} field={actions.dateField} />
           </span>
         </>
       )}
@@ -1808,8 +1804,6 @@ function FavoriteTile({
   onOpen: () => void;
   menu: ReactNode;
 }) {
-  const locale = useLocale();
-  useTimeFormat();
   const showTime = useLibrarySettingsStore((s) => s.showCardDates);
   return (
     <div className="group/library-card group/chat relative">
@@ -1830,7 +1824,7 @@ function FavoriteTile({
             {icon}
           </div>
           <p className="truncate pr-6 text-ui-11p5 text-muted-foreground">
-            {showTime && time ? formatCardTime(time, locale) : ""}
+            {showTime && <RowDate ts={time} />}
           </p>
         </div>
       </button>

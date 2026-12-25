@@ -854,7 +854,6 @@ export function ChatsLibrary({
   };
 
   const actions: ChatsActions = {
-    clock: `${day} ${Math.floor(now / 60_000)}`,
     projects,
     projectNames,
     pinned,
@@ -1432,7 +1431,7 @@ export function ChatsLibrary({
   }
 
   return (
-    <ChatsActionsProvider value={actions}>
+    <ChatsActionsProvider value={actions} clock={`${day} ${Math.floor(now / 60_000)}`}>
       {embedded ? (
         embedded.render(favoriteEntries())
       ) : (
