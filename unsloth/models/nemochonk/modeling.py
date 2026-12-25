@@ -28,6 +28,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
 from .._cache_kwarg import output_cache, pop_cache_kwarg
+from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
 from .frozen_experts import frozen_experts
 from .static_cache import StaticStep, fresh, full_width, is_static, static_supported
@@ -960,6 +961,9 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         cache = None,  # generate() only passes names found in this signature
         **kwargs,
     ):
+        input_ids, attention_mask, inputs_embeds = _inputs_to_model_card(
+            self, input_ids, attention_mask, inputs_embeds
+        )
         cache = _own_cache(cache if past_key_values is None else past_key_values, kwargs)
         if is_static(cache):
             seen = 0
