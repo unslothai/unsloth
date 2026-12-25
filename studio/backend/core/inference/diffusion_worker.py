@@ -917,7 +917,6 @@ class DiffusionWorkerBackend:
     @property
     def batch_race(self) -> Callable[..., dict]:
         from core.inference.inference_gate import holds_inference
-
         def batch_race(**kwargs: Any) -> dict:
             _release_cached_vram()
             return self._client.call("batch_race", **kwargs)

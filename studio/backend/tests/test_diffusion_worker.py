@@ -1279,7 +1279,12 @@ def test_no_helper_of_the_backend_looks_for_a_server_model_nobody_sorted():
     sorted_by_name = {"gpu_arbiter", "gpu_residency"}
     folder = Path(diffusion_worker._BACKEND_PATH) / "core" / "inference"
     trees = {path.stem: ast.parse(path.read_text(encoding = "utf-8")) for path in folder.glob("*.py")}
-    server = {"diffusion_detailer", "diffusion_engine_router", "diffusion_segment", "diffusion_worker"}
+    server = {
+        "diffusion_detailer",
+        "diffusion_engine_router",
+        "diffusion_segment",
+        "diffusion_worker",
+    }
     backend = {name for name in trees if name.startswith("diffusion")} - server
     helpers = {
         name
