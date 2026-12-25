@@ -608,6 +608,47 @@ def test_long_runs_compile_the_encoder_layers_and_leave_them_eager(
     assert not _decision_fast._wants_compile(model, 10**6)
 
 
+@pytest.mark.parametrize("lora", [True, False])
+def test_a_compiled_run_trains_to_the_eager_losses(checkpoint, tmp_path, monkeypatch, lora):
+    """The whole path a long GPU run takes, with the real warm up; only Inductor is replaced."""
+    from unsloth.models import _decision_fast as fast
+
+    traced = []
+
+    def backend(graph, example_inputs):
+        traced.append(graph)
+        return graph.forward
+
+    monkeypatch.setattr(
+        fast, "_compile_static", lambda fn: torch.compile(fn, dynamic = False, backend = backend)
+    )
+    losses = {}
+    for choice in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", choice)
+        model, tokenizer = FastDecisionModel.from_pretrained(
+            str(checkpoint), full_finetuning = not lora, use_gradient_checkpointing = False
+        )
+        if lora:
+            model = FastDecisionModel.get_peft_model(
+                model, r = 4, lora_alpha = 8, random_state = 3407, use_gradient_checkpointing = False
+            )
+        for module in model.modules():
+            if isinstance(module, torch.nn.Dropout):
+                module.p = 0.0
+            if isinstance(module, torch.nn.MultiheadAttention):
+                module.dropout = 0.0
+        items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(8)], tokenizer, model)
+        args = _args(tmp_path, max_steps = 3, logging_steps = 1, logging_strategy = "steps")
+        trainer = DecisionTrainer(model = model, args = args, train_dataset = items)
+        trainer.train()
+        assert model._unsloth_decision_compiled is (choice == "1")
+        assert model.encoder.config._attn_implementation == "sdpa"
+        losses[choice] = [log["loss"] for log in trainer.state.log_history if "loss" in log]
+    torch._dynamo.reset()
+    assert traced and len(losses["1"]) == 3
+    assert losses["1"] == pytest.approx(losses["0"], abs = 2e-3)
+
+
 def test_a_failing_compile_trains_eagerly(checkpoint, tmp_path, monkeypatch):
     from unsloth.models import _decision_fast as fast
 
@@ -1162,11 +1203,39 @@ def test_memo_tokenizer_returns_fresh_lists_and_passes_other_calls_through():
         == tokenizer(long, add_special_tokens = False).input_ids
     )
     assert long not in memo.cache
+    assert memo.long[0] == long and memo.mask_token == tokenizer.mask_token
     assert memo("hi").input_ids == tokenizer("hi").input_ids
     assert (
         memo(["a", "b"], add_special_tokens = False).input_ids
         == tokenizer(["a", "b"], add_special_tokens = False).input_ids
     )
+
+
+def test_each_text_is_tokenized_once(checkpoint, monkeypatch):
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    long = [{**_row(i), "state": f"row {i} " + "help " * 200} for i in range(4)]
+    rows = [_row(i) for i in range(6)] + long
+    calls = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(tokenizer, name)
+
+        def __call__(self, text, **kwargs):
+            calls.append(text)
+            return tokenizer(text, **kwargs)
+
+    items, report = FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) == len(set(calls))
+    answers = FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
+    monkeypatch.setattr(decision, "_MemoTokenizer", lambda tokenizer: tokenizer)
+    remembered = len(calls)
+    calls.clear()
+    assert (items, report) == FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) > 3 * remembered
+    assert answers == FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
 
 
 def test_clef_encoding_is_token_identical_to_cloudflares():
@@ -2091,7 +2160,13 @@ def test_compiled_layers_use_plain_sdpa_and_put_the_attention_back(checkpoint):
     with _decision_fast._compilable_attention(model, False):
         assert config._attn_implementation == "sdpa"
     with _decision_fast._compilable_attention(model, True):
-        assert config._attn_implementation == "unsloth_decision_sdpa"
+        # transformers 4's ModernBERT knows only its own names and keeps "sdpa"; either way the encoder runs.
+        modeling = sys.modules[type(model.encoder.layers[0]).__module__]
+        registry = hasattr(modeling, "ALL_ATTENTION_FUNCTIONS")
+        assert config._attn_implementation == ("unsloth_decision_sdpa" if registry else "sdpa")
+        ids = torch.full((1, 4), 5, device = next(model.parameters()).device)
+        with torch.no_grad():
+            model.encoder(input_ids = ids, attention_mask = torch.ones_like(ids))
     assert config._attn_implementation == "sdpa"
     q, k, v = (torch.randn(2, 4, 6, 8) for _ in range(3))
     mask = torch.ones(2, 1, 6, 6, dtype = torch.bool)

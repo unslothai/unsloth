@@ -268,6 +268,8 @@ _ARG_FIXTURES = {
     "markers": lambda text: _tool_healing_build_markers(text),
     "patterns": lambda text: _tool_healing_all_pats(),
     "strip_segment": lambda text: (lambda segment, is_last: segment),
+    # What _span_ends skips inside an array; "start" is the first "[".
+    "skip_re": lambda text: _tool_healing_array_skip_re(),
     # The DeepSeek opener match the envelope parser is handed; None (no opener) pins the raise.
     "begin": lambda text: _parser_deepseek_begin(text),
 }
@@ -333,6 +335,11 @@ def _parser_deepseek_begin(text: str):
 def _tool_healing_build_markers(text: str):
     from core import tool_healing
     return tool_healing._build_markers(text)
+
+
+def _tool_healing_array_skip_re():
+    from core import tool_healing
+    return tool_healing._ARRAY_SKIP_RE
 
 
 def _tool_healing_all_pats():
