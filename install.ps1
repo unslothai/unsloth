@@ -1961,6 +1961,7 @@ function Install-UnslothStudio {
             "--local"    { $StudioLocalInstall = $true }
             "--tauri"    { $TauriMode = $true }
             "--no-torch" { $SkipTorch = $true }
+            "--skip-autostart" { $SkipAutostart = $true }
             "--isolated-uv-cache" { $IsolateUvCache = $true }
             "--no-rollback" { $script:StudioNoRollback = $true }
             "--verbose"  { $script:UnslothVerbose = $true }

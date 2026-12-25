@@ -20,9 +20,11 @@ from hub.utils.hf_tokens import apply_token_to_child_env
 # Fresh spawned interpreter: re-apply the process-wide network injections.
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
+from utils.subprocess_compat import survive_refused_windows_libraries
 
 activate_native_tls()
 activate_happy_eyeballs()
+survive_refused_windows_libraries(("_windows_hub_refs",))
 
 
 # How long a cancelled worker gets to exit on SIGTERM before it is killed.

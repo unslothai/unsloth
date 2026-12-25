@@ -30,6 +30,7 @@ import pytest  # noqa: E402
 from core.inference import llama_cpp, tools as tools_module  # noqa: E402
 from core.inference.context_window import _reply_floor  # noqa: E402
 from core.inference.turn_record import TurnRecord  # noqa: E402
+from core.rag import conversation_archive  # noqa: E402
 from test_no_progress_tool_results import (  # noqa: E402
     _WEB_SEARCH_TOOL,
     _done,
@@ -475,10 +476,8 @@ def test_a_call_past_the_reply_floor_waits_for_the_compaction_too(monkeypatch):
     assert _count(sent) <= ctx * 3 // 4
 
 
-@pytest.mark.parametrize("filler, query, probes", [(100, 4, False), (2800, 4400, True)])
-def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is_short(
-    monkeypatch, filler, query, probes
-):
+@pytest.mark.parametrize("filler, query", [(100, 4), (2800, 4400)])
+def test_recall_is_priced_after_the_reset_without_loading_the_embedder(monkeypatch, filler, query):
     tool = "search_conversation"
     backend = _make_backend(
         monkeypatch,
@@ -493,7 +492,7 @@ def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is
         lambda messages, *_a, **_k: dict(conversation = messages, counts = {}, recalled = False),
     )
     probed: list[bool] = []
-    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: bool(probed.append(True)))
+    monkeypatch.setattr(conversation_archive, "reachable", lambda: bool(probed.append(True)))
     seen: list[tuple] = []
 
     def execute(*_a, **kwargs):
@@ -520,4 +519,4 @@ def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is
 
     ((room, probed_first),) = seen
     assert room > 600
-    assert probed_first is probes
+    assert not probed_first
