@@ -202,16 +202,23 @@ def test_glob_entries_in_quantized_layers():
     assert re.match(allow, "model.layers.7.self_attn.q_proj")
 
 
-def test_a_list_of_every_expert_becomes_one_name():
+def test_a_list_of_every_expert_becomes_a_few_names():
     head = "model.layers.3.mlp.experts"
     every = [f"{head}.{e}.up_proj" for e in range(300)]
     names = ["model.layers.3.mlp.up_proj", *every]
-    assert mo._one_name_for_all_experts(names) == [names[0], f"{head}.*.up_proj"]
+    assert len(mo._few_names_for_all_experts(names)) == 6
     # One expert is not listed: it keeps its 16-bit weight, so the list stays as it is.
-    assert mo._one_name_for_all_experts(every[:7] + every[8:]) == every[:7] + every[8:]
+    assert mo._few_names_for_all_experts(every[:7] + every[8:]) == every[:7] + every[8:]
     ignored = re.compile(mo._only_these_linears(names, None)[3:])
-    assert not ignored.match(f"{head}.299.up_proj") and ignored.match(f"{head}.0.down_proj")
+    assert [e for e in range(3100) if not ignored.match(f"{head}.{e}.up_proj")] == list(range(300))
+    assert ignored.match(f"{head}.0.down_proj")
     assert not ignored.match(names[0]) and ignored.match("model.layers.13.mlp.up_proj")
+
+
+@pytest.mark.parametrize("count", (1, 9, 10, 11, 20, 64, 100, 128, 512, 1000))
+def test_expert_globs_match_exactly_the_listed_experts(count):
+    globs = [re.compile(mo._glob_regex(g)) for g in mo._globs_below(count)]
+    assert [e for e in range(1200) if any(g.match(str(e)) for g in globs)] == list(range(count))
 
 
 def test_unknown_mixed_algorithm_is_not_rewritten():
