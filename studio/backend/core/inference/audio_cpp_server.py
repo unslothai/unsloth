@@ -29,6 +29,7 @@ from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
 from utils import binary_scan
 from utils.prebuilt.child_env import isolate_home, scrub_env
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
     adopt_pid,
@@ -440,6 +441,7 @@ def child_env(binary: str) -> dict[str, str]:
     """Secrets scrubbed, home repointed at a scratch dir, co-located libs first on the loader path."""
     binary = str(Path(binary).resolve())
     env = scrub_env(os.environ)
+    strip_torch_blas_env(env)
     # Per user and outside the install dir: eSpeak extracts data here, so a shared path lets another account plant it.
     isolate_home(env, str(_child_home_dir()))
     bin_dir = str(Path(binary).parent)

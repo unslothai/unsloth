@@ -245,6 +245,43 @@ def test_modelopt_nvfp4_loads_packed(ckpt, arm):
     assert torch.isfinite(out).all()
 
 
+def test_fp8_linears_of_a_mixed_repo_load_scaled(ckpt, tmp_path):
+    """Both transformers majors: per-expert Linears (4) and stacks (5) stay NVFP4 beside FP8 Linears."""
+    from safetensors.torch import load_file, save_file
+
+    path, ref = ckpt
+    ref = dict(ref)
+    state = load_file(os.path.join(path, "model.safetensors"))
+    fp8 = [f"model.layers.{l}.self_attn.{n}" for l in range(L) for n in ("o_proj", "q_proj")]
+    for name in fp8:
+        values = ref.pop(name)
+        scale = (values.abs().amax() / 448).float()
+        state[f"{name}.weight"] = (values / scale).to(torch.float8_e4m3fn)
+        state[f"{name}.weight_scale"] = scale
+        del state[f"{name}.weight_scale_2"]
+    save_file(state, str(tmp_path / "model.safetensors"), metadata = {"format": "pt"})
+    with open(os.path.join(path, "config.json")) as f:
+        config = json.load(f)
+    layers = {name: {"quant_algo": "NVFP4", "group_size": 16} for name in ref}
+    layers |= {name: {"quant_algo": "FP8"} for name in fp8}
+    config["quantization_config"] = {
+        "quant_method": "modelopt",
+        "quant_algo": "MIXED_PRECISION",
+        "quantized_layers": layers,
+        "ignore": ["lm_head"],
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    model, info = _load(str(tmp_path), "unsloth")
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    for name in fp8:
+        layer = model.get_submodule(name)
+        want = state[f"{name}.weight"].float() * state[f"{name}.weight_scale"]
+        assert set(layer._parameters) == {"weight", "bias"}
+        assert torch.equal(layer.weight, want.to(torch.bfloat16)), name
+    if TF5:
+        assert torch.isfinite(model(torch.tensor([[1, 2, 3, 4]]), use_cache = False).logits).all()
+
+
 def test_modelopt_nvfp4_reload_of_reused_config(ckpt):
     path, ref = ckpt
     config = transformers.AutoConfig.from_pretrained(path)

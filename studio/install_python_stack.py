@@ -31,7 +31,6 @@ import textwrap
 import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 _STUDIO_DIR = Path(__file__).resolve().parent
@@ -10524,40 +10523,6 @@ def _pip_install_once(
     finally:
         for temp_req in temp_reqs:
             temp_req.unlink(missing_ok = True)
-
-
-def download_file(url: str, dest: Path) -> None:
-    """Download a file using urllib (no curl dependency)."""
-    urllib.request.urlretrieve(url, dest)
-
-
-def patch_package_file(package_name: str, relative_path: str, url: str) -> None:
-    """Download a file from url and overwrite a file inside an installed package."""
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "show", package_name],
-        capture_output = True,
-        text = True,
-        encoding = "utf-8",
-        errors = "replace",
-        **_windows_hidden_subprocess_kwargs(),
-    )
-    if result.returncode != 0:
-        _step(_LABEL, f"package {package_name} not found, skipping patch", _red)
-        return
-
-    location = None
-    for line in result.stdout.splitlines():
-        if line.lower().startswith("location:"):
-            location = line.split(":", 1)[1].strip()
-            break
-
-    if not location:
-        _step(_LABEL, f"could not locate {package_name}", _red)
-        return
-
-    dest = Path(location) / relative_path
-    _step(_LABEL, f"patching {dest.name} in {package_name}...", _dim)
-    download_file(url, dest)
 
 
 # -- Main install sequence ---------------------------------------------

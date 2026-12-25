@@ -262,8 +262,139 @@ def test_a_short_request_costs_no_count_and_a_failed_count_drops_the_thoughts(mo
         return "without"
 
     def fit():
-        return asyncio.run(inf._anthropic_messages_that_fit(backend, payload, kept, None, without))
+        return asyncio.run(
+            inf._anthropic_messages_that_fit(backend, payload, None, kept, None, None, without)
+        )
 
     assert fit() is kept and not counted
     backend.context_length = 2
     assert fit() == "without" and counted
+
+
+def test_a_request_that_adds_little_to_a_counted_one_is_not_counted_again(monkeypatch):
+    counted = []
+    messages = [{"role": "user", "content": "digits 0123456789 " * 60}]
+    backend = _mock_backend(
+        monkeypatch,
+        count_chat_tokens = lambda rows, *a, **k: counted.append(rows) or len(str(rows)) // 3,
+        context_length = 1000,
+    )
+    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
+
+    async def without(preserve_thinking):
+        return "without"
+
+    def fit(rows, model = "a"):
+        backend.model_identifier = model
+        done = inf._anthropic_messages_that_fit(backend, payload, None, rows, None, None, without)
+        return asyncio.run(done) is rows, len(counted)
+
+    grown = [*messages, {"role": "user", "content": "more"}]
+    assert fit(messages) == (True, 1) and fit(grown) == (True, 1)
+    assert fit(grown, "b") == (True, 2)
+    assert fit([*messages, {"role": "user", "content": "x" * 900}]) == (True, 3)
+    assert fit([*messages, {"role": "user", "content": "x" * 1900}]) == (False, 4)
+    assert fit([{"role": "user", "content": "other"}, *messages]) == (True, 5)
+
+
+@pytest.mark.parametrize("pictures, kept", [(1, True), (8, False)])
+def test_a_picture_costs_its_tokens_not_its_text(monkeypatch, pictures, kept):
+    backend = _mock_backend(
+        monkeypatch, count_chat_tokens = lambda *a, **k: 100, context_length = 32_000, is_vision = True
+    )
+    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+    messages = [{"role": "user", "content": [picture] * pictures}]
+
+    async def without(preserve_thinking):
+        return "without"
+
+    fit = asyncio.run(
+        inf._anthropic_messages_that_fit(backend, payload, None, messages, None, None, without)
+    )
+    assert (fit is messages) is kept
+
+
+@pytest.mark.parametrize("server_tools", [False, True])
+def test_what_studio_adds_to_the_prompt_counts_too(monkeypatch, server_tools):
+    sent = []
+
+    def count(
+        messages,
+        _system = None,
+        tools = None,
+        **kwargs,
+    ):
+        return _count(messages) + _tokens(str(tools or ""))
+
+    def generate(
+        messages = None,
+        tools = None,
+        **kwargs,
+    ):
+        sent.append((messages, count(messages, None, tools)))
+        yield {"type": "content", "text": "done"} if tools else "done"
+
+    async def switch(*args, **kwargs):
+        return None
+
+    backend = _mock_backend(
+        monkeypatch,
+        count_chat_tokens = count,
+        generate_chat_completion = generate,
+        generate_chat_completion_with_tools = generate,
+        supports_reasoning = True,
+        context_length = 1_000_000,
+    )
+    monkeypatch.setattr(inf, "_maybe_auto_switch_model", switch)
+    monkeypatch.setattr(inf, "current_date_prompt_line", lambda **k: "Today is a day. " * 9)
+    monkeypatch.setattr(inf, "_date_gate_blocks", lambda *a: False)
+    app = FastAPI()
+    app.include_router(inf.router, prefix = "/v1")
+    app.dependency_overrides[inf.get_current_subject] = lambda: "test"
+    body = {"model": "m", **REQUESTS["/v1/messages"], "max_tokens": 1}
+    if server_tools:
+        body |= {"tools": [{"type": "web_search_20250305", "name": "web_search"}]}
+    with TestClient(app) as client:
+
+        def send(window):
+            backend.context_length = window
+            assert client.post("/v1/messages", json = body).status_code == 200
+            tokens = client.post("/v1/messages/count_tokens", json = body).json()["input_tokens"]
+            assert tokens == sent[-1][1]
+            return any(m.get("reasoning_content") for m in sent[-1][0]), tokens
+
+        size = send(1_000_000)[1]
+        assert send(size + 1) == (True, size)
+        assert send(size)[0] is False
+
+
+def test_a_forced_tool_is_counted_without_the_others(agent, monkeypatch):
+    priced, fit = [], inf._anthropic_messages_that_fit
+
+    async def spy(*args):
+        priced.append([tool["function"]["name"] for tool in args[4]])
+        return await fit(*args)
+
+    monkeypatch.setattr(inf, "_anthropic_messages_that_fit", spy)
+    tools = [{"name": n, "input_schema": {"type": "object"}} for n in ("run", "other")]
+    agent(_run(2), 100_000, tools = tools, tool_choice = {"type": "tool", "name": "run"})
+    agent(_run(2), 100_000, tools = tools)
+    assert priced == [["run"]] * 2 + [["run", "other"]] * 2
+
+
+def test_numbers_are_counted_not_guessed(monkeypatch):
+    """Many tokenizers give each digit its own token."""
+    backend = _mock_backend(
+        monkeypatch,
+        count_chat_tokens = lambda messages, *a, **k: len(str(messages)),
+        context_length = 10_000,
+    )
+    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
+    messages = [{"role": "user", "content": "31415926535" * 1_000}]
+
+    async def without(preserve_thinking):
+        return "without"
+
+    fit = inf._anthropic_messages_that_fit(backend, payload, None, messages, [], None, without)
+    assert asyncio.run(fit) == "without"

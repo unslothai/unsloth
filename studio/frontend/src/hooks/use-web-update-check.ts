@@ -29,15 +29,6 @@ const CHECKED_AT_KEY = "checked_at";
 
 type ApiObject = Record<string, unknown>;
 
-export type WebUpdateInstallSource =
-  | "pypi"
-  | "editable"
-  | "local_path"
-  | "vcs"
-  | "local_repo"
-  | "docker"
-  | "unknown";
-
 export interface WebUpdateStatus {
   currentVersion: string;
   latestVersion: string;
