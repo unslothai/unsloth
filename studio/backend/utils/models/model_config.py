@@ -1362,6 +1362,8 @@ _hub_model_info_scope: ContextVar[Optional[_HubModelInfoScope]] = ContextVar(
 _commit_listings: ContextVar[Optional[Dict[tuple, frozenset]]] = ContextVar(
     "hub_commit_listings", default = None
 )
+# The Hub cuts model_info's file list (at 100,000), so a long one does not prove a file absent. As huggingface_hub does.
+_MAX_COMPLETE_LISTING = 50_000
 
 
 # Bound the Hub lookup so a DNS-dead session fails fast to the cache instead of hanging on retries.
@@ -1419,7 +1421,7 @@ def _hub_model_info(
     if scope is not None:
         scope[key] = (info, rejected)
     listings, files = _commit_listings.get(), getattr(info, "siblings", None)
-    if listings is not None and files:
+    if listings is not None and files and len(files) <= _MAX_COMPLETE_LISTING:
         listings[(*key, getattr(info, "sha", None))] = frozenset(file.rfilename for file in files)
     return info
 

@@ -140,8 +140,8 @@ def hub_config_path(
     commits: Optional[list] = None,
 ) -> Optional[str]:
     """Hub config path, None when absent, raises on other failures; probes first so 404s aren't cached.
-    ``commits`` is one list for one pass over a repo's configs: the first answer names the current commit and
-    proves the caller may read the repo, and the pass then reads that commit's files from disk."""
+    ``commits`` is one list for one pass over a repo's configs: an answer names the current commit and proves
+    the caller may read the repo, and the pass then reads that commit's files from disk."""
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
     from huggingface_hub.errors import LocalEntryNotFoundError
     from huggingface_hub.utils import EntryNotFoundError
@@ -150,12 +150,15 @@ def hub_config_path(
     from utils.models.model_config import commit_listing
 
     def on_disk() -> Optional[str]:
-        if not commits or not commits[0]:
+        if not commits or not commits[-1]:
             return None
         found = try_to_load_from_cache(
-            model_name, cfg_name, cache_dir = active_hf_hub_cache(), revision = commits[0]
+            model_name, cfg_name, cache_dir = active_hf_hub_cache(), revision = commits[-1]
         )
-        return found if isinstance(found, str) else None
+        # A branch may be named like a commit, and the cache follows its ref first.
+        return (
+            found if isinstance(found, str) and commits[-1] in pathlib.Path(found).parts else None
+        )
 
     hf_hub_download = anonymous_retrying(hf_hub_download)
     reads = _CONFIG_READS.get()
@@ -165,7 +168,7 @@ def hub_config_path(
         # A kept path purged from the cache meanwhile is read again.
         if path is None or os.path.isfile(path):
             return path
-    listed = commit_listing(model_name, hf_token, commits[0]) if commits and commits[0] else None
+    listed = commit_listing(model_name, hf_token, commits[-1]) if commits and commits[-1] else None
     if (path := on_disk()) is not None:
         pass
     elif listed is not None and cfg_name not in listed:

@@ -47,6 +47,8 @@ class _Hub:
         self.private: set[str] = set()
         self.api_status = 200
         self.names_commit = True
+        self.before_answer = lambda _number: None
+        self.padding: list[str] = []
         self.asked: list[tuple[str, str, str]] = []
         hub = self
 
@@ -76,6 +78,7 @@ class _Hub:
                 is_file = "/resolve/" in path
                 if is_file or path.startswith("/api/models/"):
                     hub.asked.append((self.command, path, auth))
+                    hub.before_answer(len(hub.asked))
                 repo = path.partition("/resolve/")[0].strip("/") if is_file else path[12:]
                 files = hub.repos.get(repo)
                 if files is None or (repo in hub.private and auth != RIGHTS):
@@ -90,7 +93,10 @@ class _Hub:
                         "sha": commit,
                         "private": repo in hub.private,
                         "gated": "manual" if repo in hub.gated else False,
-                        "siblings": [{"rfilename": name} for name in sorted(files)],
+                        # Cut as the real Hub cuts it.
+                        "siblings": [
+                            {"rfilename": name} for name in (hub.padding + sorted(files))[:100_000]
+                        ],
                     }
                     return self.answer(
                         200, json.dumps(listing).encode(), Content_Type = "application/json"
@@ -334,6 +340,39 @@ def test_a_change_between_two_checks_is_seen_with_a_listing_kept(hub):
             assert _verdict("org/repo") is True
 
     _in_one_request(run)
+
+
+def test_a_commit_pushed_during_a_check_is_read_from_then_on(hub):
+    _publish(hub, "org/repo", {"config.json": PLAIN, "video_preprocessor_config.json": "{}"})
+
+    def push(number):
+        if number == 2:
+            hub.repos["org/repo"]["video_preprocessor_config.json"] = CODE
+
+    hub.before_answer = push
+    verdict, asked = hub.requests(lambda: _verdict("org/repo"))
+    assert verdict is True
+    assert _files(asked)[:2] == ["config.json", "tokenizer_config.json"]
+
+
+def test_a_listing_the_hub_cut_short_does_not_prove_a_file_absent(hub):
+    _publish(hub, "org/repo", TEXT)
+    hub.repos["org/repo"]["processor_config.json"] = CODE
+    hub.padding = [f"a/{number}" for number in range(100_000)]
+
+    def run():
+        assert len(model_config._hub_model_info("org/repo").siblings) == 100_000
+        assert _verdict("org/repo") is True
+
+    _in_one_request(run)
+
+
+def test_a_ref_named_like_the_commit_does_not_lead_to_another_one(hub):
+    old = _publish(hub, "org/repo", TEXT)
+    _publish(hub, "org/repo", {**TEXT, "tokenizer_config.json": CODE})
+    refs = old.parent.parent / "refs"
+    (refs / hub.commit("org/repo")).write_text(old.name, encoding = "utf-8")
+    assert _verdict("org/repo") is True
 
 
 @pytest.mark.parametrize("missing", ["config.json", "tokenizer_config.json"])
