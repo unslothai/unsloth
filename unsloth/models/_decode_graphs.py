@@ -1438,12 +1438,14 @@ def _ident(t):
 def _held_tensors(value, depth = 3):
     if isinstance(value, torch.Tensor):
         yield value
-    elif depth and not isinstance(value, (type, torch.nn.Module)):
-        inner = (
-            value if isinstance(value, (list, tuple)) else getattr(value, "__dict__", {}).values()
-        )
-        for item in inner:
+    elif isinstance(value, (list, tuple)):
+        for item in value if depth else ():
             yield from _held_tensors(item, depth - 1)
+    elif depth and not isinstance(value, (type, torch.nn.Module)):
+        for name, item in getattr(value, "__dict__", {}).items():
+            # Underscored: our own launch plans and keys, rebuilt without the weight moving.
+            if not name.startswith("_"):
+                yield from _held_tensors(item, depth - 1)
 
 
 def _quant_ident(state):

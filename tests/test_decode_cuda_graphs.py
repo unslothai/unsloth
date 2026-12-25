@@ -241,6 +241,7 @@ def test_int8_codes_are_part_of_the_graph_key():
     state = types.SimpleNamespace(wq = torch.ones(8, dtype = torch.int8), ws = torch.ones(8), _key = (1, 2))
     before = G._quant_ident(state)
     state._key = (3, 4)  # bookkeeping: no new capture
+    state._unsloth_gemv_plan = [0, (torch.ones(2),)]
     assert G._quant_ident(state) == before
     state.wq = state.wq.clone()
     assert G._quant_ident(state) != before
