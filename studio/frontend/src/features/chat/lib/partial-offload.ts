@@ -208,14 +208,22 @@ export function loadedPlacementFrom(response: {
     : placement;
 }
 
+/** Layers whose weights are on the GPU, of the total, or null when llama.cpp did not say. */
+export function layersInUse(p: LoadedPlacement | null): { gpu: number; total: number } | null {
+  if (!p || p.offloaded === null || p.total === null || p.total <= 0) return null;
+  // A GPU build whose backend failed to start still logs "offloaded N/N"; its buffers are all host ones.
+  const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
+  return { gpu: noGpuBuffers ? 0 : p.offloaded, total: p.total };
+}
+
 /** An overflowing layer has expert weights in RAM: all its routed experts, except --fit's first partial layer
  *  per device, which keeps only part of its FFN there, so the text says expert weights, not experts. */
 function describeLayers(p: LoadedPlacement, t: Translate): string | null {
-  const { offloaded, total, overflowLayers, expertCacheMib } = p;
-  if (offloaded === null || total === null || total <= 0) return null;
-  // A GPU build whose backend failed to start still logs "offloaded N/N"; its buffers are all host ones.
-  const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
-  if (offloaded <= 0 || noGpuBuffers) return t("generationStats.placement.allOnCpu", { total });
+  const layers = layersInUse(p);
+  if (!layers) return null;
+  const { gpu: offloaded, total } = layers;
+  const { overflowLayers, expertCacheMib } = p;
+  if (offloaded <= 0) return t("generationStats.placement.allOnCpu", { total });
   if (offloaded < total)
     return t("generationStats.placement.split", { gpu: offloaded, total, cpu: total - offloaded });
   if (expertCacheMib !== null && expertCacheMib > 0) {

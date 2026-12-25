@@ -358,6 +358,8 @@ export interface LoadModelResponse {
   requested_n_ubatch?: number | null;
   effective_n_batch?: number | null;
   effective_n_ubatch?: number | null;
+  effective_speculative_type?: string | null;
+  effective_spec_draft_n_max?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -533,6 +535,8 @@ export interface InferenceStatusResponse {
   requested_n_ubatch?: number | null;
   effective_n_batch?: number | null;
   effective_n_ubatch?: number | null;
+  effective_speculative_type?: string | null;
+  effective_spec_draft_n_max?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
