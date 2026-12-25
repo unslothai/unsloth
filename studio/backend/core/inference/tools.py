@@ -13864,7 +13864,6 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
-# What a failed edit shows of the file, over all edits of the call that had no match.
 _NEAREST_CHARS = 2000
 _NEAREST_SHOWN = 3
 
@@ -13938,8 +13937,8 @@ def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
 def _edit_not_found(
     before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
 ) -> str:
-    """Names every edit of the call that has no match and shows the text each comes nearest to: one
-    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    """Names each edit without a match and the text nearest to it: told only that it is off, a model
+    sends it again as it was."""
     missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
     error = (
         f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
@@ -20408,8 +20407,7 @@ _BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), r
 
 
 def _between_lines(text: str, cut: int) -> int:
-    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
-    over two reads is whole in neither."""
+    """``cut`` moved back to the end of a line, sentence or word: a fact split over two reads is lost."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
     since = cut - min(cut // 8, 400)
@@ -20442,15 +20440,13 @@ def _truncate_page_text(
 
 
 def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
-    """Where the page ends with ``beside`` characters of matches: they take room the window has
-    left, else the page's own."""
+    """Where the page ends beside ``beside`` characters of matches."""
     room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
     return min(cut, _between_lines(text, room))
 
 
 def _page_matches(text: str, cut: int, max_chars: int) -> str:
-    """Passages past ``cut`` that bear on the request, for the first read of a page only: they are
-    from all of the rest, so the reads that follow need not say them again."""
+    """Passages from all of the page past ``cut`` that bear on the request."""
     request = _REQUEST_TEXT.get()
     if not request or cut <= 0:
         return ""
@@ -25102,8 +25098,6 @@ def _truncate(
         limit = _dense_char_limit(text, cap, cost)
     if limit <= 0:
         from .tool_call_parser import starved_result_message  # noqa: PLC0415
-
-        # What is said instead takes as much room as the result itself.
         if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
             return text + hint
     if reader in _TOOL_TEXT_READERS:
