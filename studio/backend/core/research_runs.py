@@ -144,6 +144,8 @@ _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
 # Digits, punctuation and non-ASCII letters can take a token each.
 _DENSE_CHARS = re.compile(r"[^A-Za-z ]")
+# So do the letters of embedded base64, such as the images in an exported Markdown file.
+_ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
 _SYNTHESIS_AUDIT_MAX_TOKENS = 2_048
@@ -1080,6 +1082,7 @@ def _bounded_synthesis_evidence(
 
 
 def _prompt_cost(text: str) -> int:
+    text = _ENCODED_RUN.sub(lambda run: "0" * len(run[0]), text)
     return len(text) + 2 * len(_DENSE_CHARS.findall(text))
 
 

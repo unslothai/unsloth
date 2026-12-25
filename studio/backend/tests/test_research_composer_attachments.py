@@ -416,6 +416,7 @@ def test_the_report_names_a_file_it_read_only_in_part(research_home, monkeypatch
         ("Ο μισθωτής ειδοποιεί εγγράφως τον εκμισθωτή. ", 0.85),
         ("השוכר יודיע למשכיר בכתב שלושים יום מראש. ", 0.85),
         ("Орендар письмово повідомляє орендодавця. ", 2 / 3),
+        ("iVBORw0KGgoAAAANSUhEUgAABAAAAAMACAYAAAC6uhUN", 3 / 4),
         ("Plain words ", 1 / 3),
     ],
 )
