@@ -567,3 +567,27 @@ def test_the_notes_stay_with_what_followed_them_and_are_no_users_turn():
         "I do 0.",
         "Seven is the step.\n\nI do 1.",
     ]
+
+
+def test_the_speed_of_a_reply_read_on_covers_all_its_parts():
+    def part(finish, tokens, step_ms):
+        timings = {
+            "predicted_n": tokens,
+            "predicted_ms": (tokens - 1) * step_ms,
+            "predicted_per_second": 1000.0 / step_ms,
+        }
+        choice = {"index": 0, "delta": {"reasoning_content": "Hm"}, "finish_reason": finish}
+        event = {"choices": [choice], "timings": timings, "usage": {"completion_tokens": tokens}}
+        return ["data: " + json.dumps(event) + "\n"]
+
+    parts = [(part("stop", 11, 40.0), 0)]
+    lines = "".join(
+        cut_thought.read_on(
+            part("length", 11, 10.0), lambda *_reply: parts.pop() if parts else None
+        )
+    ).splitlines()
+    timings = [cut_thought.stream_event(line).get("timings") for line in lines]
+    last = [t for t in timings if t][-1]
+    assert (last["predicted_n"], last["predicted_ms"]) == (22, 500.0)
+    assert last["predicted_per_second"] == pytest.approx(40.0)
+    assert last["predicted_per_token_ms"] == pytest.approx(25.0)
