@@ -2895,21 +2895,21 @@ def test_chat_only_arm64_takes_the_first_release_with_a_cuda_bundle(
         return json.loads(record_path.read_text())
 
     record = install()
-    if old_record:  # written before arm64 could use the wheels
+    if old_record:
         record["cuda_runtime_wheels_tried"] = False
         record.pop("cuda_bundle_missing", None)
         record_path.write_text(json.dumps(record))
         install()
     asked = len(lookups)
     assert install()["backend"] == "cpu"
-    assert (len(lookups), attempts) == (asked, [])  # the same release is not looked up again
+    assert (len(lookups), attempts) == (asked, [])
 
     published.append(release("v0.9.2-unsloth.1", "cpu", "cuda13"))
     assert install()["backend"] == ("cuda" if wheels_work else "cpu")
     assert len(attempts) == 1
     published.append(release("v0.9.3-unsloth.1", "cpu", "cuda13"))
     assert install()["release_tag"] == "v0.9.3-unsloth.1"
-    assert len(attempts) == 1  # wheels that failed are not retried for every release
+    assert len(attempts) == 1
 
 
 def _windows_chat_only_host(

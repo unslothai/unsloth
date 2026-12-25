@@ -710,8 +710,7 @@ def resolve_for_request(
     missing_bundles: Optional[list[str]] = None,
 ) -> tuple[str, str, Optional[dict], Optional[str]]:
     """``(accelerator, repo, release, asset)``. An auto-detected GPU the published bundles do not
-    cover (an older driver) falls back to the CPU build, which still runs every model, and is added
-    to ``missing_bundles``; an explicit request is never downgraded."""
+    cover falls back to the CPU build; an explicit request is never downgraded."""
     accel = detected if requested == "auto" and detected else requested
     repo, release, chosen = resolve(accel, token, tag)
     if requested == "auto" and accel == "cuda" and chosen:
@@ -1150,7 +1149,6 @@ _LINUX_CUDA_RUNTIME_WHEELS = {
 
 
 def _cuda_runtime_wheels_installable() -> bool:
-    """Linux x86_64 or arm64 without torch: the only hosts where the CUDA runtime comes from these wheels."""
     return (
         sys.platform.startswith("linux")
         and platform.machine().lower() in ("x86_64", "amd64", "aarch64", "arm64")
@@ -1486,8 +1484,7 @@ def _install_locked(
             "cpu" if vulkan_unusable else detected,
             token,
             release_tag,
-            # A CPU fallback that already tried the wheels does not retry them for every new release;
-            # one whose release had no CUDA bundle never tried them.
+            # Skip the wheels only if a CPU fallback already tried them on a release that had a CUDA bundle.
             supply_runtime = not (
                 existing.get("accelerator") == "cpu"
                 and existing.get("cuda_runtime_wheels_tried")
