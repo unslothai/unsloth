@@ -207,7 +207,13 @@ def test_the_base_pane_answers_as_the_model_before_the_lora(init):
         with backend._adapter_scope(False):
             base_pane = model(ids).logits
         after = model(ids).logits
+        flags = [p.requires_grad for p in model.parameters()]
+        with pytest.raises(RuntimeError, match = "stopped"), backend._adapter_scope(False):
+            raise RuntimeError("stopped")
+        after_error = model(ids).logits
 
     assert (tuned - base).abs().max() > 0.01
     torch.testing.assert_close(base_pane, base, atol = 1e-4, rtol = 0)
     assert torch.equal(after, tuned)
+    assert torch.equal(after_error, tuned)
+    assert [p.requires_grad for p in model.parameters()] == flags

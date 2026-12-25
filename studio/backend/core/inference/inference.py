@@ -1861,7 +1861,6 @@ class InferenceBackend:
             return
 
         if use_adapter is False:
-            # _adapter_scope runs the whole request inside disable_adapter().
             if not isinstance(model, (PeftModel, PeftModelForCausalLM)):
                 logger.info(f"Compare mode: model '{base}' is not a PeftModel, already base")
 
@@ -1886,8 +1885,7 @@ class InferenceBackend:
         self._apply_adapter_state(use_adapter)
         model = (self.models.get(self.active_model_name) or {}).get("model")
         if use_adapter is False and isinstance(model, PeftModel):
-            # Not disable_adapter_layers(): PiSSA and OLoRA move part of the base into the adapter, and only
-            # disable_adapter() puts it back.
+            # Not disable_adapter_layers(): it leaves out the part of the base PiSSA and OLoRA keep in the adapter.
             logger.info("Compare mode: disabling adapters for base model generation")
             with model.disable_adapter():
                 yield
