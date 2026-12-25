@@ -278,6 +278,8 @@ def _strided_processor_for(base: Any) -> Any:
         _unsloth_int8 = False
         _unsloth_int8_min_tokens = 0
         _unsloth_gfx1151_video = False
+        # longest call in rows that takes INT8 on a Radeon video load (0: no limit)
+        _unsloth_int8_max_rows = 0
         _unsloth_int8_image_2k = False
         # {secondary card: its own race's floor} (diffusion_int8_attention.card_floor); replaced per install, never
         # mutated in place
@@ -385,7 +387,13 @@ def _strided_processor_for(base: Any) -> Any:
                 _i8.takes_int8(self, query)
                 and (
                     not self._unsloth_gfx1151_video
-                    or (query.shape[0] == 1 and query.shape[1] <= 20000)
+                    or (
+                        query.shape[0] == 1
+                        and (
+                            not self._unsloth_int8_max_rows
+                            or query.shape[1] <= self._unsloth_int8_max_rows
+                        )
+                    )
                 )
                 # The gfx1151 image race covers a single 4096-patch canvas plus a short prompt.
                 and (
@@ -568,10 +576,14 @@ GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
 RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
 RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
 _GFX1151_VIDEO_RACES: dict = {}
-# Cards where the reference model ("From references") was measured too: 864x480, 124 frames, one picture. The row limit of
-# the processor holds for it as well, so a reference video or a large picture keeps the clip on the 16-bit kernel.
+# Cards where the reference model ("From references") was measured too: 864x480, 124 frames, one picture.
 REFERENCE_VIDEO_ARCHS = frozenset({"gfx1151"})
 REFERENCE_VIDEO_ENV = "UNSLOTH_H3_VIDEO_ROCM_INT8_REFERENCE"
+# Cards measured on longer calls too (1344x768, 5 s and 10 s): no upper length limit there. The others keep theirs: their
+# clips were only measured at 864x480 and 960x544 with 124 frames.
+LONG_VIDEO_ARCHS = frozenset({"gfx1151"})
+LONG_VIDEO_ENV = "UNSLOTH_H3_VIDEO_ROCM_INT8_LONG"
+_SHORT_VIDEO_ROWS = 20000
 
 
 def _video_race_layout(index: int) -> tuple:
@@ -696,6 +708,7 @@ def install_gfx1151_video_auto(
         arch = _i8._gfx_arch(index)
         rdna4 = arch in RDNA4_VIDEO_ARCHS and not windows and _enabled(RDNA4_VIDEO_RACE_ENV)
         apu = arch == "gfx1151" and resident and _enabled(GFX1151_VIDEO_RACE_ENV)
+        long_clips = arch in LONG_VIDEO_ARCHS and not windows and _enabled(LONG_VIDEO_ENV)
         references = arch in REFERENCE_VIDEO_ARCHS and not windows and _enabled(REFERENCE_VIDEO_ENV)
         if (
             not (rdna4 or apu)
@@ -795,6 +808,7 @@ def install_gfx1151_video_auto(
             return 0
         for m in modules:
             m.processor._unsloth_gfx1151_video = True
+            m.processor._unsloth_int8_max_rows = 0 if long_clips else _SHORT_VIDEO_ROWS
         transformer.__dict__[_GFX1151_STOCK_ATTR] = saved
         if deferred:
             transformer.__dict__[GFX1151_WIN_PROBE_ATTR] = (key, dev, dtype)

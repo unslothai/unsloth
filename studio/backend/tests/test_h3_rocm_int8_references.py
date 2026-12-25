@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video on a Ryzen AI Max: Auto INT8 attention also serves the reference model, up to the row limit that text
-clips have. CPU only: the attention block of ``_load_h3_modular_pipeline`` runs as written in video.py, and the strided
+"""MiniMax-H3 video on a Ryzen AI Max: Auto INT8 attention also serves the reference model, and clips
+of any length. CPU only: the attention block of ``_load_h3_modular_pipeline`` runs as written in video.py, and the strided
 processors of a tiny real H3 transformer get calls of real clip lengths with both kernels faked."""
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from core.inference import video_minimax_h3_attn as A  # noqa: E402
 
 REFERENCE_ENV = "UNSLOTH_H3_VIDEO_ROCM_INT8_REFERENCE"
 # Rows of clips with 124 frames. 864x480: without a reference, with one picture (both read from a real clip) and with five.
-# Over the limit: 960x544 with one picture, 1344x768, 864x480 with one 5 s reference video.
+# Over the old limit: 960x544 with one picture, 1344x768, 864x480 with one 5 s reference video.
 SHORT, LONG = (15_431, 16_240, 19_480), (20_324, 37_727, 58_815)
 
 
@@ -126,12 +126,16 @@ def test_only_the_measured_card_gives_the_reference_model_int8(
         assert install(component = "transformer") == 50
 
 
-def _installed(monkeypatch, *card):
-    """One attention module after the real install for the reference model, on the tiny model's own sizes, and its
+def _installed(
+    monkeypatch,
+    *card,
+    component = "transformer_ref",
+):
+    """One attention module after the real install, on the tiny model's own sizes, and its
     processor from before; both kernels are recorded."""
     install, saved = _card(monkeypatch, *card)
     attn, stock = next(iter(saved.items()))
-    assert install(component = "transformer_ref") == 50
+    assert install(component = component) == 50
     attn.heads, attn.head_dim = attn.to_q.out_features // 32, 32
     attn.processor._unsloth_int8 = True
     attn.processor._unsloth_int8_min_tokens = 15000
@@ -163,23 +167,32 @@ def _installed(monkeypatch, *card):
     return call, stock
 
 
-def test_a_reference_clip_runs_int8_up_to_the_row_limit(monkeypatch):
+def test_clips_of_any_length_run_int8(monkeypatch):
     call, _ = _installed(monkeypatch, "linux", "gfx1151", None)
-    assert [call(rows)[0] for rows in (*SHORT, 20_000)] == ["int8"] * 4
-    assert [call(rows)[0] for rows in (20_001, *LONG)] == ["16-bit"] * 4
-    # below the size the comparison was made for, and two clips at once: as for text clips
+    assert [call(rows)[0] for rows in (*SHORT, 20_001, *LONG)] == ["int8"] * 7
+    # below the size the comparison was made for, and two clips at once: as before
     assert call(14_000)[0] == "16-bit" and call(15_431, batch = 2)[0] == "16-bit"
 
 
 @pytest.mark.parametrize("rows", LONG)
-def test_a_reference_clip_over_the_limit_is_computed_as_before(monkeypatch, rows):
+def test_the_switch_brings_the_row_limit_back(monkeypatch, rows):
+    monkeypatch.setenv(A.LONG_VIDEO_ENV, "0")
     call, stock = _installed(monkeypatch, "linux", "gfx1151", None)
+    assert call(20_000)[0] == "int8"
     (now, new), (before, old) = call(rows), call(rows, processor = stock)
     assert now == before == "16-bit" and torch.equal(new, old)
 
 
-@pytest.mark.parametrize("rows", SHORT[1:])
-def test_the_first_two_steps_of_a_reference_clip_stay_16_bit(monkeypatch, rows):
+@pytest.mark.parametrize("platform, arch", [("linux", "gfx1201"), ("win32", "gfx1151")])
+def test_unmeasured_cards_keep_the_row_limit(monkeypatch, platform, arch):
+    call, _ = _installed(monkeypatch, platform, arch, None, component = "transformer")
+    assert [call(rows)[0] for rows in (15_431, 20_000, 20_001, *LONG)] == ["int8"] * 2 + [
+        "16-bit"
+    ] * 4
+
+
+@pytest.mark.parametrize("rows", (*SHORT[1:], *LONG))
+def test_the_first_two_steps_of_a_clip_stay_16_bit(monkeypatch, rows):
     ran = []
     monkeypatch.setattr(A, "_capturing_on", lambda device: False)
     monkeypatch.setattr(
