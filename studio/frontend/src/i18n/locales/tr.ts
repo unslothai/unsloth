@@ -2743,6 +2743,16 @@ export const tr = {
         sttLoaded: "Yüklendi",
         sttUnavailable:
           "Bu sunucuda yüklü değil. Yerel dikteyi etkinleştirmek için `unsloth studio update` komutunu çalıştırın.",
+        sttWhisperCppPending:
+          "whisper.cpp henüz yüklü değil, bu yüzden dikte Transformers ile çalışıyor. Studio, uygun bir sürüm çıkar çıkmaz onu arka planda yükler.",
+        sttWhisperCppMissing:
+          "whisper.cpp yüklü değil, bu yüzden dikte Transformers ile çalışıyor.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp dosyaları eksik, bu yüzden dikte Transformers ile çalışıyor.",
+        sttWhisperCppRepair:
+          "Onarmak için `unsloth studio update` komutunu çalıştırın.",
+        sttWhisperCppFailed:
+          "whisper.cpp başarısız oldu, bu yüzden dikte Studio yeniden başlatılana kadar Transformers ile çalışıyor.",
         sttRetry: "Yeniden dene",
         sttDownloadChecking: "İndirme durumu denetleniyor…",
         sttNotDownloaded: "İndirilmedi",

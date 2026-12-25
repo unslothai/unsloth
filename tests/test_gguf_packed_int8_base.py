@@ -302,6 +302,28 @@ def test_prepare_rolls_back_on_oom(monkeypatch, fake, capsys):
         assert type(b.mxfp4_quant_state()) is gp.GgufPackedState
 
 
+def test_prepare_leaves_the_writer_of_the_huge_activation_packed(monkeypatch, fake):
+    from unsloth.models import float8_training as f8t
+
+    bases = [_packed_linear(prepared = False) for _ in range(2)]
+    monkeypatch.setattr(f8t, "int8_exact_linears", lambda model: frozenset({id(bases[0])}))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(b) for b in bases])) == 1
+    assert "_unsloth_gguf_int8_codes" not in bases[0].__dict__
+    assert "_unsloth_gguf_int8_codes" in bases[1].__dict__
+
+
+def test_codes_that_do_not_fit_cost_no_probe(monkeypatch, fake):
+    from unsloth.models import float8_training as f8t
+
+    def never(model):
+        raise AssertionError("no probe expected here")
+
+    monkeypatch.setattr(f8t, "int8_exact_linears", never)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (0, 1 << 40))
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(_packed_linear(prepared = False))])) == 0
+
+
 def test_prepare_budgets_the_largest_layer_decode(monkeypatch, fake, capsys):
     base = _packed_linear(prepared = False)
     codes = 256 * (256 + 4)
