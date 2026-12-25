@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Every name one unsloth module imports from another exists there. Many of these imports run inside functions that only
-a GPU load or a multi-GPU launch reaches, so a function that moved or was removed shows nowhere else before a user does.
-"""
+"""Names one unsloth module imports from another exist, except try-guarded ones; many sit in GPU or multi-GPU-only code."""
 
 import ast
 from pathlib import Path
@@ -23,7 +21,6 @@ def _targets(node):
 
 
 def _defined(tree):
-    """(names a module binds at its top level, its star imports)."""
     names, stars, todo = set(), [], list(tree.body)
     while todo:
         node = todo.pop()
@@ -52,7 +49,6 @@ class _Package:
         self.root, self.package, self.modules = root, package, {}
 
     def module(self, name):
-        """(tree, names, star imports, is a package), or None."""
         if name not in self.modules:
             path = self.root.joinpath(*name.split("."))
             is_package = path.is_dir()
@@ -64,7 +60,6 @@ class _Package:
         return self.modules[name]
 
     def source(self, name, is_package, node):
-        """The absolute module `node` imports from, in module `name`."""
         if not node.level:
             return node.module
         parts = name.split(".")
@@ -123,7 +118,7 @@ class _Package:
                         continue
                     if strings is None:
                         strings = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)}
-                    if source not in strings:  # a module this file registers in sys.modules itself
+                    if source not in strings:  # else this file registers it in sys.modules
                         out.append(
                             f"{path.relative_to(self.root)}:{node.lineno}: {alias.name} is not in {source}"
                         )
