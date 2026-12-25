@@ -375,8 +375,7 @@ def _timezone_headers(request: Request) -> dict[str, str]:
 
 
 def _answer(run: dict[str, Any]) -> dict[str, Any]:
-    """The run as the browser gets it. Of the messages it sent, it reads back only a reply being continued:
-    any other would travel back with every answer and status event for nothing."""
+    """Keeps only a reply being continued from the sent messages, so answers stay small."""
     request = run["requestPayload"]
     messages = request.get("messages") if isinstance(request, dict) else None
     if not isinstance(messages, list):
@@ -609,7 +608,6 @@ async def chat_generation_events(
                 15,
                 True,
             )
-            # Only non-chunk events carry the run.
             run_json = None
             if any(event["type"] != "chunk" for event in events):
                 snapshot, run_json = await asyncio.to_thread(_run_frame, run_id)

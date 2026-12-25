@@ -85,7 +85,6 @@ def test_chunk_only_batches_do_not_parse_the_request(running_run, monkeypatch):
             assert "run" not in frame
         else:
             assert frame["run"]["requestPayload"]["messages"] == []
-    # Ownership and opening checks read only the state; each run-event batch (3) reads the run once.
     assert len(full_reads) == 3
 
 
@@ -164,7 +163,6 @@ def test_an_answer_carries_only_a_reply_being_continued(running_run, stored, sho
         data = {key: event[key] for key in ("seq", "type", "payload", "createdAt")}
         data["run"] = expected()
         assert frame == json.dumps(data, ensure_ascii = False, separators = (",", ":"))
-    # What is stored, and so what the run sends to the model, keeps the whole history.
     if isinstance(stored, dict):
         assert runs_db.get_run("run-1")["requestPayload"] == stored
 
@@ -190,7 +188,6 @@ def test_create_and_cancel_answer_without_the_history(running_run):
     for answer in (created, retried, cancelled):
         assert answer["requestPayload"]["messages"] == _CONTINUED[-1:]
         assert answer["requestPayload"]["model"] == "local"
-    # The model gets what is stored.
     sent = runs_db.get_worker_run("run-2")[0]["requestPayload"]["messages"]
     assert [message["content"] for message in sent] == [m["content"] for m in _CONTINUED]
 
