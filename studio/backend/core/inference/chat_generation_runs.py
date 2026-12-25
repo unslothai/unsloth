@@ -592,6 +592,12 @@ class ChatGenerationSupervisor:
 
         _cancel_by_cancel_id_or_stash(run_id)
 
+    def note_shutdown(self) -> None:
+        """Callable from any thread, before the runs are cancelled: they then settle as interrupted, not as stopped by
+        the user."""
+        self._stopping = True
+        self._shutdown_runs.update(list(self._tasks))
+
     async def stop(self) -> None:
         self._stopping = True
         # before the runs, so the sweeper cannot settle a run as stalled while shutdown is settling it as interrupted

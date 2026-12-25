@@ -1440,6 +1440,10 @@ def _console_event_is_shutdown(event: int) -> bool:
     return event in _CONSOLE_SHUTDOWN_EVENTS
 
 
+# Log-off and power-off, unlike a closed window.
+_CONSOLE_SYSTEM_SHUTDOWN_EVENTS = (5, 6)
+
+
 def _run_console_shutdown(shutdown) -> None:
     try:
         shutdown()
@@ -1466,6 +1470,9 @@ def _install_windows_console_handler(shutdown) -> bool:
 
         def _on_console_event(event: int) -> bool:
             if _console_event_is_shutdown(event):
+                if event in _CONSOLE_SYSTEM_SHUTDOWN_EVENTS:
+                    from utils.gpu_stop import note_system_shutdown
+                    note_system_shutdown()
                 worker = threading.Thread(
                     target = _run_console_shutdown, args = (shutdown,), daemon = True
                 )
@@ -1525,6 +1532,23 @@ def _forget_running_models_on_hangup() -> None:
     signal.signal(hangup, _handler)
 
 
+def _end_running_answers() -> None:
+    """Windows + NVIDIA: a model server ended while it computes can leave the card busy (see utils/gpu_stop.py)."""
+    try:
+        from utils.gpu_stop import card_can_stay_busy
+
+        generations = sys.modules.get("state.active_generations")
+        if generations is None or not card_can_stay_busy() or not generations.count():
+            return
+        state = getattr(getattr(sys.modules.get("main"), "app", None), "state", None)
+        supervisor = getattr(state, "chat_generation_supervisor", None)
+        if supervisor is not None:
+            supervisor.note_shutdown()
+        generations.cancel_all()
+    except Exception as e:
+        logger.warning("Could not end the running answers: %s", e)
+
+
 def _graceful_shutdown(server = None):
     """Shut down subprocess backends and uvicorn; atexit is unreliable on Windows after Ctrl+C."""
     logger.info("Graceful shutdown initiated -- cleaning up subprocesses...")
@@ -1561,6 +1585,8 @@ def _graceful_shutdown(server = None):
                 logger.warning("Shutdown: diffusion training did not finish saving in time")
     except Exception as e:
         logger.warning("Error stopping the diffusion training run for shutdown: %s", e)
+
+    _end_running_answers()
 
     if server is not None:
         server.should_exit = True
@@ -1620,8 +1646,13 @@ def _graceful_shutdown(server = None):
         logger.warning("Error stopping Cloudflare tunnel: %s", e)
 
     try:
+        from utils.gpu_stop import any_working, wake_card
         from utils.process_lifetime import clear_breadcrumb, terminate_all
+
+        card_works = any_working()
         terminate_all()
+        if card_works:
+            wake_card()
         clear_breadcrumb()  # nothing left for the next startup to sweep
     except Exception as e:
         logger.warning("Error in process-lifetime sweep: %s", e)

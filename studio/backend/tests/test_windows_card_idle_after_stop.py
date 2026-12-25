@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A model server ended while it computes leaves a Windows NVIDIA card at full clock (utils/gpu_stop.py)."""
+
+import http.server
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import run  # noqa: E402
+from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+from utils import gpu_stop  # noqa: E402
+
+
+@pytest.fixture(autouse = True)
+def _windows_nvidia(monkeypatch):
+    calls = []
+    monkeypatch.setattr(gpu_stop, "card_can_stay_busy", lambda: True)
+    monkeypatch.setattr(gpu_stop, "wake_card", lambda: calls.append(time.monotonic()) or True)
+    monkeypatch.setattr(gpu_stop, "_working", set())
+    return calls
+
+
+class _Server:
+    """A child process with llama-server's /slots beside it."""
+
+    def __init__(
+        self,
+        busy_s = 0.0,
+        status = 200,
+    ):
+        self.idle_at = time.monotonic() + busy_s
+        self.asked = 0
+        owner = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                owner.asked += 1
+                body = json.dumps(
+                    [{"id": 0, "is_processing": time.monotonic() < owner.idle_at}]
+                ).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target = self.http.serve_forever, daemon = True).start()
+        self.child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.ended_at = None
+        terminate = self.child.terminate
+
+        def _terminate():
+            self.ended_at = self.ended_at or time.monotonic()
+            terminate()
+
+        self.child.terminate = _terminate
+        self.llama = LlamaCppBackend.__new__(LlamaCppBackend)
+        self.llama._process = self.child
+        self.llama._port = self.http.server_address[1]
+        self.llama._healthy = True
+        self.llama._owns_pidfile = False
+        self.llama._api_key = None
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+        if self.child.poll() is None:
+            self.child.kill()
+        self.child.wait()
+
+
+@pytest.fixture
+def server():
+    made = []
+
+    def _make(**kwargs):
+        made.append(_Server(**kwargs))
+        return made[-1]
+
+    yield _make
+    for one in made:
+        one.close()
+
+
+@pytest.mark.parametrize("teardown", [True, False])
+def test_a_writing_server_is_idle_before_it_is_ended(server, _windows_nvidia, teardown):
+    s = server(busy_s = 0.5)
+    s.llama._kill_process(teardown = teardown)
+    assert s.ended_at >= s.idle_at + 0.2, "ended while the keep-alive kernel still ran"
+    assert s.child.poll() is not None
+    assert not _windows_nvidia
+
+
+def test_a_server_that_does_not_finish_is_ended_and_the_card_opened(server, _windows_nvidia):
+    s = server(busy_s = 60)
+    start = time.monotonic()
+    s.llama._kill_process(teardown = True)
+    assert gpu_stop.IDLE_BUDGET_S - 0.5 < s.ended_at - start < 20
+    assert len(_windows_nvidia) == 1 and _windows_nvidia[0] > s.ended_at
+
+
+def test_an_idle_server_is_ended_at_once(server, _windows_nvidia):
+    s = server()
+    s.llama._last_reply_ended = (s.child, time.monotonic() - 5)
+    s.llama._kill_process(teardown = True)
+    assert s.asked == 1 and s.ended_at
+    assert not _windows_nvidia
+
+
+def test_a_reply_that_just_ended_still_gets_the_keep_alive_time(server):
+    s = server()
+    ended = time.monotonic()
+    s.llama._last_reply_ended = (s.child, ended)
+    s.llama._kill_process()
+    assert s.ended_at >= ended + 0.2
+
+
+def test_a_server_without_slots_is_ended_and_the_card_opened(server, _windows_nvidia):
+    s = server(status = 501)
+    s.llama._kill_process()
+    assert s.asked == 1
+    assert len(_windows_nvidia) == 1
+
+
+def test_nothing_changes_elsewhere(server, monkeypatch, _windows_nvidia):
+    monkeypatch.setattr(gpu_stop, "card_can_stay_busy", lambda: False)
+    s = server(busy_s = 60)
+    s.llama._kill_process(teardown = True)
+    assert s.asked == 0 and s.ended_at
+    assert not _windows_nvidia
+
+
+def test_a_loading_server_is_not_waited_for(server, _windows_nvidia):
+    s = server(busy_s = 60)
+    s.llama._healthy = False
+    s.llama._kill_process()
+    assert s.asked == 0 and not _windows_nvidia
+
+
+def test_closing_studio_ends_the_answers_as_interrupted(monkeypatch):
+    from state import active_generations
+
+    order = []
+    supervisor = types.SimpleNamespace(note_shutdown = lambda: order.append("interrupted"))
+    app = types.SimpleNamespace(state = types.SimpleNamespace(chat_generation_supervisor = supervisor))
+    monkeypatch.setitem(sys.modules, "main", types.SimpleNamespace(app = app))
+    active_generations.reset_for_tests()
+
+    class _Event(threading.Event):
+        def set(self):
+            order.append("cancelled")
+            super().set()
+
+    event = _Event()
+    with active_generations.ActiveGeneration(event, thread_id = "t"):
+        run._end_running_answers()
+    assert event.is_set() and order == ["interrupted", "cancelled"]
+
+
+def test_the_supervisor_marks_its_runs_as_interrupted():
+    from core.inference.chat_generation_runs import ChatGenerationSupervisor
+
+    supervisor = ChatGenerationSupervisor(types.SimpleNamespace(state = types.SimpleNamespace()))
+    supervisor._tasks["r1"] = object()
+    supervisor.note_shutdown()
+    assert supervisor._shutdown_runs == {"r1"} and supervisor._stopping
+
+
+def test_a_working_engine_opens_the_card_after_its_end(_windows_nvidia):
+    gpu_stop.begin_work(4242)
+    assert gpu_stop.any_working()
+    gpu_stop.wake_card_if_it_worked(4242)
+    gpu_stop.wake_card_if_it_worked(4242)
+    assert len(_windows_nvidia) == 1
+    gpu_stop.begin_work(4243)
+    gpu_stop.end_work(4243)
+    gpu_stop.wake_card_if_it_worked(4243)
+    assert len(_windows_nvidia) == 1 and not gpu_stop.any_working()
+
+
+def test_an_image_server_ended_during_a_job_opens_the_card(_windows_nvidia):
+    from core.inference.sd_cpp_server import SdCppServer
+
+    engine = SdCppServer.__new__(SdCppServer)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    engine._process, engine._stdout_thread, engine.port = child, None, 1
+    gpu_stop.begin_work(child.pid)
+    engine._kill_locked()
+    assert child.poll() is not None and len(_windows_nvidia) == 1
+
+
+def test_system_shutdown_does_not_wait(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(gpu_stop.Path, "is_file", lambda self: True)
+    latch = threading.Event()
+    monkeypatch.setattr(gpu_stop, "_system_shutdown", latch)
+    assert gpu_stop.card_can_stay_busy()
+    gpu_stop.note_system_shutdown()
+    assert not gpu_stop.card_can_stay_busy()
