@@ -62,6 +62,7 @@ PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
     "overrides.txt",
     "single-env/constraints.txt",
     "single-env/overrides-darwin-arm64.txt",
+    "single-env/overrides-win32.txt",
 )
 
 # Absent means not ours to delete, so not current either.
