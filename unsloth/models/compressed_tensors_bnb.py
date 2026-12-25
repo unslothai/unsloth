@@ -1120,6 +1120,7 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
         _unsloth_packed_experts = ()
         _unsloth_packed_linears = ()
         _unsloth_keep_packed = False
+        _unsloth_checkpoint_keys = ()
         _unsloth_int4_packed = ()
         _unsloth_int4_leftover = ()
 
@@ -1138,6 +1139,7 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                     dtype = getattr(model, "dtype", None) or torch.bfloat16
                 self._unsloth_ct_dtype = dtype
                 keys = _checkpoint_keys(kwargs.get("checkpoint_files"))
+                self._unsloth_checkpoint_keys = keys
                 self._unsloth_dtype_plan = packed_weight_dtype_plan(keys)
                 keep = (
                     plan_mxfp4_keep_packed(model, keys) if keep_mxfp4_experts_packed(plan) else None
@@ -1260,6 +1262,12 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                 )
             dtype = self._unsloth_ct_dtype
             updated = []
+            model = kwargs.get("model", args[0] if args else None)
+            if model is not None:
+                from .packed_expert_loader import expert_join_rules
+                weight_conversions = list(weight_conversions) + expert_join_rules(
+                    model, weight_conversions, self._unsloth_checkpoint_keys
+                )
             for conv in weight_conversions:
                 if isinstance(conv, WeightConverter) and any(
                     "experts" in p for p in conv.source_patterns
