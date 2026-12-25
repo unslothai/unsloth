@@ -27,6 +27,7 @@ import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional
 from .host_pinning import consume_cuda_error, host_pinning_allowed
+from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 
 
@@ -1574,24 +1575,48 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
         # One CPU/GPU pool, so offload is pointless. The device is Metal's recommended working set (what the GPU holds
         # with good performance; allocations past it succeed and page), bounded by the RAM available right now.
         total, free = _system_memory_mib()
-        ram = DeviceMemory(backend, device, "unified_memory", free, total)
-        working_set, in_use = _metal_working_set_mib()
-        if working_set is None:
-            return ram
-        ws_free = None if free is None else min(int(free), max(0, working_set - in_use))
-        ws_total = working_set if total is None else min(int(total), working_set)
-        metal = DeviceMemory(
-            backend, device, "unified_memory", ws_free, ws_total, metal_working_set_mib = working_set
-        )
-        # Working set only widens the RAM reading, so a load that fit RAM must keep fitting.
-        if free is not None and total is not None:
-            ram_budget = int(free) - _reserve_mib("unified_memory", int(total))
-            if ram_budget > int(ws_free) - _reserve_mib(METAL_WORKING_SET, ws_total):
-                return ram
-        return metal
+        return _mac_memory(backend, device, free, total, *_metal_working_set_mib())
 
     total, free = _system_memory_mib()
     return DeviceMemory(backend, device, "system_memory", free, total)
+
+
+def _mac_memory(
+    backend: str,
+    device: str,
+    free: Optional[int],
+    total: Optional[int],
+    working_set: Optional[int],
+    in_use: int,
+) -> DeviceMemory:
+    ram = DeviceMemory(backend, device, "unified_memory", free, total)
+    if working_set is None:
+        return ram
+    ws_free = None if free is None else min(int(free), max(0, working_set - in_use))
+    ws_total = working_set if total is None else min(int(total), working_set)
+    metal = DeviceMemory(
+        backend, device, "unified_memory", ws_free, ws_total, metal_working_set_mib = working_set
+    )
+    # Working set only widens the RAM reading, so a load that fit RAM must keep fitting.
+    if free is not None and total is not None:
+        ram_budget = int(free) - _reserve_mib("unified_memory", int(total))
+        if ram_budget > int(ws_free) - _reserve_mib(METAL_WORKING_SET, ws_total):
+            return ram
+    return metal
+
+
+# The least macOS and Studio hold: a load that fits with more in use than this keeps PyTorch.
+MAC_OTHER_USE_MIB = 4096
+
+
+def mac_memory_at_best(target: Any) -> Optional[DeviceMemory]:
+    """What a load finds with only ``MAC_OTHER_USE_MIB`` in use: fixed per Mac, unlike a live reading."""
+    total, _free = _system_memory_mib()
+    if total is None:
+        return None
+    working_set, _in_use = _metal_working_set_mib()
+    free = max(0, int(total) - MAC_OTHER_USE_MIB)
+    return _mac_memory(target.backend, target.device, free, total, working_set, 0)
 
 
 def _metal_working_set_mib() -> tuple[Optional[int], int]:
@@ -2157,6 +2182,45 @@ def reference_kv_cache_mib(
         return int(cache_bytes * _REFERENCE_KV_MARGIN / float(1 << 20) + 0.5)
     except Exception:  # noqa: BLE001 - a broken probe prices nothing extra, as before this term existed
         return 0
+
+
+# A transformer ControlNet's forward peaks at two copies of every block's output, at the output's own sequence length.
+# RTX 4060 Ti, FLUX.1 dev (Q4 GGUF and bnb 4-bit) with the 15-block union ControlNet streaming, 1024x1024: the steps
+# peak at 2718 MiB against 486 without it, 1944 of them its prefetch window. Two copies are 810 MiB.
+_CONTROLNET_COPIES = 2
+_CONTROLNET_MARGIN = 1.2
+_CONTROLNET_TEXT_TOKENS = 512
+
+
+def controlnet_denoise_mib(
+    pipe: Any,
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int = 1,
+) -> Optional[int]:
+    """MiB a transformer ControlNet adds to the denoise, its streamed weights excluded: it joins no second picture to
+    the sequence and decodes nothing. None for a U-Net's ControlNet or an unreadable config."""
+    try:
+        model = pipe.controlnet
+        config = model.config
+        blocks = int(getattr(config, "num_layers", 0) or 0) + int(
+            getattr(config, "num_single_layers", 0) or 0
+        )
+        inner = int(getattr(config, "num_attention_heads", 0) or 0) * int(
+            getattr(config, "attention_head_dim", 0) or 0
+        )
+        if blocks <= 0 or inner <= 0:
+            return None
+        w = max(64, int(width or DEFAULT_IMAGE_WIDTH))
+        h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
+        tokens = -(-w // 16) * -(-h // 16) + _CONTROLNET_TEXT_TOKENS
+        itemsize = max(2, int(getattr(getattr(model, "dtype", None), "itemsize", 0) or 0))
+        held = (
+            _CONTROLNET_COPIES * blocks * tokens * inner * itemsize * max(1, int(batch_size or 1))
+        )
+        return int(held * _CONTROLNET_MARGIN / float(1 << 20) + 0.5)
+    except Exception:  # noqa: BLE001 - unknown: the guard charges a whole picture, as before
+        return None
 
 
 FLUX3_TOKEN_PRICED_ENV = "UNSLOTH_DIFFUSION_FLUX3_TOKEN_PRICED"
@@ -9911,7 +9975,7 @@ def _keep_token_table_on_host(module: Any, logger: Any = None) -> bool:
         if weight.numel() * weight.element_size() < TOKEN_TABLE_HOST_MIN_MIB << 20:
             return False
         if users != [emb]:
-            return False  # tied (T5's shared table, an lm_head): the other user still needs it on the card
+            return False  # tied to an lm_head, which still needs it on the card
         weight.requires_grad_(False)
         if not keep_h3_embedding_on_host(module):
             return False
@@ -10001,7 +10065,7 @@ def _module_registered_mib(module: Any) -> int:
 
 
 def _module_offload_registered_mib(module: Any) -> int:
-    """Registered MiB a group offload pins: page-rounded, counted once per owning submodule (UMT5's tied embedding pins twice)."""
+    """MiB, page-rounded, counted once per owning submodule: a tied head's table pins twice."""
     try:
         total = 0
         for sub in module.modules():
@@ -11744,7 +11808,6 @@ def _background_slab_pins() -> bool:
 
 
 def _deferred_pin_mib(module: Any) -> int:
-    """Priced per owning submodule, as the offload groups copy them: UMT5's tied 2 GiB embedding pins twice."""
     if not _background_slab_pins():
         return _module_host_mib(module)
     from .diffusion_pinned_arena import _pow2_ceil, arena_reserved_bytes
@@ -12928,6 +12991,7 @@ def _apply_group_offload(
                     and name not in parked_names
                     and isinstance(comp, torch.nn.Module)
                 ):
+                    merge_tied_token_tables(comp)
                     streamed_encoders[name] = comp
         # overlap H2D copies with compute; a stream makes diffusers pin, so not on an integrated GPU
         use_stream = onload.type == "cuda" and host_pinning_allowed(onload)
@@ -13602,6 +13666,7 @@ def estimate_tiled_image_runtime_mib(
     vae_sliced: bool = False,
     measured: Optional["CalibratedImageActivation"] = None,
     denoise_mib: Optional[int] = None,
+    controlnet_mib: int = 0,
 ) -> int:
     """Per-call MiB with the VAE tiled: max(one-tile decode, denoiser); unsliced tiles carry the whole batch.
     ``denoise_mib``: a token-priced denoise for this request (``flux3_conditioned_denoise_mib``), which may only lower
@@ -13633,6 +13698,7 @@ def estimate_tiled_image_runtime_mib(
     )
     if denoise_mib is not None and int(denoise_mib) > 0:
         denoise = min(denoise, int(denoise_mib))
+    denoise += max(0, int(controlnet_mib or 0))  # already for the whole batch
     return max(1024, vae, int(denoise))
 
 
@@ -13699,6 +13765,7 @@ def image_activation_verdict(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    controlnet_mib: Optional[int] = None,
     measured_activation: Optional["CalibratedImageActivation"] = None,
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
@@ -13706,6 +13773,7 @@ def image_activation_verdict(
 ) -> ImageActivationVerdict:
     """Activations cannot be offloaded, so tile the VAE decode or refuse; refuse here, not in torch, since Windows WDDM spills silently; fail open when unknown.
     ``measured_activation``: the measured row a calibrated placement was sized from; it prices the tiled VAE decode.
+    ``controlnet_mib``: what the ControlNet adds to the denoise, streamed weights included; None = a whole picture.
     ``persistent_mib``: memory the denoise holds on top of its activations for the whole loop, whatever the decode
     does (``reference_kv_cache_mib``); added to the untiled and the tiled need alike, since tiling cannot shrink it.
     ``conditioned_denoise_mib``: the token-priced denoise of a request with input images (``flux3_conditioned_denoise_mib``);
@@ -13731,7 +13799,10 @@ def image_activation_verdict(
             controlnet = False
         input_pixels = max(0, int(condition_pixels or 0))
         conditioned = bool(calibrated_placement) and (input_pixels > 0 or bool(controlnet))
-        if calibrated_placement and controlnet:
+        controlnet_need = 0
+        if calibrated_placement and controlnet and controlnet_mib is not None:
+            controlnet_need = max(0, int(controlnet_mib))
+        elif calibrated_placement and controlnet:
             condition_pixels = input_pixels + max(64, int(width or DEFAULT_IMAGE_WIDTH)) * max(
                 64, int(height or DEFAULT_IMAGE_HEIGHT)
             )
@@ -13761,7 +13832,10 @@ def image_activation_verdict(
                 vae_sliced = vae_sliced,
                 measured = measured_activation if calibrated_placement else None,
                 denoise_mib = conditioned_denoise_mib if input_pixels > 0 else None,
+                controlnet_mib = controlnet_need,
             )
+        if controlnet_need:
+            needed = max(int(needed), int(tiled or 0), DENOISE_MIB_PER_MEGAPIXEL + controlnet_need)
         held = max(0, int(persistent_mib or 0))
         if held:
             needed = int(needed) + held
@@ -13840,6 +13914,7 @@ def image_activation_shortfall_message(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    controlnet_mib: Optional[int] = None,
     measured_activation: Optional["CalibratedImageActivation"] = None,
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
@@ -13859,6 +13934,7 @@ def image_activation_shortfall_message(
         allow_oversized = allow_oversized,
         calibrated_placement = calibrated_placement,
         controlnet = controlnet,
+        controlnet_mib = controlnet_mib,
         measured_activation = measured_activation,
         persistent_mib = persistent_mib,
         conditioned_denoise_mib = conditioned_denoise_mib,
@@ -13881,6 +13957,7 @@ def raise_on_image_activation_shortfall(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    controlnet_mib: Optional[int] = None,
     measured_activation: Optional["CalibratedImageActivation"] = None,
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
@@ -13902,6 +13979,7 @@ def raise_on_image_activation_shortfall(
         allow_oversized = allow_oversized,
         calibrated_placement = calibrated_placement,
         controlnet = controlnet,
+        controlnet_mib = controlnet_mib,
         measured_activation = measured_activation,
         persistent_mib = persistent_mib,
         conditioned_denoise_mib = conditioned_denoise_mib,
@@ -13981,6 +14059,10 @@ def _apply_streaming_offload(
         streamed = _streamable_components(pipe, torch)
         if "transformer" not in streamed:
             raise RuntimeError("pipeline has no transformer to stream")
+
+        for component, offload_type in streamed.values():
+            if offload_type == "leaf_level":
+                merge_tied_token_tables(component)
 
         onload = torch.device(device)
         offload = torch.device("cpu")

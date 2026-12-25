@@ -97,7 +97,7 @@ def test_a_slow_build_still_leaves_time_for_the_check():
     machines = jobs["smart-app-control-windows"]
     start = _step(machines, "Start and install them like a user would")["timeout-minutes"]
     assert start < check, "a refusal could arrive after the verdict"
-    script = (ROOT / ".github" / "scripts" / "Test-InstalledStudio.ps1").read_text()
+    script = (ROOT / ".github" / "scripts" / "Test-InstalledStudio.ps1").read_text(encoding = "utf-8")
     limit = int(re.search(r"\$Minutes = (\d+)", script)[1])
     use = _step(machines, "Set Studio up, load a tiny model and chat")["timeout-minutes"]
     asks = int(re.search(r"\$ask in 1\.\.(\d)", script)[1])
@@ -107,7 +107,7 @@ def test_a_slow_build_still_leaves_time_for_the_check():
         sac.USE_SECONDS / 60 > longest
     ), "a refusal in the real use could arrive after the verdict"
     # An installer that hangs is refused three times, with a minute between; about three minutes go before.
-    launch = (ROOT / ".github" / "scripts" / "Test-InstallerLaunch.ps1").read_text()
+    launch = (ROOT / ".github" / "scripts" / "Test-InstallerLaunch.ps1").read_text(encoding = "utf-8")
     hang = int(re.search(r"\$setup\.process\.WaitForExit\((\d+)\)", launch)[1]) / 60000
     assert (
         start > 3 + 3 * hang + 2
