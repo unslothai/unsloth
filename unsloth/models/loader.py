@@ -24,8 +24,7 @@ from ._utils import (
 from ._custom_dtype import register_custom_dtype
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
-from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
-from .llama import keep_fast_path_models_running
+from .llama import FastLlamaModel, logger, _vllm_will_load_weights, stock_transformers_family
 from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
@@ -4339,46 +4338,42 @@ class FastModel(FastBaseModel):
         use_gradient_checkpointing = apply_unsloth_gradient_checkpointing(
             use_gradient_checkpointing, max_seq_length, dtype
         )
-        removed_methods = restore_transformers_family(model_types)
-        try:
-            with redirector:
-                patch_loss_functions(torch_compile = False)
-                model_types, supports_sdpa = unsloth_compile_transformers(
-                    dtype = dtype,
-                    model_name = model_name,
-                    model_types = model_types,
-                    token = token,
-                    sdpa_dynamic_mask = True,
-                    sdpa_bool_masks = True,
-                    sdpa_gqa_replace = True,
-                    sdpa_dynamic_compile = True,
-                    compile_attention = True,
-                    # Encoder-decoders on transformers 4.x build the decoder's causal mask in _update_causal_mask; stubbing it makes the decoder bidirectional under eager attention (T5).
-                    disable_causal_masks = not _is_text_seq2seq_config(model_config),
-                    compile_torch_modules = True,
-                    compile_custom_modules = True,
-                    compile_function_calls = True,
-                    fuse_lm_head = True,
-                    gradient_checkpointing = True,
-                    manual_replacements = True,
-                    fast_lora_forwards = True,
-                    fast_residual_stream = False,
-                    accurate_accumulation = True,
-                    epilogue_fusion = True,
-                    max_autotune = False,
-                    shape_padding = True,
-                    cudagraphs = False,
-                    debug = False,
-                    fullgraph = fullgraph,
-                    import_from_cache = False,
-                    disable = False,
-                    return_logits = return_logits,
-                    # Only real remote code is untraceable; a native architecture keeps every optimization.
-                    trust_remote_code = trust_remote_code and _config_uses_remote_code(model_config),
-                    unsloth_force_compile = unsloth_force_compile,
-                )
-        finally:
-            keep_fast_path_models_running(removed_methods)
+        with stock_transformers_family(model_types), redirector:
+            patch_loss_functions(torch_compile = False)
+            model_types, supports_sdpa = unsloth_compile_transformers(
+                dtype = dtype,
+                model_name = model_name,
+                model_types = model_types,
+                token = token,
+                sdpa_dynamic_mask = True,
+                sdpa_bool_masks = True,
+                sdpa_gqa_replace = True,
+                sdpa_dynamic_compile = True,
+                compile_attention = True,
+                # Encoder-decoders on transformers 4.x build the decoder's causal mask in _update_causal_mask; stubbing it makes the decoder bidirectional under eager attention (T5).
+                disable_causal_masks = not _is_text_seq2seq_config(model_config),
+                compile_torch_modules = True,
+                compile_custom_modules = True,
+                compile_function_calls = True,
+                fuse_lm_head = True,
+                gradient_checkpointing = True,
+                manual_replacements = True,
+                fast_lora_forwards = True,
+                fast_residual_stream = False,
+                accurate_accumulation = True,
+                epilogue_fusion = True,
+                max_autotune = False,
+                shape_padding = True,
+                cudagraphs = False,
+                debug = False,
+                fullgraph = fullgraph,
+                import_from_cache = False,
+                disable = False,
+                return_logits = return_logits,
+                # Only real remote code is untraceable; a native architecture keeps every optimization.
+                trust_remote_code = trust_remote_code and _config_uses_remote_code(model_config),
+                unsloth_force_compile = unsloth_force_compile,
+            )
         for model_type in DISABLE_SDPA_MODEL_NAMES:
             if model_type in model_types_all:
                 supports_sdpa = False

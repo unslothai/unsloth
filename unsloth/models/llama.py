@@ -4091,7 +4091,7 @@ def mark_unsloth_fast_path(model):
 def restore_transformers_family(model_types):
     """Undo pre_patch before FastModel compiles a family: the compiler copies whatever forwards the classes hold.
 
-    Returns the gated methods it took off, for keep_fast_path_models_running."""
+    Returns the gated methods it took off."""
     removed = {}
     for model_type in model_types:
         modeling = sys.modules.get(f"transformers.models.{model_type}.modeling_{model_type}")
@@ -4114,15 +4114,20 @@ def restore_transformers_family(model_types):
     return removed
 
 
-def keep_fast_path_models_running(removed):
-    """Put the gated methods back once the family is compiled: a model FastLanguageModel loaded earlier still
-    needs them, and the new model never runs them (they act on marked modules only)."""
-    if not removed:
-        return
-    in_use = {type(module) for model in list(_FAST_PATH_MODELS) for module in model.modules()}
-    for (cls, name), method in removed.items():
-        if any(issubclass(kind, cls) for kind in in_use):
-            setattr(cls, name, method)
+@contextlib.contextmanager
+def stock_transformers_family(model_types):
+    """transformers' own classes while FastModel compiles a family. Afterwards the gated methods go back for a model
+    FastLanguageModel loaded earlier; the new model never runs them (they act on marked modules only)."""
+    removed = restore_transformers_family(model_types)
+    try:
+        yield
+    finally:
+        if removed:
+            loaded = [module for model in list(_FAST_PATH_MODELS) for module in model.modules()]
+            in_use = {type(module) for module in loaded}
+            for (cls, name), method in removed.items():
+                if any(issubclass(kind, cls) for kind in in_use):
+                    setattr(cls, name, method)
 
 
 def _base_weight_dtype(proj):

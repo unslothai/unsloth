@@ -100,16 +100,14 @@ def test_a_fast_model_keeps_its_forwards_when_fastmodel_compiles_its_family(monk
     assert first[0].forward() == "fast"
 
     for _ in range(2):  # a second and a third model of the family through FastModel
-        removed = unsloth_llama.restore_transformers_family(["faketwo"])
-        # The compiler copies the forward the class holds now, so it must be transformers' own.
-        assert vars(layer)["forward"] is stock_forward
-        unsloth_llama.keep_fast_path_models_running(removed)
+        with unsloth_llama.stock_transformers_family(["faketwo"]):
+            # The compiler copies the forward the class holds now, so it must be transformers' own.
+            assert vars(layer)["forward"] is stock_forward
         assert first[0].forward() == "fast" and layer().forward() == "stock"
 
     # Nothing is put back for a model that is gone.
     del first
     gc.collect()
-    unsloth_llama.keep_fast_path_models_running(
-        unsloth_llama.restore_transformers_family(["faketwo"])
-    )
+    with unsloth_llama.stock_transformers_family(["faketwo"]):
+        pass
     assert vars(layer)["forward"] is stock_forward
