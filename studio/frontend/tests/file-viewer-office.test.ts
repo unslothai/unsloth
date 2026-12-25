@@ -626,3 +626,56 @@ test("a marked column includes the rows not drawn, and says what it leaves out",
   assert.equal(cellsText(sheet, [2, 3], null), "x\t1001\nx\t1002");
   assert.match(cellsText(sheet, null, ["B", "B"]), /^1000\n[\d\n]+\n\[\d+ more rows not included\]$/);
 });
+
+const DATES = workbook(
+  `<worksheet xmlns="${MAIN}"><sheetData><row r="1">${[46089, 46089.5, 46089, 46089, 46089]
+    .map((serial, index) => `<c r="${"ABCDE"[index]}1" s="${index + 1}"><v>${serial}</v></c>`)
+    .join("")}</row></sheetData></worksheet>`,
+  {
+    "xl/styles.xml": strToU8(`<styleSheet xmlns="${MAIN}">
+      <numFmts count="1"><numFmt numFmtId="164" formatCode="dd\\.mm\\.yyyy"/></numFmts>
+      <cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="22"/><xf numFmtId="31"/><xf numFmtId="164"/><xf numFmtId="15"/></cellXfs>
+    </styleSheet>`),
+  },
+);
+
+test("xlsx: dates without an order of their own reach the model as yyyy-mm-dd", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const line = "2026-03-08\t2026-03-08 12:00\t2026-03-08\t08.03.2026\t8-Mar-26";
+  assert.equal(await extractOfficeAttachmentText(new File([new Uint8Array(DATES)], "dates.xlsx"), "XLSX"), `Sheet: One\n${line}`);
+  assert.equal(cellsText(readXlsx(DATES)[0]!, [1, 1], null), line);
+});
+
+test("xlsx: the viewer writes those dates the way the reader's region does", () => {
+  const { DateTimeFormat } = Intl;
+  const shown = (region: string) => {
+    Intl.DateTimeFormat = function (locale?: string, options?: Intl.DateTimeFormatOptions) {
+      return new DateTimeFormat(locale ?? region, options);
+    } as typeof Intl.DateTimeFormat;
+    try {
+      return readXlsx(DATES)[0]!.rows[0]!.map((cell) => cell?.text);
+    } finally {
+      Intl.DateTimeFormat = DateTimeFormat;
+    }
+  };
+  for (const [region, date] of [
+    ["en-US", "3/8/2026"],
+    ["en-GB", "08/03/2026"],
+    ["de-DE", "08.03.2026"],
+    ["fr-FR", "08/03/2026"],
+    ["ja-JP", "2026/03/08"],
+    ["th-TH", "8/3/2026"],
+    ["fa-IR", "2026/3/8"],
+    ["ar-EG", "8/3/2026"],
+  ] as const) {
+    assert.deepEqual(shown(region), [date, `${date} 12:00`, date, "08.03.2026", "8-Mar-26"], region);
+  }
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => '["en-GB"]' } });
+  try {
+    assert.equal(shown("en-US")[0], "08/03/2026");
+  } finally {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});

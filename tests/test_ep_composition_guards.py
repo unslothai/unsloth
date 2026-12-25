@@ -52,7 +52,6 @@ def _package_modules(*names):
 _AXES = {
     "tp": ("UNSLOTH_TP_SIZE", "2", "tp=2"),
     "pp": ("UNSLOTH_PP_SIZE", "2", "pp=2"),
-    "fsdp": ("UNSLOTH_FSDP2", "1", "fsdp=1"),
 }
 
 
@@ -90,6 +89,24 @@ def test_launch_composes_ep_with_cp():
         pe.apply_parallel_env(
             {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2", "UNSLOTH_CP_SIZE": "2"}
         )
+
+
+def test_launch_composes_ep_with_fsdp2_but_not_with_cp_too():
+    (pe,) = _package_modules("parallel_env")
+    for environ in (
+        {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", "UNSLOTH_FSDP2": "1"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "fsdp=1", "UNSLOTH_EP_SIZE": "2"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2,fsdp=1"},
+    ):
+        environ = dict(environ)
+        pe.apply_parallel_env(environ)
+        assert environ["UNSLOTH_EP_SIZE"] == "2" and environ["UNSLOTH_FSDP2"] == "1", environ
+    for environ in (
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2,cp=2,fsdp=1"},
+        {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", "UNSLOTH_CP_SIZE": "2", "UNSLOTH_FSDP2": "1"},
+    ):
+        with pytest.raises(ValueError, match = "cannot be combined with both"):
+            pe.apply_parallel_env(environ)
 
 
 def test_launch_keeps_ep_alone_and_size_one_axes():
