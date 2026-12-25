@@ -94,12 +94,23 @@ def _load(
     qat = None,
     grow = 0,
     second_adapter = False,
+    four_bit = False,
     **lora_options,
 ):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from unsloth.save import patch_saving_functions
 
-    model = AutoModelForCausalLM.from_pretrained(base, dtype = torch.bfloat16)
+    config = None
+    if four_bit:
+        from transformers import BitsAndBytesConfig
+        config = BitsAndBytesConfig(
+            load_in_4bit = True,
+            bnb_4bit_quant_type = "nf4",
+            bnb_4bit_compute_dtype = torch.bfloat16,
+        )
+    model = AutoModelForCausalLM.from_pretrained(
+        base, dtype = torch.bfloat16, quantization_config = config
+    )
     tokenizer = AutoTokenizer.from_pretrained(base)
     if qat is not None:
         from unsloth.models._utils import _prepare_model_for_qat
@@ -192,6 +203,12 @@ def _run_cases(rank, world_size, base, out):
 
     def load(**kwargs):
         model, tokenizer = _load(base, **kwargs)
+        if sharded and kwargs.get("four_bit"):
+            from unsloth.models.fsdp2_native import shard_model
+
+            os.environ["UNSLOTH_FSDP2_LAYOUT"] = "sharded"
+            shared = shard_model(model)
+            return (shared if isinstance(shared, torch.nn.Module) else model), tokenizer
         return (_shard(model, world_size) if sharded else model), tokenizer
 
     def mine(name):
@@ -252,6 +269,9 @@ def _run_cases(rank, world_size, base, out):
 
     def m_second():
         counted("m_second", second_adapter = True)
+
+    def m_4bit():
+        counted("m_4bit", four_bit = True)
 
     def m_broken():
         counted("m_broken", broken = True)
@@ -447,7 +467,7 @@ def _run_cases(rank, world_size, base, out):
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
     cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
-    cases += [m_plain, m_vocab, m_tokens, m_head, m_second, m_broken]
+    cases += [m_plain, m_4bit, m_vocab, m_tokens, m_head, m_second, m_broken]
     if sharded:
         cases += [fail, ram, estimate, cgroup]
     if HAS_TORCHAO:
@@ -588,7 +608,7 @@ def test_merged_16bit_equals_one_process(runs):
 
 
 @pytest.mark.parametrize(
-    "case", ["m_plain", "m_vocab", "m_tokens", "m_head", "m_second", "m_broken"]
+    "case", ["m_plain", "m_4bit", "m_vocab", "m_tokens", "m_head", "m_second", "m_broken"]
 )
 def test_a_merged_save_leaves_the_base_it_reads_from_the_checkpoint_on_the_cards(runs, case):
     _no_raise(runs, case)
