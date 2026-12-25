@@ -3218,6 +3218,8 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "optim",
         "gpu_ids",
         "offload_layers",
+        "offload_vram_gb",
+        "offload_vram_gb_per_device",
         "packing",
         "is_dataset_image",
         "is_dataset_audio",
@@ -3303,6 +3305,8 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
         )
         if key in plan
     }
+    if "offload_layers" in plan:
+        training_kwargs["offload_layers"] = plan["offload_layers"]
     if getattr(request, "fsdp2_row_sharded_embedding", False) and plan["mode"] == "fsdp2":
         from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
 
