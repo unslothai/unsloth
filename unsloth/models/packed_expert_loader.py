@@ -44,8 +44,8 @@ _ST_DTYPES = {
 
 
 _FP8_ROW_SCALE_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
-# What one model may hold; fp8_row alone is loaded by transformers' own converter.
-_MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"})
+# What one model may hold; fp8_row alone goes to transformers where it can join the experts.
+_MODEL_FORMATS = ({"nvfp4"}, {"nvfp4_modelopt"}, {"mxfp8"}, {"nvfp4", "fp8_row"}, {"fp8_row"})
 
 
 def packed_experts_enabled() -> bool:
@@ -100,6 +100,19 @@ def _scan(checkpoint_files) -> dict:
                     key,
                 )
     return found
+
+
+def _expert_keys(checkpoint_files) -> list:
+    """The checkpoint's per-expert names, from the shard headers."""
+    from safetensors import safe_open
+
+    keys = []
+    for path in checkpoint_files or []:
+        if not str(path).endswith(".safetensors"):
+            return []
+        with safe_open(str(path), framework = "pt") as f:
+            keys.extend(key for key in f.keys() if _EXPERT_KEY.match(key))
+    return keys
 
 
 def _format_of(entries) -> Optional[str]:
@@ -590,6 +603,20 @@ def _offloads(device_map, names) -> bool:
     return False
 
 
+class _ExpertsWouldBeRandom(RuntimeError):
+    pass
+
+
+def _transformers_joins_experts(model) -> bool:
+    """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
+    try:
+        from transformers.conversion_mapping import get_model_conversion_mapping
+        found = _converter_order(get_model_conversion_mapping(model), "gate_up_proj")
+    except Exception:
+        return True
+    return found is None or found[1] is not None
+
+
 def _before_loading(
     quantizer,
     model,
@@ -609,8 +636,17 @@ def _before_loading(
     plan = _plan(model, checkpoint_files)
     if not plan:
         return
+    joins = _transformers_joins_experts(model)
+    if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
+        return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
+        if not joins:
+            raise _ExpertsWouldBeRandom(
+                "Unsloth: the device_map offloads routed experts, and transformers cannot load this model's experts "
+                "from this checkpoint: they would be random. Use a device_map that keeps the experts on the GPU, or "
+                "load the whole model on the CPU."
+            )
         print(
             "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
             "keeping them packed."
@@ -623,6 +659,81 @@ def _before_loading(
 
 
 _DEFAULT_ORDER = {"gate_up_proj": ("gate_proj", "up_proj"), "down_proj": ("down_proj",)}
+
+
+def _cast_to_the_stack():
+    """transformers decodes packed experts into the dtype of the file's scales; the stack wants its own."""
+    from transformers.core_model_loading import ConversionOps, _IdentityOp
+
+    class CastToTheStack(ConversionOps):
+        def convert(
+            self,
+            input_dict,
+            full_layer_name = None,
+            model = None,
+            **kwargs,
+        ):
+            try:
+                dtype = model.get_parameter(full_layer_name).dtype
+            except Exception:
+                return input_dict
+            if not dtype.is_floating_point or dtype == getattr(torch, "float8_e4m3fn", None):
+                return input_dict
+            return {
+                key: value.to(dtype) if isinstance(value, torch.Tensor) else value
+                for key, value in input_dict.items()
+            }
+
+        @property
+        def reverse_op(self):
+            return _IdentityOp()
+
+    return CastToTheStack()
+
+
+def expert_join_rules(model, conversions, keys) -> list:
+    """Converters that join per-expert weights into this model's stacks where transformers has none (Gemma 4). A
+    quantizer adds its own decompression to them, as it does to the rules transformers has."""
+    if not any(_EXPERT_KEY.match(key) for key in keys):
+        return []
+    experts = _fused_experts(model)
+    # transformers joins into F.linear stacks, one expert after another; other layouts are not guessed.
+    if not experts or any(_orientation(module) is not False for _, module in experts):
+        return []
+    from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
+
+    rules = []
+    for stack, projs in _DEFAULT_ORDER.items():
+        if any(stack not in module._parameters for _, module in experts):
+            continue
+        found = _converter_order(conversions, stack)
+        if found is None or found[1] is not None:
+            continue
+        operations = [MergeModulelist(dim = 0)]
+        if len(projs) > 1:
+            operations.append(Concatenate(dim = 1))
+        operations.append(_cast_to_the_stack())
+        rules.append(
+            WeightConverter(
+                source_patterns = [f"experts.*.{proj}.weight" for proj in projs],
+                target_patterns = f"experts.{stack}",
+                operations = operations,
+            )
+        )
+    return rules
+
+
+def drop_expert_join_rules(model, rules) -> None:
+    """The rules only load: reversed by save_pretrained they would write per-expert names that no loader joins."""
+    conversions = getattr(model, "_weight_conversions", None)
+    if not rules or not conversions:
+        return
+    targets = {rule._original_target_patterns[0] for rule in rules}
+    model._weight_conversions = [
+        conv
+        for conv in conversions
+        if not targets.intersection(getattr(conv, "_original_target_patterns", None) or ())
+    ]
 
 
 def _filter_conversions(quantizer, conversions):
@@ -680,8 +791,12 @@ def install_packed_expert_loading() -> bool:
 
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
+        self._unsloth_expert_keys = _expert_keys(kwargs.get("checkpoint_files"))
+        self._unsloth_loading_model = model
         try:
             _before_loading(self, model, kwargs.get("checkpoint_files"), kwargs.get("device_map"))
+        except _ExpertsWouldBeRandom:
+            raise
         except Exception as exc:
             plan = model.__dict__.pop(_PLAN_ATTR, None)
             if plan:
@@ -692,11 +807,22 @@ def install_packed_expert_loading() -> bool:
         return result
 
     def update_weight_conversions(self, weight_conversions, *args, **kwargs):
-        out = update(self, weight_conversions, *args, **kwargs)
+        planned = getattr(self, "_unsloth_packed_expert_model", None)
+        # transformers before 5.21 does not pass the model.
+        model = getattr(self, "_unsloth_loading_model", None)
+        rules = []
+        if model is not None and not (planned is not None and planned.__dict__.get(_PLAN_ATTR)):
+            rules = expert_join_rules(
+                model, weight_conversions, getattr(self, "_unsloth_expert_keys", ())
+            )
+        self._unsloth_expert_rules = rules
+        out = update(self, list(weight_conversions) + rules, *args, **kwargs)
         return _filter_conversions(self, out)
 
     def _process_model_after_weight_loading(self, model, **kwargs):
         finalize_packed_experts(model)
+        drop_expert_join_rules(model, getattr(self, "_unsloth_expert_rules", None))
+        self._unsloth_loading_model = None
         return after(self, model, **kwargs)
 
     _process_model_before_weight_loading._unsloth_packed_experts = True

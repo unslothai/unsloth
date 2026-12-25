@@ -59,6 +59,11 @@ from ._windows_clean_exit import install as _close_python_cleanly
 _close_python_cleanly()
 del _close_python_cleanly
 
+from ._fsspec_reference_guard import install as _guard_fsspec_references
+
+_guard_fsspec_references()
+del _guard_fsspec_references
+
 from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 
 _let_hub_refs_be_replaced()
@@ -82,10 +87,12 @@ del _apply_nccl_default_env
 # Before CUDA starts, when NVIDIA's driver reads it.
 from ._cuda_build_threads import (
     build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+    patch_gpu_code_instead_of_rebuilding as _patch_gpu_code_instead_of_rebuilding,
 )
 
 _build_gpu_code_on_several_threads()
-del _build_gpu_code_on_several_threads
+_patch_gpu_code_instead_of_rebuilding()
+del _build_gpu_code_on_several_threads, _patch_gpu_code_instead_of_rebuilding
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.

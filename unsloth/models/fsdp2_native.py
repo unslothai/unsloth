@@ -1703,6 +1703,19 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 
 def _fully_shard(fully_shard, module, **kwargs):
+    """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
+    sharded = _fully_shard_class(fully_shard, module, **kwargs)
+    for m in module if isinstance(module, (list, tuple)) else (module,):
+        cls = type(m)
+        if cls.__name__.startswith("FSDP") and len(cls.__bases__) == 2:  # (FSDPModule, <cls>)
+            own = cls.__bases__[1].__module__
+            # A name under torch.nn would pass a sharded layer off to torch.compile as torch's own.
+            if not own.startswith("torch."):
+                cls.__module__ = own
+    return sharded
+
+
+def _fully_shard_class(fully_shard, module, **kwargs):
     """fully_shard, retrying with an ABC-compatible FSDPModule for ABC-derived models on torch builds where the
     dynamic `FSDP<cls>` subclass hits a metaclass conflict (verl `maybe_patch_fsdp_module`)."""
     try:
@@ -3671,6 +3684,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         f"{str(gather_dtype).replace('torch.', '') if gather_dtype is not None else 'as stored'}, reduce dtype "
         f"{str(config.reduce_dtype).replace('torch.', '')}{note}."
     )
+    if not layout.fits and not config.cpu_offload:
+        from .ep_native import fsdp2_offload_hint
+        hint = fsdp2_offload_hint(model)
+        if hint is not None:
+            _print_rank0(hint)
     layout_offload.install(model)  # x tensor / pipeline parallel: this rank's whole frozen weights
     return model
 
@@ -8544,8 +8562,8 @@ def _refuse_bnb_optimizer_instance(optimizer):
     if _is_bnb_optimizer_class(type(inner)):
         raise ValueError(
             f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
-            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step "
-            "local shards). "
+            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion, AdEMAMix, "
+            "SGD, RMSprop and Adagrad step local shards). "
             "Build a torch optimizer (torch.optim.AdamW over "
             "`unsloth.models.fsdp2_native.split_param_groups(...)`), or let the Trainer build it with "
             "optim = 'adamw_8bit'."
