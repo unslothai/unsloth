@@ -121,9 +121,8 @@ def test_only_a_fresh_array_is_taken_without_a_copy(tmp_path):
 
 def test_a_dense_load_gives_the_stock_tensors(small_pieces, monkeypatch, tmp_path):
     from transformers import AutoModelForCausalLM
-    from tests.test_gguf_packed_lora import _new_gguf_path, _write_llama_gguf
+    from tests.test_gguf_packed_lora import _write_llama_gguf
 
-    _new_gguf_path()
     _write_llama_gguf(tmp_path / "tiny.gguf")
     built = []
     stock_map = gguf.get_tensor_name_map
