@@ -64,11 +64,34 @@ def release(chat_id: str) -> None:
             logger.warning("temporary_media.release_failed: %s", exc)
 
 
-def sweep() -> None:
-    """Deletes what temporary chats left behind, a day after it was made."""
+def _expire(gallery, directory: Path, item_id: str) -> None:
     from core.inference import video_gallery
     from storage.studio_db import get_chat_thread
 
+    with gallery_flags.exclusive(directory):
+        # Again under the lock: a save since the scan has released it, and it must not be deleted.
+        held = gallery_flags.held(directory).get(item_id)
+        if held is None or _saved(held["chat"]):
+            return
+        try:
+            deleted = gallery.delete(item_id)
+        except OSError as exc:
+            logger.warning("temporary_media.delete_failed: %s", exc)
+            return
+        # Still on disk: it stays unlisted and the next sweep retries.
+        if not deleted and any(directory.glob(f"{item_id}.*")):
+            return
+        if get_chat_thread(held["chat"]) is None:
+            gallery_flags.forget_locked(directory, [item_id])
+        else:
+            # A failed save left this row: the hold keeps the chat's own copy unlisted.
+            gallery_flags.hold_locked(directory, item_id, held["chat"])
+    if gallery is video_gallery:
+        gallery.forget_job(item_id)
+
+
+def sweep() -> None:
+    """Deletes what temporary chats left behind, a day after it was made."""
     cutoff = time.time() - _KEEP_S
     for gallery in _galleries():
         try:
@@ -77,21 +100,6 @@ def sweep() -> None:
                 if _saved(held["chat"]):
                     gallery_flags.release(directory, held["chat"])
                 elif held["at"] < cutoff:
-                    try:
-                        deleted = gallery.delete(item_id)
-                    except OSError as exc:
-                        logger.warning("temporary_media.delete_failed: %s", exc)
-                        continue
-                    # Still on disk: it stays unlisted and the next sweep retries.
-                    if not deleted and any(directory.glob(f"{item_id}.*")):
-                        continue
-                    if get_chat_thread(held["chat"]) is None:
-                        gallery_flags.forget(directory, [item_id])
-                    else:
-                        # A failed save left this row: the hold keeps the chat's own copy unlisted.
-                        with gallery_flags.exclusive(directory):
-                            gallery_flags.hold_locked(directory, item_id, held["chat"])
-                    if gallery is video_gallery:
-                        gallery.forget_job(item_id)
+                    _expire(gallery, directory, item_id)
         except Exception as exc:  # noqa: BLE001 -- housekeeping
             logger.warning("temporary_media.sweep_failed: %s", exc)

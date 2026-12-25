@@ -24,6 +24,8 @@ _TAINT_KEY = "unreadable"
 # Made in a temporary chat that is not saved: see temporary_media.
 _HELD_KEY = "temporary_chat"
 _lock = threading.RLock()
+# Directories this process has file-locked, guarded by _lock: flock would wait on its own second descriptor.
+_file_locked: set[Path] = set()
 
 
 def _store_path(directory: Path) -> Path:
@@ -132,6 +134,9 @@ def _save(directory: Path, data: dict[str, Any]) -> None:
 def _file_lock(directory: Path):
     """Best-effort cross-process lock for generation subprocesses: the in-process RLock alone lets
     them clobber on os.replace; yields whether taken, so destructive callers fail closed."""
+    if directory in _file_locked:
+        yield True
+        return
     try:
         fd = os.open(str(directory / f"{_STORE_NAME}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     except Exception:
@@ -149,8 +154,11 @@ def _file_lock(directory: Path):
             locked = True
         except Exception:
             pass  # locking unavailable; the thread lock still applies
+        if locked:
+            _file_locked.add(directory)
         yield locked
     finally:
+        _file_locked.discard(directory)
         # never let the release fail the call: a filesystem that cannot lock usually cannot unlock
         try:
             if locked:
@@ -326,7 +334,7 @@ def set_flags_locked(
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
     """``set_flags`` for a caller already inside ``exclusive()``, so the ownership check and the
-    write land as one step. Separate for the same per-descriptor lock reason as ``forget_locked``."""
+    write land as one step."""
     import time
 
     # A write repairs the store: drop only unreadable entries so later clear() calls are not refused.
@@ -368,9 +376,7 @@ def forget(directory: Path, item_ids) -> None:
 
 
 def forget_locked(directory: Path, item_ids) -> None:
-    """``forget`` for a caller already inside ``exclusive()``. Separate because the cross-process
-    lock is per file descriptor: re-taking it on a second descriptor in the same process blocks
-    against the one already held, so the nested call would deadlock rather than recurse."""
+    """``forget`` for a caller already inside ``exclusive()``."""
     ids = {i for i in item_ids if i}
     if not ids:
         return

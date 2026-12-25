@@ -382,7 +382,7 @@ def test_a_failed_save_keeps_the_chats_own_copy_out_of_the_library(
     assert gallery_flags.held(image_gallery.gallery_dir()) == {}
 
 
-@pytest.mark.parametrize("kind", ["image", "audio", "transcript"])
+@pytest.mark.parametrize("kind", GALLERIES)
 def test_an_item_saved_while_its_page_loads_is_not_shown(isolated, monkeypatch, kind):
     read, made = gallery_flags.read, []
 
@@ -396,3 +396,31 @@ def test_an_item_saved_while_its_page_loads_is_not_shown(isolated, monkeypatch, 
     monkeypatch.setattr(gallery_flags, "read", save_after_the_read)
     assert on_page(kind) == []
     assert made[1] in gallery_flags.held(GALLERIES[kind][0].gallery_dir())
+
+
+@pytest.mark.parametrize("kind", GALLERIES)
+def test_a_chat_saved_while_the_sweep_runs_keeps_its_media(isolated, monkeypatch, kind):
+    item = in_chat(monkeypatch, lambda: make(kind))
+    now, check, checks = time.time(), temporary_media._saved, []
+    monkeypatch.setattr(temporary_media.time, "time", lambda: now + 25 * 3600)
+
+    def save_after_the_check(chat_id):
+        answer = check(chat_id)
+        if not checks:
+            checks.append(answer)
+            save_chat()
+        return answer
+
+    monkeypatch.setattr(temporary_media, "_saved", save_after_the_check)
+    temporary_media.sweep()
+    assert checks == [False]
+    assert on_page(kind) == [item]
+
+
+def test_the_gallery_lock_can_be_taken_again_by_its_holder(tmp_path):
+    with gallery_flags.exclusive(tmp_path, require_file_lock = True):
+        with gallery_flags.exclusive(tmp_path, require_file_lock = True):
+            gallery_flags.set_flags(tmp_path, "a", archived = True)
+        assert gallery_flags._file_locked == {tmp_path}
+    assert not gallery_flags._file_locked
+    assert gallery_flags.is_archived(gallery_flags.read(tmp_path), "a")

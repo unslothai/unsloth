@@ -792,32 +792,37 @@ def _mtime(path: Path) -> float:
 _GLOB_FOLDS_CASE = os.name == "nt"
 
 
-def _listed_mp4s(directory: Path, keep: Callable[[str], bool]) -> list[tuple[str, float, bool]]:
-    """(stem, mtime, canonical regular file) per kept ``directory.glob("*.mp4")`` entry, in order."""
-    found: list[tuple[str, float, bool]] = []
-    with os.scandir(directory) as entries:
+def _listed_mp4s(
+    directory: Path, archived: bool
+) -> tuple[dict[str, dict[str, Any]], list[tuple[str, float, bool]]]:
+    """The flags, and (stem, mtime, canonical regular file) per ``*.mp4`` on that shelf, in order."""
+    with os.scandir(directory) as scan:
         try:
-            for entry in entries:
-                name = entry.name
-                if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".mp4"):
-                    continue
-                # Path.stem: a dot-led name (".mp4", "..mp4" on 3.14) can be all stem.
-                stem = Path(name).stem if name.startswith(".") else name[:-4]
-                if not keep(stem):
-                    continue
-                try:
-                    mtime = entry.stat().st_mtime
-                except OSError:
-                    mtime = 0.0
-                try:
-                    plain = name.endswith(".mp4") and entry.is_file(follow_symlinks = False)
-                except OSError:
-                    plain = False
-                found.append((stem, mtime, plain))
+            entries = list(scan)
         except OSError:
             # Path.glob listed a failed read as empty.
-            return []
-    return found
+            entries = []
+    # Read after the scan: a clip saved in between must not show up without its hold.
+    flags = gallery_flags.read(directory)
+    found: list[tuple[str, float, bool]] = []
+    for entry in entries:
+        name = entry.name
+        if not (name.lower() if _GLOB_FOLDS_CASE else name).endswith(".mp4"):
+            continue
+        # Path.stem: a dot-led name (".mp4", "..mp4" on 3.14) can be all stem.
+        stem = Path(name).stem if name.startswith(".") else name[:-4]
+        if not gallery_flags.on_shelf(flags, stem, archived):
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        try:
+            plain = name.endswith(".mp4") and entry.is_file(follow_symlinks = False)
+        except OSError:
+            plain = False
+        found.append((stem, mtime, plain))
+    return flags, found
 
 
 def is_held(video_id: str) -> bool:
@@ -837,9 +842,8 @@ def list_videos(
     """Pinned then newest-first; archived selects one shelf, does not widen it; valid filters run before slicing so has_more counts accepted clips"""
     try:
         directory = gallery_dir()
-        flags = gallery_flags.read(directory)
         # Shelf split and pin sort use stems only, before any stat or sidecar read.
-        clips = _listed_mp4s(directory, lambda stem: gallery_flags.on_shelf(flags, stem, archived))
+        flags, clips = _listed_mp4s(directory, archived)
     except OSError:
         return []
     clips.sort(
