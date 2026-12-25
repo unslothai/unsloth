@@ -3741,9 +3741,10 @@ def _server_ram_mib() -> int:
 
 
 def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
-    """Whether the RAM of a Linux Ryzen AI PC holds a load that its GPU's pool does not.
+    """Whether the RAM of a Ryzen AI PC holds a load that its GPU's pool does not.
 
-    The GPU may use half of the RAM by default (ttm.pages_limit). Ordinary memory does not count against that pool,
+    The GPU may use half of the RAM by default (Linux: ttm.pages_limit; Windows: ``windows_apu_share_mib``). Ordinary
+    memory does not count against that pool,
     so weights kept there free room for the GPU, as on a discrete card."""
     if _env_off(APU_POOL_OFFLOAD_ENV):
         return False
@@ -3803,7 +3804,8 @@ def apu_pool_takes(
 
 
 def windows_apu_picture_does_not_fit(plan: Any, family: Optional[str] = None) -> bool:
-    """Whether a load that main memory's check lets through would pass Windows' real limit in its first picture."""
+    """Whether a load that the check by HIP's total lets through would pass the whole share in its first picture
+    (Z-Image-Turbo's GGUF on a 32 GB PC). By the size, not by what is free: Windows moves idle programs out."""
     if _APU_POOL_CARD.get() is not False:
         return False
     share = windows_apu_share_mib()
@@ -3817,7 +3819,8 @@ def windows_apu_picture_does_not_fit(plan: Any, family: Optional[str] = None) ->
             if measured is not None
             else estimates.get("runtime_headroom_mib")
         )
-        return int(estimates["model_dense_mib"]) + int(working or 0) + 2048 > share[0]
+        overhead = int(estimates.get("base_overhead_mib") or 0)
+        return int(estimates["model_dense_mib"]) + int(working or 0) + overhead > share[1]
     except Exception:  # noqa: BLE001 - unreadable: load as before
         return False
 

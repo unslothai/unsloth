@@ -106,7 +106,7 @@ def test_a_model_that_fits_the_gpu_half_is_planned_once_and_stays_there(
 REFUSED = {
     "too little RAM for all of it": dict(ram_free_gib = 18),
     "the whole RAM is the GPU's": dict(ram_gib = 16, pool_gib = 15.5),
-    "Windows": dict(platform = "win32"),
+    "Windows, its limit not readable": dict(platform = "win32"),
     "an NVIDIA chip that shares its memory": dict(rocm = False),
 }
 
