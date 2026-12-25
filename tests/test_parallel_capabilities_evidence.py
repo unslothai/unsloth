@@ -698,6 +698,9 @@ def test_moe_families_train_over_two_stages_with_default_settings(family, compil
             continue
         assert status == "supported" and not cell.missing(), (family, kw, cell)
         assert f"[{family}-" in cell.parity, cell
+        if compiled == "eager" and memory != "none":  # NemoChonk keeps padded rows there
+            packed = caps.cell_status(dataclasses.replace(query, packing = True))[0]
+            assert (packed == "supported") == (family != "nemochonk"), (family, kw)
 
 
 def test_gemma4_moe_lora_under_pp_follows_its_gloo_evidence():
