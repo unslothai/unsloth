@@ -574,6 +574,8 @@ interface WatchedFolderJob {
   /** The user is waiting for this sync, or it is the folder's first: hold sends until it ends. */
   awaited: boolean;
   holding: boolean;
+  /** Files the last read said were indexed, removed or renamed. */
+  changes: number;
 }
 
 const watchedFolderJobs = new Map<string, WatchedFolderJob>();
@@ -612,6 +614,7 @@ export function watchProjectFolderJob(
     read: false,
     awaited: !background,
     holding: false,
+    changes: 0,
   };
   watchedFolderJobs.set(jobId, watched);
   if (watched.awaited || holdUntilRead) holdSends(projectId, watched, true);
@@ -629,7 +632,15 @@ export function watchProjectFolderJob(
           watched.read = true;
           // The job knows who started it, also after a reload or when a user's sync joined it.
           if (!job.background) watched.awaited = true;
-          holdSends(projectId, watched, watched.awaited || folderJobHasWorkLeft(job));
+          const hold = watched.awaited || folderJobHasWorkLeft(job);
+          const changes =
+            (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0);
+          // A pass first read once its files were done has no hold whose release would announce them.
+          if (!hold && !watched.holding && changes !== watched.changes) {
+            announceProjectSourcesUpdated(projectId);
+          }
+          watched.changes = changes;
+          holdSends(projectId, watched, hold);
         } catch (error) {
           // An answered 4xx means the job rows are gone (unlink or history prune).
           if (isRagClientError(error)) break;

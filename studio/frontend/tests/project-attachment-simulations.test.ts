@@ -415,6 +415,46 @@ test("sources indexed by a rescan are visible to the send it releases", async (t
   }
 });
 
+test("sources a quiet look finds already indexed are visible to the next send", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const job = {
+    id: "job-done-early", linkedFolderId: "folder", status: "running", background: true,
+    discoveredFiles: 1, syncedFiles: 1, indexedFiles: 1,
+  };
+  let lists = 0;
+  let has = false;
+  const fetched = stubFetch((url) => {
+    if (url.includes("linked-folder-jobs")) return { status: 200, body: { ...job } };
+    if (url.includes("/documents")) {
+      lists += 1;
+      return { status: 200, body: { documents: has ? [{ id: "d1", status: "completed" }] : [] } };
+    }
+    return {
+      status: 200,
+      body: { linkedFolders: [{ id: "folder", lastSyncedAt: "2026-12-25T00:00:00Z", activeJobId: "job-done-early" }] },
+    };
+  });
+  try {
+    assert.equal(await rag.projectHasSources("p-early"), false);
+    has = true;
+    await rag.reconcileProjectFolderJobs("p-early", { quiet: true });
+    await settle();
+    assert.equal(rag.projectWorkCount("p-early"), 0, "nothing is left to wait for");
+    assert.equal(await rag.projectHasSources("p-early"), true);
+    assert.equal(lists, 2);
+    // The same counts again are not news, so the lists are not refetched every poll.
+    t.mock.timers.tick(3000);
+    await settle();
+    await rag.projectHasSources("p-early");
+    assert.equal(lists, 2);
+    job.status = "completed";
+    t.mock.timers.tick(3000);
+    await settle();
+  } finally {
+    fetched.restore();
+  }
+});
+
 test("an older backend that does not say who started a job still holds a running pass", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-old");
