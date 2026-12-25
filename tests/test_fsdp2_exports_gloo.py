@@ -245,7 +245,10 @@ def _run_cases(rank, world_size, base, out):
             tries.append(1)
             if broken:
                 layer = next(m for m in model.modules() if isinstance(m, LoraLayer))
-                layer.base_layer.weight.detach().cpu().clone().float().numpy()
+                try:
+                    layer.base_layer.weight.detach().cpu().clone().float().numpy()
+                except Exception as error:
+                    raise RuntimeError("a long list, " * 300 + str(error))
             return real_merge(*args, **options)
 
         fsdp2_save._gather_full, save.unsloth_generic_save = gather, merge
@@ -317,6 +320,95 @@ def _run_cases(rank, world_size, base, out):
         save.save_to_gguf = convert
         model.save_pretrained_gguf(mine("g_broken"), tokenizer, quantization_method = "q8_0")
         result["g_broken_tries"], result["g_broken_calls"] = tries, stub.calls
+
+    def g_other():
+        # Any other failure is reported once, a repository named meta-llama included.
+        model, tokenizer = load()
+        tries, real_merge = [], save.unsloth_generic_save
+
+        def merge(*args, **kwargs):
+            tries.append(1)
+            raise OSError("no space left in /data/meta-llama/meta/merged")
+
+        save.unsloth_generic_save = merge
+        try:
+            model.save_pretrained_gguf(mine("g_other"), tokenizer, quantization_method = "q8_0")
+        except Exception as error:
+            result["g_other_error"] = str(error)
+        finally:
+            save.unsloth_generic_save = real_merge
+        result["g_other_tries"] = len(tries)
+
+    def p_broken():
+        # The first upload stops halfway: the second leaves the files of an undisturbed one in the repository.
+        import shutil
+
+        import unsloth_zoo.saving_utils as zoo
+
+        remote, uploads, merged_shards = {}, [], []
+
+        class _Remote(_StubHub):
+            def upload_file(self, path_or_fileobj, path_in_repo, **kwargs):
+                with open(path_or_fileobj, "rb") as f:
+                    remote[path_in_repo] = f.read()
+                uploads.append(path_in_repo)
+
+            def upload_folder(self, folder_path, **kwargs):
+                for name in os.listdir(folder_path):
+                    self.upload_file(os.path.join(folder_path, name), name)
+
+            def list_repo_files(self, **kwargs):
+                return sorted(remote)
+
+        small = os.path.join(out, f"small_{tag}")
+        shutil.copytree(base, small)
+        from transformers import AutoModelForCausalLM
+
+        for name in os.listdir(small):
+            if name.endswith(".safetensors"):
+                os.remove(os.path.join(small, name))
+        AutoModelForCausalLM.from_pretrained(base, dtype = torch.bfloat16).save_pretrained(
+            small, max_shard_size = "200KB"
+        )
+        model, tokenizer = _load(small)
+        if sharded:
+            model = _shard(model, world_size)
+        weight = "model.layers.0.mlp.down_proj.base_layer.weight"
+        real = zoo._merge_and_overwrite_lora
+
+        def merge(*args, **kwargs):
+            merged_shards.append(kwargs["filename"])
+            if len(merged_shards) == 2:
+                model.get_base_model().get_parameter(weight).detach().cpu()
+            return real(*args, **kwargs)
+
+        # The merged push uploads each shard as soon as it is written.
+        here, work = os.getcwd(), os.path.join(out, f"push_{tag}")
+        os.makedirs(work)
+        real_repo, zoo._merge_and_overwrite_lora = zoo.create_huggingface_repo, merge
+        zoo.create_huggingface_repo = lambda *args, **kwargs: ("user", "user/model", _Remote())
+        os.chdir(work)
+        try:
+            model.push_to_hub_merged("user/model", tokenizer, token = "not-a-token")
+        finally:
+            os.chdir(here)
+            zoo.create_huggingface_repo, zoo._merge_and_overwrite_lora = real_repo, real
+        result["p_broken_uploads"], result["p_broken_merged"] = uploads, merged_shards
+        if remote:
+            os.makedirs(mine("p_broken"))
+            for name, data in remote.items():
+                with open(os.path.join(mine("p_broken"), name), "wb") as f:
+                    f.write(data)
+
+    def rounded_experts():
+        # Quantization-aware training rounded the frozen experts: the merge reads them from the model.
+        from unsloth.models.qat_expert_stacks import _MERGE_BASE_HOOK
+
+        model, _ = load()
+        found = [bool(fsdp2_save.weights_read_from_the_checkpoint(model))]
+        model.get_base_model().model.layers[0].mlp.__dict__[_MERGE_BASE_HOOK] = lambda *args: None
+        found.append(bool(fsdp2_save.weights_read_from_the_checkpoint(model)))
+        result["rounded_experts"] = found
 
     def lora_gguf():
         class _Converter(Exception):
@@ -498,7 +590,19 @@ def _run_cases(rank, world_size, base, out):
         result["placement_need"] = fsdp2_save._accelerator_convert_bytes(10 * 1024**3)
 
     cases = [merged, gguf, lora_gguf, push_gguf, placement, restore_devices]
-    cases += [g_broken, m_plain, m_4bit, m_vocab, m_tokens, m_head, m_second, m_broken]
+    cases += [
+        g_broken,
+        g_other,
+        p_broken,
+        rounded_experts,
+        m_plain,
+        m_4bit,
+        m_vocab,
+        m_tokens,
+        m_head,
+        m_second,
+        m_broken,
+    ]
     if sharded:
         cases += [fail, ram, estimate, cgroup]
     if HAS_TORCHAO:
@@ -680,6 +784,30 @@ def test_an_export_that_reads_the_base_after_all_runs_again(runs):
     assert runs["ranks"][0]["g_broken_tries"] == ["meta", "cpu"]
     assert runs["ranks"][0]["g_broken_calls"] == runs["single"]["g_broken_calls"] != []
     assert runs["ranks"][1]["g_broken_tries"] == []
+
+
+def test_another_failure_of_an_export_is_reported_once(runs):
+    for result, tries in ((runs["single"], 1), (runs["ranks"][0], 1), (runs["ranks"][1], 0)):
+        assert result["g_other_tries"] == tries
+        assert "no space left" in result["g_other_error"]
+        assert "meta device" not in result["g_other_error"]
+
+
+def test_an_upload_that_runs_again_leaves_the_files_of_an_undisturbed_one(runs):
+    _no_raise(runs, "p_broken")
+    single, writer, other = runs["single"], runs["ranks"][0], runs["ranks"][1]
+    shards = single["p_broken_merged"]
+    assert len(shards) > 2 and writer["p_broken_merged"] == shards[:2] + shards
+    assert writer["p_broken_uploads"].count(shards[0]) == 2
+    assert other["p_broken_uploads"] == []
+    a, b = runs["single_dir"] / "p_broken", runs["sharded_dir"] / "p_broken"
+    assert sorted(os.listdir(a)) == sorted(os.listdir(b))
+    _assert_same_files(str(a), str(b))
+
+
+def test_experts_rounded_in_training_are_collected(runs):
+    _no_raise(runs, "rounded_experts")
+    assert runs["ranks"][0]["rounded_experts"] == [True, False]
 
 
 def test_lora_gguf_saves_the_adapter_on_rank0_and_equals_one_process(runs):

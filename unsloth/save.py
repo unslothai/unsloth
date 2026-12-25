@@ -5688,6 +5688,10 @@ def _preflight_gguf_disk(
 def _offloaded_parameter_hint(model):
     """Sentence to append when a save failed on offloaded (meta) parameters. Accelerate leaves offloaded parameters on the meta device, so saving dies inside accelerate with "'NoneType' object is not subscriptable" or "Cannot copy out of meta tensor", neither of which names the offload. Returns "" when no meta parameter is present, so unrelated failures are not mislabelled."""
     try:
+        from .models.fsdp2_save import fsdp2_gather_active
+
+        if fsdp2_gather_active():
+            return ""  # weights a merge leaves on their cards, not offloaded ones
         meta = []
         for name, tensor in model.named_parameters():
             if getattr(tensor, "device", None) is not None and tensor.device.type == "meta":

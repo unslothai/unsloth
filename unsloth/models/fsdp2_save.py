@@ -766,7 +766,9 @@ def fsdp2_gathered(
         with writes_off_rank0(model, writer_rank if writer else 0):
             yield writer
     except BaseException as exc:
-        failure = exc
+        failure = _as_whole_base_needed(exc) if skip and writer else exc
+        if failure is not exc:
+            raise failure
         raise
     finally:
         if pushed:
@@ -853,6 +855,7 @@ def weights_read_from_the_checkpoint(model):
         from .gguf_packed import is_gguf_dense_load, is_gguf_packed_model
         from .inkling2 import is_inkling2_config
         from ._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
+        from .qat_expert_stacks import _MERGE_BASE_HOOK
     except Exception:
         return frozenset()
     if (
@@ -862,7 +865,7 @@ def weights_read_from_the_checkpoint(model):
         or is_gguf_dense_load(model)
         or is_inkling2_config(getattr(model, "config", None))
         or getattr(model, "_unsloth_reap_report", None)
-        or any(MERGED_WEIGHT_HOOK in vars(module) for module in model.modules())
+        or any({MERGED_WEIGHT_HOOK, _MERGE_BASE_HOOK} & vars(m).keys() for m in model.modules())
     ):
         return frozenset()
     live = set()  # modules whose own weights the merge takes from the model
@@ -893,10 +896,31 @@ def weights_read_from_the_checkpoint(model):
     return frozenset(names)
 
 
+class WholeBaseNeeded(RuntimeError):
+    """The writer's save read a weight `fsdp2_gathered(skip = ...)` left without data."""
+
+
+# torch's own messages, not a path or a repository such as meta-llama/...
+_READ_WITHOUT_DATA = re.compile(r"(?<![\w./-])[Mm]eta(?![\w/-]|\.\w)")
+
+
+def _as_whole_base_needed(error):
+    """`error`, or WholeBaseNeeded when it comes from a weight without data. Named by the writer alone: the other
+    ranks get its message shortened, and must take the same decision."""
+    cause = error
+    while cause is not None:
+        if _READ_WITHOUT_DATA.search(str(cause)):
+            needed = WholeBaseNeeded(
+                "Unsloth: this merge reads base weights that stayed on the cards."
+            )
+            needed.__cause__ = error
+            return needed
+        cause = cause.__cause__ or cause.__context__
+    return error
+
+
 def needs_the_whole_base(error):
-    """Whether a save failed on a weight `fsdp2_gathered(skip = ...)` left without data. The other ranks see the
-    writer's message in their WriterFailed, so all of them come to the same answer."""
-    return re.search(r"\bmeta\b", str(error)) is not None
+    return WholeBaseNeeded.__name__ in f"{type(error).__name__}: {error}"
 
 
 def merged_save_gather_options(model, save_method):
@@ -1415,6 +1439,7 @@ def fsdp2_export_on_writer(
                     with _module_tree_kept(model), _torchao_convert_device(convert_on):
                         outcome = ("ok", run())
                 except BaseException as e:
+                    e = _as_whole_base_needed(e) if skip else e
                     error = e
                     outcome = ("error", f"{type(e).__name__}: {e}")
                 if dist is not None:
