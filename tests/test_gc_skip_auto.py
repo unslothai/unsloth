@@ -2448,6 +2448,36 @@ def test_pipeline_driver_passes_plan_on_every_stage(monkeypatch, hooked):
     monkeypatch.undo()
 
 
+def test_a_scheduled_step_after_a_driver_trainer_sizes_itself_again(monkeypatch):
+    """SFT after DPO on one split model: the sizes of the last DPO pass must not switch the planner's hooks off."""
+    import types
+
+    from unsloth.models import pp_env
+
+    planner, votes, model = _layout_planner(monkeypatch, "pp")
+    planner.pipeline_pass(4, 1, (1, 16))
+    planner.started = None
+    planner._model_pre_hook(model, (torch.zeros(1, 16, 4),), {})
+    assert planner.started is None  # inside the driver's pass only the pass itself plans
+
+    class Reached(Exception):
+        pass
+
+    def prepare(inputs):
+        raise Reached
+
+    stage = types.SimpleNamespace(_unsloth_pp_driver = types.SimpleNamespace(keeper = planner))
+    monkeypatch.setattr(pp_env, "_note_trained", lambda stage: None)
+    trainer = types.SimpleNamespace(
+        _unsloth_pipeline_parallel = stage, optimizer = None, _prepare_inputs = prepare
+    )
+    with pytest.raises(Reached):
+        pp_env._pp_training_step(trainer, model, {})
+    planner._model_pre_hook(model, (torch.zeros(1, 16, 4),), {})
+    assert planner.pp_pass is None and planner.started is not None
+    monkeypatch.undo()
+
+
 def test_unset_env_keeps_every_layer_with_several_pipeline_stages_per_rank(monkeypatch):
     planner, votes, model = _layout_planner(monkeypatch, "pp", stages_per_rank = 2)
     _layout_step(planner, model, "pp")

@@ -2128,6 +2128,11 @@ def _pp_training_step(
 ):
     stage = self.__dict__["_unsloth_pipeline_parallel"]
     _note_trained(stage)
+    driver = stage.__dict__.get("_unsloth_pp_driver")
+    if driver is not None and driver.keeper is not None:
+        driver.keeper.pp_pass = (
+            None  # an earlier DPO / GRPO trainer sized its own passes on this model
+        )
     model.train()
     if hasattr(self.optimizer, "train") and callable(self.optimizer.train):
         self.optimizer.train()
