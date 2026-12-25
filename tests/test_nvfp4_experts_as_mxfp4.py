@@ -8,7 +8,7 @@ import re
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("transformers.core_model_loading")
+pytest.importorskip("transformers")
 
 if not (hasattr(torch, "float8_e8m0fnu") and hasattr(torch, "float8_e4m3fn")):
     pytest.skip("needs FP8 dtypes", allow_module_level = True)
