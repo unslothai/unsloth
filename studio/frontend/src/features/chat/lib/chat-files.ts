@@ -442,7 +442,14 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
   return found;
 }
 
-function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly ChatFolder[]) {
+/** Where files of a result that does not name its folder are looked for: [the session it means, the one to use]. */
+export type UnmarkedSession = readonly [string, string];
+
+function sessionsByFilePath(
+  messages: readonly MessageLike[],
+  folders: readonly ChatFolder[],
+  at: (session: string) => string,
+) {
   const paths = new Map<string, Set<string>>();
   function remember(path: string, session: string) {
     const sessions = paths.get(path);
@@ -455,7 +462,7 @@ function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly 
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const file of collectMessageFiles(message)) {
-      if ("sandbox" in file && file.sandbox) remember(file.sandbox.name, file.sandbox.sessionId);
+      if ("sandbox" in file && file.sandbox) remember(file.sandbox.name, at(file.sandbox.sessionId));
     }
   }
   return paths;
@@ -468,7 +475,9 @@ function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly 
 export function collectChatFiles(
   messages: readonly MessageLike[],
   folders: readonly ChatFolder[] = [],
+  unmarked?: UnmarkedSession,
 ): ChatFile[] {
+  const at = (session: string) => (session === unmarked?.[0] ? unmarked[1] : session);
   const files = new Map<string, ChatFile>();
   const used = new Set<string>();
   const next = new Map<string, number>();
@@ -514,13 +523,13 @@ export function collectChatFiles(
           : undefined;
         for (const file of found) {
           if ("editPath" in file) {
-            editPaths ??= sessionsByFilePath(messages, folders);
+            editPaths ??= sessionsByFilePath(messages, folders, at);
             const sessions = editPaths.get(file.editPath);
             // Older receipts did not record a session. Never guess between two folders.
             const recorded = file.sessionId ?? turnSession;
             const session = recorded === undefined && sessions?.size === 1
               ? sessions.values().next().value
-              : recorded;
+              : recorded && at(recorded);
             if (session && sessions?.has(session)) {
               add(
                 {
@@ -531,7 +540,8 @@ export function collectChatFiles(
               );
             }
           } else {
-            add(file, prompt);
+            const { sandbox } = file;
+            add(sandbox ? { ...file, sandbox: { ...sandbox, sessionId: at(sandbox.sessionId) } } : file, prompt);
           }
         }
       }
@@ -677,7 +687,8 @@ export function scheduleChatFiles(
   {
     sliceMs = 8,
     schedule = idleSchedule,
-  }: { sliceMs?: number; schedule?: Schedule } = {},
+    unmarked,
+  }: { sliceMs?: number; schedule?: Schedule; unmarked?: UnmarkedSession } = {},
 ): () => void {
   let cancelled = false;
   let next = 0;
@@ -690,7 +701,7 @@ export function scheduleChatFiles(
       next += 1;
     } while (next < messages.length && performance.now() < end);
     if (next < messages.length) schedule(step);
-    else done(collectChatFiles(messages, folders));
+    else done(collectChatFiles(messages, folders, unmarked));
   };
   schedule(step);
   return () => {

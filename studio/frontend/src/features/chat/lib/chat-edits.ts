@@ -362,9 +362,10 @@ export function editsByFile(
   found: readonly FoundEdit[],
   session: string,
   folderNow = 0,
+  unmarkedFolder = 0,
 ): EditedFile[] {
   const byPath = new Map<string, EditedFile>();
-  for (const { path, session: ran, folder = 0, edit } of found) {
+  for (const { path, session: ran, folder = unmarkedFolder, edit } of found) {
     if (ran !== undefined && ran !== session) continue;
     const madeIn = ran && folder !== folderNow ? folder : undefined;
     const key = `${madeIn ?? ""}\u0000${path}`;

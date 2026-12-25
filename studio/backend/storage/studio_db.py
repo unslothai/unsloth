@@ -582,6 +582,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'default'"
         )
+    _record_working_folders(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
     )
@@ -2672,7 +2673,20 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
     if folder == len(known) and (known or project["workingFolder"] or edited):
         # Chosen before this list was kept, or by an older Studio: a reply without a mark can be from any folder.
         folders, folder = [{"workingFolder": None, "unsure": True}, *known[1:]], 0
-    return {**project, "folders": folders, "folder": folder}
+    unmarked = folder if folders[0].get("unsure") else 0
+    return {**project, "folders": folders, "folder": folder, "unmarkedFolder": unmarked}
+
+
+def _record_working_folders(conn: sqlite3.Connection) -> None:
+    """Results from now on can name the folder in use, also when an older Studio chose it."""
+    for row in conn.execute("SELECT * FROM chat_projects").fetchall():
+        project = _chat_project_from_row(row)
+        folders, folder = _with_folder(project["folders"], project)
+        if row["working_folders"] is None or folder == len(project["folders"]):
+            conn.execute(
+                "UPDATE chat_projects SET working_folders = ? WHERE id = ? AND working_folders IS ?",
+                (json.dumps(folders), row["id"], row["working_folders"]),
+            )
 
 
 _FOLDER_KEYS = ("workingFolder", "workingFolderIdentity", "workingFolderStableIdentity")

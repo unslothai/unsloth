@@ -423,6 +423,8 @@ class ChatProject(BaseModel):
     workingFolderBranch: Optional[str] = None
     # Which of the folders it has worked in is in use now.
     folder: int = 0
+    # The one to look in for a result that does not say where it ran.
+    unmarkedFolder: int = 0
     # Of a removed worktree: what was edited there, and where it was saved.
     savedEdits: Optional[dict[str, str]] = None
     sandboxWorkingFolder: bool = False

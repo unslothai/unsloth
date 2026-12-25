@@ -28,6 +28,8 @@ test("a change made in an earlier folder of the project stays, as another file t
   const inFolder = (now: number) => editsByFile(found, "project-p1", now).map((file) => [file.path, file.edits.length, file.madeIn]);
   assert.deepEqual(inFolder(1), [["b.md", 1, 2], ["a.md", 2, undefined], ["a.md", 1, 0]]);
   assert.deepEqual(inFolder(0), [["b.md", 1, 2], ["a.md", 2, 1], ["a.md", 1, undefined]]);
+  const unmarked = editsByFile(found, "project-p1", 1, 1).map((file) => [file.path, file.edits.length, file.madeIn]);
+  assert.deepEqual(unmarked, [["b.md", 1, 2], ["a.md", 3, undefined]]);
 });
 
 test("only edits that succeeded in this folder count", () => {

@@ -33,6 +33,7 @@ export interface ProjectRecord {
   workingFolderDisplay?: string | null;
   workingFolderBranch?: string | null;
   folder?: number;
+  unmarkedFolder?: number;
   sandboxWorkingFolder?: boolean;
   memoryMode?: ProjectMemoryMode;
   archived: boolean;

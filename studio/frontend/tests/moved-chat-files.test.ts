@@ -81,6 +81,12 @@ test("a reply shows the files of the folder its calls ran in, whatever the proje
     [{ sessionId: "project-p1@1", files: [{ name: "budget.md", size: 9 }] }],
   );
   assert.deepEqual(listed.map(({ sandbox }) => sandbox?.sessionId), ["project-p1@0", "project-p1@1"]);
+  const older = collectChatFiles(
+    [reply("m1"), reply("m2", 1)],
+    [{ sessionId: "project-p1@1", files: [{ name: "budget.md", size: 9 }] }],
+    ["project-p1@0", "project-p1@1"],
+  );
+  assert.deepEqual(older.map(({ sandbox }) => sandbox?.sessionId), ["project-p1@1"]);
 });
 
 test("the Files panel lists a file and its unchanged copy once", () => {

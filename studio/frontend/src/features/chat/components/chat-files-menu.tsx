@@ -165,6 +165,7 @@ export function ChatFilesBridge() {
   const edits = useChatEdits();
   const chatSession = sandboxSessionIdFor(threadId, projectId);
   const sessionNow = chatSession && folderSession({ sessionId: chatSession, folder: project?.folder });
+  const unmarkedFolder = project?.unmarkedFolder;
   const [found, setFound] = useState<ChatFile[]>([]);
   const sideSessions = useSideChatFileSessions();
   const sessionKey = [
@@ -241,8 +242,12 @@ export function ChatFilesBridge() {
   useEffect(() => {
     const messages =
       settled ?? aui.thread().getState().messages.slice(0, settledCount);
-    return scheduleChatFiles(messages, folders, setFound);
-  }, [aui, sessionKey, settled, settledCount, folders]);
+    return scheduleChatFiles(messages, folders, setFound, {
+      unmarked: chatSession && unmarkedFolder
+        ? [folderSession({ sessionId: chatSession }), folderSession({ sessionId: chatSession, folder: unmarkedFolder })]
+        : undefined,
+    });
+  }, [aui, sessionKey, settled, settledCount, folders, chatSession, unmarkedFolder]);
   useEffect(() => {
     useChatFiles.setState({
       files:
@@ -1168,6 +1173,11 @@ function editSession(madeIn?: number): string {
   return folderSession({ sessionId: session, folder: madeIn ?? folder });
 }
 
+/** Also after the project moved on to another folder. */
+function readFileIn(sessionId: string, projectId: string, path: string): Promise<Blob> {
+  return sessionId === projectSession(projectId) ? readProjectFile(projectId, path) : loadSandboxFile(sessionId, path);
+}
+
 export function readEditedFile(
   projectId: string | null,
   path: string,
@@ -1183,6 +1193,7 @@ export async function openEditedFile(
   file: EditedFile,
   view: "preview" | "changes",
 ): Promise<boolean> {
+  const sessionId = editSession(file.madeIn);
   return openChatFile(
     {
       id: `edit:${file.path}`,
@@ -1190,10 +1201,10 @@ export async function openEditedFile(
       kind: "file",
       messageId: null,
       prompt: null,
-      sandbox: { sessionId: editSession(file.madeIn), name: file.path },
+      sandbox: { sessionId, name: file.path },
       edits: [unifiedDiff(file)],
     },
-    { view, load: () => readEditedFile(projectId, file.path, file.madeIn) },
+    { view, load: () => (projectId ? readFileIn(sessionId, projectId, file.path) : loadSandboxFile(sessionId, file.path)) },
   );
 }
 
@@ -1212,6 +1223,7 @@ export async function openProjectChange(
   status: ProjectChangeStatus,
   scope?: ProjectChangeScope,
 ): Promise<boolean> {
+  const sessionId = projectSession(projectId);
   const { diff } = await readProjectDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
@@ -1222,7 +1234,7 @@ export async function openProjectChange(
       kind: "file",
       messageId: null,
       prompt: null,
-      sandbox: { sessionId: projectSession(projectId), name: path },
+      sandbox: { sessionId, name: path },
       edits: diff ? [diff] : undefined,
     },
     {
@@ -1230,20 +1242,21 @@ export async function openProjectChange(
       load: () =>
         deleted
           ? Promise.resolve(new Blob([""], { type: "text/plain" }))
-          : readProjectFile(projectId, path),
+          : readFileIn(sessionId, projectId, path),
     },
   );
 }
 
 export async function openProjectFile(projectId: string, path: string): Promise<boolean> {
+  const sessionId = projectSession(projectId);
   const opened = await openChatFile({
     id: `project:${path}`,
     name: path.split("/").pop() || path,
     kind: "file",
     messageId: null,
     prompt: null,
-    sandbox: { sessionId: projectSession(projectId), name: path },
-  }, { load: () => readProjectFile(projectId, path) });
+    sandbox: { sessionId, name: path },
+  }, { load: () => readFileIn(sessionId, projectId, path) });
   const { activeTabId, fileViews, setFileView } = useBrowserStore.getState();
   if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
     setFileView(activeTabId, { mode: "preview" });

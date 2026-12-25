@@ -1517,6 +1517,26 @@ def test_replies_from_before_the_update(env, folders, before):
     assert folders.read(f"project-p1@{first}") == "b"
 
 
+def test_new_replies_name_the_folder_chosen_before_the_update(env, folders):
+    from routes import chat_history
+
+    def updated(folder, *also):
+        _older_studio_chooses(folder, *also)
+        studio_db.reset_schema_state_for_tests()
+        ran = env.tools.execute_tool("terminal", {"command": "ls"}, session_id = "project-p1")
+        project = chat_history._project_out(studio_db.get_chat_project("p1"))
+        assert project.folder == project.unmarkedFolder == int(_ran_in(ran))
+        assert folders.read("project-p1@0") == folders.read("project-p1")
+        return f"project-p1@{_ran_in(ran)}"
+
+    a, b, c = (folders.make(name) for name in "abc")
+    in_a = updated(a, ", working_folders = NULL")
+    folders.choose(b)
+    in_c = updated(c)
+    folders.choose(b)
+    assert (folders.read(in_a), folders.read(in_c)) == ("a", "c")
+
+
 @pytest.mark.parametrize("delete_files", [False, True])
 def test_kept_files_of_a_deleted_project_still_open(env, folders, delete_files):
     from routes import chat_history
@@ -1544,7 +1564,11 @@ def test_two_changes_at_once_both_count(env, folders):
         both = [folders.make(f"{name}{turn}") for name in "xy"]
         gate = threading.Barrier(2)
 
-        def choose(folder, project = project, gate = gate):
+        def choose(
+            folder,
+            project = project,
+            gate = gate,
+        ):
             gate.wait()
             studio_db.set_chat_project_working_folder(project, str(folder), _identity(folder))
 

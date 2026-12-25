@@ -38,14 +38,14 @@ export function EditsBridge() {
   });
   const shown = useChatActive();
   const { projects } = useChatProjects();
-  const folder = projects.find(({ id }) => id === projectId)?.folder;
+  const { folder, unmarkedFolder } = projects.find(({ id }) => id === projectId) ?? {};
   useEffect(() => {
     useEditsStore.setState({
-      files: shown ? editsByFile(found, session, folder) : [],
+      files: shown ? editsByFile(found, session, folder, unmarkedFolder) : [],
       session,
       folder,
     });
-  }, [found, session, shown, folder]);
+  }, [found, session, shown, folder, unmarkedFolder]);
   useEffect(() => () => useEditsStore.setState({ files: [] }), []);
   return null;
 }

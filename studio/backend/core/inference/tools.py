@@ -12481,6 +12481,8 @@ def _folder_sentinel(session_id: "str | None", workdir: str) -> str:
     # The one in use first: an earlier one may have been at its path.
     for at, folder in sorted(folders, key = lambda known: known[0] != project["folder"]):
         path = folder["workingFolder"] or project["sandboxPath"]
+        if folder.get("unsure"):
+            continue
         if len(folders) > 1 and path and os.path.normcase(os.path.realpath(path)) == ran_in:
             return f"\n__FOLDER__:{at}"
     return ""
@@ -17224,9 +17226,11 @@ def execute_tool(
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated
         with _session_in_flight(session_id):
+            workdir = _get_workdir(session_id)
+            folder = _folder_sentinel(session_id, workdir)
             result = run_media_tool(
                 arguments,
-                workdir = _get_workdir(session_id),
+                workdir = workdir,
                 cancel_event = cancel_event,
                 timeout = effective_timeout,
             )
