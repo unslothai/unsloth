@@ -1633,6 +1633,8 @@ def test_hip_f16_prompt_gemma4_26b_on_strix_halo_linux(tmp_path, monkeypatch):
         assert run(hip_arch = "gfx1151:xnack-", backend = backend) == on
         for gfx in ("gfx1150", "gfx1201", "gfx1200", "gfx1100", "", None):
             assert run(hip_arch = gfx, backend = backend) == ([], {})
+    assert run(["--fit", "on"]) == run(["--fit", "on", "--fit-target", "1152"]) == on
+    assert run(["--fit", "on", *CPU_EXPERTS]) == run(["--fit", "on", *CACHE]) == ([], {})
     assert run(model = dense) == ([], {})
     for backend in ("cuda", "vulkan", "cpu", "unknown"):
         assert run(backend = backend) == ([], {})

@@ -16520,6 +16520,11 @@ def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> 
     return _hip_prompt_kernels_on() and _argv_fully_gpu_resident(cmd, env)
 
 
+def _hip_prompt_kernels_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Resident, or placed by --fit: an install without ROCm torch plans Strix Halo that way."""
+    return _hip_prompt_kernels_resident([*cmd, "--fit", "off"], env)
+
+
 def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_prompt_kernels_on() and _argv_moe_cache_auto(cmd)
 
@@ -17548,7 +17553,7 @@ _PIN_OPT_INS = (
         _GEMMA4_ARCHS,
         backends = frozenset({"rocm", "unified"}),
         # not gpu_only: a chat-only install plans this APU without a GPU count
-        when = _hip_prompt_kernels_resident,
+        when = _hip_prompt_kernels_fitted,
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = frozenset({"gfx1151"}),
     ),
