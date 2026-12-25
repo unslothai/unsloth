@@ -240,12 +240,12 @@ def test_chat_edits_a_picture_the_user_attached(chat):
         chat_media_swap.attached_pictures.reset(token)
 
 
-def test_a_size_written_as_zero_is_the_default(chat):
+def test_a_size_written_as_zero_is_left_out(chat):
     run, calls, _workdir = chat
     run({"prompt": "a fox", "width": 0, "height": 1536})
     run({"prompt": "a fox", "width": 0, "height": 0})
     assert (calls[0][0].width, calls[0][0].height) == (1024, 1536)
-    assert (calls[1][0].width, calls[1][0].height) == (1024, 1024)
+    assert "width" not in calls[1][0].model_fields_set
 
 
 @pytest.mark.parametrize("owner,code", [(True, None), (False, 403)])

@@ -60336,7 +60336,7 @@ async def _remote_unsloth_image_generation(
                         "guidance": body.guidance,
                         "seed": 0,
                         **recipe,
-                        "prompt": picture.recipe["prompt"],
+                        "prompt": str(picture.recipe.get("prompt") or body.prompt),
                         "width": image.width,
                         "height": image.height,
                         "model": model,
@@ -60345,7 +60345,7 @@ async def _remote_unsloth_image_generation(
                         "provider_name": run.name,
                         "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
                         "created_at": created_at,
-                        **({"snapback": True} if snapped else {}),
+                        **snapped,
                         **({"sources": kept_sources} if kept_sources else {}),
                     },
                 )
@@ -60372,12 +60372,15 @@ async def _remote_unsloth_image_generation(
                 # Still on the other computer: nothing is deleted there.
                 logger.error("diffusion.persist_failed: %s", exc)
                 raise HTTPException(
-                    status_code = 500, detail = "Failed to save the generated image."
+                    status_code = 500,
+                    detail = f"The image could not be saved here. It is still in the gallery on {run.name}.",
                 ) from exc
-            run.discard(outcome.pictures)
+        saved = [GalleryImage(**r) for r in records]
+        # Last: whatever fails above leaves the pictures there.
+        run.discard(outcome.pictures)
         if outcome.error is not None:
             raise HTTPException(status_code = outcome.error.status_code, detail = str(outcome.error))
-        return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
+        return DiffusionGenerateResponse(images = saved)
     finally:
         _remote_image_runs.pop(task, None)
         runs = _external_image_runs.get(owner)
@@ -62255,19 +62258,24 @@ async def _connected_image_computers() -> ConnectedImageModelsResponse:
         name = row.get("display_name") or row["provider_type"]
         if reading is None:
             out.checking.append(row["id"])
-        elif reading.problem == remote_unsloth.PEER_UNSUPPORTED:
             continue
-        elif reading.problem is not None:
+        problem = reading.problem
+        if (
+            problem is None
+            and row.get("shared_by_owner")
+            and remote_unsloth_images.repo_of(reading.model.id) not in (row.get("models") or [])
+        ):
+            problem = remote_unsloth_images.NOT_SHARED
+        # Every other computer gets a row: one left out would read as gone, and its images would run here.
+        if problem is not None:
             out.unreachable.append(
                 UnreachableImageComputer(
                     provider_id = row["id"],
                     provider_name = name,
-                    problem = remote_unsloth_images.problem_text(reading.problem),
+                    problem = remote_unsloth_images.problem_text(problem),
                 )
             )
-        elif not row.get("shared_by_owner") or remote_unsloth_images.repo_of(reading.model.id) in (
-            row.get("models") or []
-        ):
+        else:
             model = reading.model
             limits = model.conditioning
             out.models.append(

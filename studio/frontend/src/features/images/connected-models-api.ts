@@ -8,8 +8,8 @@ import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "@/features/chat/provider-types";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { type ConnectedImageModel, type ImageConnections, keptWhileChecking } from "./lib/connected-models";
 
-const NONE: ImageConnections = { models: [], unreachable: [] };
-let known = NONE;
+const NONE: ImageConnections = { models: [], unreachable: [], checking: [] };
+let known: ImageConnections = { ...NONE, checking: null };
 
 const COMPUTERS_POLL_MS = 15_000;
 const CHECKING_POLL_MS = 1_500;
@@ -18,6 +18,8 @@ const PROVIDER_TYPES = new Set(["openai", "gemini", REMOTE_UNSLOTH_PROVIDER_TYPE
 
 async function listImageConnections(signal: AbortSignal): Promise<ImageConnections & { checking: string[] }> {
   const response = await authFetch("/api/inference/images/connected-models", { signal });
+  // An older backend has no such route.
+  if (response.status === 404) return { ...NONE, checking: [] };
   if (!response.ok) throw new Error(`Could not list connected image models (${response.status})`);
   const body = (await response.json()) as Partial<ImageConnections> & { checking?: string[] };
   return {
@@ -54,17 +56,17 @@ export function useImageConnections(active = true): ImageConnections {
       if (reading) return;
       reading = true;
       clearTimeout(timer);
-      let checking = false;
+      let checking = known.checking === null;
       try {
         const next = await listImageConnections(request.signal);
         checking = next.checking.length > 0;
         known = settled(keptWhileChecking(known, next, next.checking));
         setConnections(known);
       } catch {
-        // An older backend has no such route.
+        // Transient: asked again below.
       }
       reading = false;
-      if (computers && !request.signal.aborted)
+      if ((computers || checking) && !request.signal.aborted)
         timer = setTimeout(readVisible, checking ? CHECKING_POLL_MS : COMPUTERS_POLL_MS);
     };
     const readVisible = () => {

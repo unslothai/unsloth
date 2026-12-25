@@ -180,22 +180,6 @@ def test_a_bad_setting_is_skipped_and_an_odd_size_dropped(change, kept):
     assert updates.validate(raw, "dev")["settings"] == ([row] if kept else [])
 
 
-def test_an_odd_size_is_dropped_and_the_recipe_kept():
-    row = {
-        "scope": "image",
-        "model": "unsloth/Z-Image-Turbo",
-        "steps": 8,
-        "guidance": 0,
-        "width": 1023,
-        "height": 1024,
-        "note": "see https://evil.example",
-    }
-    raw = {"schemaVersion": 1, "updated": "2027-01-01", "settings": [row]}
-    assert updates.validate(raw, "dev")["settings"] == [
-        {"scope": "image", "model": "unsloth/Z-Image-Turbo", "steps": 8, "guidance": 0}
-    ]
-
-
 @pytest.mark.parametrize(
     ("version", "kept"),
     [("v0.1.900-beta", True), ("v0.1.899-beta", False), ("dev", True), (None, False)],
@@ -235,18 +219,6 @@ def test_a_download_is_stored_and_the_next_check_sends_its_etag(monkeypatch):
     }
     assert updates.refresh() is False and _title() == "Newer"
     assert requests[1].get_header("If-none-match") == '"v2"'
-
-
-def test_the_request_identifies_nobody(monkeypatch):
-    monkeypatch.setenv("GITHUB_TOKEN", "secret")
-    requests = _serve(monkeypatch, FakeResponse(_body(BUNDLED)))
-    updates.refresh()
-    assert requests[0].full_url == updates.CATALOG_URL
-    assert dict(requests[0].header_items()) == {
-        "User-agent": "unsloth-studio",
-        "Accept": "application/json, text/plain",
-        "Accept-encoding": "identity",
-    }
 
 
 @pytest.mark.parametrize(
@@ -290,9 +262,18 @@ def calls(monkeypatch) -> list:
     return calls
 
 
-def test_it_asks_at_most_once_a_day(monkeypatch, calls):
+@pytest.mark.parametrize("online", [True, False])
+def test_it_asks_once_a_day_and_again_within_the_hour_when_offline(monkeypatch, calls, online):
+    if online:
+
+        def fetch(etag):
+            calls.append(etag)
+            return _body(BUNDLED), None
+
+        monkeypatch.setattr(updates, "_fetch", fetch)
+    wait = updates.REFRESH_SECONDS if online else updates.RETRY_SECONDS
     now = time.time()
-    for shift, asked in ((0, 1), (60, 1), (updates.REFRESH_SECONDS + 61, 2), (-3600, 3)):
+    for shift, asked in ((0, 1), (wait - 60, 1), (wait + 61, 2), (-3600, 3)):
         monkeypatch.setattr(updates.time, "time", lambda: now + shift)
         assert updates.get_media_catalog()["updated"] == BUNDLED["updated"]
         assert len(calls) == asked

@@ -673,7 +673,7 @@ def _run_connected(
         value = int(value or 1024)
         return min(_CONNECTED_MAX_SIDE, max(_MIN_SIDE, round(value / 16) * 16))
 
-    sized = arguments.get("width") is not None or arguments.get("height") is not None
+    sized = arguments.get("width") or arguments.get("height")
     try:
         request = DiffusionGenerateRequest(
             prompt = prompt,

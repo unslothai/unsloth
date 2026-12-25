@@ -220,6 +220,7 @@ import {
   connectionOptionsField,
   findConnectedModel,
   lostComputer,
+  pickUnconfirmed,
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
@@ -1925,7 +1926,8 @@ export function ImagesPage({
   const imageCatalog = useImageCatalog();
   const connections = useExternalProvidersStore((s) => s.providers);
   const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
-  const { models: connectedImageModels, unreachable: unreachableComputers } = useImageConnections(active);
+  const imageConnections = useImageConnections(active);
+  const { models: connectedImageModels, unreachable: unreachableComputers } = imageConnections;
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
       connectionsEnabled
@@ -1953,7 +1955,9 @@ export function ImagesPage({
         : [],
     [connectedImageModels, connections, connectionsEnabled],
   );
-  const [externalModelId, setExternalModelId] = useState<string | null>(null);
+  const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
+  const externalModelId = runOn || null;
+  const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
   const runTarget = useRef<"connection" | undefined>(undefined);
   const external = useMemo(
     () =>
@@ -1966,6 +1970,7 @@ export function ImagesPage({
   const remote = hosted?.remote ?? null;
   const cloud = external !== null && remote === null;
   const lost = external ? null : lostComputer(unreachableComputers, externalModelId);
+  const checkingPick = !external && pickUnconfirmed(imageConnections, externalModelId);
   const [connectionChoices, setConnectionChoices] = useState<Record<string, string>>({});
   const [snapback, setSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
@@ -2512,7 +2517,7 @@ export function ImagesPage({
       }
       setExternalModelId(id);
     },
-    [applyRecipe, connectedImageModels, steps, guidance, width, height],
+    [applyRecipe, connectedImageModels, setExternalModelId, steps, guidance, width, height],
   );
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
@@ -2525,6 +2530,19 @@ export function ImagesPage({
       description: "Steps, guidance and size were set to that model's defaults.",
     });
   }, [busy, connectedImageModels, externalModelId, pickExternal]);
+  const pickGone =
+    externalModelId !== null &&
+    !external &&
+    !lost &&
+    !checkingPick &&
+    !replacedOnComputer(connectedImageModels, externalModelId);
+  useEffect(() => {
+    if (!active || busy !== null || !pickGone) return;
+    pickExternal(null);
+    toast.info("The connected model you picked is no longer available", {
+      description: "Run on is back to this computer.",
+    });
+  }, [active, busy, pickExternal, pickGone]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
     setNegativePrompt(params.negativePrompt);
     // A negative prompt in effect must be visible.
@@ -5449,7 +5467,7 @@ export function ImagesPage({
     loaded: status?.loaded === true,
     loading: busy === "loading",
     build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}`,
-    settings: [
+    settings: {
       cpuOffload,
       speedMode,
       transformerQuant,
@@ -5464,7 +5482,11 @@ export function ImagesPage({
       engineChoice,
       textEncoderFiles,
       vaeFile,
-    ].join("|"),
+    },
+    engaged: {
+      transformerQuant: clipPrecisionSelection(status?.transformer_quant, status?.model_kind),
+      textEncoderQuant: clipTextEncoderPrecisionSelection(status?.text_encoder_quant, status?.model_kind),
+    },
   });
 
   // INT8 / FP8 builds take LoRAs only at load: reload via the Reapply path, then generate.
@@ -6172,8 +6194,10 @@ export function ImagesPage({
   // toQueue: the runs go to the server queue instead of running here.
   const computerProblem = lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-    : null;
-  const runsHere = !external && !lost;
+    : checkingPick
+      ? "Checking the connected model…"
+      : null;
+  const runsHere = externalModelId === null;
   const handleGenerate = useCallback(async (toQueue = false) => {
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
@@ -7454,7 +7478,8 @@ export function ImagesPage({
             <RunTarget
               models={externalModels}
               unreachable={unreachableComputers}
-              value={external || lost ? externalModelId : null}
+              value={external || lost || checkingPick ? externalModelId : null}
+              checking={checkingPick}
               hosted={hosted}
               disabled={busy !== null}
               onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}

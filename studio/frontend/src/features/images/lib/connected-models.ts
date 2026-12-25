@@ -121,6 +121,8 @@ export function choiceOptionLabel(option: string): string {
 export interface ImageConnections {
   models: ConnectedImageModel[];
   unreachable: UnreachableComputer[];
+  /** Connections that have not answered yet; null before the first answer. */
+  checking: string[] | null;
 }
 
 /** A computer still being asked keeps its last answer: without it Generate would run on this one. */
@@ -130,10 +132,37 @@ export function keptWhileChecking(
   checking: readonly string[],
 ): ImageConnections {
   const asked = (row: { provider_id: string }) => checking.includes(row.provider_id);
+  const models = before.models.filter(asked);
+  const unreachable = before.unreachable.filter(asked);
+  const kept = new Set([...models, ...unreachable].map((row) => row.provider_id));
   return {
-    models: [...next.models, ...before.models.filter(asked)],
-    unreachable: [...next.unreachable, ...before.unreachable.filter(asked)],
+    models: [...next.models, ...models],
+    unreachable: [...next.unreachable, ...unreachable],
+    checking: checking.filter((id) => !kept.has(id)),
   };
+}
+
+/** A pick not yet confirmed by its connection, as after a reload. Nothing may run elsewhere meanwhile. */
+export function pickUnconfirmed(connections: ImageConnections, picked: string | null): boolean {
+  const providerId = picked ? parseExternalModelId(picked)?.providerId : null;
+  if (!providerId || findConnectedModel(connections.models, picked) || lostComputer(connections.unreachable, picked))
+    return false;
+  return connections.checking === null || connections.checking.includes(providerId);
+}
+
+/** What "Connected" opens: the last pick, that connection's current model, or that computer even while it is off,
+ *  rather than whichever billed provider comes first. */
+export function connectionToOpen(
+  options: readonly { id: string; providerId: string }[],
+  unreachable: readonly UnreachableComputer[],
+  last: string | null,
+): string | null {
+  const providerId = last ? parseExternalModelId(last)?.providerId : null;
+  if (options.some((option) => option.id === last)) return last;
+  const same = options.find((option) => option.providerId === providerId);
+  if (same) return same.id;
+  if (lostComputer(unreachable, last)) return last;
+  return options[0]?.id ?? null;
 }
 
 /** The picked computer when it cannot draw now: running here instead would be a surprise. */

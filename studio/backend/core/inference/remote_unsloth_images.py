@@ -23,13 +23,16 @@ logger = get_logger(__name__)
 
 NO_IMAGE_MODEL = "no_image_model"
 OTHER_ACCOUNT = "other_account"
+NOT_SHARED = "not_shared"
 
 _PROBLEM_TEXT = {
     remote_unsloth.PEER_UNREACHABLE: remote_unsloth._PROBLEM_TEXT[remote_unsloth.PEER_UNREACHABLE],
-    remote_unsloth.PEER_UNSUPPORTED: remote_unsloth._PROBLEM_TEXT[remote_unsloth.PEER_UNSUPPORTED],
+    remote_unsloth.PEER_UNSUPPORTED: "It did not answer as an Unsloth that shares images. Check its address, or "
+    "update Unsloth there.",
     remote_unsloth.PEER_REFUSED_KEY: "It refused this connection's API key. Images need a Full access key from it.",
     NO_IMAGE_MODEL: "No image model is loaded there. Load one on its Images page, then it can be used here.",
     OTHER_ACCOUNT: "Another account there is using the image model.",
+    NOT_SHARED: "It has a model loaded that the owner of this connection does not share.",
 }
 
 _IMAGES = "/api/inference/images"
@@ -253,8 +256,27 @@ _RECIPE_FIELDS = (
 )
 
 
+def _readable_here(key: str, value: Any) -> bool:
+    from pydantic import ValidationError
+
+    from models.inference import GalleryImage
+
+    try:
+        GalleryImage.__pydantic_validator__.validate_assignment(
+            GalleryImage.model_construct(), key, value
+        )
+    except ValidationError:
+        return False
+    return True
+
+
 def kept_recipe(recipe: Mapping[str, Any]) -> dict[str, Any]:
-    kept = {key: recipe[key] for key in _RECIPE_FIELDS if recipe.get(key) is not None}
+    # A newer Unsloth may record a field another way; one such field would hide the picture from the gallery here.
+    kept = {
+        key: recipe[key]
+        for key in _RECIPE_FIELDS
+        if recipe.get(key) is not None and _readable_here(key, recipe[key])
+    }
     # The name only: a local model's file can carry that computer's folders.
     filename = str(recipe.get("gguf_filename") or "").replace("\\", "/").rpartition("/")[2]
     return {**kept, "gguf_filename": filename} if filename else kept
@@ -362,14 +384,28 @@ class RemoteImageRun:
             job_id = await asyncio.shield(self._sending)
             job = await self._follow(job_id)
             if job["status"] == "done":
-                return Outcome([await self._picture(i) for i in self._ids(job.get("image_ids"))])
-            return Outcome(await self._finished_before_the_end(job), self._end_reason(job))
+                made = self._ids(job.get("image_ids"))
+                pictures = await self._pictures(made)
+                left = len(made) - len(pictures)
+                return Outcome(pictures, self._left_there(left, len(made)) if left else None)
+            pictures = await self._pictures(self._ids(job.get("image_ids")))
+            return Outcome(pictures, self._end_reason(job))
         except asyncio.CancelledError:
             _detach(self._abandon())
             raise
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             logger.warning("remote_images.transport_failed: %s", type(exc).__name__)
-            raise self._error(502, problem_text(remote_unsloth.PEER_UNREACHABLE)) from exc
+            reason = problem_text(remote_unsloth.PEER_UNREACHABLE)
+            if self._sending is not None and self._sending.done():
+                reason += " If it finished the image, it is in its gallery."
+            raise self._error(502, reason) from exc
+
+    def _left_there(self, left: int, made: int) -> RemoteImageError:
+        what = "The image" if made == 1 else f"{left} of {made} images"
+        return self._error(
+            502,
+            f"{what} could not be copied. Look in the gallery on that computer: nothing was deleted.",
+        )
 
     def discard(self, pictures: Iterable[Picture]) -> None:
         """Delete them there. Call it once they are saved here."""
@@ -520,13 +556,14 @@ class RemoteImageRun:
             raise self._error(502, "The finished image could not be copied from it.")
         return Picture(image_id, data, recipe)
 
-    async def _finished_before_the_end(self, job: dict) -> list[Picture]:
+    async def _pictures(self, image_ids: Iterable[str]) -> list[Picture]:
+        """Those that could be copied: one lost on the way must not cost the rest."""
         kept = []
-        for image_id in self._ids(job.get("image_ids")):
+        for image_id in image_ids:
             try:
                 kept.append(await self._picture(image_id))
-            except (RemoteImageError, httpx.HTTPError):
-                continue
+            except (RemoteImageError, httpx.HTTPError) as exc:
+                logger.info("remote_images.copy_failed: %s", type(exc).__name__)
         return kept
 
     async def _delete(self, image_ids: Iterable[str]) -> None:

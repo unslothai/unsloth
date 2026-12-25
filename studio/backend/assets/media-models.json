@@ -122,7 +122,7 @@
       "scope": "image",
       "icon": "combine",
       "title": "Combine several pictures",
-      "description": "Put people, products or styles from up to 16 pictures into one.",
+      "description": "Put people, products or styles from up to 10 pictures into one.",
       "model": "MiniMaxAI/MiniMax-H3-Image",
       "workflow": "edit",
       "needsImage": true,

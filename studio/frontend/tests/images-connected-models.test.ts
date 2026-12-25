@@ -14,10 +14,12 @@ const {
   connectedConditioning,
   connectedModelId,
   connectionForRestore,
+  connectionToOpen,
   connectionOptionsField,
   findConnectedModel,
   keptWhileChecking,
   lostComputer,
+  pickUnconfirmed,
   replacedOnComputer,
 } = await import("../src/features/images/lib/connected-models.ts");
 const { workflowTabsFor } = await import("../src/features/images/workflows.ts");
@@ -117,10 +119,42 @@ test("a computer that went away stays picked, and Generate waits instead of runn
 });
 
 test("a computer being asked again keeps its model; one that answered does not", () => {
-  const before = { models: [gpt, office], unreachable: [] };
-  const next = { models: [gpt], unreachable: [] };
+  const before = { models: [gpt, office], unreachable: [], checking: [] };
+  const next = { models: [gpt], unreachable: [], checking: null };
   assert.deepEqual(keptWhileChecking(before, next, ["p3"]).models, [gpt, office]);
   assert.deepEqual(keptWhileChecking(before, next, []).models, [gpt]);
+  assert.deepEqual(keptWhileChecking(before, next, ["p3", "p4"]).checking, ["p4"]);
+});
+
+test("a pick kept from before a reload waits for its connection, and only for that one", () => {
+  const picked = connectedModelId(office);
+  const none = { models: [], unreachable: [] };
+  assert.equal(pickUnconfirmed({ ...none, checking: null }, picked), true);
+  assert.equal(pickUnconfirmed({ ...none, checking: ["p3"] }, picked), true);
+  assert.equal(pickUnconfirmed({ ...none, checking: ["p9"] }, picked), false);
+  assert.equal(pickUnconfirmed({ ...none, models: [office], checking: null }, picked), false);
+  assert.equal(pickUnconfirmed({ ...none, checking: null }, null), false);
+});
+
+test("Connected goes back to the last connection, even while that computer is off", () => {
+  const option = (model: ConnectedImageModel) => ({ id: connectedModelId(model), providerId: model.provider_id });
+  const last = connectedModelId(office);
+  const swapped = { ...office, id: "unsloth/FLUX.2-klein-4B" };
+  const off = { provider_id: "p3", provider_name: "Office PC", problem: "off" };
+  assert.equal(connectionToOpen([option(gpt), option(office)], [], last), last);
+  assert.equal(connectionToOpen([option(gpt), option(swapped)], [], last), connectedModelId(swapped));
+  assert.equal(connectionToOpen([option(gpt)], [off], last), last);
+  assert.equal(connectionToOpen([option(gpt)], [], null), connectedModelId(gpt));
+  assert.equal(connectionToOpen([], [], null), null);
+});
+
+test("a provider's smallest size grows a smaller one in shape", () => {
+  const limits = sizeLimitsFrom(connectedConditioning({ ...gpt, size_limits: { ...gpt.size_limits!, min_pixels: 655_360 } }));
+  assert.deepEqual(fitSize(512, 512, limits), { width: 816, height: 816 });
+  assert.deepEqual(fitSize(1024, 1024, limits), { width: 1024, height: 1024 });
+  const wide = fitSize(640, 320, limits);
+  assert.ok(wide.width * wide.height >= 655_360 && Math.abs(wide.width / wide.height - 2) < 0.05);
+  assert.deepEqual(fitSize(512, 512), { width: 512, height: 512 });
 });
 
 test("a model swapped on the other computer is followed there, never to another connection", () => {
@@ -138,13 +172,3 @@ test("a picture from another computer keeps its seed; a provider's has none", ()
   assert.match(infoStampText(remote), /Seed: 8/);
   assert.doesNotMatch(infoStampText(drawn), /Seed/);
 });
-
-test("a provider's smallest size grows a smaller one in shape", () => {
-  const limits = sizeLimitsFrom(connectedConditioning({ ...gpt, size_limits: { ...gpt.size_limits!, min_pixels: 655_360 } }));
-  assert.deepEqual(fitSize(512, 512, limits), { width: 816, height: 816 });
-  assert.deepEqual(fitSize(1024, 1024, limits), { width: 1024, height: 1024 });
-  const wide = fitSize(640, 320, limits);
-  assert.ok(wide.width * wide.height >= 655_360 && Math.abs(wide.width / wide.height - 2) < 0.05);
-  assert.deepEqual(fitSize(512, 512), { width: 512, height: 512 });
-});
-
