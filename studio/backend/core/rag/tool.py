@@ -430,6 +430,7 @@ def search_for_autoinject(
     model_name: str | None = None,
     mode: str = "hybrid",
     name_thread_documents: bool = True,
+    column_names: bool = True,
 ) -> tuple[str, list[dict]] | None:
     """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score."""
     if not query or not query.strip():
@@ -477,7 +478,9 @@ def search_for_autoinject(
             )
         if not strong:
             return None
-        rows = with_column_names(conn, store_rows(conn, strong), query)
+        rows = store_rows(conn, strong)
+        if column_names:
+            rows = with_column_names(conn, rows, query)
     finally:
         conn.close()
     text, sources = _format(rows, strong)

@@ -88,9 +88,12 @@ def _heading(
             break
         names, end = merged, end + 1
     width = int(median([len(row) for row in rows[end:]] or [len(names)]))
+    worded = not any(_is_number(cell) for row in rows[end:] for cell in row)
+    # A text file that is all words may be a list without a heading.
+    if delimiter and worded:
+        return None
     if not delimiter:
         halves = [len(row) for row in rows[max(0, first - 2) : first]]
-        worded = not any(_is_number(cell) for row in rows[end:] for cell in row)
         # Two equal halves of a heading are both too short to be found: a row of words was.
         if _may_continue([*above, *rows], len(above) + first, width) or (
             worded and len(halves) == 2 and halves[0] == halves[1] and sum(halves) - 1 == width
@@ -145,6 +148,8 @@ class _Sheet:
                 return
         self.broken = self._broken_lines()
         if not self._add_table(0):
+            # Its rows still keep near matches in other sheets from being written out.
+            self.tables.append(_Table(0, 0, "", [], 0))
             return
         names, mark = self.tables[0].names, re.escape(self.delimiter or "|")
         end = rf" ?(?:{mark}|$)"
@@ -239,7 +244,7 @@ def _words(text: str) -> set[str]:
 
 
 def _rows_meant(lines: dict[tuple, str], query: str) -> list[tuple]:
-    asked = _words(query)
+    asked = _words(query) - store._ARCHIVE_STOPWORDS
     matches = {key: frozenset(asked & _words(line)) for key, line in lines.items()}
     held_by = Counter(word for words in matches.values() for word in words)
     scores = {key: sum(1 / held_by[word] for word in words) for key, words in matches.items()}
@@ -277,7 +282,10 @@ def with_column_names(conn, rows: dict, query: str) -> dict:
         cut = not i and len(cells) < table.width
         if cut or len(table.names) < 3 or sum(map(bool, cells)) < 3:
             continue
-        named = zip_longest(table.names, cells, fillvalue = "")
+        named = list(zip_longest(table.names, cells, fillvalue = ""))
+        # Under a cover line or a merged heading some columns of numbers have no name.
+        if any(_is_number(cell) and not name for name, cell in named[1:]):
+            continue
         line = "; ".join(f"{name}: {cell}" if name else cell for name, cell in named if cell)
         if len(line) <= room:
             lines[i] = line

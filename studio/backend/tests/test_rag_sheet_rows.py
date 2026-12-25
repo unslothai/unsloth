@@ -208,6 +208,8 @@ def test_a_row_too_wide_to_write_out_is_sent_as_it_is(passage_with):
         ("notes.txt", "town{i},{i},{i},{i}"),
         ("notes.xlsx", "Remark {i} about town{i} and its houses"),
         ("no-heading.csv", "{i},town{i},{i}.5,{i}"),
+        ("words.csv", "town{i},ciudad{i},ville{i}"),
+        ("log.csv", "2026-12-01 09:{i},INFO,town{i},started"),
     ],
 )
 def test_text_without_column_names_is_sent_as_it_is(passage_with, filename, line):
@@ -320,3 +322,38 @@ def test_a_row_without_numbers_does_not_end_the_table(passage_with, remark):
     text = "\n".join(["Sheet: Shops", "Shop | Orders | Returns", *rows])
     passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
     assert "Shop: shop150; Orders: 150; Returns: 300" in passage
+
+
+def test_numbers_under_a_cover_line_are_not_given_names(passage_with):
+    row = "asset{i} | {i} | {i} | {i} | {i} | {i}"
+    rows = "\n".join(row.format(i = i) for i in range(200))
+    text = f"Sheet: E3\nPREPARED BY: Ada |  |  |  |  | COMPANY 7\n{rows}"
+    assert row.format(i = 150) in passage_with("asset150", "asset150", "e3.xls", text)
+
+
+def test_small_words_do_not_write_out_a_row(passage_with):
+    rows = "\n".join(f"shop{i} | {i} | {i * 2}" for i in range(20))
+    text = f"Sheet: Shops\nShop | Orders | Returns\n{rows}\nIsle of the Sun | 7 | 8"
+    question = "What is the best of the orders?"
+    assert "Isle of the Sun | 7 | 8" in passage_with("Isle", question, "shops.xlsx", text)
+
+
+def test_a_shortened_attachment_keeps_the_row_asked_for(rag_conn, monkeypatch):
+    from core.inference import tools
+    from core.rag import embeddings
+
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **_: [[1.0] for _ in texts])
+    monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 1)
+    scope = store.thread_scope("t")
+    chunks = chunking.chunk_pages(
+        [Page(text = ORDERS)], max_tokens = 200, overlap = 20, count = lambda t: len(t) // 4
+    )
+    store.create_document(
+        rag_conn, scope = scope, filename = "orders.xlsx", sha256 = "h", document_id = "d", thread_id = "t"
+    )
+    store.add_chunks(rag_conn, scope, "d", chunks, [[1.0] for _ in chunks])
+    store.set_document_status(rag_conn, "d", "completed", num_chunks = len(chunks))
+    document, _ = tool.whole_document_context(scope_thread_id = "t", max_tokens = 10**6)
+    question = [{"role": "user", "content": "How many orders has shop150?"}]
+    excerpt = tools.document_excerpt(document, question, {"thread_id": "t", "mode": "lexical"})
+    assert "shop150 | 450 | 150 | 3" in excerpt
