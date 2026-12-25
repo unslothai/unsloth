@@ -466,9 +466,27 @@ export function summarizeChatMessages(
   if (branched && messages.length > 0) {
     path = [];
     const seen = new Set<string>();
-    let at = messages.reduce((a, b) => (b.createdAt > a.createdAt ? b : a)) as
-      | (typeof messages)[number]
-      | undefined;
+    // Newest leaf: a parent and its reply can share createdAt, so a timestamp-only
+    // max can start the walk on the parent and miss the reply.
+    const parents = new Set(
+      messages.flatMap((message) => (message.parentId ? [message.parentId] : [])),
+    );
+    const tips = messages.filter((message) => !parents.has(message.id));
+    const candidates = tips.length > 0 ? tips : messages;
+    const roleOrder: Record<string, number> = {
+      system: 0,
+      user: 1,
+      assistant: 2,
+    };
+    let at = candidates.reduce((best, next) => {
+      if (next.createdAt !== best.createdAt) {
+        return next.createdAt > best.createdAt ? next : best;
+      }
+      const roleDelta =
+        (roleOrder[next.role ?? ""] ?? 99) - (roleOrder[best.role ?? ""] ?? 99);
+      if (roleDelta !== 0) return roleDelta > 0 ? next : best;
+      return next.id > best.id ? next : best;
+    }) as (typeof messages)[number] | undefined;
     while (at && !seen.has(at.id)) {
       seen.add(at.id);
       path.push(at);

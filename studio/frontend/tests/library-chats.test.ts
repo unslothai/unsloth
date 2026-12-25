@@ -268,6 +268,21 @@ test("contents count messages on the shown branch", () => {
   ]);
   assert.deepEqual(summary, { messages: 3 });
   assert.deepEqual(summarizeChatMessages([]), { messages: 0 });
+  assert.deepEqual(
+    summarizeChatMessages([
+      message("pair-z0", null, "user", 100),
+      message("pair-a1", "pair-z0", "assistant", 100),
+    ]),
+    { messages: 2 },
+  );
+  assert.deepEqual(
+    summarizeChatMessages([
+      message("sys-0", null, "system", 100),
+      message("sys-z", "sys-0", "user", 100),
+      message("sys-a", "sys-z", "assistant", 100),
+    ]),
+    { messages: 2 },
+  );
 });
 
 test("one date column picks created, last active or last modified", () => {

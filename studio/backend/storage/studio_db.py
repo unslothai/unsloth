@@ -3572,7 +3572,7 @@ def build_chat_history_export(
             "SELECT * FROM chat_projects ORDER BY updated_at DESC"
         ).fetchall()
         message_rows = conn.execute(
-            f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
+            f"SELECT * FROM chat_messages {in_archived} ORDER BY {_CHAT_MESSAGE_ORDER_SQL}"
         ).fetchall()
         conn.commit()
         return (
@@ -6322,14 +6322,36 @@ def chat_thread_has_context_truncation(thread_id: str) -> bool:
         conn.close()
 
 
+# Chat, scheduled tasks, and coding traces break equal timestamps by role, then id.
+_CHAT_MESSAGE_ROLE_ORDER = {"system": 0, "user": 1, "assistant": 2}
+_CHAT_MESSAGE_ORDER_SQL = """
+created_at ASC,
+CASE role
+    WHEN 'system' THEN 0
+    WHEN 'user' THEN 1
+    WHEN 'assistant' THEN 2
+    ELSE 99
+END ASC,
+id ASC
+"""
+
+
+def _chat_message_sort_key(message: dict) -> tuple:
+    return (
+        message["createdAt"],
+        _CHAT_MESSAGE_ROLE_ORDER.get(message.get("role") or "", 99),
+        message["id"],
+    )
+
+
 def list_chat_messages(thread_id: str) -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute(
-            """
+            f"""
             SELECT * FROM chat_messages
             WHERE thread_id = ?
-            ORDER BY created_at ASC, id ASC
+            ORDER BY {_CHAT_MESSAGE_ORDER_SQL}
             """,
             (thread_id,),
         ).fetchall()
@@ -6758,7 +6780,7 @@ def count_chat_messages_for_threads(thread_ids: list[str]) -> dict[str, int]:
                 f"""
                 SELECT thread_id, id, parent_id, role, created_at FROM chat_messages
                 WHERE thread_id IN ({placeholders})
-                ORDER BY created_at ASC, id ASC
+                ORDER BY {_CHAT_MESSAGE_ORDER_SQL}
                 """,
                 chunk,
             ):
@@ -6770,8 +6792,17 @@ def count_chat_messages_for_threads(thread_ids: list[str]) -> dict[str, int]:
         path = rows
         if any(parent for _, parent, _, _ in rows):
             by_id = {row[0]: row for row in rows}
-            # First newest message, matching the frontend.
-            at = max(rows, key = lambda row: row[3]) if rows else None
+            # Newest leaf, not the first timestamp tie: a parent and reply can share created_at.
+            parents = {parent for _, parent, _, _ in rows if parent}
+            tips = [row for row in rows if row[0] not in parents] or rows
+            at = max(
+                tips,
+                key = lambda row: (
+                    row[3],
+                    _CHAT_MESSAGE_ROLE_ORDER.get(row[2] or "", 99),
+                    row[0],
+                ),
+            )
             path, seen = [], set()
             while at is not None and at[0] not in seen:
                 seen.add(at[0])
@@ -6803,15 +6834,12 @@ def list_chat_messages_for_threads(
                 f"""
                 SELECT {columns} FROM chat_messages
                 WHERE thread_id IN ({placeholders})
-                ORDER BY created_at ASC, id ASC
+                ORDER BY {_CHAT_MESSAGE_ORDER_SQL}
                 """,
                 chunk,
             ).fetchall()
             messages.extend(_chat_message_from_row(row) for row in rows)
-        return sorted(
-            messages,
-            key = lambda message: (message["createdAt"], message["id"]),
-        )
+        return sorted(messages, key = _chat_message_sort_key)
     finally:
         conn.close()
 
