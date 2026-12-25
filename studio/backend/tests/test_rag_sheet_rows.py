@@ -184,6 +184,15 @@ def test_only_the_rows_the_question_names_are_written_out(passage_with):
     ]
 
 
+def test_a_row_cut_at_the_end_of_a_passage_is_sent_as_it_is(passage_with):
+    heading = " | ".join(["Shop", *(f"C{i}" for i in range(60))])
+    rows = [" | ".join([f"shop{i}", *["3"] * 60]) for i in range(12)]
+    row = " | ".join(["Blue Garage", *["123 456 789.01"] * 60])
+    text = "\n".join(["Sheet: Wide", heading, *rows, row])
+    passage = passage_with("Blue Garage", "Sales of Blue Garage?", "wide.xlsx", text)
+    assert "\nBlue Garage | 123 456 789.01 | " in passage and passage.endswith(" | 123")
+
+
 def test_wide_rows_do_not_flood_the_prompt(passage_with):
     heading = " | ".join(["Shop", *(f"Weekly orders {i}" for i in range(10))])
     rows = [" | ".join([f"shop{i} Porto", *(str(i + n) for n in range(10))]) for i in range(90)]

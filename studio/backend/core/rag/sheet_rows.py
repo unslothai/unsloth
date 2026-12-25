@@ -277,7 +277,8 @@ class _Sheet:
 
     def cells_at(self, offset: int, line: str) -> list[str]:
         i = bisect_right(self.starts, offset) - 1
-        if self.starts[i] != offset or i in self.broken:
+        whole = self.starts[i] == offset and line.strip() == self.lines[i].strip()
+        if not whole or i in self.broken:
             return []
         table, cells = self.table_at(offset), _cells(line, self.delimiter)
         if self.delimiter:
@@ -303,7 +304,8 @@ def _sheet(conn, page: tuple, filename: str, last: int) -> _Sheet | None:
         if not opening or not opening["text"].startswith("Sheet: "):
             return None
     parts, length = [], 0
-    for text, start in conn.execute(chunks, (*page, last)):
+    # One passage more shows whether the last row found goes on.
+    for text, start in conn.execute(chunks, (*page, last + 1)):
         if start is None:
             return None
         parts += "\n" * (start - length), text[max(0, length - start) :]
