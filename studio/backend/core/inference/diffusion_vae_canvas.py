@@ -598,9 +598,12 @@ def graph_pool_cap(device: Any) -> int:
 
 
 def _weights_print(vae: Any) -> tuple:
-    """Where the decoder's weights live (a recorded graph reads these addresses)."""
-    return tuple(p.data_ptr() for p in vae.decoder.parameters()) + tuple(
-        p.data_ptr() for p in vae.post_quant_conv.parameters()
+    """A recorded graph reads both parameter and buffer addresses."""
+    return tuple(
+        tensor.data_ptr()
+        for module in (vae.decoder, vae.post_quant_conv)
+        for tensors in (module.parameters(), module.buffers())
+        for tensor in tensors
     )
 
 

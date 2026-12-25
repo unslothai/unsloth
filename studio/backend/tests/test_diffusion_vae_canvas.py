@@ -635,3 +635,35 @@ def test_a_failed_tile_graph_capture_settles_its_card_before_the_eager_decode(mo
         assert tg.failed and calls == [device]
     finally:
         tg.drop()
+
+
+@pytest.mark.parametrize("component", ["decoder", "post_quant_conv"])
+def test_weights_print_tracks_replaced_buffers(component):
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.Linear(2, 2)
+    vae.post_quant_conv = torch.nn.Linear(2, 2)
+    layer = getattr(vae, component)
+    layer.register_buffer("scale", torch.ones(2))
+    before = C._weights_print(vae)
+    layer.scale = layer.scale.clone()
+    assert C._weights_print(vae) != before
+
+
+def test_park_drops_graphs_before_swapping_storage():
+    from core.inference.diffusion_vae_park import _Park
+
+    vae = torch.nn.Linear(2, 2)
+    original = vae.weight.data_ptr()
+    dropped = []
+
+    class _Graphs:
+        def drop(self):
+            dropped.append(vae.weight.data_ptr())
+
+    race = C._Race((1, 2))
+    race.graphs = _Graphs()
+    vae._unsloth_canvas_races = {"key": race}
+    _Park(vae, "cpu", None).park()
+    assert vae.weight.data_ptr() != original
+    assert dropped == [original]
+    assert "_unsloth_canvas_races" not in vae.__dict__

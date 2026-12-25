@@ -229,6 +229,10 @@ class _Park:
                         exc,
                     )
                 return
+            # Unparking can reuse the same addresses, so invalidate before swapping storage.
+            from .diffusion_vae_canvas import release_graphs
+
+            release_graphs(self.vae)
             done: dict = {}
             parked = []
             for _module, _kind, _name, tensor in _slots(self.vae):
