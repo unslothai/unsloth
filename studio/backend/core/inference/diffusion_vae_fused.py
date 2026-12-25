@@ -2255,7 +2255,9 @@ def _tile_batch_cap(vae: Any, z: Any) -> int:
     try:
         from .diffusion_memory import user_budget_reserve_bytes
 
-        free, total = _torch().cuda.mem_get_info(z.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(z.device)
         free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
         norm_out = getattr(getattr(vae, "decoder", None), "norm_out", None)
         c_last = int(norm_out.gamma.numel()) if norm_out is not None else 128

@@ -364,10 +364,12 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert re.search(r"snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,", target)
     assert "registerQueuedChatRunSettings(" in target
     assert "params: { ...runSettingsAtQueueStart.params }" in target
-    assert "runSettingsAtQueueStart.deepResearchEnabled = false" in target
-    assert target.index("const appendResult = thread.append(") < target.index(
-        "runSettingsAtQueueStart.deepResearchEnabled = false"
+    consumed = (
+        "Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart))"
     )
+    assert target.index("const appendResult = thread.append(") < target.index(consumed)
+    spent = _between(CHAT_RUNTIME_STORE, "export function withDeepResearchSpent", "\n}\n")
+    assert "...run.pillsUnderResearch, deepResearchEnabled: false" in spent
     assert "void (appendResult as Promise<void>).catch(() => undefined)" in target
     assert "function consumePromptQueueDeepResearch(" in THREAD
     assert "!item.target.usesDeepResearch" in THREAD

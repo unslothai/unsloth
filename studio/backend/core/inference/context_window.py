@@ -260,8 +260,7 @@ def window_groups(messages: list[dict]) -> list[list[dict]]:
 
 
 class Shortened(dict):
-    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
-    messages by identity must not take it for dropped."""
+    """A shorter copy. What tracks messages by identity must not take its ``source`` for dropped."""
 
     def __init__(self, message: dict, **shown):
         super().__init__(message, **shown)
@@ -650,7 +649,6 @@ _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceb
 _INCONCLUSIVE_REPLY_MARKERS = (
     "no context room left",
     "chars for the model;",
-    # A creation whose other edits were left out.
     "edit(s) of this call were not made",
 )
 
@@ -681,8 +679,7 @@ _THOUGHT_END_CHARS = 600
 
 
 def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
-    """One just-run call with its arguments compacted, and of a long thought before it only the end:
-    both give way to its result, which is what the model asked for."""
+    """The call that just ran in short, and of a long thought before it only the end."""
     shortened = compact_executed_call_arguments(messages, call_id)
     at = _last_index_with_call(shortened, call_id) if call_id else -1
     thought = shortened[at].get("reasoning_content") if at >= 0 else None
@@ -1301,7 +1298,8 @@ def fit_rolling_context(
 # withSandboxAttachmentPaths' note (sandbox-attachments.ts): only these attachments have a copy to point at.
 _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
-    r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*)?\]\n'
+    r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*?)??'
+    r'(?P<edit>; to change the file, (?:edit|save your change to) "(?:[^"\\\n]|\\.)*" in the project)?\]\n'
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 # The frontend's wrapper tag (attachment, pasted_text, document_annotations); the cut goes inside it.
@@ -1407,7 +1405,8 @@ def _cut_attachment_bodies(text: str, keep_chars: int, *, excerpt: bool) -> str:
             )
         else:
             out.append(
-                f"[{name} ({total} lines) is too long for the context window to show. {where}.]{tail}"
+                f"[{name} ({total} lines) is too long for the context window to show. "
+                f"{where}{note.group('edit') or ''}.]{tail}"
             )
     return "".join(out) + named
 

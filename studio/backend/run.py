@@ -1445,7 +1445,10 @@ def _run_console_shutdown(shutdown) -> None:
         shutdown()
     except Exception as error:
         logger.warning("Console-close cleanup failed: %s", error)
-    # Windows kills the process soon after this returns; land the session log tail now.
+    # Windows kills the process soon after this returns: wait for the server's cleanup and the session log tail.
+    cleanup_done = getattr(_server, "cleanup_done", None)
+    if cleanup_done is not None:
+        cleanup_done.wait(timeout = _CONSOLE_SHUTDOWN_BUDGET)
     _drain_session_log(timeout = 2.0)
 
 
@@ -1497,6 +1500,31 @@ def _note_quit_signal():
     mark_quit_signal_received()
 
 
+def _forget_running_models() -> None:
+    try:
+        guard = sys.modules.get("core.inference.pc_restart_guard")
+        if guard is not None:
+            guard.note_exit()
+    except Exception as e:
+        logger.warning("Could not clear the running models file: %s", e)
+
+
+def _forget_running_models_on_hangup() -> None:
+    """A closed terminal still ends Studio at once; unless nohup already ignores that signal."""
+    import signal
+
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is None or signal.getsignal(hangup) != signal.SIG_DFL:
+        return
+
+    def _handler(signum, frame):
+        _forget_running_models()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    signal.signal(hangup, _handler)
+
+
 def _graceful_shutdown(server = None):
     """Shut down subprocess backends and uvicorn; atexit is unreliable on Windows after Ctrl+C."""
     logger.info("Graceful shutdown initiated -- cleaning up subprocesses...")
@@ -1507,6 +1535,8 @@ def _graceful_shutdown(server = None):
         mark_process_shutting_down()
     except Exception as e:
         logger.warning("Could not latch the process shutdown flag: %s", e)
+    # Early: a logout can end this process before the cleanup below is done.
+    _forget_running_models()
 
     # 0. Drop the LAN listener first: it shares the loop uvicorn is about to stop.
     try:
@@ -1603,6 +1633,36 @@ def _graceful_shutdown(server = None):
 
 # Bound the join so a stuck uvicorn shutdown cannot hang the terminal.
 _SERVER_SHUTDOWN_JOIN_TIMEOUT = 5.0
+# uvicorn cleans up only once every request has ended. Past this the cleanup starts anyway, and the
+# request keeps running until the process exits.
+_OPEN_REQUEST_GRACE = 5.0
+# The desktop app kills its server 5s after asking it to stop, Windows a closed console's as well.
+_OPEN_REQUEST_GRACE_SHORT = 3.0
+_CLEANUP_TIMEOUT = 15.0
+
+
+def _clean_up_past_open_requests(server):
+    """On uvicorn's loop, as it shuts down: run the lifespan's cleanup once, after the grace at the latest."""
+    import asyncio
+
+    run_cleanup = server.lifespan.shutdown
+    cleanup = None
+
+    async def _once() -> None:
+        nonlocal cleanup
+        if cleanup is None:
+            cleanup = asyncio.ensure_future(run_cleanup())
+            cleanup.add_done_callback(lambda _task: server.cleanup_done.set())
+        await asyncio.shield(cleanup)
+
+    async def _after_grace() -> None:
+        await asyncio.sleep(server.open_request_grace)
+        if cleanup is None:
+            logger.info("Cleaning up while a request is still open")
+        await _once()
+
+    server.lifespan.shutdown = _once
+    return asyncio.create_task(_after_grace())
 
 
 def _flush_standard_streams() -> None:
@@ -1624,7 +1684,9 @@ def _wait_for_server_shutdown(timeout: Optional[float] = _SERVER_SHUTDOWN_JOIN_T
         return
     thread.join(timeout = timeout)
     if thread.is_alive():
-        logger.warning("Timed out waiting for uvicorn server thread to stop")
+        cleanup_done = getattr(_server, "cleanup_done", None)
+        if cleanup_done is None or not cleanup_done.wait(timeout = _CLEANUP_TIMEOUT):
+            logger.warning("Timed out waiting for uvicorn server thread to stop")
     _flush_standard_streams()
 
 
@@ -2914,6 +2976,11 @@ def run_server(
     class _ReadyServer(uvicorn.Server):
         loopback_http = None
         loopback_v6 = None
+        open_request_grace = _OPEN_REQUEST_GRACE
+
+        def __init__(self, config):
+            super().__init__(config)
+            self.cleanup_done = Event()
 
         async def startup(self, *args, **kwargs):
             await super().startup(*args, **kwargs)
@@ -2955,7 +3022,11 @@ def run_server(
                 self.loopback_http.close()
             if self.loopback_v6 is not None:
                 self.loopback_v6.close()
-            await super().shutdown(*args, **kwargs)
+            cleanup = _clean_up_past_open_requests(self)
+            try:
+                await super().shutdown(*args, **kwargs)
+            finally:
+                cleanup.cancel()
 
     # server_header=False suppresses uvicorn's "Server: uvicorn"; SecurityHeadersMiddleware sets its own.
     # http=... is uvicorn's own h11 protocol unless we are on the plain-h11 path, where it becomes a subclass
@@ -2989,6 +3060,8 @@ def run_server(
     app.state.studio_tls = tls
     app.state.loopback_http_port = None
     _server = _ReadyServer(config)
+    if _desktop_owner() is not None:
+        _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
     _shutdown_event = Event()
 
     # Real bound port for loopback URLs; unset for ephemeral binds (port==0).
@@ -3460,12 +3533,15 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, _signal_handler)
     signal.signal(signal.SIGTERM, _signal_handler)
 
+    _forget_running_models_on_hangup()
+
     # On Windows, some terminals send SIGBREAK for Ctrl+C / Ctrl+Break.
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _signal_handler)
 
     # Not _signal_handler: Windows runs this off the main thread, where signal.signal() raises.
     def _console_shutdown():
+        _server.open_request_grace = _OPEN_REQUEST_GRACE_SHORT
         _graceful_shutdown(_server)
         _shutdown_event.set()
 

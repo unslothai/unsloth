@@ -3064,6 +3064,9 @@ def quantize_transformer(
             require_bf16 = scheme in _REQUIRE_BF16_SCHEMES,
             require_divisible = divisible,
         )
+        from .diffusion_int8_text_input import without_float_inputs
+
+        filter_fn = without_float_inputs(filter_fn, scheme, family)
         rotated = apply_runtime_convrot(
             transformer, scheme, family, filter_fn, target = target, logger = logger
         )

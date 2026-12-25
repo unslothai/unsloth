@@ -49,9 +49,11 @@ _BRACKETED_JSON_ONE_LEVEL = r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}"
 
 # group 1 = name for tool-list gating; the (?<!\[CALL_ID\]) lookbehind keeps the v11 call-id from reading as a name.
 _REHEARSAL_CLOSED_STRIP_RE = re.compile(
-    r"(?<!\[CALL_ID\])\b([\w-]+)\[ARGS\]\s*" + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL
+    r"(?<!\[CALL_ID\])\b([\w-]{1,128})\[ARGS\]\s*" + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL
 )
-_REHEARSAL_TAIL_STRIP_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]+)\[ARGS\]\s*(?:\{.*)?$", re.DOTALL)
+_REHEARSAL_TAIL_STRIP_RE = re.compile(
+    r"(?<!\[CALL_ID\])\b([\w-]{1,128})\[ARGS\]\s*(?:\{.*)?$", re.DOTALL
+)
 
 # Named so _PAT_REQUIRED_TOKEN can skip a lazy rescan to EOF (quadratic).
 _TC_JSON_CLOSED_PAT = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL)
@@ -230,7 +232,7 @@ _MISTRAL_BRACKET_RE = re.compile(
 )
 
 # The lookbehind keeps the v11 call-id from being taken as the function name.
-_REHEARSAL_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]+)\[ARGS\]\s*(?=\{)")
+_REHEARSAL_RE = re.compile(r"(?<!\[CALL_ID\])\b([\w-]{1,128})\[ARGS\]\s*(?=\{)")
 
 # Gates only the markerless rehearsal form, so quoted syntax stays text. Inline runs are
 # enumerated by length, not backreferenced: (`+)..\1 backtracks catastrophically.
@@ -433,6 +435,35 @@ def _balanced_bracket_end(
     return None
 
 
+_ARRAY_SKIP_RE = re.compile(r'[^"\[\]{}]*')
+_OBJECT_SKIP_RE = re.compile(r'[^"{}\\]*')
+
+
+def _span_ends(src: str, start: int, skip_re) -> dict[int, "int | None"]:
+    """The end of the span opened at ``start`` and of all inside it, None for the unclosed. One pass answers for every
+    opener it met, so a model stuck on openers does not cost a scan to the end for each."""
+    ends: dict[int, "int | None"] = {}
+    stack: list[int] = []
+    i, n = start, len(src)
+    while (i := skip_re.match(src, i).end()) < n:
+        ch = src[i]
+        if ch == "\\":
+            i += 1
+        elif ch == '"':
+            i = _JSON_STRING_BODY_RE.match(src, i + 1).end()
+            if i >= n or src[i] != '"':
+                break
+        elif ch in "[{":
+            stack.append(i)
+        else:
+            ends[stack.pop()] = i
+            if not stack:
+                return ends
+        i += 1
+    ends.update(dict.fromkeys(stack))
+    return ends
+
+
 def _decode_array_items(text: str, body_start: int, body_end: int):
     """Decodes element by element with raw_decode: json.loads rejects the comma-less {...}{...} form."""
     decoder = json.JSONDecoder()
@@ -496,6 +527,8 @@ def _iter_bracket_spans(
     last_brace_close = text.rfind("}")
     last_array_close = max(text.rfind("]"), last_brace_close)
     cursor = start
+    arrays: dict = {}
+    objects: dict = {}
     code_spans: list | None = None
     while cursor < n:
         for kind, rx in specs:
@@ -513,10 +546,10 @@ def _iter_bracket_spans(
             # Truncated body: skip and keep scanning; the caller's catch-all strips the tail.
             cursor = m.end()
             continue
-        if kind == "array":
-            end = _balanced_bracket_end(text, m.end())
-        else:
-            end = _balanced_json_span(text, m.end())
+        ends, skip_re = (arrays, _ARRAY_SKIP_RE) if kind == "array" else (objects, _OBJECT_SKIP_RE)
+        if m.end() not in ends:
+            ends.update(_span_ends(text, m.end(), skip_re))
+        end = ends[m.end()]
         if end is None:
             cursor = m.end()
             continue

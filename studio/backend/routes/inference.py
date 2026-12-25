@@ -4950,6 +4950,12 @@ def _sf_rendered_features(
     return dict(features, supports_tools = True), override
 
 
+def _fill_preserve_thinking(payload, flags) -> None:
+    """A request without the field renders with the default that load and status report."""
+    if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
+        payload.preserve_thinking = True
+
+
 def _detect_safetensors_features(
     backend,
     chat_template: Optional[str],
@@ -7890,9 +7896,9 @@ _TOOL_XML_RE = _re.compile(
     # Truncated [TOOL_CALLS] array (lost ']' to EOS): strip its tail.
     r"|\[TOOL_CALLS\]\s*\[.*\Z"
     # Named / v11 forms and bare rehearsal; arms aligned with the parser regexes.
-    r"|\[TOOL_CALLS\]\s*[\w-]+(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
+    r"|\[TOOL_CALLS\]\s*[\w-]+(?=\[(?:CALL_ID|ARGS)|(?:\.[\w-]+)*\s*(?:\[ARGS\]\s*)?(?:\{|(?:\[[A-Z_]*)?\Z))(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
     # Rehearsal: match only at EOS so prose like foo[ARGS] survives; NAME captured as reh.
-    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]+)\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
+    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]{1,128})\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
     # DeepSeek envelopes, Kimi blocks and bare Kimi calls; a call-shaped lookahead keeps prose safe.
     r"|"
     + _DS_OPEN_SRC
@@ -8158,16 +8164,53 @@ _PENDING_INLINE_MAX_CHARS = 4096
 _PENDING_MASK_WINDOW = 2048
 _PENDING_THINK_WINDOW = 65536
 # Call-shaped only: the strip removes ``NAME[ARGS]{``, never a bare ``NAME[ARGS]`` mention.
-_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]+)\[ARGS\]\s*\{")
+_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]{1,128})\[ARGS\]\s*\{")
 # A name, or a name and part of ``[ARGS]`` before its ``{``, that the next chunk could still make call-shaped.
-_PENDING_REHEARSAL_TAIL_RE = _re.compile(r"\b([\w-]+)(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z")
+_PENDING_REHEARSAL_TAIL_RE = _re.compile(
+    r"\b([\w-]{1,128})(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z"
+)
+
+
+_CALL_OPENERS = (
+    "[TOOL_CALLS]",
+    "<tool_call",
+    "<function",
+    "<|tool_call",
+    "<|python_tag|>",
+    "<｜tool",
+    "<minimax:tool_call>",
+    "<seed:tool_call>",
+)
+_CALL_OPENER_PREFIXES = frozenset(o[:n] for o in _CALL_OPENERS for n in range(1, len(o) + 1))
+_PENDING_OPENER_RE = _re.compile(
+    r"(?:\[TOOL_CALLS\]\s*(?:[\w.-]+\s*)?(?:\[[A-Z_]*\]?\s*)?|<function(?:[=\s][^<>`\n]{0,64})?|<tool_call|(?:<[|｜]tool[^<>`\n]{0,40}(?:>\s*)?)+)\Z"
+)
+_PENDING_OPENER_MAX_CHARS = 128
+
+
+def _pending_opener_cut(text: str, end: int) -> int:
+    lo = max(0, end - _PENDING_OPENER_MAX_CHARS)
+    last = max(text.rfind("<", lo, end), text.rfind("[", lo, end))
+    if last < 0:
+        return -1
+    partial = text[last:end] in _CALL_OPENER_PREFIXES
+    # A whole opener right before a partial one stays held with it, else its text would be taken back.
+    if any(text.find(word, lo, end) >= 0 for word in ("tool", "TOOL_CALLS]", "<function")):
+        whole = _PENDING_OPENER_RE.search(text, lo, last if partial else end)
+        if whole is not None:
+            return whole.start()
+    return last if partial else -1
 
 
 def _pending_mention_cut(text: str, enabled_tool_names = None) -> int:
-    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal is held back, else -1. The
-    cut keeps the backticks, so for a tag the strip would remove anyway the held display equals the full strip."""
+    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal, or a call opener with nothing
+    behind it yet, is held back, else -1. The cut keeps the backticks, so for a tag the strip would remove anyway the
+    held display equals the full strip."""
     cut = _pending_tag_cut(text)
-    return cut if cut >= 0 else _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    if cut < 0:
+        cut = _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    opener = _pending_opener_cut(text, cut if cut >= 0 else len(text))
+    return opener if opener >= 0 else cut
 
 
 def _pending_tag_cut(text: str) -> int:
@@ -21427,9 +21470,13 @@ def _hub_access_warnings(token_rejections) -> list[str]:
     return warnings
 
 
-def _with_token_rejected_warning(response, token_rejections):
+def _with_token_rejected_warning(
+    response,
+    token_rejections,
+    notices = (),
+):
     """Tell the user the model loaded without their token, or from a copy the Hub now refuses."""
-    warnings = _hub_access_warnings(token_rejections)
+    warnings = [*notices, *_hub_access_warnings(token_rejections)]
     if not warnings or not isinstance(response, LoadResponse):
         return response
     existing = response.memory_warning
@@ -21437,10 +21484,13 @@ def _with_token_rejected_warning(response, token_rejections):
     return response.model_copy(update = {"memory_warning": warning})
 
 
-def _remember_hub_access_warning(response, token_rejections) -> None:
-    """Keep a GGUF load's Hub notice for /status, whose warning the client re-shows after a load."""
+def _remember_hub_access_warning(
+    response,
+    token_rejections,
+    notices = (),
+) -> None:
     if isinstance(response, LoadResponse) and response.is_gguf:
-        warnings = _hub_access_warnings(token_rejections)
+        warnings = [*notices, *_hub_access_warnings(token_rejections)]
         get_llama_cpp_backend().hub_access_warning = " ".join(warnings) or None
 
 
@@ -21454,6 +21504,50 @@ def _status_load_warning(llama_backend) -> Optional[str]:
 _load_warnings_reach_user: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "load_warnings_reach_user", default = False
 )
+
+
+_restart_notices: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "restart_notices", default = None
+)
+
+
+def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> LoadRequest:
+    from core.inference import pc_restart_guard
+
+    entry = pc_restart_guard.interrupted_load(
+        (*names, request._override_alias_id), request.gguf_variant
+    )
+    if entry is None:
+        return request
+    if not _load_warnings_reach_user.get():
+        message = pc_restart_guard.blocked_message(entry)
+        path = getattr(getattr(fastapi_request, "url", None), "path", None)
+        if path and path.startswith("/v1/"):
+            message = error_body_for_path(
+                path, message, status = 409, code = "model_not_loaded", param = "model"
+            )
+        raise HTTPException(status_code = 409, detail = message)
+    from core.inference.llama_server_args import parse_ctx_override, strip_shadowing_flags
+
+    from_args = parse_ctx_override(request.llama_extra_args)
+    notice = pc_restart_guard.auto_context_notice(
+        entry, pc_restart_guard.asked_context(request.max_seq_length, from_args)
+    )
+    if notice is None:
+        return request
+    notices = _restart_notices.get()
+    if notices is not None:
+        notices.append(notice)
+    update: dict[str, Any] = {"max_seq_length": 0, "max_seq_length_auto_derived": False}
+    if from_args is not None:
+        update["llama_extra_args"] = strip_shadowing_flags(
+            request.llama_extra_args,
+            strip_cache = False,
+            strip_spec = False,
+            strip_template = False,
+            strip_split_mode = False,
+        )
+    return request.model_copy(update = update)
 
 
 def _owner_session(fastapi_request) -> bool:
@@ -21505,6 +21599,8 @@ async def _run_tracked_load_model_impl(
         if attempt.cancel_event.is_set():
             raise HTTPException(status_code = 409, detail = "Model load cancelled")
         warnings_token = _load_warnings_reach_user.set(not background)
+        notices: list[str] = []
+        notices_token = _restart_notices.set(notices)
         try:
             with collecting_hub_token_rejections() as token_rejections:
                 response = await _load_model_impl(
@@ -21518,8 +21614,9 @@ async def _run_tracked_load_model_impl(
                 )
         finally:
             _load_warnings_reach_user.reset(warnings_token)
-        response = _with_token_rejected_warning(response, token_rejections)
-        _remember_hub_access_warning(response, token_rejections)
+            _restart_notices.reset(notices_token)
+        response = _with_token_rejected_warning(response, token_rejections, notices)
+        _remember_hub_access_warning(response, token_rejections, notices)
         return response
     finally:
         if follow is not None:
@@ -23247,6 +23344,13 @@ async def _load_model_impl(
 
         # Keep the inventory ref public while loading the materialized artifact.
         public_model_identifier = _public_model_identifier(request.model_path, model_identifier)
+        request = await asyncio.to_thread(
+            _careful_after_pc_restart,
+            request,
+            (public_model_identifier, model_identifier, request.model_path, _requested_model_id),
+            fastapi_request,
+        )
+        extra_llama_args = request.llama_extra_args
         # Only when unset: auto-switch and the idle stash own their scope. Walks snapshots/, so off-loop.
         if not request._gguf_companion_roots and not request._gguf_companion_roots_set:
             request._gguf_companion_roots = await asyncio.to_thread(
@@ -30247,6 +30351,31 @@ def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     return None
 
 
+def _default_stt_engine(model: Optional[str]) -> str:
+    """The engine for a call that names none: the one whose copy of ``model`` is on the disk.
+
+    Whisper ids are shared, and the Audio page downloads for whisper.cpp by default. Transformers
+    serves when both copies are there, unless whisper.cpp already runs this model."""
+    engine = _stt_engine_for_model(model)
+    if engine is not None:
+        return engine
+    from core.inference import stt_ggml_sidecar, stt_sidecar
+
+    def usable(name: str, module) -> bool:
+        return module.is_model_downloaded(model) and account_access.model_visible(
+            _stt_repo_reference(model, name)
+        )
+
+    # is_available first: a broken whisper.cpp must not start the fallback's download.
+    if not stt_ggml_sidecar.is_available() or not usable("gguf", stt_ggml_sidecar):
+        return "transformers"
+    if _stt_resident_model("gguf") == stt_ggml_sidecar.resolve_ggml_model_id(model):
+        return "gguf"
+    if usable("transformers", stt_sidecar) and stt_sidecar.is_available(model):
+        return "transformers"
+    return "gguf"
+
+
 def _resolve_stt_engine(engine: Optional[str]) -> str:
     """Normalize the requested STT engine name; default is Transformers."""
     normalized = (engine or "transformers").strip().lower()
@@ -30275,6 +30404,31 @@ def _resolve_serving_stt_engine(engine: Optional[str]) -> str:
             return "transformers"
     # mtmd models exist in no other engine, so there is nothing to fall back to.
     return resolved
+
+
+def _log_stt_engine_fallback(requested_engine: Optional[str], serving_engine: str) -> None:
+    """The reply is a normal 200, so the log must name the engine that produced it."""
+    if serving_engine != "transformers" or _resolve_stt_engine(requested_engine) != "gguf":
+        return
+    from core.inference import stt_ggml_sidecar
+
+    logger.warning(
+        "whisper.cpp was chosen for speech-to-text but cannot run (%s): using Transformers instead",
+        stt_ggml_sidecar.unavailable_reason(),
+    )
+
+
+def _whisper_cpp_problem() -> Optional[str]:
+    from core.inference import stt_ggml_sidecar
+
+    reason = stt_ggml_sidecar.unavailable_reason()
+    if reason != "not_installed":
+        return reason
+    try:
+        from utils.whisper_cpp_update import first_install_dir
+        return "pending" if first_install_dir() is not None else reason
+    except Exception:  # noqa: BLE001
+        return reason
 
 
 def _prepare_runtime_fallback_checkpoint(
@@ -30483,9 +30637,7 @@ def _stt_repo_reference(model, engine):
 
     selected = _resolve_serving_stt_engine(engine)
     if selected == "gguf":
-        return stt_ggml_sidecar.GGML_STT_REPOS.get(
-            model or stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL, model
-        )
+        return stt_ggml_sidecar.GGML_STT_REPOS.get(_stt_resolved_model_id(model, "gguf"), model)
     if selected == "mtmd":
         spec = stt_mtmd_sidecar.MTMD_STT_MODELS.get(model)
         return spec.repo if spec else model
@@ -30600,7 +30752,7 @@ async def stt_status(
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
-        engine = _stt_engine_for_model(model) or "transformers"
+        engine = await asyncio.to_thread(_default_stt_engine, model)
         try:
             repo = _stt_repo_reference(model, engine)
         except Exception as exc:  # noqa: BLE001 - an id no engine accepts is not a server error
@@ -30642,13 +30794,20 @@ async def stt_status(
         gguf_ids = [
             model_id
             for model_id in stt_ggml_sidecar.GGML_STT_MODELS
-            if stt_ggml_sidecar._cached_model_path(model_id) is not None
+            if stt_ggml_sidecar.is_model_downloaded(model_id)
         ]
+        if (
+            model
+            and model not in stt_ggml_sidecar.GGML_STT_MODELS
+            and stt_ggml_sidecar.is_model_downloaded(model)
+        ):
+            gguf_ids.append(model)
         return transformers, mtmd_ids, gguf_ids
 
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
         downloaded_ids
     )
+    whisper_cpp_problem = _whisper_cpp_problem()
     response = JSONResponse(
         content = {
             "available": transformers_available,
@@ -30684,7 +30843,8 @@ async def stt_status(
             },
             # whisper.cpp (GGUF) engine.
             "gguf": {
-                "available": stt_ggml_sidecar.is_available(),
+                "available": whisper_cpp_problem is None,
+                "unavailable_reason": whisper_cpp_problem,
                 "loaded_model": ggml.loaded_model,
                 "loading": ggml.is_loading(),
                 "device": ggml.device,
@@ -30799,6 +30959,8 @@ async def stt_load(
     current_subject: str = Depends(get_current_subject),
 ):
     """Load the selected STT model after the user starts local dictation."""
+    if not payload.engine:
+        payload.engine = await asyncio.to_thread(_default_stt_engine, payload.model)
     if account_access.managed_account():
         await asyncio.to_thread(
             account_access.require_model_access, _stt_repo_reference(payload.model, payload.engine)
@@ -30816,6 +30978,7 @@ async def stt_load(
     )
 
     engine = _resolve_serving_stt_engine(payload.engine)
+    _log_stt_engine_fallback(payload.engine, engine)
     await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
         payload.engine,
@@ -30982,7 +31145,9 @@ async def _transcribe_audio_result(
     prompt: Optional[str] = None,
     options: Optional[dict[str, Any]] = None,
 ) -> dict:
-    """source_path is read in place by audio.cpp; translate is honoured only by the Transformers sidecar."""
+    """source_path is read in place by audio.cpp; translate is honoured only by the Whisper engines."""
+    if not engine:
+        engine = await asyncio.to_thread(_default_stt_engine, model)
     if account_access.managed_account():
         await asyncio.to_thread(
             account_access.require_model_access, _stt_repo_reference(model, engine)
@@ -31015,6 +31180,7 @@ async def _transcribe_audio_result(
         source_path = None
         if not raw:
             raise HTTPException(status_code = 400, detail = "Audio is empty.")
+    _log_stt_engine_fallback(engine, serving_engine)
     await asyncio.to_thread(
         _prepare_runtime_fallback_checkpoint,
         engine,
@@ -31482,6 +31648,7 @@ async def transcribe_audio_source(
             stream_transcript(
                 lambda _on_progress: _external_source_transcript(body, source, request),
                 body.title or source.name,
+                body.persist,
             ),
             media_type = "application/x-ndjson",
             headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
@@ -31538,7 +31705,7 @@ async def transcribe_audio_source(
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
-        stream_transcript(_run, body.title or source.name),
+        stream_transcript(_run, body.title or source.name, body.persist),
         media_type = "application/x-ndjson",
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -38699,6 +38866,7 @@ async def produce_openai_chat_completions(
         stopped = stopped,
     )
     from core.inference.chat_media_swap import request_image_model
+    from core.inference.temporary_media import temporary_chat
 
     if payload.image_generator and (
         current_account().via_api_key
@@ -38711,6 +38879,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -38868,10 +39037,21 @@ async def produce_openai_chat_completions(
         _studio_local_tool_loop = bool(_use_tools_intent) and (
             _explicit_studio_tool_loop_requested(payload) or not _client_tool_passthrough
         )
+        # Only the caller's own tools, which never ask; research and a thread's archive add ours.
+        _client_only_loop = (
+            _studio_local_tool_loop
+            and bool(payload.tools)
+            and payload.enabled_tools == []
+            and not payload.mcp_enabled
+            and not payload.deep_research_armed
+            and not _thread_has_conversation_archive(payload.thread_id)
+            and not _thread_may_archive(payload)
+        )
         # Non-streaming only: pre-switch we know only intent; per-backend guards handle streams.
         if (
             not payload.bypass_permissions
             and not payload.stream
+            and not _client_only_loop
             and (
                 (_confirm_gate_needs_stream(payload) and _studio_local_tool_loop)
                 or (payload.confirm_tool_calls is True and _client_tool_passthrough)
@@ -38998,6 +39178,11 @@ async def produce_openai_chat_completions(
             payload._scheduled_reasoning_effort, False, _flags
         ).items():
             setattr(payload, _field, _value)
+    if payload._scheduled_pictures:
+        from core.scheduled_tasks.scheduler import serving_model_reads_pictures, show_pictures
+        if serving_model_reads_pictures():
+            show_pictures(payload)
+            _pre_parsed = None
 
     from core.inference.npu_backend import peek_npu_backend
 
@@ -42217,6 +42402,8 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
+        _fill_preserve_thinking(payload, _sf_model_info.get("reasoning_flags"))
+
         response = await managed_tool_chat(
             payload,
             request,
@@ -42406,6 +42593,7 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
+    _fill_preserve_thinking(payload, _sf_features)
     # The safetensors thinking mode is only known from the template classified above.
     if _sf_features.get("supports_reasoning"):
         _fill_recommended_sampling_openai(
@@ -44335,10 +44523,10 @@ def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
 
 def _sandbox_dir_for(session_id: str, create: bool = True) -> str:
     """create=False resolves the path without creating it, so read-only lookups leave no directory."""
-    from core.inference.tools import get_sandbox_workdir, resolve_sandbox_workdir
+    from core.inference.tools import get_sandbox_workdir, reply_workdir
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
-    resolver = get_sandbox_workdir if create else resolve_sandbox_workdir
+    resolver = get_sandbox_workdir if create else reply_workdir
     try:
         return os.path.realpath(resolver(session_id))
     except ProjectWorkspaceUnavailableError as exc:
@@ -44353,6 +44541,8 @@ from core.inference.tools import (
     _MAX_SNAPSHOT_FILES,
     _servable_segment,
     _user_path_parts,
+    reply_session,
+    split_folder_session,
 )
 from utils.paths.path_utils import is_appledouble_metadata
 
@@ -44368,7 +44558,7 @@ def _contained_sandbox_path(session_id: str, filename: str) -> tuple[str, str]:
             raise HTTPException(status_code = 404, detail = "Not found")
         if not _re.fullmatch(r"[^/\\\x00-\x1f]{1,255}", part):
             raise HTTPException(status_code = 404, detail = "Not found")
-    sandbox_dir = _sandbox_dir_for(session_id, create = False)
+    sandbox_dir = _sandbox_dir_for(reply_session(session_id, "/".join(parts)), create = False)
     # The lexical check above is the cheap refusal; this one knows the real scratch dir.
     if len(_user_path_parts(parts, sandbox_dir)) > _MAX_SANDBOX_PATH_SEGMENTS:
         raise HTTPException(status_code = 404, detail = "Not found")
@@ -44445,8 +44635,9 @@ async def list_sandbox_files(
     request: Request,
     token: Optional[str] = None,
     session: Optional[str] = None,
+    file: Optional[str] = None,
 ):
-    """Where this chat's files are, and what is in there.
+    """Where this chat's files are, or the one named, and what is in there.
 
     The path answers "where did my file go"; before this the only way to find
     one was to search the filesystem by hand.
@@ -44457,10 +44648,11 @@ async def list_sandbox_files(
 
     def _resolve_and_list() -> "tuple[str, list[dict]]":
         # The query form allows ids with a slash; ASGI decodes %2F before route matching.
-        sandbox_dir = _sandbox_dir_for(session or session_id, create = False)
+        named = reply_session(session or session_id, file or "")
+        sandbox_dir = _sandbox_dir_for(named, create = False)
         if not os.path.isdir(sandbox_dir):
             # The legacy-tree background move can race resolve; one more resolve finds it.
-            sandbox_dir = _sandbox_dir_for(session or session_id, create = False)
+            sandbox_dir = _sandbox_dir_for(named, create = False)
         return sandbox_dir, _sandbox_listing(sandbox_dir)
 
     # Resolving scans the root; keep it off the event loop for slow filesystems.
@@ -44692,9 +44884,8 @@ async def create_sandbox_download_link(
     try:
         await run_in_threadpool(_sandbox_regular_file, session_id, filename)
     except HTTPException as exc:
-        if exc.status_code != 404 or not remote_unsloth.ran_remotely(
-            session_id, current_account_id()
-        ):
+        plain, _ = await run_in_threadpool(split_folder_session, session_id)
+        if exc.status_code != 404 or not remote_unsloth.ran_remotely(plain, current_account_id()):
             raise
     target = media_link_target(_sandbox_download_id(session_id, filename))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
@@ -44781,8 +44972,9 @@ async def serve_sandbox_file(
             raise
 
         async def _fetch_remote():
+            plain, _ = await run_in_threadpool(split_folder_session, session or session_id)
             return await remote_unsloth.fetch_remote_sandbox_file(
-                _external_http_client(), session or session_id, filename, current_account_id()
+                _external_http_client(), plain, filename, current_account_id()
             )
 
         remote_bytes = await (
@@ -45318,10 +45510,16 @@ def _downloaded_custom_stt_ids(catalog_at: Optional[float]) -> tuple[str, ...]:
 def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list[dict]:
     """Only lists STT models this route can serve, gating each engine on its own runtime availability."""
     try:
-        from core.inference import stt_audiocpp_sidecar, stt_mtmd_sidecar, stt_sidecar
+        from core.inference import (
+            stt_audiocpp_sidecar,
+            stt_ggml_sidecar,
+            stt_mtmd_sidecar,
+            stt_sidecar,
+        )
         from core.inference.stt_mlx import mlx_stt_available
 
         whisper_ready = stt_sidecar.is_available()
+        ggml_ready = stt_ggml_sidecar.is_available()
         mtmd_ready = stt_mtmd_sidecar.is_available()
         audiocpp_ready = stt_audiocpp_sidecar.is_available()
         loaded = set()
@@ -45330,6 +45528,12 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
             whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
             if whisper_ready or (whisper_loaded and stt_sidecar.is_available(whisper_loaded)):
                 loaded.add(stt_sidecar.STT_MODELS.get(whisper_loaded, whisper_loaded))
+        ggml_loaded = None
+        if ggml_ready:
+            ggml_loaded = stt_sidecar.STT_MODELS.get(
+                stt_ggml_sidecar.get_ggml_stt_sidecar().loaded_model
+            )
+            loaded.add(ggml_loaded)
         if mtmd_ready:
             loaded.add(stt_mtmd_sidecar.get_mtmd_stt_sidecar().loaded_model)
         if audiocpp_ready:
@@ -45343,12 +45547,17 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         loaded -= {None}
 
         ids: list[str] = []
-        if whisper_ready:
-            ids.extend(
-                repo_id
-                for model_id, repo_id in stt_sidecar.STT_MODELS.items()
-                if stt_sidecar.is_model_downloaded(model_id)
-            )
+        # One id for both engines; an account needs access to only one of the copies.
+        whisper_copies: dict[str, list[str]] = {}
+        for model_id, repo_id in stt_sidecar.STT_MODELS.items():
+            copies = []
+            if whisper_ready and stt_sidecar.is_model_downloaded(model_id):
+                copies.append(repo_id)
+            if ggml_ready and stt_ggml_sidecar.is_model_downloaded(model_id):
+                copies.append(stt_ggml_sidecar.GGML_STT_REPOS[model_id])
+            if copies:
+                ids.append(repo_id)
+                whisper_copies[repo_id] = copies
         if whisper_ready or mlx_only:
             ids.extend(
                 model_id
@@ -45397,15 +45606,23 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         if account_access.managed_account():
             if is_audio_cpp:
                 from core.inference.audio_cpp_models import repo_of
-                repo = repo_of(model_id) or model_id
+                repos = [repo_of(model_id) or model_id]
+            elif spec is not None:
+                repos = [spec.repo]
             else:
-                repo = spec.repo if spec is not None else model_id
-            if not account_access.model_visible(repo):
+                repos = whisper_copies.get(model_id, [model_id])
+            if not any(account_access.model_visible(repo) for repo in repos):
                 continue
             engine = (
                 "audiocpp" if is_audio_cpp else ("mtmd" if spec is not None else "transformers")
             )
-            if account_access.resident_hidden(f"stt:{engine}", model_id):
+            if model_id == ggml_loaded:
+                hidden = account_access.resident_hidden(
+                    "stt:gguf", stt_ggml_sidecar.resolve_ggml_model_id(model_id)
+                )
+            else:
+                hidden = account_access.resident_hidden(f"stt:{engine}", model_id)
+            if hidden:
                 obj["loaded"] = False
         objects.append(obj)
     return objects
@@ -51475,6 +51692,9 @@ async def _mlx_count_chat_tokens(
         return None
     _refuse_resident_count(entry)
     managed = is_managed_engine(entry.get("engine"))
+    # A managed engine declines to count with the field, so set it only where it changes the prompt.
+    if not managed or any(m.reasoning_content for m in payload.messages):
+        _fill_preserve_thinking(payload, _sf_rendered_features(backend, entry)[0])
     if entry.get("engine") == "sglang":
         raise HTTPException(
             status_code = 503,
@@ -58614,6 +58834,30 @@ def _has_active_loras(loras: Any) -> bool:
     return has_active_loras(loras)
 
 
+async def _outgrows_mac_kwarg(
+    request: DiffusionLoadRequest,
+    fam: Any,
+    kind: Optional[str],
+    *,
+    allow_network: bool = True,
+) -> dict[str, bool]:
+    from core.inference.mac_native_route import gguf_outgrows_mac
+    outgrows = await asyncio.to_thread(
+        gguf_outgrows_mac,
+        fam,
+        request.model_path,
+        request.gguf_filename,
+        model_kind = kind,
+        base_repo = request.base_repo,
+        hf_token = request.hf_token,
+        with_loras = _has_active_loras(request.loras),
+        load_blocker = _mlx_load_blocker(request),
+        allow_oversized = bool(request.allow_oversized_load),
+        allow_network = allow_network,
+    )
+    return {"outgrows_mac": True} if outgrows else {}
+
+
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     # Zero-weight entries are dropped before loading, so only an applied adapter is refused.
     from core.inference.mlx_diffusion_routing import mlx_capabilities
@@ -58718,15 +58962,20 @@ async def diffusion_download_plan(
             gpu_ordinal = await _selected_gpu_ordinal(request.gpu_ids, allow_ranking = not training)
         # Plan for the engine /images/load will pick: a GGUF on a GPU-less host routes to native
         # sd.cpp, which reads different files. Card-scoped, since the failure records are per card.
+        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind) if fam is not None else {}
+        # Off the event loop: finding the native engine can run `sd-server --help`.
         predicted = (
-            predict_engine(
-                fam,
-                model_kind = kind,
-                gpu_ordinal = gpu_ordinal,
-                gguf_filename = request.gguf_filename,
-                engine = request.engine,
-                with_loras = _has_active_loras(request.loras),
-                mlx_blocker = _mlx_load_blocker(request),
+            await asyncio.to_thread(
+                lambda: predict_engine(
+                    fam,
+                    model_kind = kind,
+                    gpu_ordinal = gpu_ordinal,
+                    gguf_filename = request.gguf_filename,
+                    engine = request.engine,
+                    with_loras = _has_active_loras(request.loras),
+                    mlx_blocker = _mlx_load_blocker(request),
+                    **outgrows_mac,
+                )
             )
             if fam is not None
             else None
@@ -59115,19 +59364,24 @@ async def load_diffusion_model_gated(
                 allow_network = allow_network,
             )
 
+        outgrows_mac = await _outgrows_mac_kwarg(request, fam, kind, allow_network = allow_network)
+
         # Last refusal before teardown: a gated companion repo. Must precede selection, which unloads the
         # current engine. Fails open on offline/transient errors.
         try:
             # Card-scoped like the activation below, or the wrong engine's preflight runs.
             pending_name = (
-                predict_engine(
-                    fam,
-                    model_kind = kind,
-                    gpu_ordinal = gpu_ordinal,
-                    gguf_filename = request.gguf_filename,
-                    engine = request.engine,
-                    with_loras = _has_active_loras(request.loras),
-                    mlx_blocker = _mlx_load_blocker(request),
+                await asyncio.to_thread(
+                    lambda: predict_engine(
+                        fam,
+                        model_kind = kind,
+                        gpu_ordinal = gpu_ordinal,
+                        gguf_filename = request.gguf_filename,
+                        engine = request.engine,
+                        with_loras = _has_active_loras(request.loras),
+                        mlx_blocker = _mlx_load_blocker(request),
+                        **outgrows_mac,
+                    )
                 )
                 if fam is not None
                 else None
@@ -59307,6 +59561,7 @@ async def load_diffusion_model_gated(
                 with_loras = _has_active_loras(request.loras),
                 # A load option the MLX engine cannot honour keeps an auto-routed Apple Silicon load on diffusers.
                 mlx_blocker = _mlx_load_blocker(request),
+                **outgrows_mac,
             ),
         )
         # predict_engine never installs, so a failed sd-cli install lands on the OTHER engine: re-preflight.
@@ -60443,7 +60698,7 @@ async def _generate_diffusion_image_run(
     queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
-    from core.inference import finished_images, image_gallery
+    from core.inference import finished_images, image_gallery, temporary_media
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
     from core.inference.diffusion_families import (
@@ -60767,7 +61022,13 @@ async def _generate_diffusion_image_run(
                         if request.controlnet
                         else None
                     ),
-                    **_live_preview_kwarg(backend.generate, request.live_preview),
+                    **_live_preview_kwarg(
+                        backend.generate,
+                        # The Images page would show it.
+                        False
+                        if temporary_media.temporary_chat.get() is not None
+                        else request.live_preview,
+                    ),
                     **_sampler_kwargs(backend.generate, request.sampler, request.schedule_type),
                     **_sd_controls_kwargs(backend.generate, request),
                     **_shift_kwargs(backend.generate, request),
@@ -62383,13 +62644,46 @@ def retire_account_image_jobs(account_id: str) -> None:
         queue.loop.call_soon_threadsafe(queue.retire, account_id)
 
 
+def _queued_h3_image_prompts() -> list[str]:
+    """Prompts the waiting MiniMax-H3-Image jobs will encode as typed, next first. Called on the render's thread."""
+    from core.inference import flux3_prompt_upsampler as pup
+    from core.inference import h3_image_prompt_enhancer as h3pe
+    from core.inference.diffusion_engine_router import get_active_diffusion_engine
+
+    prompts: list[str] = []
+    loaded = rewrites = None
+    for job in _image_queue.waiting() if _image_queue is not None else ():
+        request = job.request
+        family = getattr(job.load[0], "family", None)
+        if (
+            not pup.uses_h3_image_enhancer(family)
+            or request.init_image is not None
+            or request.reference_images
+        ):
+            continue
+        if loaded is None:
+            loaded = _resident_load(get_active_diffusion_engine().status())
+        if job.load != loaded:
+            continue  # fails at its turn
+        if pup.resolve_enhance(family, request.enhance_prompt):
+            if rewrites is None:
+                rewrites = h3pe.model_path() is not None
+            if rewrites:
+                continue
+        prompts.extend(p for p in request.prompts or [request.prompt] if p)
+    return prompts
+
+
 def _get_image_queue():
     global _image_queue
     if _image_queue is None:
+        from core.inference import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
         from core.inference.image_queue import ImageGenerationQueue
+
         _image_queue = ImageGenerationQueue(
             _run_queued_image_job, _wait_for_direct_image_runs, _pair_queued_image_jobs
         )
+        h3_shared_encode.read_queue(_queued_h3_image_prompts)
     return _image_queue
 
 

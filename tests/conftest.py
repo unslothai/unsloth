@@ -287,6 +287,19 @@ def _fresh_bitsandbytes_overrides():
         manager.initialize()
 
 
+@pytest.fixture(autouse = True)
+def _mode_switch_env_restored():
+    """Undo the env writes of for_inference / for_training so the next test in the worker does not inherit them."""
+    names = ("UNSLOTH_RETURN_LOGITS", "UNSLOTH_RETURN_HIDDEN_STATES")
+    before = {name: os.environ.get(name) for name in names}
+    yield
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
 # The variables that pick unsloth's device route. Every test in a worker, and every interpreter it spawns,
 # inherits them, so a test module that sets one while it is collected decides the route for all of them
 # (tests/test_pp_native_fused_ce.py once left UNSLOTH_FORCE_CPU=1: 14 tests elsewhere in its shard failed).
