@@ -14,6 +14,7 @@ from typing import Any, Mapping, Optional
 
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from core.inference.engine_specs import is_managed_engine
+from utils.bool_settings import coerce_bool as _coerce_bool
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.account_context import OWNER, AccountContext, current_account, is_owner_context, run_as
 
@@ -40,18 +41,6 @@ MIN_AUTO_UNLOAD_IDLE_SECONDS = 60
 _CACHE_TTL_S = 2.0
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, str], tuple[float, Any]] = {}
-
-
-def _coerce_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
 
 
 def _coerce_int(value: Any) -> int | None:
