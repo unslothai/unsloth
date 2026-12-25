@@ -31,6 +31,7 @@ import {
 } from "../lib/provider-search";
 import { fetchWithTimeout } from "../lib/network";
 import { LruMap } from "../lib/lru-map";
+import { fingerprintToken } from "../lib/token-fingerprint";
 import {
   modelSearchText,
   normalizeForSearch,
@@ -799,6 +800,30 @@ async function* providerUnslothFirstIterator(
   }
 }
 
+// Picking a model or clearing the search box starts the browse list anew.
+const RECENT_PAGE_TTL_MS = 5 * 60 * 1000;
+const recentPages = new LruMap<string, { at: number; body: string; link: string | null }>(4);
+
+/** Answers a listing's first page from the same request of the last minutes: same URL, so same endpoint,
+ * sort and filters, and same token. Only a page that arrived whole is kept. */
+function reuseRecentPage(fetchPage: typeof fetch, accessToken?: string): typeof fetch {
+  return async (input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (new URL(url).searchParams.has("cursor")) return fetchPage(input, init);
+    const key = `${fingerprintToken(accessToken)} ${url}`;
+    let page = recentPages.get(key);
+    if (!page || Date.now() - page.at >= RECENT_PAGE_TTL_MS) {
+      const response = await fetchPage(input, init);
+      if (!response.ok) return response;
+      page = { at: Date.now(), body: await response.text(), link: response.headers.get("Link") };
+      recentPages.set(key, page);
+    }
+    return new Response(page.body, {
+      headers: { "content-type": "application/json", ...(page.link ? { Link: page.link } : {}) },
+    });
+  };
+}
+
 const FRESH_POOL = 100;
 
 /** Ranks the newest and most trending together, then the rest by date. */
@@ -821,6 +846,7 @@ async function* freshChannelIterator(
           task,
           // Replaces any caller limit: the newest listing is read past its pool.
           limit,
+          reuseRecent: true,
         }),
       opts.signal,
     );
@@ -864,6 +890,8 @@ function createChannelIterator(
     parameterFilter?: string;
     task?: PipelineType;
     limit?: number;
+    /** Browsing: coming back to the list within minutes shows the page it already read. */
+    reuseRecent?: boolean;
   },
 ): AsyncGenerator<unknown> {
   if (opts.sortBy === "fresh") {
@@ -872,6 +900,12 @@ function createChannelIterator(
   const channelTags =
     channel.tags && channel.tags.length ? [...channel.tags] : undefined;
   const queryString = opts.query || channel.query || undefined;
+  const fetchPage = makeSortFetch(
+    opts.sortBy,
+    opts.sortDirection,
+    opts.signal,
+    opts.parameterFilter,
+  );
   return listModels({
     hubUrl: getHfEndpoint(),
     search: {
@@ -881,12 +915,9 @@ function createChannelIterator(
       ...(opts.task ? { task: opts.task } : {}),
     },
     additionalFields: ALL_FIELDS,
-    fetch: makeSortFetch(
-      opts.sortBy,
-      opts.sortDirection,
-      opts.signal,
-      opts.parameterFilter,
-    ),
+    fetch: opts.reuseRecent
+      ? reuseRecentPage(fetchPage, opts.accessToken)
+      : fetchPage,
     sort: hubListingSort(opts.sortBy),
     ...(opts.limit ? { limit: opts.limit } : {}),
     ...(opts.accessToken
