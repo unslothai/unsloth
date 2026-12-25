@@ -14378,12 +14378,6 @@ class VideoBackend:
                 return mib, scan
 
             transformer_mib, comfy_scan = _price_checkpoint(checkpoint_path)
-            if baked_loras and transformer_mib is not None:
-                from .video_gguf_lora import resident_mib
-                from .video_ltx25_lowram import gguf_dit_dtype
-
-                lora_dtype = gguf_dit_dtype(kind, dtype, lowram_target is not None)
-                transformer_mib += resident_mib([e[1] for e in baked_loras], lora_dtype)
             if getattr(fam, "is_moe", False):
                 # Both experts stay loaded, so price the pair; the planner splits the total per expert.
                 partner_path = self._resolve_moe_partner_path(
@@ -14408,6 +14402,15 @@ class VideoBackend:
                     # The high-noise expert is transformer (the early steps), whichever of the two was picked.
                     checkpoint_path, partner_path = partner_path, checkpoint_path
                     comfy_scan, partner_scan = partner_scan, comfy_scan
+            if baked_loras and transformer_mib is not None:
+                from .video_gguf_lora import resident_mib
+                from .video_ltx25_lowram import gguf_dit_dtype
+
+                lora_dtype = gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                lora_paths = [
+                    p for e in baked_loras for p in (e[1], e[3] if len(e) > 3 else None) if p
+                ]
+                transformer_mib += resident_mib(lora_paths, lora_dtype)
         # Price the plan at the hosted fp8 DiT: the bf16 file size would plan an offload and skip the seed.
         ltx23_prequant_pick = (
             transformer_mib is not None and comfy_scan is None
