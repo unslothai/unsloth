@@ -40,6 +40,8 @@ def _no_inherited_index_config(monkeypatch):
         "UNSLOTH_PYTORCH_MIRROR",
     ):
         monkeypatch.delenv(name, raising = False)
+    if sys.platform.startswith("linux"):  # ARM64 has rows of its own below
+        monkeypatch.setattr("platform.machine", lambda: "x86_64")
 
 
 def _load_import_fixes_module():
@@ -910,7 +912,7 @@ def test_the_installer_never_selects_a_spec_with_no_wheel_here(monkeypatch):
 # Hand-written; the sweep checks only the history table. Columns: host, python, minor, install.
 _WHEEL_GATE_ANCHORS = [
     ("linux-aarch64", (3, 12), 12, True),
-    ("linux-aarch64", (3, 12), 11, False),  # only CUDA builds, which need nvidia-npp
+    ("linux-aarch64", (3, 12), 11, True),
     ("linux-aarch64", (3, 12), 10, False),
     # torchcodec 0.12+ is macosx_14_0 only.
     ("macos-arm64-13", (3, 12), 12, False),
@@ -1215,7 +1217,7 @@ def test_the_provenance_remedy_pins_the_compatible_window(monkeypatch):
     monkeypatch.setattr(fixes, "_installed_torchcodec_version", lambda: codec.__version__)
 
     codec = types.ModuleType("torchcodec")
-    codec.__version__ = "0.8.0"
+    codec.__version__ = "0.8.0+cu126"
     monkeypatch.setitem(sys.modules, "torchcodec", codec)
 
     _stub_torch(monkeypatch, "2.9.0+cu128")
@@ -1577,15 +1579,55 @@ def _two_updates(monkeypatch, host, torch_version, installed):
     return asked
 
 
-@pytest.mark.parametrize("have", ["0.11.1+cu130", "0.11.1", None])
+@pytest.mark.parametrize("have", ["0.10.0+cu130", None])
 def test_arm64_linux_keeps_its_codec_where_the_cpu_index_has_none(monkeypatch, have):
     installed = {"torchcodec": have} if have else {}
     before = dict(installed)
-    assert _two_updates(monkeypatch, "linux-aarch64", "2.11.0+cu130", installed) == [
-        "update",
-        "update",
-    ]
+    asked = _two_updates(monkeypatch, "linux-aarch64", "2.10.0+cu130", installed)
+    assert asked == ["update", "update"]
     assert installed == before
+
+
+@pytest.mark.parametrize("have", ["0.11.1+cu130", "0.11.1", None])
+def test_arm64_linux_with_torch_211_gets_the_cpu_build_once(monkeypatch, have):
+    """The cpu index has no 0.11 there, but torch 2.11 loads 0.12 and later."""
+    installed = {"torchcodec": have} if have else {}
+    asked = _two_updates(monkeypatch, "linux-aarch64", "2.11.0+cu130", installed)
+    assert [asked[0], asked[2:]] == ["update", ["update"]]
+    assert asked[1][-1] == "torchcodec>=0.12.0"
+    assert asked[1][asked[1].index("--index-url") + 1].endswith("/cpu")
+
+
+@pytest.mark.parametrize(
+    "torch_version, codec, remedy",
+    [
+        ("2.11.0+cu130", "0.10.0", "whl/cpu 'torchcodec>=0.12.0'"),
+        ("2.10.0+cu130", "1.0.0", "whl/cu130 'torchcodec>=0.10,<0.11.0'"),
+        ("2.14.1+cu130", "0.11.1", "whl/cpu 'torchcodec>=0.12.0'"),
+    ],
+)
+def test_the_remedies_on_arm64_linux_name_a_build_that_exists(
+    monkeypatch, torch_version, codec, remedy
+):
+    import importlib.metadata
+
+    fixes = _load_import_fixes_module()
+    monkeypatch.setattr(fixes.sys, "platform", "linux")
+    monkeypatch.setattr(fixes.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: codec)
+    _stub_torch(monkeypatch, torch_version)
+    assert remedy in fixes._torchcodec_version_mismatch_hint()
+    monkeypatch.setattr(fixes, "_installed_torchcodec_version", lambda: codec + "+cu126")
+    assert remedy in fixes._torchcodec_provenance_hint()
+
+
+def test_an_untagged_cpu_build_is_not_blamed_on_the_accelerator(monkeypatch):
+    """The cpu index has no tag before 0.11, so the remedy would fetch the same file again."""
+    fixes = _load_import_fixes_module()
+    _stub_torch(monkeypatch, "2.10.0+cu128")
+    for codec, blamed in (("0.10.0", False), ("0.9.1", False), ("0.10.0+cu126", True)):
+        monkeypatch.setattr(fixes, "_installed_torchcodec_version", lambda: codec)
+        assert bool(fixes._torchcodec_provenance_hint()) == blamed, codec
 
 
 @pytest.mark.parametrize("host", ["linux-aarch64", "linux-x86_64"])

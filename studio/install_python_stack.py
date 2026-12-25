@@ -882,8 +882,7 @@ _TORCHCODEC_MIN_KNOWN_MINOR = min(_TORCHCODEC_TORCH_SPECS)
 _TORCHCODEC_MAX_KNOWN_MINOR = max(_TORCHCODEC_TORCH_SPECS)
 
 # First release per platform: win_amd64 0.7.0, x86_64 and macOS arm64 from the start. A window with no wheel here
-# aborts the install instead of skipping audio. aarch64 has CUDA builds from 0.10, but they need nvidia-npp, and cpu
-# builds from 0.13 only. Below that (torch 2.11, which old installs keep) an installed codec is left alone.
+# aborts the install instead of skipping audio. aarch64: cpu builds start at 0.13, older CUDA builds need nvidia-npp.
 _TORCHCODEC_MIN_WHEEL_VERSION = (0, 1, 0)
 _TORCHCODEC_MIN_WHEEL_WINDOWS = (0, 7, 0)
 _TORCHCODEC_MIN_WHEEL_LINUX_AARCH64 = (0, 13, 0)
@@ -1079,7 +1078,7 @@ def _codec_build_is(want: "str | None", have: str) -> bool:
     """Whether the installed torchcodec is the build the index serves; cpu builds carry a tag from 0.11 on."""
     tag = have.partition("+")[2].strip().lower()
     return tag == want or (
-        want == "cpu" and not tag and have.startswith("0.") and int(have.split(".")[1]) < 11
+        want == "cpu" and not tag and _codec_spec_is_satisfied("torchcodec<0.11", have)
     )
 
 
@@ -1145,6 +1144,9 @@ def _select_torchcodec_spec(torch_version: "str | None") -> "str | None":
         return None
     # Clamp to the ABI-stable floor, never the 0.11 row: 0.11 is locked to torch 2.11 exactly.
     minor = min(minor, _TORCHCODEC_MAX_KNOWN_MINOR)
+    # Linux ARM64 has no cpu build of 0.11, and torch 2.11 loads the later ones too.
+    if minor == 11 and IS_LINUX and platform.machine().lower() in {"aarch64", "arm64"}:
+        return _TORCHCODEC_ABI_STABLE_SPEC
     return _TORCHCODEC_TORCH_SPECS.get(minor, _TORCHCODEC_DEFAULT_SPEC)
 
 

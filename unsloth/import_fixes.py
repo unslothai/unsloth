@@ -10671,8 +10671,14 @@ def _shell_env_ref(name: str) -> str:
 _TORCHCODEC_INDEX_TAGS = {f"cu{n}": "cpu" for n in range(110, 200)}
 
 
-def _torch_index_url_for_remedy(local_tag: str) -> str:
-    """The index a torchcodec remedy should name for a `+local_tag` torch.
+def _is_linux_arm64() -> bool:
+    return sys.platform.startswith("linux") and platform.machine().lower() in ("aarch64", "arm64")
+
+
+def _torch_index_url_for_remedy(
+    local_tag: str, codec: "tuple[int, ...]" = _TORCHCODEC_ABI_STABLE_CODEC
+) -> str:
+    """The index a torchcodec remedy should name for a `+local_tag` torch and this codec line.
 
     An explicitly configured index wins, exactly as it does in
     install_python_stack._torchcodec_index_url: on an authenticated, corporate or
@@ -10684,7 +10690,9 @@ def _torch_index_url_for_remedy(local_tag: str) -> str:
         # The variable, not its value: mirror URLs may carry credentials and this lands in logs.
         return _shell_env_ref("UNSLOTH_TORCH_INDEX_URL")
     leaf = os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY", "").strip().strip("/") or local_tag
-    leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
+    # The cpu index has Linux ARM64 builds from 0.13 only; older lines exist on the CUDA indexes.
+    if codec >= _TORCHCODEC_ABI_STABLE_CODEC or not _is_linux_arm64():
+        leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
     if os.environ.get("UNSLOTH_PYTORCH_MIRROR", "").strip():
         # UNSLOTH_PYTORCH_MIRROR replaces the base of every install_python_stack index, so naming the public site fails on an air-gapped host.
         return f"{_shell_env_ref('UNSLOTH_PYTORCH_MIRROR')}/{leaf}"
@@ -10734,10 +10742,12 @@ def _torchcodec_version_mismatch_hint() -> str | None:
             return ""
         local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
         if local == "cpu" or re.fullmatch(r"cu\d+", local or ""):
-            return f"--index-url {_torch_index_url_for_remedy(local)} "
+            return f"--index-url {_torch_index_url_for_remedy(local, recommended)} "
         return ""
 
     allowed = _TORCH_TORCHCODEC_MINORS.get(torch_minor)
+    if torch_at_abi and _is_linux_arm64() and codec_minor not in (allowed or ()):
+        allowed = None  # no cpu build of 0.11 there, and torch 2.11 loads the later ones
     if allowed is None:
         # No lockstep row for this torch: silent below the ABI floor, and at or above it the codec must be pre-0.12.
         if not torch_at_abi:
@@ -10805,9 +10815,12 @@ def _torchcodec_provenance_hint() -> "str | None":
     codec_local = codec_version.partition("+")[2].strip().lower()
     if codec_local in (torch_local, _TORCHCODEC_INDEX_TAGS.get(torch_local, torch_local)):
         return None  # same provenance, so the failure is something this cannot name
+    if not codec_local and re.fullmatch(r"0\.(\d|10)(\..*)?", codec_version):
+        return (
+            None  # a cpu build: they carry a tag from 0.11 on, and no older untagged build has CUDA
+        )
     if not (torch_local == "cpu" or re.fullmatch(r"cu\d+", torch_local or "")):
         return None  # rocm and xpu publish no torchcodec under this name
-    index = _torch_index_url_for_remedy(torch_local)
     codec_from = codec_local or "the default index"
     # Pin the version window: a bare torchcodec on an accelerator index gets a wrong-version build
     try:
@@ -10817,14 +10830,17 @@ def _torchcodec_provenance_hint() -> "str | None":
     except Exception:
         torch_release = ()
     allowed = _TORCH_TORCHCODEC_MINORS.get(".".join(str(p) for p in torch_release))
-    if allowed:
+    line = _TORCHCODEC_ABI_STABLE_CODEC
+    if allowed and not (torch_release >= _TORCHCODEC_ABI_STABLE_TORCH and _is_linux_arm64()):
         pin = sorted(allowed)[-1]
+        line = tuple(int(x) for x in pin.split("."))
         want = f"'torchcodec>={pin},{_torchcodec_exclusive_upper(pin)}'"
     elif torch_release and torch_release >= _TORCHCODEC_ABI_STABLE_TORCH:
         abi = ".".join(str(p) for p in _TORCHCODEC_ABI_STABLE_CODEC)
         want = f"'torchcodec>={abi}.0'"
     else:
         want = "torchcodec"
+    index = _torch_index_url_for_remedy(torch_local, line)
     # Different indexes only make a mismatch possible; a missing libavutil is equally likely.
     return (
         f"torchcodec {codec_version or '?'} came from {codec_from} while "
