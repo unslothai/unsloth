@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A baked LoRA as extra columns of its int8 GEMM: the sum against the exact one, the strength read at run time, the views
-the other paths keep, and the FLUX.3 step kernels on the widened weights. CPU: the kernels' reference math."""
-
 from __future__ import annotations
 
 import types
@@ -34,8 +31,6 @@ def _quant(x):
 
 
 class Weight:
-    """What the paths read of a torchao Int8Tensor."""
-
     def __init__(
         self,
         weight,
@@ -47,7 +42,6 @@ class Weight:
 
 
 def _base_forward(self, x):
-    """``gemm._linear_forward`` on a card, in reference math."""
     q, xs = _quant(x.reshape(-1, x.shape[-1]))
     w = self.__dict__[gemm._REC][3]
     y = gemm._OP_HANDLE(q, w.qdata, xs, w.scale.reshape(-1), None)
@@ -136,7 +130,6 @@ def _exact(
     strength = STRENGTH,
     parts = ("to_q", "to_k", "to_v"),
 ):
-    """The int8 base in fp64 plus the 16-bit adapters in fp64."""
     q, xs = _quant(x[0])
     out = []
     for p in parts:
@@ -155,7 +148,6 @@ def _exact(
 
 
 def _separate(m, x, parts):
-    """The layers as they run without columns: the int8 GEMM, then Studio's addmm of the adapters."""
     q, xs = _quant(x[0])
     out = []
     for p in parts:
@@ -212,7 +204,7 @@ def test_a_new_strength_is_read_at_run_time_and_zero_is_the_plain_layer():
         )
         run(x)
         for scaling in pinned:
-            scaling["style"].fill_(0.3)  # what a strength change does
+            scaling["style"].fill_(0.3)
         assert _err(run(x), _exact(m, x, ("style",), 0.3)) < 0.0025
         assert len(graphs) == 1
         for layer in linears:
@@ -277,7 +269,6 @@ def test_a_widened_gemm_runs_the_tile_its_own_width_won(monkeypatch, wide):
     assert gemm._run(a, w, xs, ws, None) == "cutlass"
     assert launched == [(True, True, 3)]
     assert seen["race"] == [(K, K)] * 3
-    # no CUTLASS tile: the Triton kernel takes the widened operands with the tile of the own width
     monkeypatch.setattr(gemm, "_CUT_PLAN", {})
     monkeypatch.setattr(gemm, "_DEVICE_CFG", {index: "default"})
     monkeypatch.setattr(gemm, "_SHAPE_MIN_M", 1)
@@ -316,7 +307,7 @@ def test_an_adapter_the_columns_cannot_hold_keeps_its_own_products(monkeypatch, 
     elif change == "env":
         monkeypatch.setenv(cols.ENV, "0")
     else:
-        m.to_k.lora_B["style"].weight.data.mul_(1e6)  # more than MAX_COPIES columns per rank
+        m.to_k.lora_B["style"].weight.data.mul_(1e6)
     with torch.no_grad():
         n = cols.install(m)
         assert (n == 0) if change == "env" else (cols.REC not in m.to_k.__dict__)
@@ -339,7 +330,6 @@ def test_a_strong_adapter_takes_more_columns_and_does_not_saturate():
 @pytest.mark.parametrize("kind", ["Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock"])
 @pytest.mark.parametrize("could_merge", [True, False])
 def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind, could_merge):
-    """With the columns a FLUX.3 block keeps its fused start, Q / K / V and SwiGLU kernels while the LoRA is on."""
     from core.inference import diffusion_int8_attention as i8a
 
     lin = lambda i, o: torch.nn.Linear(i, o, bias = False)  # noqa: E731
@@ -452,7 +442,6 @@ def test_a_strength_that_is_no_longer_a_tensor_leaves_the_columns():
 
 
 def test_a_copy_on_another_card_builds_its_own_columns():
-    """The CFG copy: its records are dropped, its weights merge again and are widened on its own card."""
     import copy
 
     m, x = _attn(), _x()
@@ -491,7 +480,7 @@ def test_at_strength_zero_only_the_kernels_that_need_the_wide_weight_see_it(monk
         for t in (*QKV, "to_out"):
             getattr(m, t).__dict__["_disable_adapters"] = True
         assert cols.active_group((m.to_out,)) is None and cols.group_of((m.to_out,)) is not None
-        assert cols.forward(m.to_out, x) is None  # PEFT's own forward runs the base layer alone
+        assert cols.forward(m.to_out, x) is None
         widths.clear()
         plain = m.to_out(x)
         assert widths == [(K, K)]
@@ -543,7 +532,6 @@ def test_only_measured_nvidia_cards_take_it_and_never_radeon(monkeypatch):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _i, cap = cap: cap)
         with torch.no_grad():
             assert cols.install(_attn()) == want, (cap, env)
-    # ROCm: no resident CUDA card is reported, whatever the switch says; diffusion_rdna_lora makes the sum there
     monkeypatch.setenv(cols.ENV, "1")
     monkeypatch.setattr("core.inference.diffusion_int8_fused.resident_cuda_cards", REAL_CARDS)
     monkeypatch.setattr("core.inference.diffusion_int8_fused.is_rocm_torch", lambda _t: True)
@@ -553,7 +541,6 @@ def test_only_measured_nvidia_cards_take_it_and_never_radeon(monkeypatch):
 
 
 def test_the_width_map_ends_with_the_model():
-    """The next model may have layers of that K and no LoRA: it must not run the tiles of the narrower one."""
     import gc
 
     first, second = _attn(), _attn()
@@ -571,7 +558,6 @@ def test_the_width_map_ends_with_the_model():
 
 @pytest.mark.parametrize("n", [2, 3])
 def test_a_linear_fused_over_several_layers_reads_the_widened_weight(n):
-    """Z-Image's w1 / w3 as one weight: left on the old buffer, it doubled the memory of every MLP."""
     m = _attn()
     parts = [getattr(m, t) for t in QKV[:n]]
     codes = torch.cat([gemm.lora_base(p).weight.qdata for p in parts])

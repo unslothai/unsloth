@@ -330,7 +330,6 @@ def run(block: Any, ctx: Any, x: Any, cmod: Any, mod: Any, rope: Any) -> Optiona
     if torch.is_grad_enabled() and x.requires_grad:
         return None
     attn, layers = block.attn, _layers(block)
-    # with LoRA columns the block runs these kernels on wider codes, at strength 0 with zeros in them
     shared = columns.group_of(layers[:4]) if columns.REC in layers[0].__dict__ else None
     tail = columns.active_group(layers[4:5]) if columns.REC in layers[4].__dict__ else None
     # columns that cannot serve this call: Q / K / V / MLP are views of wider weights, which these kernels cannot read

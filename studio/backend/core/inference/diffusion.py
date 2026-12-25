@@ -16899,7 +16899,7 @@ class DiffusionBackend:
                         for _attr, _root in denoiser_modules(pipe):
                             try:
                                 _lora_columns(_root, logger)
-                            except Exception as exc:  # noqa: BLE001 - the adapters keep their own products
+                            except Exception as exc:  # noqa: BLE001
                                 logger.warning(
                                     "diffusion.int8_lora_columns: not installed: %s", exc
                                 )

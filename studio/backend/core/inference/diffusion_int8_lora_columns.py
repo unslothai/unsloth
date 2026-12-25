@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A baked LoRA as extra columns of the int8 GEMM it belongs to (NVIDIA).
-
-``W x + s B (A x)`` is one product: ``[W | B] [x ; s A x]``. The int8 GEMM already dequantizes with a row scale ``xs`` and
-a column scale ``ws``, so with ``p = s A x / (xs alpha)`` and ``q = alpha B / ws`` as int8 the LoRA rides in the same int32
-sum: ``xs ws (codes . w + p . q)``. The kernels that read those codes stay as they are, only K grows (3072 to 3200 for
-Q / K / V / MLP of FLUX.3 with rank 32), and the output is written once and rounded once. Beside the GEMM only
-``codes -> p`` runs, one small int8 product that reads the codes the GEMM reads next.
-
-``alpha`` (per rank row) splits the 14 bits of a product between p and q: p keeps room for a row at 60 degrees to its
-``A`` row at full strength (real ones are nearly orthogonal), the rest goes to q. The error stays far under the int8
-error of the layer itself. The strength is read from a tensor, so a new strength changes no graph.
-
-RTX 40 class cards only (``CAPS``). UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=0 disables."""
+"""A baked LoRA as extra int8 GEMM columns: ``[W | B] [x ; s A x]`` in one int32 sum. Ada (compute 8.9) cards only, unless the env forces it. The strength is a tensor read at run time, so a new one changes no graph."""
 
 from __future__ import annotations
 
@@ -33,11 +21,10 @@ _OP_NAME = "int8_lora_codes"
 _QUANT_OP_NAME = "int8_lora_rotq"
 STEP = 64  # the native kernels take K in steps of 64
 MAX_COPIES = 4
-CAPS = ((8, 9),)  # RTX 40, L4
-_CODES_RMS = 40.0  # rms of a row of codes (the row's largest is 127)
+CAPS = ((8, 9),)
+_CODES_RMS = 40.0
 CALLS = [0]
 _OFF_CARDS: set = set()
-# K of a widened GEMM -> K of the layer: tiles were raced and probed at the layer's own K
 WIDE_K: dict = {}
 _WIDE_HELD: dict = {}
 
@@ -65,18 +52,13 @@ def on_card(x: Any) -> bool:
 
 
 def _measured(index: int) -> bool:
-    """Cards of a kind on which whole pictures were timed; UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=1 takes any NVIDIA card."""
     if (os.environ.get(ENV) or "").strip().lower() in ("1", "on", "force", "true", "yes"):
         return True
     import torch
-
     return tuple(torch.cuda.get_device_capability(index)) in CAPS
 
 
 class Group:
-    """LoRA layers that read one input. ``aq`` [P, K] int8, ``beta`` / ``part`` / ``index`` [P], ``scales`` [S]: column j is
-    ``floor((rint((codes . aq[j]) * beta[j] * scales[index[j]]) + part[j]) / copies)``."""
-
     def __init__(self, **kw: Any):
         self.__dict__.update(kw)
 
@@ -145,7 +127,7 @@ def reference(
 ) -> Any:
     import torch
 
-    acc = (codes.double() @ aq.double().t()).float()  # exact: under 2^53
+    acc = (codes.double() @ aq.double().t()).float()
     p = (acc * (beta * scales[index])[None]).round()
     if copies > 1:
         p = ((p + part[None]) / copies).floor()
@@ -166,7 +148,6 @@ def _launch(
     tile: tuple = _TILE,
     out: Any = None,
 ) -> Any:
-    """``out``: the wide buffer whose first columns ``codes`` are; None copies the codes into a new one."""
     import torch
 
     k = _kernel()
@@ -214,7 +195,7 @@ def _run(
     out: Any = None,
 ) -> Any:
     CALLS[0] += 1
-    if not copies:  # adapters off
+    if not copies:
         if out is None:
             out = codes.new_empty((codes.shape[0], codes.shape[1] + aq.shape[0]))
             out[:, : codes.shape[1]] = codes
@@ -254,7 +235,7 @@ def _op() -> Any:
         @_codes.register_fake
         def _(codes, aq, beta, part, index, scales, copies):
             return codes.new_empty((codes.shape[0], codes.shape[1] + aq.shape[0]))
-    except Exception:  # noqa: BLE001 - no custom op: the LoRA keeps its own products
+    except Exception:  # noqa: BLE001
         return None
     return getattr(getattr(torch.ops, _NS), _OP_NAME)
 
@@ -262,8 +243,6 @@ def _op() -> Any:
 def _quant_run(
     act: int, x: Any, value: Any, prefix: Any, group: int, v2: bool, columns: tuple
 ) -> tuple:
-    """Op body: the codes of the plain op ``act`` stands for, written straight into the wide buffer where the H16 kernels
-    run, then the LoRA columns beside them."""
     from . import diffusion_convrot_quant as rotq
 
     k, tail = columns[0].shape[1], columns[0].shape[0]
@@ -314,8 +293,7 @@ def quantize(
     strength: float,
     copies: Optional[int] = None,
 ) -> Optional[tuple]:
-    """``(aq, beta, q, copies)`` of one adapter: ``a`` [r, K] in the basis of the codes, ``b`` [N, r], ``ws`` [N];
-    ``copies`` columns per rank share p (None: as few as hold it). None when ``MAX_COPIES`` cannot hold the product."""
+    """``(aq, beta, q, copies)`` of one adapter: ``a`` [r, K] in the codes' basis, ``b`` [N, r], ``ws`` [N]; ``copies`` columns share p per rank (None: fewest that hold it). None when ``MAX_COPIES`` cannot hold it."""
     import torch
 
     a, bs = a.double(), b.double() / ws.double()[:, None]
@@ -331,11 +309,9 @@ def quantize(
         return None
     least = max(1, math.ceil(need - 1e-9))
     copies = max(least, copies or 1)
-    # p and q cost the same error where rms(p) = rms(q); rows of codes lie about as random ones do
     want = (bs.pow(2).mean(0).sqrt() / (_CODES_RMS * norm)).sqrt()
     alpha = torch.maximum(torch.minimum(want, hi * copies), lo).clamp_min(1e-30)
     q = (bs / alpha[None]).round().clamp(-127, 127)
-    # p = (codes . a) * strength * alpha
     beta = (top / 127.0 * alpha).float()
     return aq.to(torch.int8), beta, q.to(torch.int8), copies
 
@@ -352,7 +328,6 @@ def _rotated(a: Any, group: Optional[int]) -> Any:
 
 
 def _plain(layer: Any) -> Optional[tuple]:
-    """(base, swap record) of a LoRA layer whose adapters are all on, plain and held as pinned scales, else None."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -383,9 +358,7 @@ def _plain(layer: Any) -> Optional[tuple]:
 
 
 def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
-    """Columns for LoRA layers of one input (a layer without an adapter is a plain swapped Linear and gets zeros) and
-    their widened weights; every weight's own ``qdata`` becomes a view of it, as does that of a Linear in ``fused``
-    (``_fused_linears``). None: nothing was changed."""
+    """Columns for LoRA layers of one input (no adapter: zeros) and their widened weights; each ``qdata``, a fused Linear's too, becomes a view of them. None: nothing changed."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -429,7 +402,7 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
     width = -(-ranks * copies // STEP) * STEP
     if width > k // 4:
         return None
-    copies = min(MAX_COPIES, width // ranks)  # the columns are there anyway: a finer p
+    copies = min(MAX_COPIES, width // ranks)
     parts = [(*p[:3], *quantize(*p[3], copies)) for p in parts]
     aq = torch.zeros((width, k), dtype = torch.int8, device = dev)
     beta, part = (torch.zeros(width, device = dev) for _ in range(2))
@@ -443,8 +416,7 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
             part[at : at + r], index[at : at + r] = float(c), i
             spans.append((p[0], at, p[5]))
             at += r
-    # Q / K / V always side by side, so that one GEMM can read them as one weight: also where the merge at load had to
-    # leave them apart (a race that waits for the first image still held the weights of one block)
+    # Q / K / V side by side where ``_runs`` allows, so one GEMM reads them as one weight, also where the load-time merge left them apart.
     n = [f[2][3].qdata.shape[0] for f in found]
     wide = []
     merged = None
@@ -483,7 +455,6 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
 
 
 def _fused_linears(transformer: Any) -> dict:
-    """ids of layers -> the off-tree Linear over all their rows (Z-Image's w1 / w3) that serves them while adapters are off."""
     from .diffusion_int8_fused import _OFF_TREE_RECORDS
 
     out = {}
@@ -498,8 +469,6 @@ def _fused_linears(transformer: Any) -> dict:
 
 
 def _runs(found: list, fused: dict) -> list:
-    """Indices of ``found`` whose weights share one buffer: the first two or three when a Linear of ``fused`` reads them as
-    one, the first three when they are Q / K / V."""
     from .diffusion_int8_gemm import _payload
 
     for size in (2, 3):
@@ -518,7 +487,6 @@ def _runs(found: list, fused: dict) -> list:
 
 
 def group_of(linears: Any) -> Optional[Group]:
-    """The group all of ``linears`` belong to, ready for this call, else None (then nothing of it may be used)."""
     import torch
 
     group = linears[0].__dict__.get(REC)
@@ -537,7 +505,7 @@ def group_of(linears: Any) -> Optional[Group]:
             if split[1] and len(split[1]) != len(m.scaling):
                 return None
             for scale in m.scaling.values():
-                if not isinstance(scale, torch.Tensor):  # a float took the pinned scale's place
+                if not isinstance(scale, torch.Tensor):
                     return None
     return group
 
@@ -550,21 +518,18 @@ def _off(group: Group) -> bool:
 
 
 def active_group(linears: Any) -> Optional[Group]:
-    """``group_of`` while its adapters are on. Off, a layer runs its own weight, a view the GEMMs take as it is."""
     group = group_of(linears)
     return None if group is None or _off(group) else group
 
 
 def widen(codes: Any, group: Group) -> Any:
-    """``[codes | p]`` for the group's widened weights (``p`` = 0 while its adapters are off)."""
     return _HANDLE(codes, *group.args, group.scales, 0 if _off(group) else group.copies)
 
 
 def quant(
     act: int, x: Any, value: Any, prefix: Any, rotation: int, v2: bool, group: Group
 ) -> tuple:
-    """(``widen`` of the codes, scales) of one ``convrot_*_act_quant``: act -1 ``x``, -2 and 0 ``silu(x) * value`` (0 also behind
-    ``prefix``), 2 ``gelu_tanh(x)``. The codes are written once."""
+    """(``widen`` of the codes, scales) of one ``convrot_*_act_quant``: act -1 ``x``, -2 and 0 ``silu(x) * value`` (0 also behind ``prefix``), 2 ``gelu_tanh(x)``. The codes are written once."""
     copies = 0 if _off(group) else group.copies
     return _QUANT_HANDLE(act, x, value, prefix, rotation, v2, *group.args, group.scales, copies)
 
@@ -577,7 +542,6 @@ def weight_of(group: Group, linear: Any) -> Any:
 
 
 def forward(layer: Any, x: Any) -> Any:
-    """``base(x) + LoRA(x)`` of one layer, None when it has no columns or this call is not for the int8 kernels."""
     import torch
 
     if REC not in layer.__dict__:
@@ -606,7 +570,6 @@ def forward(layer: Any, x: Any) -> Any:
     return y.reshape(*x.shape[:-1], y.shape[-1])
 
 
-# children of one module that read one input
 _SHARED = (
     ("to_q", "to_k", "to_v", "to_gate"),
     ("to_q", "to_k", "to_v"),
@@ -673,7 +636,7 @@ def install(transformer: Any, logger: Any = None) -> int:
                 continue
             try:
                 g = make_group(parts, fused)
-            except Exception as exc:  # noqa: BLE001 - no room: this and the other layers keep their own products
+            except Exception as exc:  # noqa: BLE001
                 if not _is_oom(exc):
                     raise
                 if logger is not None:
@@ -702,7 +665,6 @@ def _weights(transformer: Any) -> list:
 
 
 def _refresh_merged(transformer: Any, logger: Any = None) -> None:
-    """Point the FLUX.3 records of merged Q / K / V at the new weights, and give them to a block that could not merge."""
     from . import diffusion_flux3_step_kernels as step
     from . import diffusion_flux_convrot_fused as flux
 
@@ -715,7 +677,6 @@ def _refresh_merged(transformer: Any, logger: Any = None) -> None:
         if group is None:
             continue
         held = m.__dict__.pop(flux._QKV_ATTR, None)
-        # no record: the merge is switched off, or (its neighbours have the kernel that needs one) it could not be made
         if group.merged is not None and (
             held or ("qkv" in levers and type(m).__name__ == "Flux3Attention")
         ):
@@ -750,7 +711,7 @@ def _installed(transformer: Any) -> bool:
 
 
 def before_replica_rebuild(source: Any, replica: Any) -> None:
-    """The copied weights are views with room for columns: without it, so that they can be merged again."""
+    """Make the copied weights contiguous again so that the replica can merge them."""
     if not _installed(source):
         return
     import torch

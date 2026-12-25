@@ -4691,7 +4691,6 @@ def shared_rotq_linears(
 def _shared_with_columns(
     x: Any, linears: tuple, splits: list, merged: Any, columns: Any
 ) -> Optional[list]:
-    """``shared_rotq_linears`` of LoRA layers whose adapters are columns of their GEMMs (``diffusion_int8_lora_columns``)."""
     import torch
 
     bases = tuple(sp[0] for sp in splits)
@@ -4715,8 +4714,7 @@ def _shared_with_columns(
 
 
 def _down_parts(down: Any) -> Optional[tuple]:
-    """(base Linear, its swap record, the group of its LoRA columns or None) of a down projection whose input a fused
-    kernel builds; None for a LoRA layer that needs the input itself."""
+    """(base, swap record, column group or None) of a down projection whose input a fused kernel builds; None for a LoRA layer that needs the input itself."""
     base, columns = lora_base(down, off = True), None
     if _lora_columns.REC in down.__dict__:
         columns = _lora_columns.active_group((down,))

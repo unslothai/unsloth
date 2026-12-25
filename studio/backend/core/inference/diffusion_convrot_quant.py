@@ -1465,8 +1465,7 @@ def _rotq_run(
     v2d: Any = None,
     tail: int = 0,
 ) -> tuple:
-    """Op body (``tail``: free bytes after each row, only ``rotq_h16`` leaves them): ``rotq_h16`` where it passed its probe, else the probed dense tile for this device and K, else the stock
-    rotation + quant. ``v2d``: ``x2d`` is a SwiGLU gate and this its value half."""
+    """Op body: ``rotq_h16`` where it passed its probe (only it leaves the ``tail`` bytes free), else the probed dense tile, else the stock rotation + quant."""
     _ROTQ_CALLS[0] += 1
     kind = "v2" if v2 else "v1"
     x2d = x2d if x2d.is_contiguous() else x2d.contiguous()
@@ -1550,7 +1549,6 @@ def _producer_run(
     act: int = 0,
     tail: int = 0,
 ) -> tuple:
-    """Op body (``tail`` as in ``_rotq_run``): ``rotq_h16x`` where it passed its probe, else the stock product (and concat), rotation and quant."""
     kind = "v2" if v2 else "v1"
     index = gate.device.index
     verdicts = (_PRODUCER_DEVICE, _SITU_DEVICE, _GELU_DEVICE)[act]
@@ -2687,8 +2685,7 @@ def convrot_act_quant(
     the v1 per-token quant), from the fused kernel; None when this device / shape / group is not covered, so the caller
     keeps its own rotation + quant. Safe inside a traced forward: no host sync, the probe ran at install time.
     ``exact`` (eager only; ignored while tracing): the dense ``rotq_i8`` tile, bit-identical to the stock rotation +
-    quant, never ``rotq_h16``. ``columns``: a group of ``diffusion_int8_lora_columns``; the codes come back widened by its
-    LoRA columns (every ``convrot_*_act_quant``)."""
+    quant, never ``rotq_h16``."""
     import torch
 
     if _ROTQ_HANDLE is None or x2d.dim() != 2 or x2d.dtype != torch.bfloat16 or not x2d.is_cuda:
