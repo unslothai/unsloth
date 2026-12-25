@@ -179,6 +179,8 @@ class DiffusionTrainer(UnslothTrainer):
         # A new noise draw moves the loss more than training does between two evaluations, so always score the same one.
         # manual_seed reseeds every card: fork each one the model uses, or training's own noise changes.
         devices = {self.args.device, *(p.device for p in self.model.parameters())}
+        if self.args.n_gpu > 1:  # DataParallel replicas draw their dropout on their own cards
+            devices.update(torch.device(self.args.device.type, i) for i in range(self.args.n_gpu))
         devices = [d for d in devices if d.type in ("cuda", "xpu", "npu", "mps")]
         with torch.random.fork_rng(devices, device_type = devices[0].type if devices else "cpu"):
             torch.manual_seed(self.args.seed)

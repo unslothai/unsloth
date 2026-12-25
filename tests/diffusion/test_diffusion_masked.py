@@ -858,3 +858,24 @@ def test_every_evaluation_scores_the_same_noise(tmp_path):
         trainer.train()
         trained.append(torch.cat([p.detach().flatten() for p in trainer.model.parameters()]))
     assert torch.equal(*trained)  # evaluating does not change the training
+
+
+def test_evaluation_keeps_the_stream_of_every_data_parallel_card(monkeypatch):
+    import contextlib
+    from unsloth.models.diffusion_trainer import DiffusionTrainer
+
+    forked = []
+
+    @contextlib.contextmanager
+    def fork_rng(devices, device_type):
+        forked.extend(devices)
+        yield
+
+    monkeypatch.setattr(torch.random, "fork_rng", fork_rng)
+    monkeypatch.setattr(torch, "manual_seed", lambda seed: None)
+    monkeypatch.setattr(DiffusionTrainer.__bases__[0], "evaluation_loop", lambda self: None)
+    trainer = DiffusionTrainer.__new__(DiffusionTrainer)
+    trainer.model = torch.nn.Linear(2, 2)
+    trainer.args = SimpleNamespace(device = torch.device("cuda:0"), n_gpu = 2, seed = 0)
+    trainer.evaluation_loop()
+    assert {str(d) for d in forked} == {"cuda:0", "cuda:1"}
