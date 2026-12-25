@@ -261,7 +261,7 @@ def qk_norm_rope(
     return rope_embedding(Q, K, cos, sin, position_ids)
 
 
-# Float32 values one step of a chunked loss holds: 256 MiB, 256 rows of Gemma's 262144 logits.
+# Float32 values per chunked-loss step: 256 MiB, or 256 rows of Gemma's 262144 logits.
 _LOSS_STEP = 1 << 26
 
 
@@ -275,8 +275,6 @@ def _row_losses(logits, labels, logit_softcapping, logit_scaling):
 
 
 class _ChunkedRowLosses(torch.autograd.Function):
-    """_row_losses a few rows at a time, bit for bit. Slower, as backward computes each step again."""
-
     @staticmethod
     def forward(ctx, logits, labels, rows, *settings):
         ctx.save_for_backward(logits, labels)
@@ -290,7 +288,6 @@ class _ChunkedRowLosses(torch.autograd.Function):
     def backward(ctx, dlosses):
         logits, labels = ctx.saved_tensors
         dlogits = torch.empty_like(logits)
-        # Each step runs again with its own small graph, so the gradient is the one autograd gives for all rows.
         steps = (t.split(ctx.rows) for t in (logits, labels, dlosses, dlogits))
         for x, y, dloss, out in zip(*steps):
             with torch.enable_grad():
@@ -301,7 +298,7 @@ class _ChunkedRowLosses(torch.autograd.Function):
 
 
 def _whole_loss_fits(logits):
-    """All rows at once hold up to four float32 copies of the logits (loss and gradient)."""
+    """Whole-batch loss needs about 16 bytes per logit: four float32 copies for loss and gradient."""
     if logits.device.type != "cuda" or logits.numel() <= _LOSS_STEP:
         return True
     device = logits.device

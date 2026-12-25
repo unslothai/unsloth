@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Without Triton the loss copied all logits to float32 at once (16 GiB for 16384 rows of Gemma's vocabulary) and ran
-out of memory. Where that does not fit it now takes a few rows at a time, with the same losses and gradients to the last
-bit; where it fits nothing changes."""
 
 from types import SimpleNamespace
 
@@ -40,8 +37,6 @@ def _batch(rows, vocab, dtype):
 
 @pytest.fixture
 def chunks(monkeypatch):
-    """Steps of the given number of values, as on a card whose memory is nearly full."""
-
     def use(values):
         monkeypatch.setattr(off, "_whole_loss_fits", lambda logits: False, raising = False)
         monkeypatch.setattr(off, "_LOSS_STEP", values, raising = False)
@@ -50,8 +45,6 @@ def chunks(monkeypatch):
 
 
 class _Largest(TorchDispatchMode):
-    """Bytes of the largest tensor any operation returned."""
-
     bytes = 0
 
     def __torch_dispatch__(
@@ -71,7 +64,7 @@ class _Largest(TorchDispatchMode):
 @pytest.mark.parametrize("settings", [(0, 0), (30.0, 0), (0, 0.5), (30.0, 0.5)])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_losses_and_gradients_are_those_of_all_rows_at_once(chunks, dtype, settings):
-    chunks(7 * 1000)  # 7 rows a step, the last one shorter
+    chunks(7 * 1000)
     logits, labels = _batch(45, 1000, dtype)
     weight = torch.linspace(0.1, 2, 45)
     results = []
