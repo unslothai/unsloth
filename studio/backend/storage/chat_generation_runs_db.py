@@ -1287,7 +1287,8 @@ def _prune_run(
 
 
 def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
-    """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay."""
+    """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay.
+    An unsaved reply exists only in its chunks."""
     cutoff = now_ms() - _PRUNE_AFTER_MS
     pruned = False
     conn = _connect()
