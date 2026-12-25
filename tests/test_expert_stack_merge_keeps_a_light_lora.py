@@ -3,6 +3,8 @@
 
 """merge_and_unload with a LoRA on fused expert stacks: a small change survives the rounding to 16 bit."""
 
+import weakref
+
 import pytest
 import torch
 import torch.nn as nn
@@ -108,22 +110,28 @@ def test_a_refused_final_merge_leaves_the_stack(kind):
     assert experts.down_proj is before and not wrapper.merged_adapters
 
 
-@pytest.mark.parametrize("step", ["add", "round"])
+@pytest.mark.parametrize("step", ["sample", "add", "round"])
 def test_without_room_for_float32_the_merge_runs_in_16_bit(monkeypatch, step):
     from unsloth.models import lora_rounding
 
     model, wrapper, base, delta = _lora("bfloat16", 1e-2)
-    experts, add = wrapper.get_base_layer(), wrapper.get_delta_weight
+    experts, add, float32 = wrapper.get_base_layer(), wrapper.get_delta_weight, []
 
     def no_room(*args, **kwargs):
-        if experts.down_proj.dtype == torch.float32:
+        float32.append(weakref.ref(args[0]))
+        raise torch.OutOfMemoryError("no room")
+
+    def get_delta_weight(*args, **kwargs):
+        if experts.down_proj.dtype != torch.float32:
+            assert all(ref() is None for ref in float32)  # freed before the smaller merge
+        elif step == "add":
             raise torch.OutOfMemoryError("no room")
         return add(*args, **kwargs)
 
-    if step == "add":
-        monkeypatch.setattr(wrapper, "get_delta_weight", no_room)
-    else:
-        monkeypatch.setattr(lora_rounding, "round_16bit", no_room)
+    monkeypatch.setattr(wrapper, "get_delta_weight", get_delta_weight)
+    if step != "add":
+        name = "sample_rows" if step == "sample" else "round_16bit"
+        monkeypatch.setattr(lora_rounding, name, no_room)
     model.merge_and_unload()
     assert experts.down_proj.dtype == torch.bfloat16
     assert torch.allclose(experts.down_proj.float(), base + delta, rtol = 2**-7, atol = 1e-4)

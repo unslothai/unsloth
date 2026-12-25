@@ -126,10 +126,14 @@ def _densify_fp8_stack(experts, name, dtype):
 def _float32_stack(experts, name):
     """In a final merge that keeps a light LoRA: replace a 16-bit or packed expert stack by its float32 weight.
     Returns (what was there, the 16-bit dtype to round to), or None for any other parameter."""
+    from ._qat_lora_merged_experts import is_lora_merged_expert_stack
     from .lora_rounding import keep_lora_enabled
 
     param = experts._parameters.get(name)
     if _FINAL_MERGE.get() is None or not keep_lora_enabled() or param is None:
+        return None
+    # Merged QAT-LoRA: the sum is the trained quantized weight already, only nearest gives it back.
+    if is_lora_merged_expert_stack(experts, name):
         return None
     try:
         from unsloth_zoo.packed_experts import is_packed_expert_param, packed_param_dtype
@@ -402,9 +406,9 @@ def _patch_param_wrapper():
                 experts._parameters[name] = previous
 
         names = _FINAL_MERGE.get()
-        before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
         merged_before, out_of_memory = list(self.merged_adapters), False
         try:
+            before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
             result = original_merge(self, *args, **kwargs)
             weight = experts._parameters[name]
             if names is not None and dtype in _HALF and keep_lora_enabled():
@@ -420,10 +424,9 @@ def _patch_param_wrapper():
                     f"NaNs detected in the merged weights. The adapters {self.merged_adapters} seem to be broken"
                 )
         except BaseException as error:
-            self.merged_adapters[:] = (
-                merged_before  # with several adapters some were added before the error
-            )
-            weight = None  # frees the float32 stack
+            # With several adapters some were added before the error.
+            self.merged_adapters[:] = merged_before
+            weight = rows = None  # frees the float32 stack
             restore()
             if fp8 or not isinstance(error, torch.OutOfMemoryError):
                 raise
