@@ -130,6 +130,7 @@ def _shared(*names: str, repo: str = "minimaxai/minimax-h3") -> list:
 
 def test_a_ryzen_ai_max_gets_the_rows_it_was_run_on(monkeypatch):
     import utils.hardware.amd as amd
+    import utils.paths.path_utils as paths
     from utils.hardware import hardware
 
     _pc(monkeypatch, "Linux", 124.9)
@@ -145,6 +146,10 @@ def test_a_ryzen_ai_max_gets_the_rows_it_was_run_on(monkeypatch):
         chips[:] = found
         assert _shared() == _shared(repo = _IMAGE) == rows
     chips.clear()
+    with monkeypatch.context() as m:
+        assert _shared("Radeon 8060S Graphics") == [(72.0, 0.0)]
+        m.setattr(paths, "_is_wsl", lambda: True)
+        assert _shared("Radeon 8060S Graphics") == []
     _pc(monkeypatch, "Windows", 127.15)  # no chip file there, only the names
     assert _shared("AMD Radeon(TM) 8060S Graphics") == [(72.0, 0.0)]
     assert _shared("AMD Radeon(TM) 8060S Graphics", "AMD Radeon RX 9070 XT") == []

@@ -53,10 +53,11 @@ def _radeon_rows() -> dict:
 
 
 def shared_memory_fit_tiers(names: Iterable[str] = ()) -> dict[str, list[dict]]:
-    """Rows for a PC whose only GPU is one of ``_RADEON_SHARED``. ``names``: the GPUs' names, for Windows, where no
-    file gives the chip."""
+    """Rows for a PC whose only GPU is one of ``_RADEON_SHARED``, not under WSL2, where it was not run. ``names``: the
+    GPUs' names, for Windows, where no file gives the chip."""
     from utils.hardware import hardware
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets
+    from utils.paths.path_utils import _is_wsl
 
     from .video_minimax_h3 import (
         H3_DIFFUSERS_FIT_TIERS_ENV,
@@ -65,7 +66,7 @@ def shared_memory_fit_tiers(names: Iterable[str] = ()) -> dict[str, list[dict]]:
     )
 
     flag = os.environ.get(H3_DIFFUSERS_FIT_TIERS_ENV, "1").strip().lower()
-    if not hardware.IS_ROCM or flag in ("0", "false", "no", "off"):
+    if not hardware.IS_ROCM or flag in ("0", "false", "no", "off") or _is_wsl():
         return {}
     chips = set(amd_kfd_gpu_gfx_targets() or map(hardware._rocm_supported_gfx_from_gpu_name, names))
     rows = _RADEON_SHARED.get(chips.pop(), {}) if len(chips) == 1 else {}
