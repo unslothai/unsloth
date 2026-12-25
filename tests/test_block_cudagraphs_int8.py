@@ -216,3 +216,23 @@ def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
         with torch.no_grad():
             block(torch.zeros(1, 4, 8))
         assert ran.pop() == ("plain" if dora else "graphs")
+
+
+@pytest.mark.parametrize(
+    "kind, dora, cast",
+    [("Linear4bit", True, True), ("Linear4bit", False, False), ("Linear", True, False)],
+)
+def test_blocks_after_the_first_get_16bit_input_with_4bit_dora(kind, dora, cast):
+    """PEFT's bitsandbytes DoRA leaves float32 behind; its 16-bit layers and plain LoRA do not."""
+    layer = _lora_layer("bnb-4bit" if kind == "Linear4bit" else "16-bit", dora).base_model.model
+    proj = layer.mlp.down_proj
+    proj.__class__ = type(kind, (type(proj),), {})
+    hidden = torch.zeros(1, 4, 8, requires_grad = True)
+    assert bc._dora_block_input(layer, hidden) is hidden  # no autocast: PEFT casts back by itself
+    with torch.autocast("cpu", torch.float16):
+        assert bc._dora_block_input(layer, hidden) is hidden
+    with torch.autocast("cpu", torch.bfloat16):
+        out = bc._dora_block_input(layer, hidden)
+    assert out.dtype is (torch.bfloat16 if cast else torch.float32)
+    out.sum().backward()
+    assert hidden.grad is not None and hidden.grad.dtype is torch.float32

@@ -2473,20 +2473,38 @@ def _packed_base(module):
     )
 
 
-def _graphs_unsafe_dora(layer, note = True):
-    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
-    pipeline and FSDP2 runs), while 16-bit DoRA and 4-bit LoRA were right. The other packed formats, whose
-    weights DoRA has to unpack as well, have not run with graphs: plain until the cause is known."""
+def _dora_modules(layer):
+    """The LoRA modules of `layer` whose active adapter is DoRA."""
     modules = layer.__dict__.get("_unsloth_block_lora_modules")
     if modules is None:
         modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
         if modules:  # none yet: adapters may still come
             layer.__dict__["_unsloth_block_lora_modules"] = modules
-    dora = any(
-        any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
-        and _packed_base(m)
+    return [
+        m
         for m in modules
-    )
+        if any(name in m._modules["lora_magnitude_vector"] for name in m.active_adapters)
+    ]
+
+
+def _dora_block_input(layer, hidden_states):
+    """PEFT leaves the output of DoRA on bitsandbytes layers in float32 under autocast (its other layers cast it back),
+    so every block after the first gets float32: no varlen kernel takes that, and packed rows ran them uncompiled."""
+    device = hidden_states.device.type
+    if (
+        torch.is_autocast_enabled(device)
+        and torch.get_autocast_dtype(device) is torch.bfloat16
+        and any(type(m).__name__ in ("Linear4bit", "Linear8bitLt") for m in _dora_modules(layer))
+    ):
+        return hidden_states.to(torch.bfloat16)
+    return hidden_states
+
+
+def _graphs_unsafe_dora(layer, note = True):
+    """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
+    pipeline and FSDP2 runs), while 16-bit DoRA and 4-bit LoRA were right. The other packed formats, whose
+    weights DoRA has to unpack as well, have not run with graphs: plain until the cause is known."""
+    dora = any(map(_packed_base, _dora_modules(layer)))
     if dora and note:
         _rank0_note(
             "dora",
@@ -7017,6 +7035,8 @@ def _wrap(
             # PrefixGrouper's int segment table would recompile at every new GRPO length.
             or kwargs.get("prefix_seg_info") is not None
         )
+        if not stock and not tracing and hidden_states.dtype is torch.float32:
+            hidden_states = _dora_block_input(self, hidden_states)
         if not stock and unsloth_forward and kwargs.get("packed_seq_lengths") is not None:
             # Packed lengths -> device cu_seqlens; no traceable varlen kernel keeps the stock forward.
             prepare = getattr(sys.modules.get(_DISPATCH_MODULE), "prepare_packed_block", None)
