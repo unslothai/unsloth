@@ -5267,6 +5267,18 @@ def _effective_enable_tools(payload) -> Optional[bool]:
     return _base_enable_tools(payload)
 
 
+def _attached_pictures(payload) -> tuple[str, ...]:
+    """What the user attached, in order: generate_image names them attached-1, attached-2, ..."""
+    return tuple(
+        part.image_url.url
+        for message in payload.messages
+        if message.role == "user" and isinstance(message.content, list)
+        for part in message.content
+        if getattr(part, "type", None) == "image_url"
+        and part.image_url.url.startswith("data:image/")
+    )
+
+
 async def _materialize_sandbox_attachments(payload) -> None:
     enabled = payload.enabled_tools
     if (
@@ -38730,21 +38742,27 @@ async def produce_openai_chat_completions(
         cancel_on_disconnect = cancel_on_disconnect,
         stopped = stopped,
     )
-    from core.inference.chat_media_swap import request_image_model
+    from core.inference.chat_media_swap import attached_pictures, request_image_model
 
     connected_generator = hosted_images.parse_generator(payload.image_generator) is not None
     if payload.image_generator and (
         current_account().via_api_key
-        or account_access.account_scope() is not None
+        or not is_owner_context()
         or (
             not connected_generator
-            and (not _loads_anything() or payload.provider_id or payload.provider_type)
+            and (
+                account_access.account_scope() is not None
+                or not _loads_anything()
+                or payload.provider_id
+                or payload.provider_type
+            )
         )
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    attached_pictures.set(_attached_pictures(payload))
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -59787,6 +59805,8 @@ def _inpaint_mask_kwargs(generate: Any, request: Any) -> dict:
         value = getattr(request, name, None)
         if value is not None and name in params:
             out[name] = value
+    if request.workflow == "outpaint" and "extending" in params:
+        out["extending"] = True
     return out
 
 
@@ -60056,7 +60076,8 @@ async def _external_image_generation(
 
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
-    account_access.require_connection_model_allowed(config, external_model)
+    shared_name = remote_unsloth_images.repo_of(external_model) if on_computer else external_model
+    account_access.require_connection_model_allowed(config, shared_name)
     _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
@@ -60104,7 +60125,7 @@ async def _external_image_generation(
                 status_code = 409,
                 detail = "Provider changed while the request was starting; retry.",
             )
-        account_access.require_connection_model_allowed(current, external_model)
+        account_access.require_connection_model_allowed(current, shared_name)
         api_key = await asyncio.to_thread(
             resolve_provider_api_key_or_400,
             provider_id,
@@ -60155,7 +60176,12 @@ async def _external_image_generation(
             raise HTTPException(status_code = 400, detail = str(exc)) from None
         if hosted is not None:
             return await client.create_hosted_images(
-                hosted, body.prompt, body.batch_size, None, hosted_choices, uploads
+                hosted,
+                body.prompt,
+                body.batch_size,
+                hosted_images.edit_size(hosted, uploads),
+                hosted_choices,
+                uploads,
             )
         return await client.create_image_edits(
             prompt = body.prompt, model = external_model, n = body.batch_size, images = uploads
@@ -60258,7 +60284,7 @@ async def _external_image_generation(
                                     "workflow": "edit",
                                     "reference_image_count": len(body.reference_images or [])
                                     or None,
-                                    **({"snapback": True} if snapped else {}),
+                                    **snapped,
                                     **({"sources": kept_sources} if kept_sources else {}),
                                 }
                                 if editing
@@ -60310,7 +60336,7 @@ async def _remote_unsloth_image_generation(
                         "guidance": body.guidance,
                         "seed": 0,
                         **recipe,
-                        "prompt": picture.recipe["prompt"],
+                        "prompt": str(picture.recipe.get("prompt") or body.prompt),
                         "width": image.width,
                         "height": image.height,
                         "model": model,
@@ -60319,7 +60345,7 @@ async def _remote_unsloth_image_generation(
                         "provider_name": run.name,
                         "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
                         "created_at": created_at,
-                        **({"snapback": True} if snapped else {}),
+                        **snapped,
                         **({"sources": kept_sources} if kept_sources else {}),
                     },
                 )
@@ -60346,12 +60372,15 @@ async def _remote_unsloth_image_generation(
                 # Still on the other computer: nothing is deleted there.
                 logger.error("diffusion.persist_failed: %s", exc)
                 raise HTTPException(
-                    status_code = 500, detail = "Failed to save the generated image."
+                    status_code = 500,
+                    detail = f"The image could not be saved here. It is still in the gallery on {run.name}.",
                 ) from exc
-            run.discard(outcome.pictures)
+        saved = [GalleryImage(**r) for r in records]
+        # Last: whatever fails above leaves the pictures there.
+        run.discard(outcome.pictures)
         if outcome.error is not None:
             raise HTTPException(status_code = outcome.error.status_code, detail = str(outcome.error))
-        return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
+        return DiffusionGenerateResponse(images = saved)
     finally:
         _remote_image_runs.pop(task, None)
         runs = _external_image_runs.get(owner)
@@ -60672,22 +60701,23 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     )
 
 
-def _snapback_edit(request: DiffusionGenerateRequest, result: dict, image: Any) -> tuple[Any, bool]:
+def _snapback_edit(
+    request: DiffusionGenerateRequest, result: dict, image: Any
+) -> tuple[Any, dict[str, bool]]:
+    """The picture to keep, and what its recipe says: False when it was asked for but nothing could be restored."""
     if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
-        return image, False
+        return image, {}
     from core.inference import image_snapback
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
 
-    if not image_snapback.available():
-        return image, False
     try:
         source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)
-        return image, False
-    return restored, restored is not image
+        return image, {"snapback": False}
+    return restored, {"snapback": restored is not image}
 
 
 # Direct Images-page runs waiting for another account's slot, outside any batch.
@@ -60879,7 +60909,7 @@ async def _generate_diffusion_image_run(
                         # From the engine, not the request: an omitted resolution resolves to the family default.
                         "reference_resolution": result.get("reference_resolution"),
                         "localized_edit": result.get("localized_edit"),
-                        **({"snapback": True} if snapped else {}),
+                        **snapped,
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),
@@ -62228,17 +62258,24 @@ async def _connected_image_computers() -> ConnectedImageModelsResponse:
         name = row.get("display_name") or row["provider_type"]
         if reading is None:
             out.checking.append(row["id"])
-        elif reading.problem == remote_unsloth.PEER_UNSUPPORTED:
             continue
-        elif reading.problem is not None:
+        problem = reading.problem
+        if (
+            problem is None
+            and row.get("shared_by_owner")
+            and remote_unsloth_images.repo_of(reading.model.id) not in (row.get("models") or [])
+        ):
+            problem = remote_unsloth_images.NOT_SHARED
+        # Every other computer gets a row: one left out would read as gone, and its images would run here.
+        if problem is not None:
             out.unreachable.append(
                 UnreachableImageComputer(
                     provider_id = row["id"],
                     provider_name = name,
-                    problem = remote_unsloth_images.problem_text(reading.problem),
+                    problem = remote_unsloth_images.problem_text(problem),
                 )
             )
-        elif not row.get("shared_by_owner") or reading.model.id in (row.get("models") or []):
+        else:
             model = reading.model
             limits = model.conditioning
             out.models.append(

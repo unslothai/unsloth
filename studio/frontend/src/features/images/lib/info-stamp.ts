@@ -21,7 +21,7 @@ const FONT_FAMILY =
 /** Repo or file basename without a trailing -GGUF: `unsloth/FLUX.2-klein-4B-GGUF` -> `FLUX.2-klein-4B`. */
 export function stampModelName(model: string | null | undefined): string {
   const base = (model ?? "").trim().split(PATH_SEP).filter(Boolean).pop() ?? "";
-  return base.replace(GGUF_SUFFIX, "");
+  return base.split(":")[0].replace(GGUF_SUFFIX, "");
 }
 
 export function stampDateTime(epochSeconds: number): string {

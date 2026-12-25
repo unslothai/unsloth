@@ -40,7 +40,7 @@ export interface ConnectedImageModel {
   max_images: number;
   max_inputs: number;
   choices: ConnectedImageChoice[];
-  size_limits?: { multiple: number; max_side: number; max_pixels: number } | null;
+  size_limits?: { multiple: number; max_side: number; max_pixels: number; min_pixels?: number } | null;
   remote?: RemoteImageModel | null;
 }
 
@@ -62,9 +62,12 @@ export function connectionForRestore(
   models: readonly ConnectedImageModel[],
   image: { model?: string | null; provider_id?: string | null },
   current: string | null | undefined,
+  /** A file can come from another install, whose connection ids mean nothing here. */
+  fromFile = false,
 ): ConnectedImageModel | null {
   const offering = models.filter((m) => m.id === image.model);
-  if (image.provider_id) return offering.find((m) => m.provider_id === image.provider_id) ?? null;
+  const known = !fromFile || models.some((m) => m.provider_id === image.provider_id);
+  if (image.provider_id && known) return offering.find((m) => m.provider_id === image.provider_id) ?? null;
   return findConnectedModel(offering, current) ?? (offering.length === 1 ? offering[0] : null);
 }
 
@@ -77,6 +80,7 @@ export function connectedConditioning(model: ConnectedImageModel | null): Diffus
     dimension_multiple: model.size_limits?.multiple ?? 0,
     max_output_side: model.size_limits?.max_side ?? 0,
     max_output_pixels: model.size_limits?.max_pixels ?? 0,
+    min_output_pixels: model.size_limits?.min_pixels ?? 0,
     alpha: false,
     reference_resolutions: [],
     unified_edit: false,
@@ -117,6 +121,8 @@ export function choiceOptionLabel(option: string): string {
 export interface ImageConnections {
   models: ConnectedImageModel[];
   unreachable: UnreachableComputer[];
+  /** Connections that have not answered yet; null before the first answer. */
+  checking: string[] | null;
 }
 
 /** A computer still being asked keeps its last answer: without it Generate would run on this one. */
@@ -126,10 +132,37 @@ export function keptWhileChecking(
   checking: readonly string[],
 ): ImageConnections {
   const asked = (row: { provider_id: string }) => checking.includes(row.provider_id);
+  const models = before.models.filter(asked);
+  const unreachable = before.unreachable.filter(asked);
+  const kept = new Set([...models, ...unreachable].map((row) => row.provider_id));
   return {
-    models: [...next.models, ...before.models.filter(asked)],
-    unreachable: [...next.unreachable, ...before.unreachable.filter(asked)],
+    models: [...next.models, ...models],
+    unreachable: [...next.unreachable, ...unreachable],
+    checking: checking.filter((id) => !kept.has(id)),
   };
+}
+
+/** A pick not yet confirmed by its connection, as after a reload. Nothing may run elsewhere meanwhile. */
+export function pickUnconfirmed(connections: ImageConnections, picked: string | null): boolean {
+  const providerId = picked ? parseExternalModelId(picked)?.providerId : null;
+  if (!providerId || findConnectedModel(connections.models, picked) || lostComputer(connections.unreachable, picked))
+    return false;
+  return connections.checking === null || connections.checking.includes(providerId);
+}
+
+/** What "Connected" opens: the last pick, that connection's current model, or that computer even while it is off,
+ *  rather than whichever billed provider comes first. */
+export function connectionToOpen(
+  options: readonly { id: string; providerId: string }[],
+  unreachable: readonly UnreachableComputer[],
+  last: string | null,
+): string | null {
+  const providerId = last ? parseExternalModelId(last)?.providerId : null;
+  if (options.some((option) => option.id === last)) return last;
+  const same = options.find((option) => option.providerId === providerId);
+  if (same) return same.id;
+  if (lostComputer(unreachable, last)) return last;
+  return options[0]?.id ?? null;
 }
 
 /** The picked computer when it cannot draw now: running here instead would be a surprise. */

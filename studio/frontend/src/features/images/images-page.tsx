@@ -196,8 +196,7 @@ import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
 import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
-  CONNECTION_WORKFLOWS,
-  workflowTabsFor,
+  offeredWorkflows,
   WORKFLOW_EXAMPLE_PROMPTS,
   WORKFLOW_TABS,
   recipeWorkflowLabel,
@@ -222,6 +221,7 @@ import {
   connectionOptionsField,
   findConnectedModel,
   lostComputer,
+  pickUnconfirmed,
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
@@ -242,6 +242,7 @@ import { imageModelNote } from "./lib/model-note";
 import { activeTier, qualityTiers, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
+import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
   type ImageGenerationPresetParams,
   MediaGenerationPresetControl,
@@ -1432,6 +1433,11 @@ function RecipePopover({
     if (!active) setOpen(false);
   }, [active]);
   const viaConnection = isCloudRun(image);
+  // Restoring an edit opens the painter over the button this hangs from.
+  const restore = (exactCaption?: boolean) => {
+    setOpen(false);
+    onRestore(image, exactCaption);
+  };
   return (
     <Popover open={active && open} onOpenChange={(o) => setOpen(active && o)}>
       <PopoverTrigger asChild>
@@ -1529,7 +1535,9 @@ function RecipePopover({
           (image.workflow === "reference" || image.workflow === "edit") ? (
             <RecipeRow label="References" value={String(image.reference_image_count)} />
           ) : null}
-          {image.snapback ? <RecipeRow label="Unchanged" value="Kept from the source" /> : null}
+          {typeof image.snapback === "boolean" ? (
+            <RecipeRow label="Unchanged" value={image.snapback ? "Kept from the source" : "Could not be restored"} />
+          ) : null}
           {Object.entries(image.connection_options ?? {}).map(([field, value]) => (
             <RecipeRow
               key={field}
@@ -1577,7 +1585,7 @@ function RecipePopover({
           ) : null}
         </div>
         <div className="shrink-0 border-t border-border/60 px-3 py-2.5">
-          <Button size="sm" className="w-full gap-1.5" onClick={() => onRestore(image)}>
+          <Button size="sm" className="w-full gap-1.5" onClick={() => restore()}>
             <HugeiconsIcon icon={UndoIcon} className="size-4" />
             Restore these settings
           </Button>
@@ -1587,7 +1595,7 @@ function RecipePopover({
               size="sm"
               variant="ghost"
               className="mt-1 w-full gap-1.5"
-              onClick={() => onRestore(image, true)}
+              onClick={() => restore(true)}
             >
               Restore with the enhanced prompt
             </Button>
@@ -1927,7 +1935,8 @@ export function ImagesPage({
   const imageCatalog = useImageCatalog();
   const connections = useExternalProvidersStore((s) => s.providers);
   const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
-  const { models: connectedImageModels, unreachable: unreachableComputers } = useImageConnections(active);
+  const imageConnections = useImageConnections(active);
+  const { models: connectedImageModels, unreachable: unreachableComputers } = imageConnections;
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
       connectionsEnabled
@@ -1955,7 +1964,9 @@ export function ImagesPage({
         : [],
     [connectedImageModels, connections, connectionsEnabled],
   );
-  const [externalModelId, setExternalModelId] = useState<string | null>(null);
+  const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
+  const externalModelId = runOn || null;
+  const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
   const runTarget = useRef<"connection" | undefined>(undefined);
   const external = useMemo(
     () =>
@@ -1968,6 +1979,7 @@ export function ImagesPage({
   const remote = hosted?.remote ?? null;
   const cloud = external !== null && remote === null;
   const lost = external ? null : lostComputer(unreachableComputers, externalModelId);
+  const checkingPick = !external && pickUnconfirmed(imageConnections, externalModelId);
   const [connectionChoices, setConnectionChoices] = useState<Record<string, string>>({});
   const [snapback, setSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
@@ -2514,7 +2526,7 @@ export function ImagesPage({
       }
       setExternalModelId(id);
     },
-    [applyRecipe, connectedImageModels, steps, guidance, width, height],
+    [applyRecipe, connectedImageModels, setExternalModelId, steps, guidance, width, height],
   );
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
@@ -2527,6 +2539,19 @@ export function ImagesPage({
       description: "Steps, guidance and size were set to that model's defaults.",
     });
   }, [busy, connectedImageModels, externalModelId, pickExternal]);
+  const pickGone =
+    externalModelId !== null &&
+    !external &&
+    !lost &&
+    !checkingPick &&
+    !replacedOnComputer(connectedImageModels, externalModelId);
+  useEffect(() => {
+    if (!active || busy !== null || !pickGone) return;
+    pickExternal(null);
+    toast.info("The connected model you picked is no longer available", {
+      description: "Run on is back to this computer.",
+    });
+  }, [active, busy, pickExternal, pickGone]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
     setNegativePrompt(params.negativePrompt);
     // A negative prompt in effect must be visible.
@@ -2908,6 +2933,16 @@ export function ImagesPage({
   const { before, comparing, compareProps } = useSourceCompare(comparable ? (selected?.id ?? null) : null);
   const selectedSrc = selected ? srcById[selected.id] : undefined;
   const selectedThumb = selected ? thumbById[selected.id] : undefined;
+  const stagePicture = useMemo<StagePicture | null>(
+    () =>
+      selected && {
+        id: selected.id,
+        thumb: selectedThumb,
+        read: async () =>
+          fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), MAX_UPLOAD_IMAGE_SIDE),
+      },
+    [selected, selectedThumb],
+  );
   const livePreviewSrc =
     busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
   const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
@@ -3377,16 +3412,23 @@ export function ImagesPage({
   const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
     // An unsupported tab would fall back to Create and pair these settings with Create's draft.
     const reopened = recipeWorkflowTab(image.workflow);
-    const connection = image.model_kind === "connection" ? connectionForRestore(connectedImageModels, image, externalModelId) : null;
+    // Restoring this computer's picture brings the run back here, not to a billed provider.
+    const comesHome = via === "restore" && image.model_kind !== "connection" && externalModelId !== null;
+    const localTabs = comesHome ? offeredWorkflows(null, status?.loaded ? (status.workflows ?? []) : null) : null;
+    const connection = image.model_kind === "connection" ? connectionForRestore(connectedImageModels, image, externalModelId, via === "import") : null;
     if (connection) {
       setExternalModelId(connectedModelId(connection));
       setConnectionChoices(image.connection_options ?? {});
-      setSupported(connection.remote ? workflowTabsFor(connection.remote.workflows) : [...CONNECTION_WORKFLOWS]);
-    } else if (!isWorkflowEnabled(reopened, supported)) {
+      setSupported(offeredWorkflows({ workflows: connection.remote?.workflows ?? null }, null));
+    } else if (!isWorkflowEnabled(reopened, comesHome ? localTabs : supported)) {
       toast.warning(`This image was made with ${recipeWorkflowLabel(image.workflow)}, which the loaded model cannot run`, {
         description: "Load a model that supports it, then restore its settings again.",
       });
       return false;
+    }
+    if (comesHome) {
+      setExternalModelId(null);
+      setSupported(localTabs);
     }
     const viaConnection = isCloudRun(image);
     if (!viaConnection) localRecipe.current = null;
@@ -3418,7 +3460,11 @@ export function ImagesPage({
     }
     // A Hires fix image records its output size; the Width / Height controls take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
-    const limits = connection ? sizeLimitsFrom(connectedConditioning(connection)) : sizeLimits;
+    const limits = connection
+      ? sizeLimitsFrom(connectedConditioning(connection))
+      : comesHome
+        ? sizeLimitsFrom(loadedConditioning)
+        : sizeLimits;
     const restored = restorableSize(base.width, base.height, image.workflow, limits);
     setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
     setUpscaleModel(image.upscale_model ?? null);
@@ -3467,7 +3513,7 @@ export function ImagesPage({
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
     }
-    if (reopened === "edit") setSnapback(image.snapback === true);
+    if (reopened === "edit") setSnapback(typeof image.snapback === "boolean");
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
@@ -3513,7 +3559,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, setSnapback, setSupported, changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
+  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, setSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -5446,7 +5492,7 @@ export function ImagesPage({
     loaded: status?.loaded === true,
     loading: busy === "loading",
     build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}`,
-    settings: [
+    settings: {
       cpuOffload,
       speedMode,
       transformerQuant,
@@ -5461,7 +5507,11 @@ export function ImagesPage({
       engineChoice,
       textEncoderFiles,
       vaeFile,
-    ].join("|"),
+    },
+    engaged: {
+      transformerQuant: clipPrecisionSelection(status?.transformer_quant, status?.model_kind),
+      textEncoderQuant: clipTextEncoderPrecisionSelection(status?.text_encoder_quant, status?.model_kind),
+    },
   });
 
   // INT8 / FP8 builds take LoRAs only at load: reload via the Reapply path, then generate.
@@ -6169,8 +6219,10 @@ export function ImagesPage({
   // toQueue: the runs go to the server queue instead of running here.
   const computerProblem = lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-    : null;
-  const runsHere = !external && !lost;
+    : checkingPick
+      ? "Checking the connected model…"
+      : null;
+  const runsHere = externalModelId === null;
   const handleGenerate = useCallback(async (toQueue = false) => {
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
@@ -6558,6 +6610,13 @@ export function ImagesPage({
           const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
           if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
         }
+        if (res.images.some((image) => image.snapback === false)) {
+          toast.info("Unchanged areas were not restored", {
+            id: "snapback-notice",
+            description:
+              "The edit was too faint to tell apart, changed everything, or changed the picture's shape, so it was kept as the model drew it.",
+          });
+        }
         visibleImages.forEach((image) => void ensureSrc(image));
         const detailFailed = detailerErrors(res.images);
         if (detailFailed.length > 0) {
@@ -6922,19 +6981,11 @@ export function ImagesPage({
   }, [active, busy, handleGenerate, status, workflow]);
 
   useEffect(() => {
-    if (external) {
-      setSupported(remote ? workflowTabsFor(remote.workflows) : [...CONNECTION_WORKFLOWS]);
-      return;
-    }
-    if (!status?.loaded) {
-      setSupported(null);
-      return;
-    }
-    const wf = status.workflows ?? [];
     setSupported(
-      WORKFLOW_TABS.filter((t) =>
-        wf.includes(t.requires === null ? "txt2img" : t.requires),
-      ).map((t) => t.id),
+      offeredWorkflows(
+        external && { workflows: remote?.workflows ?? null },
+        status?.loaded ? (status.workflows ?? []) : null,
+      ),
     );
   }, [external, remote, status?.loaded, status?.workflows, setSupported]);
 
@@ -7452,7 +7503,8 @@ export function ImagesPage({
             <RunTarget
               models={externalModels}
               unreachable={unreachableComputers}
-              value={external || lost ? externalModelId : null}
+              value={external || lost || checkingPick ? externalModelId : null}
+              checking={checkingPick}
               hosted={hosted}
               disabled={busy !== null}
               onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
@@ -7465,7 +7517,7 @@ export function ImagesPage({
                   label="Source image"
                   hint="The image to transform. Generation redraws it guided by your prompt; the Strength below controls how far."
                 >
-                  <ImageDropzone value={initImage} onChange={handleInitChange} cropSubject="Source image" />
+                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
                 </Field>
                 <SliderField
                   label="Strength"
@@ -7486,7 +7538,7 @@ export function ImagesPage({
                     label="Source image"
                     hint="The image to edit. After uploading, paint over the area you want to regenerate; the rest is kept."
                   >
-                    <ImageDropzone value={null} onChange={handleInitChange} />
+                    <SourceDropzone stage={stagePicture} value={null} onChange={handleInitChange} />
                   </Field>
                 ) : (
                   <>
@@ -7583,7 +7635,7 @@ export function ImagesPage({
                   label="Source image"
                   hint="The image to outpaint. The canvas grows on the selected sides and the new area is filled from your prompt; the original is kept."
                 >
-                  <ImageDropzone value={initImage} onChange={handleInitChange} cropSubject="Source image" />
+                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
                 </Field>
                 <SliderField
                   label="Expand by"
@@ -7635,7 +7687,7 @@ export function ImagesPage({
                   label="Source image"
                   hint="The image to upscale. It is enlarged by the factor below, then re-detailed at higher resolution guided by your prompt; keep the prompt describing the same content."
                 >
-                  <ImageDropzone value={initImage} onChange={handleInitChange} cropSubject="Source image" />
+                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
                 </Field>
                 <SliderField
                   label="Scale"
@@ -7665,7 +7717,7 @@ export function ImagesPage({
                   label={unifiedEdit ? `${imageWord} 1` : "Reference image"}
                   hint="A reference the model draws on (subject, style, or composition) while generating a NEW image from your prompt at the size below. Unlike Transform, it is not a redraw of this image, so there is no strength."
                 >
-                  <ImageDropzone value={initImage} onChange={handleInitChange} cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"} />
+                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"} />
                 </Field>
                 {renderAdditionalImages(
                   (i) => i + 2,
@@ -7682,7 +7734,8 @@ export function ImagesPage({
                   label={multiImageEdit ? "Image 1 (source)" : "Source image"}
                   hint="The image to edit. Describe the change in the prompt below (e.g. 'make it night', 'add a red hat', 'change the background to a beach')."
                 >
-                  <ImageDropzone
+                  <SourceDropzone
+                    stage={stagePicture}
                     value={initImage}
                     onChange={handleInitChange}
                     cropSubject={multiImageEdit ? "Image 1" : "Source image"}
@@ -7741,7 +7794,7 @@ export function ImagesPage({
                         : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
                     }
                   >
-                    <ImageDropzone value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
+                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
                   </Field>
                 )}
                 {conditioning?.localized_edit_modes?.length ? (
@@ -7811,7 +7864,7 @@ export function ImagesPage({
                         <SelectItem value="custom">Custom</SelectItem>
                       </SelectContent>
                     </Select>
-                    {editSizing === "source" && matchSizeChoosable(status?.family) && (
+                    {editSizing === "source" && matchSizeChoosable(loadedFamily) && (
                       <Select
                         value={String(matchResolution)}
                         onValueChange={(v) => setMatchResolution(Number(v))}
@@ -8565,7 +8618,7 @@ export function ImagesPage({
               key={`${painter}-${paintRound}`}
               image={initImage}
               mode={painter === "inpaint" ? "mask" : (localizedMode ?? "mask")}
-              hidden={!paintShown}
+              hidden={!paintShown || !active}
               memoryRef={painter === "inpaint" ? inpaintPaint : editPaint}
               applyMask={pendingMask}
               onMaskApplied={onMaskApplied}

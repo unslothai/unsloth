@@ -7,6 +7,7 @@ import asyncio
 import base64
 import contextvars
 import io
+import json
 import sys
 import threading
 import time
@@ -16,7 +17,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 import core.inference.diffusion_engine_router as engine_router
 import routes.inference as ri
@@ -36,7 +37,8 @@ from routes import unsloth_instance
 
 PEER = "office.test"
 KEY = "sk-unsloth-office"
-MODEL = "unsloth/Z-Image-Turbo-GGUF"
+REPO = "unsloth/Z-Image-Turbo-GGUF"
+MODEL = f"{REPO}:z-image-turbo-Q4_K_M.gguf"
 GENERATE = "/api/inference/images/generate"
 PROGRESS = "/api/inference/images/generate-progress"
 MODELS = "/api/inference/images/connected-models"
@@ -45,7 +47,7 @@ OWN = {"host": f"{PEER}:8888", "authorization": f"Bearer {KEY}"}
 OLD_HANDSHAKE = remote_unsloth.build_handshake(studio_version = "old", tools = True)
 LOADED = {
     "loaded": True,
-    "repo_id": MODEL,
+    "repo_id": REPO,
     "family": "z-image",
     "model_kind": "gguf",
     "gguf_filename": "z-image-turbo-Q4_K_M.gguf",
@@ -227,7 +229,8 @@ def test_the_loaded_model_is_listed_with_its_own_settings(studios):
     (model,) = body["models"]
     assert (model["provider_name"], model["id"]) == ("Office PC", MODEL)
     assert (model["label"], model["max_inputs"]) == ("Z-Image-Turbo Q4_K_M", 4)
-    assert model["size_limits"] == {"multiple": 32, "max_side": 1536, "max_pixels": 1536 * 1536}
+    sizes = {"multiple": 32, "max_side": 1536, "max_pixels": 1536 * 1536, "min_pixels": 0}
+    assert model["size_limits"] == sizes
     remote = model["remote"]
     assert remote["workflows"] == ["txt2img", "img2img", "inpaint", "edit"]
     assert remote["defaults"] == {"steps": 9, "guidance": 0.0, "width": 1024, "height": 1024}
@@ -250,25 +253,86 @@ def _refuse(request):
     [
         (_refuse, "could not be reached"),
         (lambda r: httpx.Response(401, json = {}), "Images need a Full access key"),
-        (lambda r: httpx.Response(302, headers = {"location": "http://evil.test/"}), None),
-        (lambda r: httpx.Response(200, json = OLD_HANDSHAKE), None),
-        (lambda r: httpx.Response(200, json = {"object": "list"}), None),
+        (
+            lambda r: httpx.Response(302, headers = {"location": "http://evil.test/"}),
+            "update Unsloth there",
+        ),
+        (lambda r: httpx.Response(404), "update Unsloth there"),
+        (lambda r: httpx.Response(200, json = OLD_HANDSHAKE), "update Unsloth there"),
+        (lambda r: httpx.Response(200, json = {"object": "list"}), "update Unsloth there"),
     ],
 )
-def test_a_computer_that_cannot_draw_is_named_with_its_reason_or_left_out(studios, answer, problem):
+def test_a_computer_that_cannot_draw_is_named_with_its_reason(studios, answer, problem):
     studios.off = answer
     body = studios.client.get(MODELS).json()
     assert body["models"] == [] and body["checking"] == []
     assert {request.url.host for request in studios.sent} == {PEER}
-    assert len(body["unreachable"]) == bool(problem)
-    for row in body["unreachable"]:
-        assert row["provider_name"] == "Office PC" and problem in row["problem"]
+    (row,) = body["unreachable"]
+    assert row["provider_name"] == "Office PC" and problem in row["problem"]
+
+
+def test_a_shared_computer_that_loads_another_model_stays_listed(studios):
+    row = ri.providers_db.list_providers()[0]
+    row.update(shared_by_owner = True, models = [REPO])
+    assert studios.client.get(MODELS).json()["models"]
+    studios.engine.model = {**studios.engine.model, "repo_id": "unsloth/Qwen-Image-2.1-GGUF"}
+    remote_unsloth_images._readings.clear()
+    body = studios.client.get(MODELS).json()
+    assert body["models"] == [] and "does not share" in body["unreachable"][0]["problem"]
+
+
+def _relay(studios, change):
+    asgi = httpx.ASGITransport(app = studios.client.app)
+
+    async def off(request):
+        return await change(request, await asgi.handle_async_request(request))
+
+    studios.off = off
+
+
+def test_one_failed_copy_costs_only_that_picture(studios):
+    copies = []
+
+    async def third_is_lost(request, response):
+        if request.url.path.endswith("/file"):
+            copies.append(1)
+            if len(copies) == 3:
+                raise httpx.ReadTimeout("gone")
+        return response
+
+    _relay(studios, third_is_lost)
+    response = _generate(studios, batch_size = 4)
+    assert (
+        response.status_code == 502
+        and "1 of 4 images could not be copied" in response.json()["detail"]
+    )
+    assert len(_files(studios, False)) == 3
+    assert _wait(lambda: len(_files(studios, True)) == 1)
+
+
+def test_a_field_recorded_another_way_there_does_not_hide_the_picture(studios):
+    async def newer(request, response):
+        if not request.url.path.endswith("/file"):
+            return response
+        image = Image.open(io.BytesIO(await response.aread()))
+        meta = json.loads(image.info[image_gallery._META_KEY])
+        info = PngImagePlugin.PngInfo()
+        info.add_text(image_gallery._META_KEY, json.dumps({**meta, "loras": [{"id": "x"}]}))
+        out = io.BytesIO()
+        image.save(out, "PNG", pnginfo = info)
+        return httpx.Response(200, content = out.getvalue())
+
+    _relay(studios, newer)
+    assert _generate(studios).status_code == 200
+    (listed,) = studios.client.get("/api/inference/images/gallery").json()["images"]
+    assert not listed["loras"]
 
 
 @pytest.mark.parametrize(
     "change, asked, code, said",
     [
         ({"engine": {"loaded": False}}, {}, 409, "No image model is loaded"),
+        ({}, {"model": f"{REPO}:z-image-base-Q4_K_M.gguf"}, 409, "now has Z-Image-Turbo"),
         ({}, {"model": "unsloth/other"}, 409, "now has Z-Image-Turbo Q4_K_M loaded"),
         ({"key": "sk-unsloth-old"}, {}, 502, "refused this connection's API key"),
         ({"fail": RuntimeError("CUDA out of memory")}, {}, 502, "Office PC: "),

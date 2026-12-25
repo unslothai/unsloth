@@ -6,6 +6,7 @@ import { formatBytes } from "@/features/hub/lib/format";
 import type { MediaScope, StarterEntry, StarterIcon } from "@/features/media-catalog/media-catalog";
 import type { StarterCard, StarterOption } from "@/features/media-catalog/starter-choice";
 import { useStarterCards } from "@/features/media-catalog/use-starter-cards";
+import { useStarterSizes } from "@/features/media-catalog/use-starter-sizes";
 import type { HostClass } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import {
   Edit03Icon,
@@ -31,12 +32,21 @@ const ICONS: Record<StarterIcon, IconSvgElement> = {
   video: Video01Icon,
 };
 
+function sizeLabel(option: StarterOption, planned: number | null | undefined): string {
+  if (option.downloaded || planned === 0) return "Already downloaded";
+  if (planned === undefined) return "Checking the download size…";
+  const bytes = planned ?? option.downloadBytes;
+  return bytes ? `About ${formatBytes(bytes)} to download` : "Needs a download";
+}
+
 function Card({
   card: { entry, option },
+  planned,
   disabled,
   onStart,
 }: {
   card: StarterCard;
+  planned: number | null | undefined;
   disabled: boolean;
   onStart: (entry: StarterEntry, option: StarterOption) => void;
 }) {
@@ -68,13 +78,7 @@ function Card({
           <span className="block truncate font-medium text-foreground" title={option.id}>
             {option.modelName}
           </span>
-          <span className="block">
-            {option.downloaded
-              ? "Already downloaded"
-              : option.downloadBytes
-                ? `About ${formatBytes(option.downloadBytes)} to download`
-                : "Needs a download"}
-          </span>
+          <span className="block">{sizeLabel(option, planned)}</span>
           <span className="block">
             {option.usesSystemMemory ? "Runs here, using system memory too" : "Fits this computer"}
           </span>
@@ -88,7 +92,7 @@ function Card({
           disabled={disabled}
           onClick={() => onStart(entry, option)}
         >
-          {option.downloaded ? "Load" : "Set up"}
+          {option.downloaded || planned === 0 ? "Load" : "Set up"}
         </Button>
       </div>
     </li>
@@ -110,6 +114,7 @@ export function StarterGallery({
 }) {
   const headingId = useId();
   const cards = useStarterCards(scope, host);
+  const sizes = useStarterSizes(scope, cards);
   if (!cards.length) return fallback;
   return (
     // The stage centres its child, which would clip the top of a list taller than it.
@@ -122,7 +127,7 @@ export function StarterGallery({
       </p>
       <ul className="mt-5 grid grid-cols-1 gap-3 @[36rem]:grid-cols-2 @[56rem]:grid-cols-3">
         {cards.map((card) => (
-          <Card key={card.entry.id} card={card} disabled={disabled} onStart={onStart} />
+          <Card key={card.entry.id} card={card} planned={sizes[card.entry.id]} disabled={disabled} onStart={onStart} />
         ))}
       </ul>
     </section>

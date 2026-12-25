@@ -26,6 +26,7 @@ import {
   choiceOptionLabel,
   type ConnectedImageModel,
   connectedChoiceValues,
+  connectionToOpen,
   lostComputer,
   runNote,
   type UnreachableComputer,
@@ -33,13 +34,12 @@ import {
 
 const LAST_CONNECTED_KEY = "unsloth_images_connected_model";
 
-function rememberedConnection(models: readonly ExternalModelOption[]): string | null {
-  let last: string | null = null;
+function lastConnected(): string | null {
   try {
-    last = localStorage.getItem(LAST_CONNECTED_KEY);
+    return localStorage.getItem(LAST_CONNECTED_KEY);
   } catch {
+    return null;
   }
-  return (models.find((m) => m.id === last) ?? models[0])?.id ?? null;
 }
 
 const isComputer = (model: ExternalModelOption) => model.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
@@ -58,6 +58,7 @@ export function RunTarget({
   models,
   unreachable,
   value,
+  checking,
   hosted,
   disabled,
   onPick,
@@ -66,6 +67,7 @@ export function RunTarget({
   models: readonly ExternalModelOption[];
   unreachable: readonly UnreachableComputer[];
   value: string | null;
+  checking: boolean;
   hosted: ConnectedImageModel | null;
   disabled: boolean;
   onPick: (id: string) => void;
@@ -86,7 +88,7 @@ export function RunTarget({
       onLocal();
       return;
     }
-    const id = rememberedConnection(models);
+    const id = connectionToOpen(models, unreachable, lastConnected());
     if (id) pick(id);
   };
   const openConnections = () => useSettingsDialogStore.getState().openDialog("connections");
@@ -154,12 +156,12 @@ export function RunTarget({
       {value !== null && (
         <>
           <Select
-            value={lost ? offKey(lost) : value}
+            value={checking ? "" : lost ? offKey(lost) : value}
             onValueChange={(id) => (id === "add" ? openConnections() : id === "computer" ? openAddComputer() : pick(id))}
             disabled={disabled}
           >
             <SelectTrigger aria-label="Connected image model" className="w-full">
-              <SelectValue />
+              <SelectValue placeholder="Checking the connection…" />
             </SelectTrigger>
             <SelectContent>
               {computers.length + unreachable.length > 0 && (

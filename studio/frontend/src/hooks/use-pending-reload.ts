@@ -3,22 +3,27 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { type LoadSettings, reloadChanges } from "@/lib/pending-reload";
+
 export function usePendingReload({
   loaded,
   loading,
   build,
   settings,
+  engaged,
 }: {
   loaded: boolean;
   loading: boolean;
   build: string;
-  settings: string;
+  settings: LoadSettings;
+  /** What the loaded build runs with, where the status reports it. */
+  engaged?: LoadSettings;
 }): boolean {
-  const [applied, setApplied] = useState<{ build: string; settings: string } | null>(null);
+  const [applied, setApplied] = useState<{ build: string; settings: LoadSettings } | null>(null);
   const latest = useRef(settings);
   useEffect(() => {
     latest.current = settings;
-  }, [settings]);
+  });
   const known = applied !== null && applied.build === build;
   useEffect(() => {
     if (!loaded || loading) {
@@ -30,5 +35,5 @@ export function usePendingReload({
     const timer = setTimeout(() => setApplied({ build, settings: latest.current }), 0);
     return () => clearTimeout(timer);
   }, [build, known, loaded, loading]);
-  return loaded && !loading && known && applied.settings !== settings;
+  return loaded && !loading && known && reloadChanges(applied.settings, settings, engaged);
 }

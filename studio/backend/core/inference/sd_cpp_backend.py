@@ -3026,6 +3026,15 @@ class _NativeRedraw:
         return overlay_with_mask(image, self.source, blur_mask(self.mask, self.mask_blur))
 
 
+def _extend_blur(mask: Any) -> int:
+    """The engine redraws the kept picture a shade off, so a hard edge shows as a box around it."""
+    from PIL import ImageOps
+
+    kept = ImageOps.invert(mask).getbbox()
+    short = min(kept[2] - kept[0], kept[3] - kept[1]) if kept else 0
+    return min(64, round(short * 0.05))
+
+
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
 
 
@@ -5857,6 +5866,7 @@ class SdCppDiffusionBackend:
         hires: Any = None,
         live_preview: Optional[bool] = None,
         mask_blur: Optional[int] = None,
+        extending: bool = False,
     ) -> dict[str, Any]:
         import tempfile
 
@@ -6030,6 +6040,8 @@ class SdCppDiffusionBackend:
                         width,
                         height,
                     )
+                    if extending and redraw.mask is not None and mask_blur is None:
+                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.mask))
                     width, height = redraw.size
                     # sd.cpp samples only this share of the steps and counts those.
                     sampled = min(int(int(steps) * redraw.strength), int(steps) - 1) + 1

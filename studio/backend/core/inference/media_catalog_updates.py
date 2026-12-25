@@ -25,6 +25,8 @@ SCHEMA_VERSION = 1
 BUNDLED_PATH = Path(__file__).resolve().parents[2] / "assets" / "media-models.json"
 CATALOG_URL = "https://raw.githubusercontent.com/unslothai/unsloth/main/studio/backend/assets/media-models.json"
 REFRESH_SECONDS = 24 * 3600.0
+# After a check that failed, as on a laptop started offline.
+RETRY_SECONDS = 3600.0
 MAX_BYTES = 512 * 1024
 TIMEOUT_SECONDS = 5.0
 DEADLINE_SECONDS = 15.0
@@ -426,7 +428,7 @@ def refresh() -> bool:
     # A cache whose list no longer parses must not be kept alive by a 304.
     held = validate(cache.get("catalog"), "dev")
     etag = cache.get("etag") if held and isinstance(cache.get("etag"), str) else None
-    changed = False
+    changed = reached = False
     try:
         body, new_etag = _fetch(etag)
         if body is not None:
@@ -437,9 +439,11 @@ def refresh() -> bool:
             if held is None or _updated_at(fresh["updated"]) >= _updated_at(held["updated"]):
                 cache.update(catalog = raw, etag = new_etag)
                 changed = True
+        reached = True
     except Exception as exc:  # noqa: BLE001 - an optional list never surfaces an error
         logger.debug("media_catalog.refresh_failed", error = str(exc))
     cache["checked_at"] = time.time()
+    cache["reached"] = reached
     _write_cache(cache)
     if changed:
         _current = None
@@ -447,10 +451,12 @@ def refresh() -> bool:
 
 
 def _refresh_due() -> bool:
-    checked = _read_cache().get("checked_at")
+    cache = _read_cache()
+    checked = cache.get("checked_at")
     if isinstance(checked, bool) or not isinstance(checked, (int, float)):
         return True
-    return not 0 <= time.time() - checked < REFRESH_SECONDS
+    wait = RETRY_SECONDS if cache.get("reached") is False else REFRESH_SECONDS
+    return not 0 <= time.time() - checked < wait
 
 
 def _refresh_in_background() -> None:
