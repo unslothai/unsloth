@@ -3,7 +3,10 @@
 
 """Which stored kernel checks a Studio update throws away."""
 
+import ast
+import json
 import types
+from pathlib import Path
 
 import pytest
 
@@ -80,3 +83,31 @@ def test_the_other_stores_still_follow_the_quant_tables(studio):
     assert pc.Namespace("int8_gemm_cfg", ()).get("cuda:0", "slot") == 1
     studio(quant = "2")
     assert pc.Namespace("int8_gemm_cfg", ()).get("cuda:0", "slot") is None
+
+
+def test_the_radeon_checks_reach_none_of_the_files_they_no_longer_follow():
+    """A check that starts to use one of them must follow it again, or an update could keep a wrong answer."""
+    here = Path(pc.__file__).parent
+    left_out = {name.removesuffix(".py") for name in pc._PROBE_SOURCES}
+    # diffusion_attention.py holds much more than the check, which runs rocm_sdpa_probe.py in a child process.
+    files = {*rdna._PARITY_SOURCES, *tiles._SOURCES, *block._SOURCES, "rocm_sdpa_probe.py"}
+    for name in sorted(files):
+        for node in ast.walk(ast.parse((here / name).read_text(encoding = "utf-8"))):
+            if isinstance(node, ast.ImportFrom):
+                used = {
+                    (node.module or "").rsplit(".", 1)[-1],
+                    *(alias.name for alias in node.names),
+                }
+            elif isinstance(node, ast.Import):
+                used = {alias.name.rsplit(".", 1)[-1] for alias in node.names}
+            else:
+                continue
+            assert not used & left_out, (name, used & left_out)
+
+
+def test_the_keys_of_every_other_store_are_unchanged(studio):
+    ns = pc.Namespace("int8_gemm_cfg", ("diffusion_probe_cache.py",))
+    ns.put("cuda:0", "slot", 1)
+    (key,) = json.loads(ns._path().read_text(encoding = "utf-8"))
+    was = dict(pc.fingerprint("cuda:0"), namespace = ns.name, source = ns._source_digest())
+    assert key == pc._key(was)
