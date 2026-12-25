@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PyPI's win_arm64 pandas as VERSION.post1, for woa-wheelhouse.yml to sign.
-
-Smart App Control refuses the unsigned files on new installs, and then nothing trains. The version must differ:
-install.ps1 takes a wheel that PyPI has too from PyPI.
-"""
+"""PyPI's win_arm64 pandas as VERSION.post1, for woa-wheelhouse.yml to sign; the version must differ or install.ps1 takes PyPI's copy."""
 
 import base64
 import hashlib
@@ -26,7 +22,6 @@ WHEELS = {
 
 
 def as_post1(wheel: bytes, version: str) -> bytes:
-    """The same wheel under VERSION.post1: only its .dist-info changes."""
     old, new = f"pandas-{version}.dist-info/", f"pandas-{version}.post1.dist-info/"
     out, rows = io.BytesIO(), []
     with (

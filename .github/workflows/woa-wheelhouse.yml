@@ -1,6 +1,5 @@
 # Builds, signs and publishes the win_arm64 wheels PyPI lacks: pyarrow (mandatory for
-# datasets) and sqlite-vec (optional, RAG), and a signed copy of PyPI's pandas, whose files
-# Smart App Control refuses. Every PE inside is Authenticode signed with
+# datasets) and sqlite-vec (optional, RAG), and a signed copy of PyPI's unsigned pandas, all signed with
 # release-desktop.yml's procedure. Dispatch only; `publish: false` by default.
 name: Windows on ARM wheelhouse
 

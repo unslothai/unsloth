@@ -139,7 +139,6 @@ Remove-Item -LiteralPath $dir -Recurse -Force
     ],
 )
 def test_our_signed_pandas_is_pinned(tmp_path, staged, pinned):
-    """A newer unsigned pandas on PyPI must not win over the copy Smart App Control accepts."""
     for tag in staged:
         (tmp_path / f"pandas-3.1.2.post1-{tag}-{tag}-win_arm64.whl").touch()
     out = _run(f"""
@@ -157,7 +156,6 @@ function substep {{ param($a, $b) }}
 @requires_pwsh
 @pytest.mark.parametrize("local", [True, False])
 def test_only_wheels_for_this_python_are_staged(tmp_path, local):
-    """The release has one pandas per Python: an install takes 10 MB of it, not 40."""
     house, wheels = tmp_path / "house", tmp_path / "wheels"
     house.mkdir()
     wheels.mkdir()
