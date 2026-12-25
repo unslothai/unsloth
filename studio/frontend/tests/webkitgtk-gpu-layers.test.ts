@@ -79,6 +79,9 @@ test("only an unscrolled welcome outside Compare drops the thread mask", () => {
   const mask = rule((s) => s.startsWith("html.tauri.render-linux[data-chat-welcome]") && s.includes(".aui-thread-viewport"));
   assert.match(mask.selector, /:not\(\[data-chat-compare\]\)/);
   assert.match(mask.selector, /\.aui-thread-viewport:not\(\[data-thread-scrolled\] \*/);
+  assert.equal(mask.decls.get("mask-image"), "none");
+  // The glass welcome animation ends on the mask where there are no scroll timelines, and animations beat this rule.
+  assert.equal(mask.decls.get("animation"), "none");
   // Exactly there its glass stays unblurred, as it is under the mask.
   const glass = rule((s) => s.startsWith("html.tauri.render-linux[data-glass][data-chat-welcome]") && s.endsWith(" :is(.unsloth-composer-surface, .glass-float-surface)"));
   assert.equal(glass.selector, `${mask.selector.replace("render-linux", "render-linux[data-glass]")} :is(.unsloth-composer-surface, .glass-float-surface)`);

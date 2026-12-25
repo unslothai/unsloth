@@ -7956,6 +7956,49 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *, .chara
   mask-repeat: no-repeat;
   --thread-masked-header-offset: var(--thread-header-offset, calc(-1 * var(--chat-header-fade-tail)));
 }
+/* A masked ancestor is the backdrop root, so the welcome composer couldn't blur; drop the mask until the view scrolls.
+   Without scroll timelines the 0s animation ends on the fade, as before. */
+html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:has(> .aui-thread-welcome-root > .aui-thread-welcome-center) {
+  mask-image: none;
+  animation: thread-welcome-header-fade linear both;
+  animation-timeline: scroll(self);
+  animation-range: 0 1px;
+}
+@keyframes thread-welcome-header-fade {
+  from { mask-image: none; }
+  to { mask-image: linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem)), linear-gradient(#000, #000); }
+}
+/* Where view timelines are, the viewport stays unmasked so the composer keeps its blur while scrolling: each block fades itself,
+   including the files panel and notices stacked above the composer surface.
+   The bottom layout's greeting fades in its own box, since its block holds the announcement card and would be its backdrop root.
+   WebKit (data-glass-layers) ignores no-clip, so it keeps the viewport fade. */
+@property --welcome-fade-cut {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+@supports (animation-timeline: view()) and (mask-clip: no-clip) {
+  html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:has(> .aui-thread-welcome-root > .aui-thread-welcome-center) {
+    animation: none;
+  }
+  html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-welcome-center > .aui-thread-welcome-spacer,
+  html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-welcome-center > .aui-thread-welcome-message:only-child > :not([data-composer-announcement]),
+  html[data-glass]:not([data-glass-layers]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-welcome-message :is(.unsloth-composer-surface, .unsloth-files-panel, .glass-float-surface, .aui-composer-root > :not(.contents), .unsloth-composer-shell > [role="status"]) {
+    mask-image: linear-gradient(to bottom, transparent calc(var(--welcome-fade-cut) - 1.5rem), #000 var(--welcome-fade-cut));
+    mask-size: 100% calc(100% + 8rem);
+    mask-position: 0 -4rem;
+    mask-repeat: repeat-x;
+    mask-clip: no-clip;
+    /* The 4rem overhang keeps rings and the greeting halo unclipped; the cut follows the viewport fade's opaque line. */
+    animation: thread-welcome-block-fade linear both;
+    animation-timeline: view(block calc(var(--thread-header-offset, -1.5rem) + 5.5rem) auto);
+    animation-range: exit-crossing 0% exit-crossing calc(100% + 8rem);
+  }
+}
+@keyframes thread-welcome-block-fade {
+  from { --welcome-fade-cut: 0%; }
+  to { --welcome-fade-cut: 100%; }
+}
 /* Non-inheriting so per-frame dock writes restyle only the viewport, not every message. */
 @property --thread-composer-clip {
 	syntax: "*";
@@ -8101,9 +8144,11 @@ html[data-glass-plain][data-glass-motion]:not([data-glass="macos"], [data-glass-
   }
 }
 /* An unscrolled welcome has nothing to fade, and on WebKitGTK the mask costs two window-sized GPU surfaces.
-   Not in Compare, where one welcome pane flags the whole page. */
+   Not in Compare, where one welcome pane flags the whole page. No animation either: without scroll timelines
+   the glass one (thread-welcome-header-fade) would put the mask back. */
 html.tauri.render-linux[data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) {
   mask-image: none;
+  animation: none;
 }
 /* The mask also hid the wallpaper from the blur of the glass in it, on every engine: keep it unblurred here too. */
 html.tauri.render-linux[data-glass][data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) :is(.unsloth-composer-surface, .glass-float-surface) {

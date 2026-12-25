@@ -104,8 +104,8 @@ class FakeDocument {
   removeEventListener(type: string, fn: Listener): void {
     this.listeners.get(type)?.delete(fn);
   }
-  fire(type: string, target: unknown): void {
-    for (const fn of this.listeners.get(type) ?? []) fn({ target });
+  fire(type: string, target: unknown, init: object = {}): void {
+    for (const fn of this.listeners.get(type) ?? []) fn({ target, ...init });
   }
   count(): number {
     return [...this.listeners.values()].reduce((n, s) => n + s.size, 0);
@@ -271,6 +271,14 @@ test("an animation holds its surface until it ends; the standing glass is never 
   const spinner = new FakeElement();
   doc.fire("animationstart", spinner);
   assert.ok(!spinner.hasAttribute(ATTR) && !sidebar.hasAttribute(ATTR), "only glass surfaces' animations count");
+  ctl.stop();
+});
+
+test("the welcome header fade starting does not pause the composer's blur", () => {
+  const { doc, ctl, sidebar, composer } = page();
+  doc.fire("animationstart", composer, { animationName: motion.SCROLL_FADE_ANIMATION });
+  assert.deepEqual(moving(composer, sidebar), [false, false]);
+  assert.match(CSS, new RegExp(`animation: ${motion.SCROLL_FADE_ANIMATION} linear both;\\s*animation-timeline: view\\(`));
   ctl.stop();
 });
 
