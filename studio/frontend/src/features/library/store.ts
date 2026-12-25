@@ -78,6 +78,18 @@ function undoEdit<T extends { id: string }>(now: T[], before: T[], after: T[] | 
   return restored;
 }
 
+/** The page asks again on every return to the window, and new objects would redraw every card. */
+export function keepUnchanged<T extends { id: string }>(next: T[], before: T[]): T[] {
+  const known = new Map(before.map((entry) => [entry.id, entry]));
+  const kept = next.map((entry) => {
+    const was = known.get(entry.id);
+    return was && JSON.stringify(was) === JSON.stringify(entry) ? was : entry;
+  });
+  return kept.length === before.length && kept.every((entry, index) => entry === before[index])
+    ? before
+    : kept;
+}
+
 // Optimistic edits: a snapshot fetched during or before an in-flight edit is dropped and
 // refetched once edits settle; a sign-out resets the count.
 let session = 0;
@@ -150,13 +162,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           new Set(items.filter((item) => item.favorite).map((item) => item.id)),
         );
         snapshots += 1;
+        const before = get();
         set({
-          items: items.map((item) =>
-            favorites.has(item.id) === item.favorite
-              ? item
-              : { ...item, favorite: !item.favorite },
+          items: keepUnchanged(
+            items.map((item) =>
+              favorites.has(item.id) === item.favorite
+                ? item
+                : { ...item, favorite: !item.favorite },
+            ),
+            before.items,
           ),
-          folders,
+          folders: keepUnchanged(folders, before.folders),
           status: "ready",
           error: null,
         });

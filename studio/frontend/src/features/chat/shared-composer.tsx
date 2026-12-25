@@ -2621,8 +2621,7 @@ export function SharedComposer({
       />
     ),
     skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
-    // Two chats at once, so this is the account-wide switch only.
-    memory: <MemoryMenuItem />,
+    memory: <MemoryMenuItem pairId={draftId} />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>

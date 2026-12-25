@@ -260,8 +260,7 @@ def window_groups(messages: list[dict]) -> list[list[dict]]:
 
 
 class Shortened(dict):
-    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
-    messages by identity must not take it for dropped."""
+    """A shorter copy. What tracks messages by identity must not take its ``source`` for dropped."""
 
     def __init__(self, message: dict, **shown):
         super().__init__(message, **shown)
@@ -650,7 +649,6 @@ _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceb
 _INCONCLUSIVE_REPLY_MARKERS = (
     "no context room left",
     "chars for the model;",
-    # A creation whose other edits were left out.
     "edit(s) of this call were not made",
 )
 
@@ -681,8 +679,7 @@ _THOUGHT_END_CHARS = 600
 
 
 def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
-    """One just-run call with its arguments compacted, and of a long thought before it only the end:
-    both give way to its result, which is what the model asked for."""
+    """The call that just ran in short, and of a long thought before it only the end."""
     shortened = compact_executed_call_arguments(messages, call_id)
     at = _last_index_with_call(shortened, call_id) if call_id else -1
     thought = shortened[at].get("reasoning_content") if at >= 0 else None
