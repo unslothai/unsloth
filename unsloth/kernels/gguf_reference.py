@@ -1003,8 +1003,9 @@ def dequantize_gguf(
 # Inductor's C++ backend fuses each decoder, its cast and the store into the output slice into one loop with bitwise
 # equal output. A type is compiled only once its eager decodes have cost more than a cold compile (seconds), so
 # short runs and one-off decodes stay eager. The compiled decoder then runs beside the eager one for a few decodes and
-# the faster stays: AVX2 CPUs gain little or lose. Windows never compiles: what Inductor builds with MSVC took 1.5 to 3x
-# the eager time on most of its CPUs, after 20 to 40 s of compiling.
+# the faster stays. Windows never compiles: PyTorch's vectorized number conversions (integer to float32, float32 to
+# bf16) are left out of its headers for MSVC, so the compiled decoder converts one value at a time and loses to the eager
+# one, after a compile of 12 to 40 s.
 # UNSLOTH_CPU_GGUF_COMPILE_DEQUANT=0 keeps every decode eager; a number sets the eager seconds before compiling, on
 # Windows too, and skips the comparison.
 # The graphs are static over fixed slices of _CPU_COMPILE_ELEMS elements and a quarter of that (the tail zero
@@ -1023,7 +1024,7 @@ def _cpu_compile_after():
     try:
         return max(0.0, float(value))
     except ValueError:
-        return None if sys.platform == "win32" else 2.0
+        return None if sys.platform == "win32" else 10.0  # about one cold compile
 
 
 def _cpu_compile_possible():
