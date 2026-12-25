@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_SD_CPP_TORCH_VAE"
 _DISABLE_TOKENS = frozenset({"0", "off", "false", "no"})
 _FORCE_TOKENS = frozenset({"1", "on", "true", "yes"})
-# Measured on x86-64 (oneDNN against ggml's F16 GEMM); aarch64 is unmeasured, so it needs the explicit switch.
+# oneDNN against ggml's F16 GEMM, 1024 px, 4 threads: Windows x64 31 s against 69 s, EPYC 9V45 25 s against 43 s,
+# but 58 s against 49 s on ARM (Neoverse N2), so aarch64 needs the explicit switch.
 _DEFAULT_MACHINES = frozenset({"x86_64", "amd64"})
 # Families whose sd.cpp VAE is the FLUX.2 AutoencoderKLFlux2 file and whose final latent is the
 # 128-channel patchified one diffusers' Flux2 pipelines decode.
@@ -46,13 +47,28 @@ STATS = {"decoded": 0, "fallback": 0}
 FOLD_STATS = {"folded": 0}
 _LOCK = threading.Lock()
 _CACHE: dict[tuple, Any] = {}
+# Files whose decoder could not be built (path, size, mtime): they keep sd.cpp's decode until the next load.
+_FAILED: set[tuple] = set()
+_EPOCH = [0]
 
 
 def enabled() -> bool:
     value = (os.environ.get(ENV) or "").strip().lower()
     if value in _DISABLE_TOKENS:
         return False
-    return value in _FORCE_TOKENS or platform.machine().lower() in _DEFAULT_MACHINES
+    return value in _FORCE_TOKENS or _measured_host()
+
+
+def _measured_host() -> bool:
+    """x86-64 Linux and Windows. Not an Intel Mac (its last PyTorch is 2.2), and not an x64 Python that Windows
+    emulates on ARM: PyTorch would run emulated there while sd-server is a native build."""
+    if platform.system() == "Darwin" or platform.machine().lower() not in _DEFAULT_MACHINES:
+        return False
+    if platform.system() != "Windows":
+        return True
+    from core.inference.wsl_host import native_machine
+
+    return native_machine() == "x86_64"
 
 
 def applies(state: Any, *, layers: Optional[int] = None) -> bool:
@@ -84,16 +100,23 @@ def _vae_config(vae_path: str) -> Optional[dict]:
     return data
 
 
-def _load_decoder(vae_path: str) -> Any:
+def _file_key(vae_path: str) -> tuple:
+    st = os.stat(vae_path)
+    return (os.path.realpath(vae_path), st.st_size, st.st_mtime_ns)
+
+
+def _load_decoder(vae_path: str, epoch: Optional[int] = None) -> Any:
+    """The cached decoder; with ``epoch`` nothing is loaded once ``release`` ran after it was read."""
     import torch
     from diffusers import AutoencoderKLFlux2
     from safetensors.torch import load_file
 
-    st = os.stat(vae_path)
     fold = _fold_enabled()
     # The fold switch is part of the key, so a same-process toggle never reuses the other decoder.
-    key = (os.path.realpath(vae_path), st.st_size, st.st_mtime_ns, fold)
+    key = (*_file_key(vae_path), fold)
     with _LOCK:
+        if epoch is not None and epoch != _EPOCH[0]:
+            return None
         vae = _CACHE.get(key)
         if vae is not None:
             return vae
@@ -194,9 +217,64 @@ def fits_host_ram(width: int, height: int) -> bool:
 
 
 def release() -> None:
-    """Drop the cached decoder (model unload): its fp32 weights would otherwise stay in host RAM."""
+    """Drop the cached decoder (model unload or switch, or a render without room for it) and give its memory back to the OS:
+    freed fp32 weights would otherwise stay with this process."""
     with _LOCK:
+        _EPOCH[0] += 1
+        held = bool(_CACHE)
         _CACHE.clear()
+        _FAILED.clear()
+    if held:
+        from core.inference.diffusion_memory import reclaim_host_memory
+        reclaim_host_memory(logger = logger)
+
+
+def check(vae_path: str) -> None:
+    """Raise when ``vae_path`` is not in the layout ``_load_decoder`` takes, from its header alone: no torch or
+    diffusers import."""
+    from safetensors import safe_open
+
+    if _file_key(vae_path) in _FAILED:
+        raise ValueError("this VAE file could not be loaded before")
+    config = _vae_config(vae_path) or {}
+    encoder = config.get("block_out_channels") or (128, 256, 512, 512)
+    decoder = config.get("decoder_block_out_channels") or encoder
+    latent = config.get("latent_channels") or 32
+    # A tensor of each part; the mid-block names tell the diffusers layout from the original FLUX one.
+    expected = {
+        "encoder.conv_in.weight": (0, encoder[0]),
+        "encoder.mid_block.resnets.0.conv1.weight": (0, encoder[-1]),
+        "decoder.conv_in.weight": (1, latent),
+        "decoder.mid_block.resnets.0.conv1.weight": (0, decoder[-1]),
+        "decoder.conv_out.weight": (1, decoder[0]),
+        "bn.running_mean": (0, latent * 4),
+        "bn.running_var": (0, latent * 4),
+    }
+    with safe_open(vae_path, framework = "numpy") as f:
+        names = set(f.keys())
+        wrong = [
+            name
+            for name, (dim, size) in expected.items()
+            if name not in names or f.get_slice(name).get_shape()[dim] != size
+        ]
+    if wrong:
+        raise ValueError(f"not a FLUX.2 VAE file in diffusers' layout: {wrong}")
+
+
+def preload(vae_path: str) -> None:
+    """Load the decoder on a thread while the server renders: importing diffusers and building it takes about
+    20 s on a slow PC. ``decode`` waits for it, and raises what it raised."""
+    epoch = _EPOCH[0]
+    if any(key[:3] == _file_key(vae_path) for key in list(_CACHE)):
+        return
+
+    def _run() -> None:
+        try:
+            _load_decoder(vae_path, epoch)
+        except Exception as exc:  # noqa: BLE001 -- decode() meets the same error and falls back
+            logger.debug("sd_cpp.torch_vae: preload failed: %s", exc)
+
+    threading.Thread(target = _run, name = "sd-cpp-torch-vae", daemon = True).start()
 
 
 def prepare(vae_path: str) -> None:
@@ -230,7 +308,11 @@ def decode(
     import torch
     from PIL import Image
 
-    vae = _load_decoder(vae_path)
+    try:
+        vae = _load_decoder(vae_path)
+    except Exception:
+        _FAILED.add(_file_key(vae_path))
+        raise
     previous = torch.get_num_threads()
     if threads and threads > 0:
         torch.set_num_threads(int(threads))
