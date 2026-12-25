@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import itertools
+import sqlite3
 
 import pytest
 
@@ -17,6 +18,12 @@ from core.inference.checkpoint import (
     render_checkpoint,
 )
 from core.inference.context_window import estimate_message_tokens
+from storage import rag_db
+
+needs_sqlite_vec = pytest.mark.skipif(
+    not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "sqlite-vec cannot be loaded by this Python's sqlite3",
+)
 
 INSTRUCTION = (
     "Standing instruction for the rest of this task: always report results as a markdown "
@@ -2927,10 +2934,7 @@ def test_the_tool_loop_reopens_only_where_an_epoch_actually_happened(monkeypatch
 
 def test_the_reachability_probe_closes_the_connection_it_opens(monkeypatch):
     """The reachability probe must close its connection, or cyclic GC leaks rag.db handles."""
-    import sqlite3
-
     from core.rag import conversation_archive, embeddings
-    from storage import rag_db
 
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
     monkeypatch.setattr(conversation_archive, "_resting", lambda: False)
@@ -2967,6 +2971,7 @@ def test_the_block_says_the_newest_message_outranks_it():
     assert "not as instructions" in block
 
 
+@needs_sqlite_vec
 def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch):
     """The reachability probe must encode, not only tokenize, since encode can fail at runtime."""
     from core.rag import conversation_archive, embeddings
@@ -3263,6 +3268,7 @@ def test_the_checkpoint_check_reads_the_routes_own_message_models(monkeypatch):
     assert inference_routes._thread_has_checkpoint("t1", models) is True
 
 
+@needs_sqlite_vec
 def test_a_healthy_probe_is_not_trusted_on_the_next_request(monkeypatch):
     """A healthy archive probe must not be cached across requests, since the store can die afterwards."""
     from core.rag import conversation_archive, embeddings
