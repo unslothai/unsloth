@@ -98,7 +98,6 @@ import {
   extractOfficeAttachmentText,
   extractPdfAttachmentText,
   getDocumentAttachmentSizeError,
-  getDocxAttachmentError,
   getPdfAttachmentTextError,
 } from "./attachment-content";
 import {
@@ -115,7 +114,7 @@ import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
 import { noteAttachmentLength } from "./attachment-length";
 import type { MessageWithFiles } from "./named-lines";
 import { readableText } from "./readable-text";
-import { type Readings, addWhileReading } from "./add-while-reading";
+import { type Readings, addWhileReading, dropReading } from "./add-while-reading";
 import { toolOnlyPlaceholder } from "./sandbox-attachments";
 import { DraftScopedAttachmentAdapter } from "./draft-attachment-adapter";
 import {
@@ -681,11 +680,12 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
   accept = "application/pdf";
   private readonly texts: Readings<PdfText> = new Map();
 
-  private async read(file: File): Promise<PdfText> {
+  private async read(file: File, signal?: AbortSignal): Promise<PdfText> {
     let unread: string | undefined;
     try {
       const text = await extractPdfAttachmentText(file, {
         password: await pdfPassword(file),
+        signal,
         onUnread: (reason) => {
           unread = reason;
         },
@@ -710,7 +710,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
-    yield* addWhileReading(file, this.texts, () => this.read(file), ({ text, unread }) => {
+    yield* addWhileReading(file, this.texts, (signal) => this.read(file, signal), ({ text, unread }) => {
       const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
       return {
         text,
@@ -730,7 +730,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
   }
 
   remove(attachment: Attachment): Promise<void> {
-    this.texts.delete(attachment.id);
+    dropReading(this.texts, attachment.id);
     return Promise.resolve();
   }
 }
@@ -869,12 +869,10 @@ class DocxAttachmentAdapter extends ReadDocumentAdapter {
   protected label = () => "DOCX";
 
   protected async read(file: File): Promise<string> {
-    const refusal = await getDocxAttachmentError(file);
-    if (refusal) throw new Error(await officeFileError(file, refusal));
     try {
       return await extractDocxAttachmentText(file);
-    } catch {
-      throw new Error(await officeFileError(file, `DOCX file could not be read: ${file.name}`));
+    } catch (cause) {
+      throw new Error(await officeFileError(file, (cause as Error).message));
     }
   }
 }
@@ -3311,7 +3309,7 @@ function useStudioRuntimeAdapters(
           text,
           new HtmlAttachmentAdapter(),
           largeFallback(new PDFAttachmentAdapter()),
-          largeFallback(new DocxAttachmentAdapter()),
+          new DocxAttachmentAdapter(),
           largeFallback(new OfficeAttachmentAdapter()),
           new ToolOnlyAttachmentAdapter(detached),
         ]),
