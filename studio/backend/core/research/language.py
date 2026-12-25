@@ -25,7 +25,7 @@ _ENGLISH_WORDS = frozenset(
 )
 # Common words of other languages that are not English words or parts of well-known names.
 _FOREIGN_WORDS = frozenset(
-    "auf bei bitte dem durch ein eine einem einen einer gegen gibt ich ist kann kostet nach nicht "
+    "auf bei bitte dem diese diesen dieser dieses durch ein eine einem einen einer gegen gibt ich ist kann kostet nach nicht "
     "oder recherchiere sich sind soll und untersuche vergleich vergleiche warum wann welche welcher "
     "welches wie wir zum zur "
     "avec cette combien comparez dans fais pourquoi quel quelle quelles quels qui sont une "
@@ -76,23 +76,23 @@ def _plain(word: str) -> str:
     return unicodedata.normalize("NFKD", word).encode("ascii", "ignore").decode()
 
 
-def _has_accents(words: list[str], known: set[str]) -> bool:
+def _is_foreign(words: list[str], known: set[str]) -> bool | None:
+    """None when only an accent hints at it: "naïve" is English too."""
     # A question may spell "São Paulo" without its accent.
-    plain = {_plain(word) for word in known} - {""}
-    return any(not w.isascii() and w not in known and _plain(w) not in plain for w in words)
+    known = known | {_plain(word) for word in known}
+    new = {word for word in words if word not in known and _plain(word) not in known}
+    accents = {word for word in new if not word.isascii()}
+    plain = {_plain(word) for word in new}
+    # Nothing is left of a word in another script.
+    if "" in plain or plain & _FOREIGN_WORDS:
+        return True
+    if len(new & _NAME_WORDS) + bool(accents) > 1 or len(accents) > 2:
+        return True
+    return None if accents else False
 
 
-def _is_foreign(words: list[str], known: set[str]) -> bool:
-    new = set(words) - known
-    return (
-        _has_accents(words, known)
-        or not _FOREIGN_WORDS.isdisjoint(new)
-        or len(_NAME_WORDS & new) > 1
-    )
-
-
-def _is_english(message: str, question: str) -> bool:
-    """English shares its small words, and its topic with an English ``question``; names alone do not."""
+def _is_english(message: str, question: str) -> bool | None:
+    """English shares its small words, and its topic with an English ``question``; None when unsure."""
     known = _known_words(question)
     message = _URL.sub(" ", message)
     # One English sentence is enough: the rest may be a quote.
@@ -115,11 +115,14 @@ def _is_english(message: str, question: str) -> bool:
     words = _words(message)
     share = _english_share(words, known)
     # Terse English scores low too, so something must show the other language.
-    return share >= 0.4 or not _is_foreign(words, known)
+    if share >= 0.4:
+        return True
+    foreign = _is_foreign(words, known)
+    return None if foreign is None else not foreign
 
 
-def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
-    """What the user wrote, cut to show its language, or "" when it reads as English."""
+def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> tuple[str, bool]:
+    """What the user wrote, cut to show its language, "" for English; and whether to rule English out."""
     said = message
     for turn in reversed(earlier):
         if len(_words(said)) >= 4 or not said.isascii():
@@ -127,12 +130,14 @@ def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str
         # "Yes please" does not show a language.
         if turn["role"] == "user":
             said = f"{turn['content']}\n{said}"
-    if _is_english(said, question):
-        return ""
-    if len(said) <= _MAX_OWN_WORDS_CHARS:
-        return said
-    # The cut could hide "answer in English".
-    if names_english(said):
-        return ""
-    half = _MAX_OWN_WORDS_CHARS // 2
-    return f"{said[:half]}\n...\n{said[-half:]}"
+    english = _is_english(said, question)
+    if english:
+        return "", False
+    asks_for_english = names_english(said)
+    if len(said) > _MAX_OWN_WORDS_CHARS:
+        # The cut could hide "answer in English".
+        if asks_for_english:
+            return "", False
+        half = _MAX_OWN_WORDS_CHARS // 2
+        said = f"{said[:half]}\n...\n{said[-half:]}"
+    return said, english is False and not asks_for_english

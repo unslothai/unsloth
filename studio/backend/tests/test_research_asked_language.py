@@ -310,7 +310,6 @@ def test_only_the_language_prompt_takes_room_from_the_evidence(tmp_path, monkeyp
     "message, question",
     [
         (GERMAN, "Analyze the feasibility and costs of a balcony power plant in Berlin."),
-        ("Balkonkraftwerk Förderung Berlin 2026", "What is the current funding in Berlin?"),
         (
             "Vaut-il mieux acheter ou louer un appartement à Lyon en 2026 ?",
             "Compare the pros and cons of buying and renting in Lyon, France.",
@@ -350,7 +349,7 @@ def test_only_the_language_prompt_takes_room_from_the_evidence(tmp_path, monkeyp
 )
 def test_requests_in_other_languages_are_recognized(message, question):
     from core.research.language import own_words
-    assert own_words(message, question, []) == message
+    assert own_words(message, question, []) == (message, True)
 
 
 @pytest.mark.parametrize(
@@ -396,14 +395,33 @@ def test_requests_in_other_languages_are_recognized(message, question):
 )
 def test_english_requests_are_left_alone(message, question):
     from core.research.language import own_words
-    assert own_words(message, question, []) == ""
+    assert own_words(message, question, []) == ("", False)
+
+
+@pytest.mark.parametrize(
+    "message, question",
+    [
+        (
+            "Compare naïve versus memory-optimized attention",
+            "Analyze the trade-offs between standard and memory-efficient attention.",
+        ),
+        ("Balkonkraftwerk Förderung Berlin 2026", "What is the current funding in Berlin?"),
+    ],
+)
+def test_one_accent_does_not_rule_english_out(tmp_path, monkeypatch, message, question):
+    prompts = _prompts(tmp_path, monkeypatch, message, question)
+
+    for phase in ("planning", "synthesis"):
+        prompt = prompts[phase][-1]["content"]
+        assert f"<user_message>\n{message}\n</user_message>" in prompt
+        assert "not in English" not in prompt
 
 
 @pytest.mark.parametrize(
     "first, reply, expected",
     [
-        (GERMAN, "ja bitte", f"{GERMAN}\nja bitte"),
-        ("Is a balcony power plant worth it in Berlin?", "yes please", ""),
+        (GERMAN, "ja bitte", (f"{GERMAN}\nja bitte", True)),
+        ("Is a balcony power plant worth it in Berlin?", "yes please", ("", False)),
     ],
 )
 def test_a_short_reply_takes_its_language_from_the_chat(first, reply, expected):
