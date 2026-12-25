@@ -2988,3 +2988,33 @@ def test_a_folded_active_cache_copy_still_wins_when_loadable(tmp_path, monkeypat
 
     pick = mas.resolve_local_media_model(repo, task = mas.IMAGE_TASK)
     assert pick is not None and pick.model_path == str(active_snapshot)
+
+
+@pytest.mark.parametrize("owner, media", [(arb.DIFFUSION, "image"), (arb.VIDEO, "video")])
+def test_an_unload_by_token_stops_a_switch_load_still_in_preflight(monkeypatch, owner, media):
+    from core.inference import chat_swap_kv, media_auto_switch
+
+    evicted = []
+
+    async def scenario():
+        entered, go = asyncio.Event(), asyncio.Event()
+
+        async def slow_setup(owner, pick, subject, hf_token, load_token):
+            entered.set()
+            await go.wait()
+            chat_swap_kv.run_unless_load_cancelled("cancelled", evicted.append, "chat")
+
+        monkeypatch.setattr(media_auto_switch, "_start_load", slow_setup)
+        load = asyncio.ensure_future(
+            media_auto_switch._start_named_load(owner, None, "s", None, "mine")
+        )
+        await entered.wait()
+        account = chat_swap_kv._account_id()
+        assert chat_swap_kv.cancel_preparing_loads(media, account, load_token = "other") == 0
+        assert chat_swap_kv.cancel_preparing_loads(media, account, load_token = "mine") == 1
+        go.set()
+        with pytest.raises(RuntimeError, match = "cancelled"):
+            await load
+
+    asyncio.run(scenario())
+    assert evicted == []

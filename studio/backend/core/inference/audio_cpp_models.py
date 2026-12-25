@@ -769,6 +769,9 @@ _MULTI_FILE_PACKAGE = "This model ships as a multi-file package Unsloth Studio c
 PACKAGE_INCOMPLETE = "This repository does not publish every file this model package needs."
 LOCAL_PACKAGE_INCOMPLETE = "This model needs the other files of its package in the same folder."
 
+# For a model that designs its voice from a description, when the request gives none.
+DEFAULT_VOICE_DESCRIPTION = "A warm, clear, natural adult voice speaking at a relaxed pace."
+
 _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
     # eSpeak-ng is linked statically (GPL-3.0-or-later) in the Unsloth bundles.
     AudioCppFamily("kokoro_tts", "tts", needs_espeak = True),
@@ -818,11 +821,7 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
         "moss_voicegen",
         "tts",
         server_task = "vdes",
-        request_defaults = {
-            "options": {
-                "instruct": "A warm, clear, natural adult voice speaking at a relaxed pace."
-            }
-        },
+        request_defaults = {"options": {"instruct": DEFAULT_VOICE_DESCRIPTION}},
     ),
     # Music generation.
     AudioCppFamily(
@@ -1206,11 +1205,7 @@ def family_policy(
                 family,
                 "tts",
                 server_task = "vdes",
-                request_defaults = {
-                    "options": {
-                        "instruct": "A warm, clear, natural adult voice speaking at a relaxed pace."
-                    }
-                },
+                request_defaults = {"options": {"instruct": DEFAULT_VOICE_DESCRIPTION}},
             )
         if "customvoice" in text or "custom-voice" in text:
             # A speaker is mandatory: the package's spk_id table.

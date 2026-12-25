@@ -5806,11 +5806,11 @@ export function createOpenAIStreamAdapter(
         createImageEnabled &&
         supportsStudioToolsForThisTurn &&
         !hostedImageGenerationForThisTurn;
-      // Not forced, so with no image model the turn answers in text; a resident video model still renders.
+      // Not forced, so with no image model the turn answers in text; a resident video model or use_library_model still renders.
       let createImageModelMissing = false;
       const createImageHasNoModel = () => {
         createImageModelMissing = true;
-        if (runtime.localVideoModelReady) return;
+        if (runtime.localVideoModelReady || runtime.localImageSwapReady) return;
         toast.info("No image model is loaded for Create image", {
           description: "This reply is text only. Pick one from + > Create image.",
         });
@@ -5867,6 +5867,7 @@ export function createOpenAIStreamAdapter(
         supportsTools: supportsStudioToolsForThisTurn,
         localImageModelReady: runtime.localImageModelReady,
         localVideoModelReady: runtime.localVideoModelReady,
+        localImageSwapReady: runtime.localImageSwapReady,
       });
       const localMediaTools = createImageTurnTools(residentMediaTools, {
         serverId: createImageServerId,

@@ -26,6 +26,7 @@ type MediaState = {
   supportsBuiltinImageGeneration: boolean;
   localImageModelReady: boolean;
   localVideoModelReady: boolean;
+  localImageSwapReady: boolean;
   createImageEnabled: boolean;
 };
 
@@ -50,6 +51,7 @@ const LOCAL: MediaState = {
   supportsBuiltinImageGeneration: false,
   localImageModelReady: true,
   localVideoModelReady: false,
+  localImageSwapReady: false,
   createImageEnabled: true,
 };
 const HOSTED: MediaState = { ...LOCAL, supportsBuiltinImageGeneration: true };
@@ -73,6 +75,19 @@ test("a hosted image model keeps its builtin; a local turn sends the loaded medi
   for (const state of [LOCAL, HOSTED, { ...LOCAL, localVideoModelReady: true }]) {
     assert.ok(!localMediaToolsForTurn(state).includes("image_generation"));
   }
+});
+
+test("Switch model by request offers use_library_model with no image model loaded", () => {
+  const SWAP = { ...LOCAL, localImageModelReady: false, localImageSwapReady: true };
+  assert.deepEqual(localMediaToolsForTurn(SWAP), ["use_library_model"]);
+  assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, localImageSwapReady: true }), [
+    "generate_image",
+    "use_library_model",
+  ]);
+  assert.equal(localImageTool(SWAP), true);
+  assert.deepEqual(localMediaToolsForTurn({ ...SWAP, createImageEnabled: false }), []);
+  assert.deepEqual(localMediaToolsForTurn({ ...SWAP, supportsTools: false }), []);
+  assert.deepEqual(localMediaToolsForTurn({ ...SWAP, supportsBuiltinImageGeneration: true }), []);
 });
 
 test("hosted wins over the local tool", () => {
@@ -172,6 +187,11 @@ test("an Images tool completion refreshes a composer that returned during a swap
   assert.deepEqual(localMediaToolsForTurn({ ...runtime.getState(), createImageEnabled: true }), []);
 
   notifyChatImageToolSettled({ type: "tool_end", tool_name: "generate_image" });
+  assert.deepEqual(localMediaToolsForTurn({ ...runtime.getState(), createImageEnabled: true }), ["generate_image"]);
+
+  // use_library_model can unload the resident image model, so it refreshes too.
+  runtime.getState().setLocalMediaModelsReady({ image: false, video: false });
+  notifyChatImageToolSettled({ type: "tool_end", tool_name: "use_library_model" });
   assert.deepEqual(localMediaToolsForTurn({ ...runtime.getState(), createImageEnabled: true }), ["generate_image"]);
 
   unsubscribe();

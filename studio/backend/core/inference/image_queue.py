@@ -184,6 +184,10 @@ class ImageGenerationQueue:
         for stale in finished[:-MAX_FINISHED_PER_ACCOUNT]:
             self._jobs.remove(stale)
 
+    def pending_count(self) -> int:
+        """Every account's running and waiting jobs."""
+        return sum(1 for job in self._jobs if job.status not in FINISHED)
+
     def waiting(self) -> list[ImageJob]:
         queued = [job for job in self._jobs if job.status == QUEUED]
         if len({job.account_id for job in queued}) < 2 or not _turns_on():

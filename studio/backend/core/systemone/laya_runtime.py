@@ -13,6 +13,7 @@ import logging
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,9 @@ _import_lock = threading.Lock()
 _generation = 0
 # Bumped by every unload from outside a load, so a load that finishes after one never publishes.
 _unloads = 0
+# Numbers each load started; a caller that set ``started_loads`` gets the numbers of its own.
+_load_id = 0
+started_loads: ContextVar[list[int] | None] = ContextVar("systemone_started_loads", default = None)
 _last_used = 0.0
 _idle_timer: threading.Timer | None = None
 _fallback_reason: str | None = None
@@ -1781,7 +1785,7 @@ def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
 
 
 def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threading.Thread | None:
-    global _loader, _loading
+    global _loader, _loading, _load_id
     # Asked before _state_lock: the training backend takes its own lock.
     _clef_blocked_by_training(checkpoint)
     misplaced = _misplaced()
@@ -1833,6 +1837,10 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
             target = _load, args = (checkpoint, unloads), name = "systemone-load", daemon = True
         )
         _loader.start()
+        _load_id += 1
+        started = started_loads.get()
+        if started is not None:
+            started.append(_load_id)
         return _loader
 
 
@@ -2630,10 +2638,13 @@ def status() -> dict[str, Any]:
         }
 
 
-def unload(reload_after_training: bool = False) -> bool:
+def unload(reload_after_training: bool = False, load_id: int | None = None) -> bool:
+    """With ``load_id``, a no-op once another load has started since that one."""
     global _agent, _loaded, _device_name, _failure, _generation, _unloads
     # _state_lock too: a load publishes under it, so it can never land just after this unload.
     with _run_lock, _state_lock:
+        if load_id is not None and load_id != _load_id:
+            return False
         agent, was_loaded, checkpoint = _agent, _agent is not None, _loaded
         _agent = _loaded = _device_name = None
         _failure = None

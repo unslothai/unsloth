@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.swap_hold import SwapLock
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -54,15 +55,15 @@ _kv_resume = None
 _unload_kv: list = []
 _loaded_by = None
 # Process-wide, not per-loop: the backend slot is shared across every event loop.
-_lifecycle_lock = threading.Lock()
+_lifecycle_lock = SwapLock()
 
 
-_load_lock = threading.Lock()
+_load_lock = SwapLock()
 
 
 @contextlib.asynccontextmanager
 async def _unload_gate(
-    cancel_event: threading.Event | None = None, lock: threading.Lock = _lifecycle_lock
+    cancel_event: threading.Event | None = None, lock: SwapLock = _lifecycle_lock
 ):
     # Poll a non-blocking acquire so the wait stays off the loop and a cancel never leaks the gate.
     acquired = False

@@ -415,13 +415,15 @@ class StudioChat:
         from routes.inference import get_llama_cpp_backend
         return get_llama_cpp_backend()
 
-    async def snapshot(self) -> Optional[ChatSnapshot]:
+    async def snapshot(self, *, needs_vram: bool = True) -> Optional[ChatSnapshot]:
+        """None when there is no chat model to swap; with ``needs_vram``, also when unloading it frees no VRAM."""
         from core.inference import model_slots
         from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
 
         llama = self._llama()
         if llama.is_loaded and (
-            getattr(llama, "_native_grant_backed", False) or getattr(llama, "holds_no_vram", False)
+            getattr(llama, "_native_grant_backed", False)
+            or (needs_vram and getattr(llama, "holds_no_vram", False))
         ):
             return None
         if list(model_slots.slots):

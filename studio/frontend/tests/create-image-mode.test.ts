@@ -249,7 +249,7 @@ test("Create image with no image model answers in text instead of blocking the s
   );
   assert.match(
     adapter,
-    /const createImageHasNoModel = \(\) => \{\s*createImageModelMissing = true;\s*if \(runtime\.localVideoModelReady\) return;\s*toast\.info\("No image model is loaded for Create image"/,
+    /const createImageHasNoModel = \(\) => \{\s*createImageModelMissing = true;\s*if \(runtime\.localVideoModelReady \|\| runtime\.localImageSwapReady\) return;\s*toast\.info\("No image model is loaded for Create image"/,
   );
 });
 
@@ -553,7 +553,7 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
   assert.match(
     toggle,
-    /if \(!enabled && \(runtime\.localImageModelReady \|\| runtime\.localVideoModelReady\)\) \{\s*turnOnCreateImage\(\);/,
+    /if \(\s*!enabled &&\s*\(runtime\.localImageModelReady \|\|\s*runtime\.localVideoModelReady \|\|\s*runtime\.localImageSwapReady\)\s*\) \{\s*turnOnCreateImage\(\);/,
   );
   assert.match(
     toggle,

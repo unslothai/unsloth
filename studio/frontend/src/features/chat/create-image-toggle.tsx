@@ -81,9 +81,15 @@ export function CreateImageMenuItem() {
           else turnOnCreateImage();
           return;
         }
-        // A resident video model renders too (generate_video), with no image model to pick.
+        // A resident video model renders too (generate_video), and use_library_model runs any
+        // downloaded model: neither needs an image model picked first.
         const runtime = useChatRuntimeStore.getState();
-        if (!enabled && (runtime.localImageModelReady || runtime.localVideoModelReady)) {
+        if (
+          !enabled &&
+          (runtime.localImageModelReady ||
+            runtime.localVideoModelReady ||
+            runtime.localImageSwapReady)
+        ) {
           turnOnCreateImage();
           return;
         }

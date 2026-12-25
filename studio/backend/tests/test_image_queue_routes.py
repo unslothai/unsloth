@@ -685,6 +685,30 @@ def test_another_clients_run_does_not_release_a_sequence_hold(client, monkeypatc
         assert order == ["a1", "b1", "a2", "queued"]
 
 
+def test_a_job_posted_while_a_swap_holds_the_gate_waits_for_it(gated):
+    """Pinned to the swap's temporary model, the job would fail once that model is unloaded."""
+    from core.inference import media_keepwarm
+    from core.inference.gpu_arbiter import DIFFUSION
+
+    client, gates, _, _ = gated
+    gate = media_keepwarm._TRACKERS[DIFFUSION].gate
+    answers = []
+    assert gate.acquire(blocking = False)
+    post = threading.Thread(
+        target = lambda: answers.append(client.post(QUEUE, json = {"prompt": "one"}))
+    )
+    try:
+        post.start()
+        time.sleep(0.3)
+        assert answers == [] and _jobs(client) == []
+    finally:
+        gate.release()
+    post.join(5)
+    assert answers[0].status_code == 200
+    _gate(gates, "one").set()
+    _wait(client, lambda jobs: _by_prompt(jobs)["one"]["status"] == "done")
+
+
 def test_a_second_account_waits_for_one_picture_not_for_the_whole_queue(gated, monkeypatch):
     from models.inference import DiffusionGenerateRequest
     from utils.account_context import AccountContext, arun_as

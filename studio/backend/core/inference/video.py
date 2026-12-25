@@ -43,6 +43,7 @@ import tempfile
 import threading
 import weakref
 from utils.account_context import account_thread, current_account, current_account_id, run_as
+from utils.multi_model_settings import carry_multi_model_mode
 import time
 import types
 from dataclasses import dataclass, field
@@ -9669,7 +9670,7 @@ class VideoBackend:
             (transformer_cache, transformer_cache_threshold),
         )
         account_thread(
-            target = carry_load_budget(hub_replay.carry(self._run_load)),
+            target = carry_multi_model_mode(carry_load_budget(hub_replay.carry(self._run_load))),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,

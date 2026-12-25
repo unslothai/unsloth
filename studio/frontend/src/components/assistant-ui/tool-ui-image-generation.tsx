@@ -28,6 +28,7 @@ import {
   type SandboxFile,
   sandboxFilePath,
 } from "./sandbox-files";
+import { ToolFallback } from "./tool-fallback";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
 import {
   ToolFallbackContent,
@@ -666,3 +667,20 @@ export const VideoGenerationToolUI = memo(
   VideoGenerationToolUIImpl,
 ) as unknown as ToolCallMessagePartComponent;
 VideoGenerationToolUI.displayName = "VideoGenerationToolUI";
+
+// The image or video card for a render; any other kind (an answer, speech, a track) is a plain tool card.
+const LibraryModelToolUIImpl: ToolCallMessagePartComponent = (props) => {
+  const media = sandboxMediaResult(props.result);
+  if (media?.files?.some((file) => VIDEO_FILE.test(file.name))) {
+    return <VideoGenerationToolUI {...props} />;
+  }
+  if (media?.images?.length) {
+    return <ImageGenerationToolUI {...props} />;
+  }
+  return <ToolFallback {...props} />;
+};
+
+export const LibraryModelToolUI = memo(
+  LibraryModelToolUIImpl,
+) as unknown as ToolCallMessagePartComponent;
+LibraryModelToolUI.displayName = "LibraryModelToolUI";

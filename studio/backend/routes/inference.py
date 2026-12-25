@@ -196,6 +196,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference import model_slots
+from core.inference import swap_hold
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
@@ -6079,8 +6080,10 @@ async def _await_disconnect_then_cancel_task(request, task: asyncio.Task) -> Non
 
 async def _await_stt_disconnect_then_cancel(request, sidecar, cancel_event) -> None:
     """Cancel this sidecar request, including a model load still starting."""
+    # An in-process request (a chat tool, a scheduled task) is stopped by its event, not a disconnect.
+    stop = getattr(getattr(request, "state", None), "generation_cancel_event", None)
     try:
-        while not await request.is_disconnected():
+        while not (stop is not None and stop.is_set()) and not await request.is_disconnected():
             await asyncio.sleep(0.1)
         await asyncio.to_thread(sidecar.cancel_transcription, cancel_event)
     except asyncio.CancelledError:
@@ -10916,6 +10919,9 @@ _auto_switch_locks_guard = threading.Lock()
 
 
 def _auto_switch_lock() -> asyncio.Lock:
+    if swap_hold.covers(_auto_switch_process_lock):
+        # A request waiting for the hold can have the loop's lock; the hold keeps other switches out.
+        return asyncio.Lock()
     loop = asyncio.get_running_loop()
     # WeakKeyDictionary mutation is not thread-safe.
     with _auto_switch_locks_guard:
@@ -10926,8 +10932,8 @@ def _auto_switch_lock() -> asyncio.Lock:
 
 
 # Process-wide gate: the asyncio lock is per loop but the model slot is process-wide.
-# threading.Lock, not RLock: it may be released from a different thread.
-_auto_switch_process_lock = threading.Lock()
+# Not an RLock: it may be released from a different thread.
+_auto_switch_process_lock = swap_hold.SwapLock()
 
 
 async def _acquire_swap_gate() -> None:
@@ -62462,6 +62468,10 @@ def _get_image_queue():
     return _image_queue
 
 
+def queued_image_count() -> int:
+    return _image_queue.pending_count() if _image_queue is not None else 0
+
+
 def _image_queue_job(
     queue,
     job,
@@ -62533,7 +62543,9 @@ async def enqueue_diffusion_image(
     queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
+    from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import QueueFull
+    from core.inference.media_keepwarm import admission_gate
 
     if request.provider_id:
         raise HTTPException(
@@ -62544,19 +62556,23 @@ async def enqueue_diffusion_image(
         raise HTTPException(
             status_code = 400, detail = "An XY grid generates directly; it cannot be queued."
         )
-    status = await asyncio.to_thread(get_active_diffusion_engine().status)
-    if account_access.managed_account():
-        await asyncio.to_thread(account_access.require_media_generation_access, status, "diffusion")
-        await asyncio.to_thread(account_access.require_media_adapters, request)
-    load = _resident_load(status)
-    if load is None:
-        raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
-    _note_image_account()
-    queue = _get_image_queue()
-    try:
-        job = queue.enqueue(current_account(), request, load)
-    except QueueFull as exc:
-        raise HTTPException(status_code = 409, detail = str(exc))
+    # Gated like a direct generate: a job must not be pinned to a model a chat's swap is about to unload.
+    async with admission_gate(DIFFUSION):
+        status = await asyncio.to_thread(get_active_diffusion_engine().status)
+        if account_access.managed_account():
+            await asyncio.to_thread(
+                account_access.require_media_generation_access, status, "diffusion"
+            )
+            await asyncio.to_thread(account_access.require_media_adapters, request)
+        load = _resident_load(status)
+        if load is None:
+            raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
+        _note_image_account()
+        queue = _get_image_queue()
+        try:
+            job = queue.enqueue(current_account(), request, load)
+        except QueueFull as exc:
+            raise HTTPException(status_code = 409, detail = str(exc))
     return _image_queue_job(queue, job)
 
 

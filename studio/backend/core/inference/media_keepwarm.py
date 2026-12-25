@@ -15,6 +15,7 @@ import time
 from typing import Any, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, VIDEO, release_if
+from core.inference.swap_hold import SwapLock
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -27,7 +28,7 @@ class _Tracker:
         self.owner = owner
         self._lock = threading.Lock()
         # Held across the idle check AND the unload, so a request cannot start in between.
-        self.gate = threading.Lock()
+        self.gate = SwapLock()
         self._inflight = 0
         # Requests blocked on the gate but not yet counted in _inflight (see llama_keepwarm).
         self._pending = 0
