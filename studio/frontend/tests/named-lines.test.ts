@@ -10,6 +10,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 const rows = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}_${i + 1}`).join("\n");
 const file = (name: string, text: string, pasted = false) => ({
+  type: "document",
   content: [{ type: "text", text: attachmentContentText(name, text, pasted) }],
 });
 const user = (text: string, ...attachments: ReturnType<typeof file>[]) => ({
@@ -140,6 +141,15 @@ test("a follow-up reads the file sent before", () => {
   const notes = file("notes.txt", rows("note", 20));
   assert.deepEqual(added(first, user("And this?", notes), user("line 12?")), [["notes.txt", row(12, "note")]]);
   assert.deepEqual(added(first, user("And this?", notes), user("line 12 of app.py?")), lines(row(12)));
+  const notebook = file("a.ipynb", rows("cell", 100));
+  const paste = file("Paste.txt", rows("paste", 100), true);
+  assert.deepEqual(added(first, user("Explain line 12 of this notebook", notebook)), []);
+  assert.deepEqual(added(first, user("Explain line 12 of this notebook", paste, notebook)), []);
+  assert.deepEqual(added(first, user("And this?", notebook), user("And line 12?")), []);
+  assert.deepEqual(added(first, user("And this?", notebook), user("line 12 of app.py?")), lines(row(12)));
+  const comments = { type: "document", content: [{ type: "text", text: '<document_annotations file="app.py">\n1. x\n</document_annotations>' }] };
+  const picture = { type: "image", content: [{ type: "text", text: "a.png" }] };
+  assert.deepEqual(added(first, user("Fix line 12", comments, picture)), lines(row(12)));
   const edited = file("app.py", rows("new", 100));
   assert.deepEqual(added(first, user("Now?", edited), user("line 12?")), [["app.py", row(12, "new")]]);
   const aside = [user("And line 12?")];
@@ -203,6 +213,9 @@ test("an error message about another file adds none of its lines", () => {
     "died at build.pl line 12.",
     "What does line 12 of other.py do?",
     "other.py:12: error",
+    "What does line 12 of app.py.bak do?",
+    'File "/srv/app.py.orig", line 12, in run',
+    "app.py.bak: line 12: bad",
     'File "/srv/myapp.py", line 12, in run',
   ]) {
     assert.deepEqual(added(user(message, code)), [], message);

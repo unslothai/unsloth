@@ -207,7 +207,7 @@ function wrappedFile(text: string): TextFile | null {
     name,
     pasted: tag === "pasted_text",
     lines: lazy(() => body.replace(/\r?\n$/, "").split(/\r?\n/)),
-    mention: lazy(() => `(?<!${NAME_CHAR}|[.-])${escapeRegExp(plainText(name))}(?!${NAME_CHAR})`),
+    mention: lazy(() => `(?<!${NAME_CHAR}|[.-])${escapeRegExp(plainText(name))}(?!${NAME_CHAR}|\\.[\\p{L}\\p{N}])`),
   };
 }
 
@@ -216,7 +216,10 @@ function namesAnotherFile(before: string, after: string): boolean {
   if (/$(?<=["'][^"']+["'], ?)/.test(before)) return true;
   const preceding = /$(?<=([^\s"'`()<>]+)["'`)]*[,:]?(?: (?:on|at))? ?)/.exec(before)?.[1] ?? "";
   const following = /^["'`)\s:,]*(?:\p{L}+ )?["'`(]*([^\s"'`()<>,;:?!]+)/u.exec(after)?.[1] ?? "";
-  return isTextAttachmentName(preceding.replace(/[,:]+$/, "")) || isTextAttachmentName(following.replace(/\.$/, ""));
+  // app.py.bak is a file too.
+  return [preceding.replace(/[,:]+$/, ""), following.replace(/\.$/, "")].some(
+    (name) => isTextAttachmentName(name) || isTextAttachmentName(name.replace(/\.\w+$/, "")),
+  );
 }
 
 type Placed = { start: number; end: number };
@@ -326,12 +329,17 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
   let files: TextFile[] = [];
   let current: TextFile[] = [];
   const readFiles = (message: MessageWithFiles) => {
-    const own = (message.attachments ?? [])
-      .flatMap((attachment) => textsOf((attachment as { content?: readonly unknown[] }).content))
-      .flatMap((text) => wrappedFile(text) ?? []);
-    if (own.length === 0) return;
+    const documents = ((message.attachments ?? []) as { type?: string; content?: readonly unknown[] }[])
+      .filter(({ type }) => type === "document")
+      .flatMap(({ content }) => textsOf(content))
+      .filter((text) => text && !text.startsWith("<document_annotations "));
+    if (documents.length === 0) return;
+    const read = documents.map(wrappedFile);
+    const own = read.filter((file) => file !== null);
     files = [...files.filter((file) => !own.some(({ name }) => name === file.name)), ...own];
-    current = own.some((file) => !file.pasted) ? own.filter((file) => !file.pasted) : own;
+    const attached = own.filter((file) => !file.pasted);
+    // "line 90" right after a notebook or PDF is about that, not about an earlier file or a paste.
+    current = attached.length > 0 || read.includes(null) ? attached : own;
   };
   for (const message of earlier) readFiles(message);
   for (const [index, message] of messages.entries()) {
