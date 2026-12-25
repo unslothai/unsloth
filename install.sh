@@ -3258,12 +3258,24 @@ _BWRAP_APPARMOR_FIX="sudo apt-get install -y apparmor-profiles && sudo install -
 
 # The command that installs bubblewrap here; keep in step with os_sandbox._BWRAP_INSTALL_COMMANDS.
 _bwrap_install_command() {
-    if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get install -y bubblewrap"
+    # A fresh WSL, cloud or container image has no package lists yet; a failing extra repository must not stop it.
+    if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get update; sudo apt-get install -y bubblewrap"
     elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install -y bubblewrap"
     elif command -v pacman >/dev/null 2>&1; then echo "sudo pacman -S --needed bubblewrap"
     elif command -v zypper >/dev/null 2>&1; then echo "sudo zypper install -y bubblewrap"
     elif command -v apk >/dev/null 2>&1; then echo "sudo apk add bubblewrap"
     fi
+}
+
+# Already root (a container, a root login): the package needs no prompt. apt-get is handled by _smart_apt_install.
+_bwrap_install_as_root() {
+    [ "$(id -u 2>/dev/null)" = 0 ] || return 1
+    if command -v dnf >/dev/null 2>&1; then dnf install -y bubblewrap
+    elif command -v pacman >/dev/null 2>&1; then pacman -S --needed --noconfirm bubblewrap
+    elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install bubblewrap
+    elif command -v apk >/dev/null 2>&1; then apk add bubblewrap
+    else return 1
+    fi </dev/null >/dev/null 2>&1
 }
 
 # Optional: without bubblewrap, tool calls run with software safeguards. Never elevates.
@@ -3275,6 +3287,8 @@ _check_linux_tool_sandbox() {
     if [ -r "$_bw_sysctl" ]; then read -r _bw_restrict <"$_bw_sysctl" 2>/dev/null || true; fi
     if ! command -v bwrap >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
         ( _SMART_APT_OPTIONAL=true; _smart_apt_install bubblewrap ) || true
+    elif ! command -v bwrap >/dev/null 2>&1; then
+        _bwrap_install_as_root || true
     fi
     if ! command -v bwrap >/dev/null 2>&1; then
         step "sandbox" "bubblewrap not installed: tool calls run with software safeguards" "$C_WARN"

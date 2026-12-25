@@ -29,6 +29,7 @@ assert_not_contains() {
 _FN_FILE=$(mktemp)
 grep '^_BWRAP_APPARMOR_FIX=' "$INSTALL_SH"                  >  "$_FN_FILE"
 sed -n '/^_bwrap_install_command()/,/^}/p'   "$INSTALL_SH" >> "$_FN_FILE"
+sed -n '/^_bwrap_install_as_root()/,/^}/p'   "$INSTALL_SH" >> "$_FN_FILE"
 sed -n '/^_check_linux_tool_sandbox()/,/^}/p' "$INSTALL_SH" >> "$_FN_FILE"
 if ! grep -q '_check_linux_tool_sandbox()' "$_FN_FILE"; then
     echo "FAIL: could not extract _check_linux_tool_sandbox from install.sh"
@@ -95,6 +96,24 @@ rm -f "$_BIN"/*
 _mk pacman 'exit 0'
 _out="$(_run 0)"
 assert_contains "names the pacman command"          "$_out" "sudo pacman -S --needed bubblewrap"
+
+echo "=== not apt, installer already root: bubblewrap is installed, no prompt ==="
+for _manager in dnf pacman zypper apk; do
+    rm -f "$_BIN"/*
+    _mk id 'echo 0'
+    _mk "$_manager" "printf '#!/bin/sh\\nexit 0\\n' > '$_BIN/bwrap'; /bin/chmod +x '$_BIN/bwrap'; echo NOISE"
+    _out="$(_run 0)"
+    assert_contains "$_manager installs it"          "$_out" "bubblewrap works"
+    assert_not_contains "$_manager output is hidden" "$_out" "NOISE"
+done
+
+echo "=== not apt, root, but the package manager fails: the command is printed ==="
+rm -f "$_BIN"/*
+_mk id 'echo 0'
+_mk dnf 'exit 1'
+_out="$(_run 0)"
+assert_contains "names the dnf command"             "$_out" "dnf install -y bubblewrap"
+assert_contains "never fails the install"           "$_out" "RC=0"
 
 echo "=== unknown package manager ==="
 rm -f "$_BIN"/*

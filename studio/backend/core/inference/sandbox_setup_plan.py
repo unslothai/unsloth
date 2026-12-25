@@ -136,7 +136,17 @@ def _running_as_root() -> bool:
 
 def manual_command(steps) -> str:
     prefix = "" if _running_as_root() else "sudo "
-    return " && ".join(f"{prefix}{shlex.join(step)}" for step in steps)
+    text = ""
+    for step in steps:
+        text += f"{prefix}{shlex.join(step)}" + ("; " if refreshes_package_lists(step) else " && ")
+    return text.removesuffix(" && ").removesuffix("; ")
+
+
+def refreshes_package_lists(step) -> bool:
+    """apt-get update: it also fails for one broken extra repository, while the install after it still works."""
+    return (
+        [os.path.basename(step[-2]), step[-1]] == ["apt-get", "update"] if len(step) > 1 else False
+    )
 
 
 def trusted_system_binary(name: str) -> str | None:

@@ -1135,7 +1135,8 @@ _BWRAP_APPARMOR_FIX = (
 
 # First match wins: an apt host with dnf also on PATH is still apt-managed.
 _BWRAP_INSTALL_COMMANDS = (
-    ("apt-get", "sudo apt-get install -y bubblewrap"),
+    # A fresh WSL, cloud or container image has no package lists yet; a failing extra repository must not stop it.
+    ("apt-get", "sudo apt-get update; sudo apt-get install -y bubblewrap"),
     ("dnf", "sudo dnf install -y bubblewrap"),
     ("pacman", "sudo pacman -S --needed bubblewrap"),
     ("zypper", "sudo zypper install -y bubblewrap"),

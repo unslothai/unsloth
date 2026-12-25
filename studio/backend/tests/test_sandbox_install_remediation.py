@@ -23,8 +23,8 @@ def _which_only(monkeypatch, present):
 @pytest.mark.parametrize(
     ("managers", "command"),
     [
-        ({"apt-get"}, "sudo apt-get install -y bubblewrap"),
-        ({"apt-get", "dnf"}, "sudo apt-get install -y bubblewrap"),
+        ({"apt-get"}, "sudo apt-get update; sudo apt-get install -y bubblewrap"),
+        ({"apt-get", "dnf"}, "sudo apt-get update; sudo apt-get install -y bubblewrap"),
         ({"dnf"}, "sudo dnf install -y bubblewrap"),
         ({"pacman"}, "sudo pacman -S --needed bubblewrap"),
         ({"zypper"}, "sudo zypper install -y bubblewrap"),
@@ -45,7 +45,8 @@ def test_missing_bwrap_on_ubuntu_with_userns_restriction_is_still_one_command(mo
     monkeypatch.setattr(os_sandbox, "_linux_userns_blocked_by_apparmor", lambda: True)
     remediation = os_sandbox.linux_unavailable_remediation()
     assert (
-        f"`sudo apt-get install -y bubblewrap && {os_sandbox._BWRAP_APPARMOR_FIX}`" in remediation
+        f"`sudo apt-get update; sudo apt-get install -y bubblewrap && {os_sandbox._BWRAP_APPARMOR_FIX}`"
+        in remediation
     )
 
 

@@ -94,7 +94,9 @@ def test_apt_host_with_the_apparmor_restriction_gets_bwrap_and_the_profile(linux
     assert plan.action == plan_mod.LINUX_INSTALL and plan.elevation is None
     # A stale package list failed the install on a real Ubuntu 24.04 host: update first.
     assert plan.steps == (UPDATE, (*APT, "bubblewrap"), *_profile_steps(linux["profile"]))
-    assert plan.manual_command == " && ".join("sudo " + " ".join(step) for step in plan.steps)
+    update, *rest = ("sudo " + " ".join(step) for step in plan.steps)
+    # ";": one broken extra repository fails the update, never the install after it.
+    assert plan.manual_command == f"{update}; " + " && ".join(rest)
 
 
 def test_the_steps_install_what_install_sh_and_the_remediation_name():
@@ -239,7 +241,7 @@ def test_without_sudo_or_a_desktop_only_the_command_is_offered(linux, monkeypatc
     assert plan_mod.linux_elevation() == (None, None)
     fields = plan_mod.setup_fields_for(object(), True, available = False)
     assert fields["setup_action"] is None and fields["can_run_setup"] is False
-    assert fields["manual_command"].startswith("sudo apt-get update && sudo apt-get")
+    assert fields["manual_command"].startswith("sudo apt-get update; sudo apt-get")
 
 
 def test_a_root_process_runs_the_steps_itself_and_shows_them_without_sudo(linux, monkeypatch):
@@ -250,7 +252,7 @@ def test_a_root_process_runs_the_steps_itself_and_shows_them_without_sudo(linux,
     assert linux["sudo_checks"] == 0
     fields = plan_mod.setup_fields_for(object(), True, available = False)
     assert fields["can_run_setup"] is True and fields["setup_action"] == plan_mod.LINUX_INSTALL
-    assert fields["manual_command"].startswith("apt-get update && apt-get")
+    assert fields["manual_command"].startswith("apt-get update; apt-get")
     assert "sudo" not in fields["manual_command"]
 
 
