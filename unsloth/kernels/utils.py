@@ -35,11 +35,12 @@ from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
+from .fp8 import _is_per_row_scale, fp8_linear_add
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
 _NVFP4_TRACED_OPAQUE = os.environ.get("UNSLOTH_NVFP4_TRACED_OPAQUE", "1") != "0"
-from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear
+from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear, nvfp4_linear_add
 
 # torch.cuda.amp.custom_fwd is deprecated from 2.4.
 import torch
@@ -382,6 +383,34 @@ def float8_block_linear(
         X = X.to(torch_bfloat16)  # torchao's block kernel answers in bf16 too
     out = fp8_linear(X, codes, scale)
     return out if bias is None else out + bias.to(out.dtype)
+
+
+def _fp8_add_operands(W, W_quant):
+    """(codes, scales, block rows, block columns) of an FP8 LoRA base for fp8_linear_add, else None: a weight-only
+    Float8Tensor, a fixed input scale, or scales that do not fit the weight keep the base-then-LoRA order."""
+    if isinstance(W, Float8Tensor):
+        if W.ndim != 2 or W.act_quant_kwargs is None or W.qdata.dtype != torch.float8_e4m3fn:
+            return None
+        codes, scale, block = W.qdata, W.scale, tuple(W.block_size)
+        if block == (1, W.shape[1]):
+            block = (128, 128)
+        elif block != (128, 128):
+            return None
+        elif _nvfp4_is_transposed_view(codes):
+            return codes, scale, 128, 128
+    else:
+        codes, scale = W, W_quant
+        if not isinstance(scale, torch_Tensor) or getattr(W, "input_scale_ub", None) is not None:
+            return None
+        block = getattr(W, "block_size", None) or getattr(scale, "block_size", None) or (128, 128)
+    if codes.dim() != 2 or len(block) != 2 or _nvfp4_is_transposed_view(codes):
+        return None
+    n, k = int(block[0]), int(block[1])
+    fits = scale.numel() == 1 or _is_per_row_scale(codes, scale)
+    if not fits:
+        grid = (-(-codes.shape[0] // n), -(-codes.shape[1] // k))
+        fits = tuple(scale.shape) == grid
+    return (codes, scale, n, k) if fits else None
 
 
 def QUANT_STATE(W):
@@ -3052,8 +3081,8 @@ def _lora_fused_ok(
     dtype,
     allow_fp16 = False,
 ):
-    # fp16 keeps the old order: a rank-r term rounded on its own can overflow. FP8, INT4 and packed
-    # weights have their own GEMMs. addmm_ is not autocast, so the weight must dequantize to `dtype`.
+    # fp16 keeps the old order: a rank-r term rounded on its own can overflow. Packed weights
+    # without lora_first have their own GEMMs. addmm_ is not autocast, so the weight must dequantize to `dtype`.
     # allow_fp16: DoRA, whose PEFT forward already rounds the rank-r term on its own in fp16.
     if not LORA_FUSED_PASSES or dtype not in (
         (torch.bfloat16, torch.float32, torch.float16)
@@ -3062,7 +3091,7 @@ def _lora_fused_ok(
     ):
         return False
     if isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn:
-        return False
+        return dtype == torch.bfloat16 and _fp8_add_operands(W, W_quant) is not None
     # A DTensor's placements would be lost in the plain accumulator.
     if isinstance(W, _LORA_DTENSOR):
         return False
@@ -3073,7 +3102,10 @@ def _lora_fused_ok(
         return False
     if getattr(type(W_quant), "_unsloth_fp8_dgrad", False):
         return W_quant.dtype == dtype
-    if type(W_quant) is Int4QuantState or _is_packed_state(W_quant):
+    if type(W_quant) is Int4QuantState:
+        # Training decodes the weight for a 16-bit GEMM anyway; outside it a few rows run on the packed weight.
+        return W_quant.training and W_quant.dtype == dtype
+    if _is_packed_state(W_quant):
         return False
     if W_quant is None:
         # A wrapper subclass (TorchAO NF4Tensor, ...) can report a float dtype over packed storage and only
@@ -3100,6 +3132,18 @@ def _shares_storage(out, *tensors):
 
 
 from . import dequant_cache as _dequant_cache
+
+
+def _lora_delta(X, A, B, s, XA, dtype):
+    """s * X @ A.t() @ B.t() in a new tensor, for a base GEMM that adds itself onto it."""
+    if XA is None:
+        XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
+    if XA.dtype is not dtype:
+        XA = XA.to(dtype)
+    B = B.t() if B.dtype is dtype else B.t().to(dtype)
+    if _is_compiling():
+        return torch.addmm(XA.new_zeros(1), XA, B, beta = 0, alpha = s)
+    return XA.new_empty((XA.shape[0], B.shape[1])).addmm_(XA, B, alpha = s, beta = 0)
 
 
 def matmul_lora(
@@ -3193,7 +3237,21 @@ def matmul_lora(
             )
         )
     )
-    if isinstance(W, Float8Tensor):
+    if (
+        lora_first
+        and isinstance(W, Float8Tensor)
+        and W.block_size[0] == W.shape[0]
+        and W.block_size[1] == 1
+    ):
+        # The input gradient of a row-wise weight: its transposed view has column scales, no FP8 GEMM takes them.
+        W = W.dequantize()
+    if lora_first and (isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn):
+        delta = _lora_delta(X, A, B, s, XA, dtype)
+        codes, scale, block_n, block_k = _fp8_add_operands(W, W_quant)
+        done = fp8_linear_add(X, codes, scale, delta, block_n, block_k)
+        out = done if out is None else out.copy_(done)
+        A = None
+    elif isinstance(W, Float8Tensor):
         assert W.ndim == 2
         block = float8_block_linear(X, W)
         if block is not None:
@@ -3207,7 +3265,7 @@ def matmul_lora(
             out = torch_matmul(X, W.t(), out = out)
     elif W.dtype == torch.float8_e4m3fn:
         out = fp8_linear(X, W, W_quant)
-    elif type(W_quant) is Int4QuantState and W.stride(-1) == 1:
+    elif type(W_quant) is Int4QuantState and W.stride(-1) == 1 and not lora_first:
         # Forward orientation: few rows use the fused kernel, the rest decode once + cuBLAS.
         out = _int4_matmul(X, W, W_quant, out = out)
     elif (
@@ -3220,9 +3278,14 @@ def matmul_lora(
     ):
         # Traced forward: decode inside the opaque NVFP4 op. A dense weight as a graph intermediate is saved by
         # AOTAutograd for backward in every layer (+2 GB peak at Qwen3-1.7B); the LoRA term is added below.
-        out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
-        if out.dtype != dtype:
-            out = out.to(dtype)
+        if lora_first:
+            delta = _lora_delta(X, A, B, s, XA, dtype)
+            out = nvfp4_linear_add(X, W, W_quant.scale, W_quant.global_scale, delta)
+            A = None
+        else:
+            out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
+            if out.dtype != dtype:
+                out = out.to(dtype)
     elif _is_packed_state(W_quant) and not (
         lora_first and getattr(type(W_quant), "_unsloth_fp8_dgrad", False)
     ):

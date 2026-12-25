@@ -3289,6 +3289,68 @@ def fp8_linear(
     return out
 
 
+def _fp8_row_add_kernel_ok(X, weight):
+    """Whether X @ weight.t() runs as an FP8 GEMM here, by the rules of the row-wise linear; else dequantize."""
+    N, K = weight.shape
+    if not X.is_cuda or N % 16 or K % 16 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
+        return False
+    backend = _fp8_rowwise_backend(X.device)
+    if backend is None or X.shape[0] <= _fp8_dequant_max_rows(X.device, N * K):
+        return False
+    return backend != "tensorwise" or _fp8_tensorwise_wins(X.shape[0], N * K)
+
+
+@_opaque_under_compile(
+    "fp8_linear_add",
+    lambda X, weight, weight_scale, delta, block_n = 128, block_k = 128: delta.new_empty(delta.shape),
+)
+def fp8_linear_add(
+    X: torch.Tensor,
+    weight: torch.Tensor,
+    weight_scale: torch.Tensor,
+    delta: torch.Tensor,
+    block_n: int = 128,
+    block_k: int = 128,
+) -> torch.Tensor:
+    """delta + X @ weight.t() for X [M, K], summed in float32 and rounded once. fp8_linear returns the base product
+    already rounded: added to that, a LoRA update smaller than half a step of the base output is lost."""
+    from .fp8_lora import _fp8_accum_epilogue, fp8_lora_accum
+
+    if X.shape[0] == 0:
+        return delta.clone()
+    if not weight.is_contiguous():
+        weight, weight_scale = weight.contiguous(), weight_scale.contiguous()
+    N, K = weight.shape
+    if _is_per_row_scale(weight, weight_scale):
+        if _fp8_row_add_kernel_ok(X, weight):
+            one = _fp8_unit_scale(X.device)
+            scale = weight_scale.float().view(1, -1)
+            return fp8_lora_accum(X, weight, scale, delta, one, False, False)
+        W = weight_dequant(weight, weight_scale, X.dtype)
+    else:
+        block = [block_n, block_k]
+        if weight_scale.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+            weight_scale = weight_scale.to(torch.float32)
+        if (
+            X.is_cuda
+            and K % block_k == 0
+            and not any(b & (b - 1) for b in block)
+            and not _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
+            and not _fp8_device_lacks_mma(weight.device)
+        ):
+            grid = (triton.cdiv(N, block_n), triton.cdiv(K, block_k))
+            scale = weight_scale
+            if scale.numel() == 1:
+                scale = scale.view(1, 1).expand(grid).contiguous()
+            codes, x_scale = act_quant(X, block_k)
+            raw = fp8_block_matmul(codes, weight, x_scale, scale, block, output_dtype = torch.float32)
+            one = _fp8_unit_scale(X.device)
+            return _fp8_accum_epilogue(raw, one, one, delta)
+        W = _blockwise_weight_dequant_any_shape(weight, weight_scale, block, X.dtype)
+    out = torch.addmm(delta, X, W.t())
+    return out if out.dtype == delta.dtype else out.to(delta.dtype)
+
+
 _FP8_WEIGHT_DTYPES = tuple(
     getattr(torch, n)
     for n in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
