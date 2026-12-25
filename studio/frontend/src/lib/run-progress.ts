@@ -31,8 +31,7 @@ export function createRunProgress<T extends object>(): RunProgress<T> {
   };
 }
 
-/** `read` must be stable and return a primitive or the progress itself. Plain state, not
- *  useSyncExternalStore: that renders apart from a setBusy in the same tick, one frame of a half-ended run. */
+/** `read` must be stable and return a primitive or the progress itself. */
 export function useRunProgress<T, R extends object | string | number | boolean | null>(
   progress: RunProgress<T>,
   read: (current: T | null) => R,
