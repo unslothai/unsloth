@@ -227,11 +227,12 @@ def mark_item_opened(body: ItemRef, current_subject: str = Depends(get_current_s
 
 @router.post("/items/delete")
 async def delete_item(
-    body: ItemDelete, current_subject: str = Depends(get_current_subject)
+    body: ItemDelete,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> dict:
     try:
-        versions = await run_in_threadpool(library.attachment_versions, body.id)
-        deleted = await run_in_threadpool(library.delete_item, body.id, body.fingerprint)
+        removed = await run_in_threadpool(library.delete_item, body.id, body.fingerprint)
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
     except library.DeleteIncomplete as exc:
@@ -248,9 +249,9 @@ async def delete_item(
         ) from exc
     except OSError as exc:
         raise _file_error(exc, "library.delete_failed", "Could not delete the file.") from exc
-    if not deleted:
+    if not removed:
         raise HTTPException(status_code = 404, detail = "Item not found")
-    return {"ok": True, "versions": versions}
+    return {"ok": True, "versions": [_for_caller(item_id, via_api_key) for item_id in removed]}
 
 
 def _file_error(exc: OSError, event: str, detail: str) -> HTTPException:

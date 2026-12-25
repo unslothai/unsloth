@@ -448,6 +448,7 @@ def _merge_attachment_versions(items: list[dict]) -> list[dict]:
         newer = merged.get(key)
         if newer:
             item["_copies"] = [*newer.pop("_copies", ()), (newer["id"], None)]
+            item["versions"] = [newer["id"], *newer.pop("versions", ())]
             item["storageBytes"] = sum(
                 version.get("storageBytes", version["sizeBytes"]) or 0 for version in (item, newer)
             )
@@ -2453,8 +2454,8 @@ def mark_opened(item_id: str) -> bool:
         return True
 
 
-def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
-    """False if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
+def delete_item(item_id: str, fingerprint: Optional[str] = None) -> list[str]:
+    """The ids it removed, none if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
     with _overlay_lock:
         deleted = _delete_item(item_id, fingerprint)
     if deleted and item_id.startswith("attachment:"):
@@ -2467,9 +2468,9 @@ def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
     return deleted
 
 
-def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
+def _delete_item(item_id: str, fingerprint: Optional[str]) -> list[str]:
     kind, _, ref = item_id.partition(":")
-    versions: list[str] = []
+    removed = [item_id]
     deleted = False
     try:
         copies = _chat_copies(kind, ref) if kind in _CHAT_COPY_NAMES else []
@@ -2486,8 +2487,8 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
 
         message_id, attachment_id = _attachment_ref(ref)
         messages = delete_chat_attachment_versions(message_id, attachment_id)
-        versions = [_attachment_id(held_by, attachment_id) for held_by in messages]
-        deleted = bool(versions)
+        removed = [_attachment_id(held_by, attachment_id) for held_by in messages]
+        deleted = bool(removed)
     elif kind == "video":
         from core.inference import video_gallery
         from routes.video import _forget_openai_job, _forget_terminal_video
@@ -2512,11 +2513,11 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     invalidate_listing()
     if not deleted and kind in _GALLERIES and item_exists(item_id):
         raise DeleteIncomplete("Could not delete the file. Close any app using it and try again.")
-    for version in {item_id, *versions}:
-        library_db.delete_entry(version)
+    for removed_id in {item_id, *removed}:
+        library_db.delete_entry(removed_id)
     if deleted and copies:
         try:
             _delete_chat_copies(copies)
         finally:
             invalidate_listing()
-    return deleted
+    return removed if deleted else []

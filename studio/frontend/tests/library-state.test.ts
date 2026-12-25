@@ -192,6 +192,7 @@ function loadStore(
   starsUndone: string[] = [],
   prepareChatAttachmentDeletion: (attachmentId: string) => Promise<void> = async () => {},
   unstarred: string[] = [],
+  adopted: unknown[] = [],
 ) {
   return loadWithStubs<{
     useLibraryStore: zustand.UseBoundStore<
@@ -226,7 +227,10 @@ function loadStore(
       useLibraryFavoritesStore: {
         getState: () => ({
           begin: () => ({}),
-          adopt: (_: unknown, ids: unknown) => ids,
+          adopt: (_: unknown, ids: unknown) => {
+            adopted.push(ids);
+            return ids;
+          },
           mark: (id: string, favorite: boolean) => {
             if (!favorite) unstarred.push(id);
             return { settle: () => {}, undo: () => starsUndone.push(id) };
@@ -387,7 +391,7 @@ test("deleting a chat attachment tells an open chat to drop every version of it"
     {
       getLibrary: async () => ({ items: [item("attachment:m%3A1:content-part-x")], folders: [] }),
       deleteLibraryItem: async (id: string) =>
-        id === "upload:a" ? [] : [id, "attachment:m%3A2:content-part-x"],
+        id === "upload:a" ? [id] : [id, "attachment:m%3A2:content-part-x"],
     },
     emitted,
   );
@@ -422,6 +426,29 @@ test("deleting a newer version of a chat file drops the card and star of the old
   assert.ok(unstarred.includes("attachment:q1:a"));
 });
 
+test("a refresh keeps the star on every version of a chat file", async () => {
+  const adopted: unknown[] = [];
+  const store = loadStore(
+    {
+      getLibrary: async () => ({
+        items: [
+          { ...item("attachment:q1:a"), favorite: true, versions: ["attachment:q2:a"] },
+          { ...item("attachment:q1:b"), versions: ["attachment:q2:b"] },
+        ],
+        folders: [],
+      }),
+    },
+    [],
+    { epoch: 0 },
+    [],
+    undefined,
+    [],
+    adopted,
+  );
+  await store.getState().refresh();
+  assert.deepEqual(adopted, [new Set(["attachment:q1:a", "attachment:q2:a"])]);
+});
+
 test("a chat attachment is not deleted when an open chat could not drop it afterwards", async () => {
   const emitted: unknown[] = [];
   const deleted: string[] = [];
@@ -435,7 +462,7 @@ test("a chat attachment is not deleted when an open chat could not drop it after
       }),
       deleteLibraryItem: async (id: string) => {
         deleted.push(id);
-        return id === "upload:a" ? [] : [id];
+        return [id];
       },
     },
     emitted,

@@ -159,7 +159,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         if (edits !== editsBefore) return get().refresh();
         const favorites = useLibraryFavoritesStore.getState().adopt(
           favoritesStart,
-          new Set(items.filter((item) => item.favorite).map((item) => item.id)),
+          new Set(
+            items.flatMap(({ id, favorite, versions = [] }) => (favorite ? [id, ...versions] : [])),
+          ),
         );
         snapshots += 1;
         const before = get();
@@ -227,8 +229,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           }
           // Another account's chats can hold an attachment of this id.
           if (getAuthSessionEpoch() !== epoch) return;
-          const gallery = GALLERIES[id.split(":", 1)[0]!];
+          const kind = id.split(":", 1)[0]!;
+          const gallery = GALLERIES[kind];
           if (gallery) notifyGalleryChanged(gallery);
+          if (kind !== "attachment") return;
           // The card has the oldest version's id; the chat deletes by the one it shows.
           set((state) => ({ items: state.items.filter((item) => !versions.includes(item.id)) }));
           for (const version of versions) {

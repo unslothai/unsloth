@@ -13,6 +13,8 @@ export type LibrarySource = "uploaded" | "generated";
 
 export interface LibraryItem {
   id: string;
+  /** Ids of the same chat file in newer versions of its question. */
+  versions?: string[];
   name: string;
   fileName?: string;
   source: LibrarySource;
@@ -200,7 +202,8 @@ export async function deleteLibraryItem(id: string, fingerprint?: string): Promi
   const response = await ensureOk(
     await sendWrite("/api/library/items/delete", jsonInit("POST", { id, fingerprint })),
   );
-  return ((await response.json()) as { versions: string[] }).versions;
+  // A desktop app can be newer than the backend it opens.
+  return ((await response.json()) as { versions?: string[] }).versions ?? [id];
 }
 
 export interface LibraryUploadBatch {

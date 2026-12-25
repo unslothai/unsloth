@@ -1101,7 +1101,9 @@ def test_deleting_a_chat_file_takes_it_from_every_version_of_the_question(
     _ask("chat", "q1", lease)
     _ask("chat", "q2", lease, other)
     _ask("fork", "f1", lease)
-    assert set(_items(client)[0]) == {"attachment:q1:a", "attachment:q2:b", "attachment:f1:a"}
+    items = _items(client)[0]
+    assert set(items) == {"attachment:q1:a", "attachment:q2:b", "attachment:f1:a"}
+    assert items["attachment:q1:a"]["versions"] == ["attachment:q2:a"]
     response = _post(client, "items/delete", id = f"attachment:{deleted}:a")
     assert set(response.json()["versions"]) == {"attachment:q1:a", "attachment:q2:a"}
     assert _held("chat") == [("q2", "1100")]
@@ -1834,7 +1836,7 @@ def test_concurrent_deletes_and_note_saves_leave_nothing_behind(client):
         saves = [pool.submit(library.write_upload_text, _ref(note), f"v{i}") for i in range(6)]
         saves.append(pool.submit(library.delete_item, note))
         [job.result() for job in saves]
-    assert [job.result() for job in deletes].count(True) == 1
+    assert [job.result() for job in deletes].count([upload]) == 1
     assert not any(library.uploads_dir().iterdir())
     assert _items(client)[0] == {}
 
