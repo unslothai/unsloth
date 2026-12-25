@@ -217,6 +217,7 @@ import {
 import { ModelLoadCompactStatus, ModelLoadDescription } from "@/features/chat/components/model-load-status";
 import { cancelConnectionImageGeneration } from "./connection-cancel";
 import {
+  DEFAULT_PRESET_NAME,
   type ImageGenerationPresetParams,
   MediaGenerationPresetControl,
   useMediaGenerationPresets,
@@ -302,6 +303,9 @@ import {
   maxStepsFor,
   loadedRecipeFor,
   residentDefaultsKey,
+  type PageSize,
+  sameSize,
+  startSizeAfterPick,
   residentRecipeFor,
   resolutionFor,
   stepsSliderMax,
@@ -2048,6 +2052,15 @@ export function ImagesPage({
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   // The recipe the last pick applied, so a load that reveals the family can replace a fallback.
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
+  // A pick whose load has not landed yet: the load says which size it starts at.
+  const pickAwaitsSize = useRef(false);
+  // The size the page put into the form; null once the user chose another one.
+  const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
+  const formSize = useRef({ width, height });
+  useEffect(() => {
+    formSize.current = { width, height };
+    if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
+  }, [width, height]);
   const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
   // Put back everything a pick optimistically applied. Setters are stable, so this never re-renders on its own.
   const revertPick = useCallback((r: PickRevert) => {
@@ -2055,6 +2068,7 @@ export function ImagesPage({
     if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
     setPendingModelDefaults(null);
     pickDefaults.current = null;
+    pickAwaitsSize.current = false;
     // Equality alone cannot tell "nobody touched this" from "the user chose the same number": a
     // preset selected after the pick owns these fields.
     if (!pickRecipeSuperseded.current?.()) {
@@ -2483,6 +2497,16 @@ export function ImagesPage({
     residentDefaults,
     status?.generation_defaults,
   );
+  const startWidth = status?.default_size?.width;
+  const startHeight = status?.default_size?.height;
+  const loadStartSize = useMemo(
+    () => (startWidth && startHeight ? { width: startWidth, height: startHeight } : null),
+    [startWidth, startHeight],
+  );
+  const loadedStartSize = useRef(loadStartSize);
+  useEffect(() => {
+    loadedStartSize.current = loadStartSize;
+  }, [loadStartSize]);
   const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
     const recommended = pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance };
     // Reset restores the resident build's canvas, the same one the seed above applied. A constant
@@ -2491,6 +2515,7 @@ export function ImagesPage({
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
+      defaultSize: loadStartSize,
     });
     return {
       negativePrompt: "",
@@ -2510,12 +2535,15 @@ export function ImagesPage({
     status?.model_kind,
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
+    loadStartSize,
   ]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
     restoredRecipe.current = null;
     setNegativePrompt(params.negativePrompt);
     // A negative prompt in effect must be visible.
     if (params.negativePrompt) setNegativeOpen(true);
+    // 1024x1024 is what the page fills in by itself; any other stored size was chosen.
+    pageSize.current = sameSize(params, DEFAULT_RESOLUTION) ? { ...DEFAULT_RESOLUTION, fromLoad: false } : null;
     setWidth(params.width);
     setHeight(params.height);
     const matched = matchAspect(params.width, params.height);
@@ -2534,6 +2562,11 @@ export function ImagesPage({
     applyParams: applyImagePresetParams,
   });
   const claimImageRecipe = imagePresets.claimRecipe;
+  // A preset the user saved and selected carries its own size.
+  const namedPreset = useRef(false);
+  useEffect(() => {
+    namedPreset.current = imagePresets.activePreset !== DEFAULT_PRESET_NAME;
+  }, [imagePresets.activePreset]);
   const imageFormClaimId = imagePresets.formClaimId;
   const applyImageModelDefaults = useCallback(
     (
@@ -2559,10 +2592,16 @@ export function ImagesPage({
         // Nor may an earlier pick's rollback land on it.
         pickRecipeSuperseded.current = () => true;
         pickDefaults.current = null;
+        pickAwaitsSize.current = false;
         heldLoraRecipe.current = null;
         return;
       }
       pickDefaults.current = recommended;
+      pickAwaitsSize.current = true;
+      // Still at the loaded model's start size (a page reload or a reset forgets who set it): that is no choice.
+      if (loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
+        pageSize.current = { ...formSize.current, fromLoad: true };
+      }
       // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
       const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
       heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
@@ -2571,6 +2610,7 @@ export function ImagesPage({
       setGuidance(applied.guidance);
       const nativeSize = defaultSizeFor(recipeKey);
       if (nativeSize) {
+        pageSize.current = { ...nativeSize, fromLoad: false };
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
       }
@@ -3904,6 +3944,31 @@ export function ImagesPage({
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
         }
+        // The load tells where it renders: a pick that landed on the CPU starts at the smaller size it names.
+        const awaitsSize = pickAwaitsSize.current;
+        pickAwaitsSize.current = false;
+        if (awaitsSize && !namedPreset.current && !pickRecipeSuperseded.current?.()) {
+          const start = startSizeAfterPick(
+            formSize.current,
+            pageSize.current,
+            loaded.default_size,
+            resolutionFor(loaded.base_repo ?? loaded.repo_id ?? "", {
+              modelKind: loaded.model_kind,
+              transformerQuant: loaded.transformer_quant,
+              transformerQuantSource: loaded.resolved?.transformer_quant?.source,
+            }),
+          );
+          if (start) {
+            pageSize.current = start;
+            setWidth(start.width);
+            setHeight(start.height);
+            toast.info(`Picture size set to ${start.width}x${start.height}`, {
+              description: start.fromLoad
+                ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
+                : "This is the usual size for this model.",
+            });
+          }
+        }
         // Load succeeded: the optimistic quant is now the real one, so drop the pending revert.
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
@@ -4180,7 +4245,9 @@ export function ImagesPage({
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
+      defaultSize: loadStartSize,
     });
+    pageSize.current = { ...size, fromLoad: loadStartSize !== null };
     setWidth(size.width);
     setHeight(size.height);
     const matched = matchAspect(size.width, size.height);
@@ -4201,6 +4268,7 @@ export function ImagesPage({
     status?.component_files,
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
+    loadStartSize,
   ]);
 
   const loadedEngineKey =

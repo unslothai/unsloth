@@ -7171,7 +7171,7 @@ class SdCppDiffusionBackend:
                 "conditioning": None,
             }
         from core.inference import diffusion_lora
-        from core.inference.diffusion_conditioning import conditioning_capabilities
+        from core.inference.diffusion_conditioning import conditioning_capabilities, cpu_start_size
         from hub.utils.gguf import extract_quant_token
 
         if getattr(state.family, "edit", False):
@@ -7217,6 +7217,7 @@ class SdCppDiffusionBackend:
             "family": state.family.name,
             "base_repo": state.base_repo,
             "device": state.device,
+            "default_size": cpu_start_size(state.family.name, state.device),
             "dtype": "gguf",
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,
