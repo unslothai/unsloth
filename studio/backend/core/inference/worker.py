@@ -1175,16 +1175,33 @@ class _Stops:
 
 
 class _RequestStop:
-    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill."""
+    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill.
+    The parent sets that event only after a first token; before it, a stop is in the ledger alone."""
 
-    def __init__(self, cancel_event):
+    def __init__(
+        self,
+        cancel_event,
+        stop_ledger = None,
+        request_id: str = "",
+    ):
         self._cancel_event = cancel_event
+        self._ledger = stop_ledger
+        self._request_id = request_id
+        self._written = 0
         self._stopped = False
 
     def is_set(self) -> bool:
-        if not self._stopped and self._cancel_event.is_set():
+        if not self._stopped and (self._cancel_event.is_set() or self._named()):
             self._stopped = True
         return self._stopped
+
+    def _named(self) -> bool:
+        if self._ledger is None:
+            return False
+        written, stopped = self._ledger.snapshot(self._written)
+        named = stopped is not None and self._request_id in stopped
+        self._written = written
+        return named
 
     def set(self) -> None:
         self._stopped = True
@@ -1370,7 +1387,7 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
 
 
 def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
-    """cancel_event is polled between tokens, never during prefill; batching passes a _StopWhileItRuns, one-at-a-time a _RequestStop."""
+    """cancel_event is polled between tokens, and between layers while Transformers reads the prompt; batching passes a _StopWhileItRuns, one-at-a-time a _RequestStop."""
     request_id = cmd.get("request_id", "")
     # Scoped to this request: cleared when it ends.
     frames = bool(cmd.get("diffusion_frames")) and hasattr(backend, "diffusion_frame_sink")
@@ -2906,6 +2923,7 @@ def run_inference_process(
         logger.info("Received command: %s", cmd_type)
 
         try:
+            stop = _RequestStop(cancel_event, stop_ledger, cmd.get("request_id", ""))
             if cmd_type == "generate":
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
@@ -2913,7 +2931,7 @@ def run_inference_process(
                 # Re-check drain after the clear: the parent sets drain_event then cancel_event, so a skip here avoids running the outgoing model and stalling the switch.
                 if _drain_skip_generate(cmd, resp_queue, drain_event):
                     continue
-                _dispatch_generate(backend, cmd, resp_queue, _RequestStop(cancel_event))
+                _dispatch_generate(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "count_tokens":
                 _handle_count_tokens(backend, cmd, resp_queue)
@@ -2938,11 +2956,11 @@ def run_inference_process(
             elif cmd_type == "generate_audio":
                 if not _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
                     continue
-                _handle_generate_audio(backend, cmd, resp_queue, _RequestStop(cancel_event))
+                _handle_generate_audio(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "generate_audio_input":
                 cancel_event.clear()
-                _handle_generate_audio_input(backend, cmd, resp_queue, _RequestStop(cancel_event))
+                _handle_generate_audio_input(backend, cmd, resp_queue, stop)
 
             elif cmd_type == "unload":
                 _handle_unload(backend, cmd, resp_queue)

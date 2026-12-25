@@ -43339,7 +43339,13 @@ async def produce_openai_chat_completions(
                     )
                 return full_text, prefilled
 
-            content_text, _sf_drain_prefilled = await asyncio.to_thread(_drain_to_text)
+            disconnect_watcher = asyncio.create_task(
+                _await_disconnect_then_cancel(request, cancel_event)
+            )
+            try:
+                content_text, _sf_drain_prefilled = await asyncio.to_thread(_drain_to_text)
+            finally:
+                await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
             # Split prefilled <think> out of the visible answer (GGUF parity); the monitor gets visible text only.
             _reasoning_text, _visible_text = _extract_responses_reasoning(
                 content_text,
@@ -44069,6 +44075,9 @@ async def produce_openai_chat_completions(
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
         _tracker.__enter__()
+        disconnect_watcher = asyncio.create_task(
+            _await_disconnect_then_cancel(request, cancel_event)
+        )
         try:
             _n = payload.n or 1
             _choices = []
@@ -44464,6 +44473,7 @@ async def produce_openai_chat_completions(
             raise HTTPException(status_code = 500, detail = safe_error_detail(e))
         finally:
             # Nested under the except arms too: reset_generation_state() can throw, and a leaked entry 409s swaps.
+            await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
             _tracker.__exit__(None, None, None)
 
 
