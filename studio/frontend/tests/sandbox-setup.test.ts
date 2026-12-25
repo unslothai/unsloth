@@ -143,7 +143,6 @@ test("a chat says that the sandbox is being checked only while a slow check runs
   answer(json(LINUX_UNAVAILABLE));
   await wait(40);
   assert.deepEqual(seen, [true, false]);
-  // Known now: nothing flashes on the next message.
   api.watchSandboxCheck(show, 5);
   await wait(40);
   assert.deepEqual(seen, [true, false]);

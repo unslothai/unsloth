@@ -184,7 +184,6 @@ export function loadSandboxCapability({
   return request;
 }
 
-/** Calls ``show(true)`` once the sandbox check, which chat replies wait for, outlasts ``delayMs``. */
 export function watchSandboxCheck(
   show: (checking: boolean) => void,
   delayMs = 1000,

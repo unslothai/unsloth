@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A live MXC check that ends without an answer must not switch the sandbox off until a restart."""
-
 from __future__ import annotations
 
 import threading
@@ -60,7 +58,7 @@ def test_a_check_that_never_answers_is_asked_less_and_less(host, tmp_path):
     for _ in range(3600):
         mxc_probe.probe(python)
         host.now += 1
-    assert host.calls == 7  # 0, 60, 180, 480, 1380, 2280 and 3180 s
+    assert host.calls == 7
 
 
 def test_a_verdict_of_the_controls_is_never_asked_again(host, tmp_path):
@@ -117,12 +115,11 @@ def test_a_chat_is_told_the_shell_that_runs_after_a_later_check(host, tmp_path, 
     ]
     assert tools._profile_for_request() == tools._terminal_profile() == "bash"
     host.now += 61
-    assert tools._terminal_profile() == "cmd_isolated"  # a tool call asks again
+    assert tools._terminal_profile() == "cmd_isolated"
     assert tools._profile_for_request() == "cmd_isolated" and host.calls == 3
 
 
 def test_the_settings_page_asks_again_too(monkeypatch):
-    """An unclean answer has no host key, so the next read checks again instead of keeping it."""
     os_sandbox.forget_tool_isolation()
     os_sandbox.note_tool_isolation("python", False, reason = mxc_probe._unclean("crashed"))
     try:
