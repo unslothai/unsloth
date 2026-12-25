@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_PARALLEL=auto on a gguf_packed load of a mixture-of-experts file: sized from the GGUF header, so it can take
-DDP or expert parallel instead of the unsized FSDP2 route."""
 
 import os
 import sys
@@ -131,11 +129,9 @@ def test_sizes_follow_the_packed_load(clean, fused):  # noqa: F811
     )
     stacks = 2 * 3 * E * I * H * 4.5 / 8
     assert experts == 128 and expert_weights == pytest.approx(stacks, rel = 1e-6)
-    # Embedding and head in 16 bit, the router and norms as stored (float32), the attention linear as packed.
     embeds = 2 * 151936 * H * 2
     rest = embeds + 4 * H + 2 * (4 * H + 4 * E * H + 4_718_592)
     assert weights == pytest.approx(stacks + rest, rel = 1e-6)
-    # gate and up are one adapter: E x r x ((I + I) + H), down E x r x (H + I).
     assert expert_lora == 2 * 16 * E * ((2 * I + H) + (H + I))
     assert lora == expert_lora + 2 * 16 * (4096 + H)
 
@@ -215,7 +211,6 @@ def test_expert_adapters_count_in_the_dtype_they_train_in(
     dtype,
     want,
 ):
-    """float32 expert adapters that would crowd the card train in bfloat16: half the adapters, gradients and state."""
     import torch
 
     auto = _auto(clean, monkeypatch, budget_gib = 16)
@@ -233,7 +228,6 @@ def test_expert_adapters_count_in_the_dtype_they_train_in(
 
 
 def _two_cards(monkeypatch, auto, *free):
-    """What a rank decides on two 24 GB cards with this much free on each (GiB): every rank sizes, then all share it."""
     entries = []
 
     class Sized(BaseException):

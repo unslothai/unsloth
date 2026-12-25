@@ -345,7 +345,6 @@ def test_a_packed_moe_gguf_may_train_expert_parallel(tmp_path, monkeypatch, arch
     assert sizes["experts"] == 8 and sizes["expert_bytes"] == 2 * 3 * 8 * 512 * 256 * 34 // 32
     facts = parallel_plan.model_facts("me/moe", gguf_file = str(path))
     assert facts["family"] == family and bool(facts.get("gguf")) == bool(family), facts
-    # The same file with the sizes of a real one: too big for a card, half of its experts fit.
     facts.update(required_gb = 26.5)
     if family:
         facts.update(expert_gb = 15.5)
@@ -357,7 +356,7 @@ def test_a_packed_moe_gguf_may_train_expert_parallel(tmp_path, monkeypatch, arch
     }  # fmt: skip
     plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
     assert (plan["mode"] == "ep") == bool(family), plan
-    # 18.75 GB per card with half of the experts: a card with less free keeps today's choice, on either card.
+    # 18.75 GB per card with half of the experts: a card with less free is not EP, on either card.
     for short in ((18.0, 18.0), (23.2, 18.0), (18.0, 23.2)):
         host["gpus"] = [dict(card, free_gb = free) for card, free in zip(cards, short)]
         plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)

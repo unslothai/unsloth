@@ -478,7 +478,6 @@ def _gguf_route(call):
     )
 
 
-# general.architecture of the MoE GGUFs with an expert parallel parity run: the family it loads as.
 _EP_AUTO_GGUF = {
     "qwen3moe": "qwen3_moe", "qwen35moe": "qwen3_5_moe", "qwen4exp": "qwen4_exp", "gemma4": "gemma4",
 }  # fmt: skip
@@ -493,9 +492,6 @@ def _gguf_moe_sizes(
     lora_rank = _LORA_RANK,
     tables = True,
 ):
-    """(experts, weights, LoRA parameters, expert weights, expert LoRA parameters) of a gguf_packed load of a MoE
-    file from its header's (name, shape, bytes, unpacked): quantized block tensors keep their bytes, everything else is
-    charged in the load dtype. None without expert stacks of one count. `tables`: the n-gram table stays off the GPU."""
     counts, weights, lora, expert_weights, expert_lora, gates = set(), 0, 0, 0, 0, {}
     for name, shape, nbytes, unpacked in tensors:
         if tables and architecture == "qwen4exp" and name in _GGUF_TABLES:
@@ -534,7 +530,6 @@ def _gguf_moe_sizes(
 
 
 def _gguf_moe_header(call):
-    """(architecture, [(name, shape, bytes, unpacked)]) of a gguf_packed load's file, every shard."""
     from .models import gguf_packed
 
     name = call.get("model_name") or call.get("pretrained_model_name_or_path")
@@ -558,7 +553,6 @@ def _gguf_moe_header(call):
 
 
 def _ep_bf16_lora(expert_bytes, adapter_bytes, base):
-    """Whether get_peft_model will train this rank's adapters in bfloat16 (loader._auto_bf16_lora_state's rule)."""
     import torch
 
     if not torch.cuda.is_available():
@@ -576,8 +570,6 @@ def _ep_bf16_lora(expert_bytes, adapter_bytes, base):
 
 
 def _gguf_moe_estimate(call, probe):
-    """(weights, state, held) of a gguf_packed LoRA load of a MoE file, with probe["ep"], so auto can take DDP or
-    expert parallel for it; None keeps _gguf_route (dense files, dequantized loads, an unknown architecture)."""
     if not call.get("gguf_packed") or not _ep_auto_enabled() or call.get("fast_inference"):
         return None
     if not _fsdp2_keeps_packed():
@@ -605,7 +597,7 @@ def _gguf_moe_estimate(call, probe):
         experts, weights, lora, expert_weights, expert_lora = sizes
         ep = ep_size_for(experts, _world(os.environ))
     except Exception:
-        return None  # unreadable here: the loader names the reason
+        return None
     probe["refusal"] = "a gguf_file load is not sized for block swap"
     full_state = training_state_bytes(lora, grad_itemsize = 4)
     if ep is not None:
@@ -613,7 +605,6 @@ def _gguf_moe_estimate(call, probe):
         base = weights - expert_weights + expert_weights // ep
         adapters = 4 * mine
         state = training_state_bytes(mine, grad_itemsize = 4) - 4 * (expert_lora // ep)
-        # A float16 model keeps float32 adapters (loader._auto_bf16_lora_state).
         if loaded != "float16" and _ep_bf16_lora(4 * (expert_lora // ep), adapters, base):
             adapters, state = adapters // 2, state // 2
         probe["ep"] = dict(
