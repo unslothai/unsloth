@@ -327,3 +327,28 @@ def test_other_backends_keep_their_launch(plans, cell):
     assert old[cell][2] == new[cell][2]
     env = [{k: v for k, v in r[cell][0]["env_added"].items() if k != SWITCH} for r in (old, new)]
     assert env[0] == env[1]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
+def test_short_batches_do_not_copy_a_quantized_cache(tmp_path):
+    """A prompt tail of 17 tokens made llama.cpp copy the whole K/V cache to f16: 238 MiB at once on an R9700."""
+    q8, f16 = ROCM_CELL.format("v24", "ink_card_q8"), ROCM_CELL.format("v48", "ink_card")
+    typed = ROCM_CELL.format("v24", "ink_typed")
+    cells = [q8, f16, typed, *OTHERS]
+    q8_card = {**CARD, "kv": "q8_0"}
+    profiles = {
+        "ink_card": CARD,
+        "ink_card_q8": q8_card,
+        "ink_typed": {**q8_card, "env": {DENSE: "33"}},
+    }
+    new, off = H.plan_variants(
+        tmp_path, [(cells, {}), (cells, {"UNSLOTH_INKLING_ROCM_SHORT_BATCHES": "off"})], profiles
+    )
+    short = lambda plan, cell: plan[cell][0]["env_added"].get(DENSE)
+    assert H.flag(new[q8][2], "--cache-type-k") == "q8_0"
+    assert H.flag(new[f16][2], "--cache-type-k") in (None, "f16")
+    assert short(new, q8) == "9" and short(off, q8) is None
+    assert [short(new, cell) for cell in (f16, *OTHERS)] == [None] * (1 + len(OTHERS))
+    assert short(new, typed) in (None, "33")
+    # The switch changes nothing else.
+    assert [new[cell][2] for cell in cells] == [off[cell][2] for cell in cells]

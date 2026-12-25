@@ -123,3 +123,23 @@ def test_a_pass_without_autograd_builds_one_graph(frames):
     assert not out.requires_grad
     unwrapped = _PaddingDecoderLayer.forward.__wrapped__
     torch.testing.assert_close(out, unwrapped(second, unwrapped(first, x)))
+
+
+def test_a_recompute_sees_the_padding_its_forward_saw(frames):
+    """Two micro-batches before the first backward (pipeline stages): the second one brings the first padding mask,
+    and the recompute of the first must still run without one, or the checkpoint finds other saved tensors."""
+    from torch.utils.checkpoint import checkpoint
+
+    layer, reference = _PaddingDecoderLayer().train(), _PaddingDecoderLayer().train()
+    reference.load_state_dict(layer.state_dict())
+    xs = [torch.randn(2, n, 8).requires_grad_() for n in (16, 12)]
+    masks = [None, _padding([12, 7], 12)]
+    outs = [checkpoint(layer, x, conv_mask = mask, use_reentrant = False) for x, mask in zip(xs, masks)]
+    for out in outs:
+        out.square().sum().backward()
+    for x, mask in zip(xs, masks):
+        y = x.detach().clone().requires_grad_()
+        ref = _PaddingDecoderLayer.forward.__wrapped__(reference, y, conv_mask = mask)
+        ref.square().sum().backward()
+        torch.testing.assert_close(x.grad, y.grad)
+    torch.testing.assert_close(layer.proj.weight.grad, reference.proj.weight.grad)

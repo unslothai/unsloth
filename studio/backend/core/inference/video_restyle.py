@@ -23,7 +23,12 @@ from core.inference.sd_cpp_args import SdCppModelFiles
 from loggers import get_logger
 
 from .video_color import sdr_image, tagged_rgb_kwargs
-from .video_frames import default_video_track, square_pixels
+from .video_frames import (
+    decoded_frames,
+    default_video_track,
+    frame_threads_first,
+    square_pixels,
+)
 
 logger = get_logger(__name__)
 
@@ -139,6 +144,7 @@ def _open_upload(data: bytes) -> Any:
     return av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS)
 
 
+@frame_threads_first
 def frames_from_video(
     data: bytes,
     limit: int = MAX_FRAMES,
@@ -174,7 +180,7 @@ def frames_from_video(
                     fitted = sdr_image(fitted, stream)
                 return fitted
 
-            for index, frame in enumerate(container.decode(stream)):
+            for index, frame in enumerate(decoded_frames(container, stream)):
                 t = frame.time if frame.time is not None else index / rate
                 if first is None:
                     first = t
