@@ -1551,13 +1551,11 @@ export async function searchAllProjectFiles(
 export async function readProjectFile(
   projectId: string,
   path: string,
-  signal?: AbortSignal,
+  folder?: number,
 ): Promise<Blob> {
   const query = new URLSearchParams({ path });
-  const response = await authFetch(
-    `${projectFilesUrl(projectId, "files/content")}?${query}`,
-    { signal },
-  );
+  if (folder !== undefined) query.set("folder", String(folder));
+  const response = await authFetch(`${projectFilesUrl(projectId, "files/content")}?${query}`);
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
