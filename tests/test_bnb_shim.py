@@ -726,6 +726,24 @@ def test_a_kept_cpu_weight_is_handed_over_not_doubled():
     assert out == [0, True, True, True, 0, 0, True, 0]
 
 
+def test_scales_in_rows_decode_like_flat_ones():
+    """Tensor parallel hands over a shard whose scales are rows of blocks. The package reads them in memory order."""
+    out = run(
+        """
+        assert shim.install()
+        import copy, torch, bitsandbytes.functional as F
+        got = []
+        for shape in ((64, 128), (128, 128), (64, 4096)):
+            W, state = F.quantize_4bit(torch.randn(shape), quant_type = "nf4")
+            rows = copy.copy(state)
+            rows.absmax = state.absmax.view(shape[0], -1)
+            got.append(torch.equal(F.dequantize_4bit(W, rows), F.dequantize_4bit(W, state)))
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == [True] * 3
+
+
 def test_a_cpu_weight_without_room_is_decoded_into_one_buffer():
     out = run(
         """

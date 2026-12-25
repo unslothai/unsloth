@@ -407,7 +407,7 @@ def dequantize_4bit_blockwise(
     packed = A.reshape(-1).view(torch.uint8)
     if blocksize % 2 == 0 and not torch.compiler.is_compiling():
         return _dequantize_4bit_pairs(
-            packed, absmax.float(), code, blocksize, n, dtype, reuse
+            packed, absmax.float().reshape(-1), code, blocksize, n, dtype, reuse
         ).view(shape)
     q = torch.stack([packed >> 4, packed & 0x0F], dim = -1).reshape(-1)[:n]
     scale = _dequant_absmax(absmax, blocksize)[:n]
