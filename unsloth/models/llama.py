@@ -35,6 +35,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
     generate_with_decode_promote,

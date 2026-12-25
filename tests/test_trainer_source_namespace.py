@@ -26,6 +26,8 @@ before = {k: {n: v for n, v in vars(m).items() if n in vars(trainer) and not n.s
 result = {}
 if sys.argv[1] == "patch":
     _utils.patch_gradient_accumulation_fix(trainer.Trainer)
+    # A GPU load runs the loop with this one.
+    result["loop_logger"] = llama.trainer_source_namespace(vars(llama))["logger"] is trainer.logger
 else:
     from unsloth import FastLanguageModel
     model, _ = FastLanguageModel.from_pretrained(sys.argv[1], max_seq_length = 64, load_in_4bit = False)
@@ -64,7 +66,7 @@ def _run(arg, **extra):
 
 def test_patched_steps_leave_unsloths_names_alone():
     result = _run("patch", CUDA_VISIBLE_DEVICES = "", UNSLOTH_ALLOW_CPU = "1")
-    assert result == {"step": True, "replaced": {"_utils": [], "llama": []}}
+    assert result == {"step": True, "loop_logger": True, "replaced": {"_utils": [], "llama": []}}
 
 
 @pytest.mark.gpu
