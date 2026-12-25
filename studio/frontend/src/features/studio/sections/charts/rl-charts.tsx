@@ -24,6 +24,7 @@ import {
   DEFAULT_CHART_MARGIN,
   DEFAULT_Y_AXIS_WIDTH,
   REWARD_LOG_KEY,
+  compressRlRows,
   formatAxisMetric,
   formatMetric,
   formatStepTick,
@@ -215,7 +216,7 @@ function RlChartCard({
       <CardContent>
         <ChartContainer config={config} className={CHART_CONTAINER_CLASS}>
           <LineChart
-            data={rows}
+            data={compressRlRows(rows, [-Infinity, Infinity])}
             syncId={CHART_SYNC_ID}
             syncMethod="value"
             accessibilityLayer={true}
