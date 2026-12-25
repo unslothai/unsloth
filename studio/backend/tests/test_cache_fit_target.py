@@ -310,7 +310,7 @@ def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path)
     on, off = ("896", "all", "288"), ("832", None, None)
     want = {
         "ub1536": (card(11278), on),
-        "ub1120": (card(10778), off),
+        "ub1120": (card(10778), on),
         "ub2048": (card(11728), off),
         "slots4": (card(11278, "--parallel", "4"), off),
         "ft_arg": (card(11278, "--fit-target", "512"), ("512", None, None)),
