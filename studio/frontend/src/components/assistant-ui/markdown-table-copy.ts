@@ -41,7 +41,6 @@ export function copyableTable(
     formula.replaceWith(formulaText(formula));
   }
   for (const br of copy.querySelectorAll("br")) {
-    // The HTML copied alongside leaves out what a <br> holds.
     br.append(lineBreak);
   }
   return copy;
