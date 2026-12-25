@@ -2086,8 +2086,16 @@ def _install_packed_forward_no_cache(model) -> None:
 def _raise_packed_neftune_alpha(module, args, kwargs):
     # NEFTune scales noise by 1/sqrt(row length); packed rows are longer than the padded rows they replace.
     lengths, input_ids = kwargs.get("packed_seq_lengths"), kwargs.get("input_ids")
-    if lengths is None or input_ids is None or not module.training or _is_compiling():
+    if input_ids is None or not module.training or _is_compiling():
         return
+    if lengths is None:
+        from ..context_parallel import get_cp_manager
+
+        manager = get_cp_manager()
+        # Media rows are embedded whole and split after.
+        if manager is None or getattr(manager, "_media_shard", None):
+            return
+        lengths = torch.tensor([input_ids.shape[1] * manager.size])  # each GPU embeds its part
     embeddings = module.get_input_embeddings()
     alpha = getattr(embeddings, "neftune_noise_alpha", None)
     # A PEFT wrapper around this module already raised alpha for this forward.

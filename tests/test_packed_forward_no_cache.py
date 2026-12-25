@@ -248,3 +248,24 @@ def test_neftune_counts_a_long_last_document_of_a_full_row(monkeypatch):
         use_cache = False,
     )
     assert seen == [pytest.approx(5.0 * (64 / 20) ** 0.5)]
+
+
+@pytest.mark.parametrize("media", [False, True])
+def test_context_parallel_shards_get_the_neftune_noise_of_the_whole_row(monkeypatch, media):
+    from unsloth import context_parallel
+    from unsloth.utils.packing import install_packed_neftune_alpha
+
+    model = _tiny().train()
+    install_packed_neftune_alpha(model)
+    embed = model.get_input_embeddings()
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_pre_hook(lambda module, _: seen.append(module.neftune_noise_alpha))
+    row = {"input_ids": torch.ones(1, 64, dtype = torch.long), "use_cache": False}
+    # Media rows reach the embeddings whole; text rows as this GPU's quarter.
+    manager = SimpleNamespace(size = 4, _media_shard = (0, 4, 64) if media else None)
+    with monkeypatch.context() as patch:
+        patch.setattr(context_parallel, "_ACTIVE_MANAGER", manager)
+        model(**row)
+    model(**row)
+    assert seen == [5.0 if media else 2.5, 5.0]
