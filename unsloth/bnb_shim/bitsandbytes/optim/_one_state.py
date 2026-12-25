@@ -73,6 +73,8 @@ def run_step(p, on_gpu, on_torch, args):
 
 
 class OneState(Optimizer1State):
+    # FSDP2 (fsdp2_bnb_optim.py) may step a local shard through init_state / update_step; LARS is refused by its name
+    _unsloth_steps_any_tensor = True
     # torch.optim's name of the state and of the two betas: a checkpoint of the stand-in's former torch fallback
     _TORCH_STATE = "momentum_buffer"
     _TORCH_BETAS = ("momentum", "dampening")

@@ -542,3 +542,36 @@ def test_new_8bit_classes_train_bf16_lora_from_a_zero_b():
             first,
             last,
         )
+
+
+OFFLOAD = """
+import json, torch
+import bitsandbytes as bnb
+from unsloth.optimizers.state_offload import offload_optimizer_state
+KW = {"SGD": {"lr": 0.01, "momentum": 0.9}, "LARS": {"lr": 0.1, "momentum": 0.9}}
+def train(name, bits, offload):
+    torch.manual_seed(0)
+    ps = [torch.nn.Parameter((torch.randn(n, device = "cuda") * 0.1).to(d))
+          for n, d in ((300_000, torch.float32), (70_001, torch.bfloat16), (300, torch.bfloat16))]
+    opt = getattr(bnb.optim, name + bits)(ps, weight_decay = 0.01, **KW.get(name, {"lr": 1e-3}))
+    kept = offload_optimizer_state(opt, chunk_bytes = 1 << 18) if offload else None
+    for t in range(6):
+        for p in ps:
+            p.grad = torch.sin(p.detach() * 3) + 0.1 * torch.randn_like(p)
+        opt.step()
+    torch.cuda.synchronize()
+    on_gpu = sum(v.numel() for s in opt.state.values() for v in s.values() if torch.is_tensor(v) and v.is_cuda and v.numel() > 300)
+    return ps, on_gpu, kept is not None
+out = {}
+for name in ("SGD", "RMSprop", "Adagrad", "LARS", "LAMB"):
+    for bits in ("8bit", "32bit"):
+        plain, held, _ = train(name, bits, False)
+        moved, left, on = train(name, bits, True)
+        out[name + bits] = [on, held > 0, left, all(torch.equal(a, b) for a, b in zip(plain, moved))]
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_new_classes_step_the_same_with_offloaded_state():
+    for name, (on, held, left, same) in run(OFFLOAD).items():
+        assert on and held and left == 0 and same, (name, on, held, left, same)

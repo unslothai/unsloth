@@ -107,7 +107,7 @@ def _plain_bnb_class(cls, base):
         module = str(getattr(klass, "__module__", "") or "")
         if module != "bitsandbytes" and not module.startswith("bitsandbytes."):
             return False
-        if klass is ademamix:
+        if klass is ademamix or vars(klass).get("_unsloth_steps_any_tensor", False):
             continue  # its init_state / update_step (double state1, alpha / beta3 schedules) take any tensor
         for name in ("step", "init_state", "update_step"):
             # torch.optim.Optimizer.__init__ rewraps the class's inherited step for profiling

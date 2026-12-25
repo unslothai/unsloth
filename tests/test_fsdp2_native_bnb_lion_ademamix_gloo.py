@@ -601,6 +601,24 @@ def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
     assert not supports_local_shards(bnb.optim.LARS8bit(p, lr = 1e-3, momentum = 0.9))
 
 
+def test_the_stand_in_steps_shards_and_refuses_lamb_and_lars():
+    """The SGD, Adagrad, LAMB and LARS cases again, with Unsloth's stand-in as `bitsandbytes`."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    shim = os.path.join(os.path.dirname(here), "unsloth", "bnb_shim")
+    path = os.pathsep.join([shim, *filter(None, [os.environ.get("PYTHONPATH")])])
+    name = "test_bnb_optimizer_that_cannot_step_shards_is_refused_when_built"
+    proc = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-o", "addopts=", "-p", "no:cacheprovider", __file__,
+            os.path.join(here, "test_fsdp2_native_bnb_8bit_gloo.py"),
+            "-k", f"supports_local_shards_covers or sgd_8bit or adagrad_8bit or {name}",
+        ],
+        env = dict(os.environ, PYTHONPATH = path, UNSLOTH_BNB_SHIM = "1"),
+        capture_output = True, text = True,
+    )  # fmt: skip
+    assert proc.returncode == 0 and "4 passed" in proc.stdout, proc.stdout[-4000:]
+
+
 def test_portable_import_into_a_plain_bitsandbytes_optimizer():
     # A one GPU resume of a portable (torch Adam form) checkpoint imports into a bitsandbytes AdamW that was never
     # localized: _LocalShardMixin._import_state runs on the plain instance.
