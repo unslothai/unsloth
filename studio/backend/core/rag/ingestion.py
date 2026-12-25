@@ -36,6 +36,7 @@ _jobs_lock = threading.Lock()
 
 
 def _uploads_in_flight() -> int:
+    """An eighth of the open files allowed (256 on macOS): an upload holds up to three."""
     try:
         import resource
     except ImportError:
@@ -1087,6 +1088,7 @@ def start_ingestion(
             _run(*args)
             return document_id, job_id
         with _jobs_lock:
+            # An import's documents wait in here for their stage_slots: apart from a user's own uploads.
             slots = _upload_slots.setdefault(
                 stage_slots or account_key(scope), threading.Semaphore(_UPLOADS_IN_FLIGHT)
             )

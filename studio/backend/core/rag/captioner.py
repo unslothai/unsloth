@@ -84,6 +84,7 @@ def vision_endpoint() -> tuple[str, str] | None:
 
 
 def vision_slots() -> int:
+    """Images read at once: one in process, where a lock serializes replies."""
     endpoint = vision_endpoint()
     if endpoint is None or endpoint[0] == _IN_PROCESS:
         return 1
