@@ -10,6 +10,7 @@ import copy
 import json
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
@@ -1217,6 +1218,14 @@ _SAME_FAILURES = 10
 _SAME_RESULTS = 200
 # The same for calls that differ, all with an error the tool gave before: more, since each can be a try of its own.
 _SAME_ERRORS = 30
+# And for calls that differ, all with a result one of the last few already gave. Long enough to be content, not "OK".
+_SAME_CONTENTS = 30
+_CONTENT_CHARS = 200
+_SAME_CONTENT_NOTES = range(3, _SAME_CONTENTS, 5)
+
+
+def _same_content_note(tool_name: str, times: int) -> str:
+    return f"[{tool_name} returned exactly this for the last {times} calls, although they differ.]"
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1544,6 +1553,9 @@ class ToolLoopController:
         self._nothing_new = 0
         self._errors: set[tuple[str, int]] = set()
         self._same_errors = 0
+        # The last long results as (call, output); how many in a row were one of these, how many the same one.
+        self._contents: deque[tuple[str, int]] = deque(maxlen = 4)
+        self._same_contents = self._same_content = 1
         self._awaiting_user = False
         self._asked_user = False
 
@@ -1914,6 +1926,10 @@ class ToolLoopController:
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
         ).endswith(RAG_STALE_SEARCH_NUDGE)
+        if not (stale_search or failed or decision.waited):
+            result_text = self._note_same_content(decision, result_text)
+        elif not stale_search and outcome not in self._outcomes:
+            self._same_contents = self._same_content = 1
         if not stale_search and outcome not in self._outcomes:
             self._outcomes.add(outcome)
             self._failed_again = self._nothing_new = 0
@@ -2009,6 +2025,29 @@ class ToolLoopController:
             if decision.tool_name == ASK_USER_TOOL_NAME:
                 self._asked_user = True
         return completion
+
+    def _note_same_content(self, decision: ToolCallDecision, text: str) -> str:
+        """Count a long result that a call of other words just gave, and say so at its end now and then."""
+        from core.inference.tools import _split_frontend_suffix  # noqa: PLC0415 -- import cycle
+
+        body, suffix = _split_frontend_suffix(text, decision.tool_name)
+        output = hash(body) if decision.output is None else decision.output
+        if len(body) < _CONTENT_CHARS:
+            if (decision.key, output) not in self._outcomes:
+                self._same_contents = self._same_content = 1
+            return text
+        before = next((key for key, seen in reversed(self._contents) if seen == output), None)
+        in_a_row = bool(self._contents) and self._contents[-1][1] == output
+        self._contents.append((decision.key, output))
+        if before == decision.key:
+            return text
+        self._same_contents = self._same_contents + 1 if before else 1
+        self._same_content = self._same_content + 1 if before and in_a_row else 1
+        if self._same_contents >= _SAME_CONTENTS:
+            self._force_final_answer = True
+        elif self._same_content in _SAME_CONTENT_NOTES:
+            return f"{body}\n\n{_same_content_note(decision.tool_name, self._same_content)}{suffix}"
+        return text
 
     def record_refusal(self, reason: str | None) -> None:
         """With nobody to approve, each unattended refusal counts as a failure; enough end the run."""
