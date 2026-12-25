@@ -56,6 +56,8 @@ test("a restored picture never moves to another account's connection", () => {
   assert.equal(connectionForRestore(both, { model: gpt.id }, connectedModelId(second)), second);
   assert.equal(connectionForRestore(both, { model: gpt.id }, null), null);
   assert.equal(connectionForRestore([gpt], { model: gpt.id }, null), gpt);
+  assert.equal(connectionForRestore([gpt], { model: gpt.id, provider_id: "elsewhere" }, null, true), gpt);
+  assert.equal(connectionForRestore(both, { model: gpt.id, provider_id: "p9" }, null, true), second);
 });
 
 test("only settings changed from the model's defaults are sent, and unknown values fall back", () => {

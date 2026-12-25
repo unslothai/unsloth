@@ -945,6 +945,9 @@ export interface RestorableRecipe {
   localized_edit?: string | null;
   // Only a provider's "connection" matters here: those runs never sent steps, guidance or a seed.
   model_kind?: string;
+  provider_id?: string;
+  connection_options?: Record<string, string>;
+  snapback?: boolean;
   sampler?: string;
   schedule_type?: string;
   // SDXL controls (lib/sd-controls); absent = off, except prompt_weighting (absent = on).
@@ -992,6 +995,9 @@ export const APPLIED_RECIPE_KEYS = [
   "reference_image_count",
   "reference_resolution",
   "localized_edit",
+  "connection_options",
+  "provider_id",
+  "snapback",
   "sampler",
   "schedule_type",
   "clip_skip",
@@ -1025,6 +1031,8 @@ export const INFO_RECIPE_KEYS = [
   "model_kind",
   "provider_name",
   "provider_type",
+  // Input images stay in the gallery that made the picture.
+  "sources",
   "gguf_filename",
   "transformer_quant",
   "text_encoder_quant",
@@ -1269,6 +1277,12 @@ export function lorasOverLimit(r: ImportedRecipe): string[] {
     .map((l) => l.slice(0, l.lastIndexOf(":")));
 }
 
+function optionsOf(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const kept = Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
 export function recipeSettings(
   r: ImportedRecipe,
   d: RecipeDefaults,
@@ -1297,11 +1311,14 @@ export function recipeSettings(
     // The request takes strength in (0, 1]: 0 leaves no denoising steps, so it is not restored.
     strength: positive(bounded(r, "strength")),
     upscale: clamp(num(r.upscale), 1, 4),
-    // The request caps reference images at 9; restore builds an array of this length.
-    reference_image_count: clamp(int(r.reference_image_count), 0, 9),
+    // The request caps reference images at 15; restore builds an array of this length.
+    reference_image_count: clamp(int(r.reference_image_count), 0, 15),
     reference_resolution: clamp(int(r.reference_resolution), 256, 2048),
     localized_edit: str(r.localized_edit) ?? null,
     model_kind: isCloudRun({ model_kind: str(r.model_kind), provider_type: str(r.provider_type) }) ? "connection" : undefined,
+    provider_id: str(r.provider_id),
+    connection_options: optionsOf(r.connection_options),
+    snapback: r.snapback === true ? true : undefined,
     sampler: str(r.sampler),
     schedule_type: str(r.schedule_type),
     prompt_weighting: r.prompt_weighting === false ? false : undefined,

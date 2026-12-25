@@ -62,9 +62,12 @@ export function connectionForRestore(
   models: readonly ConnectedImageModel[],
   image: { model?: string | null; provider_id?: string | null },
   current: string | null | undefined,
+  /** A file can come from another install, whose connection ids mean nothing here. */
+  fromFile = false,
 ): ConnectedImageModel | null {
   const offering = models.filter((m) => m.id === image.model);
-  if (image.provider_id) return offering.find((m) => m.provider_id === image.provider_id) ?? null;
+  const known = !fromFile || models.some((m) => m.provider_id === image.provider_id);
+  if (image.provider_id && known) return offering.find((m) => m.provider_id === image.provider_id) ?? null;
   return findConnectedModel(offering, current) ?? (offering.length === 1 ? offering[0] : null);
 }
 

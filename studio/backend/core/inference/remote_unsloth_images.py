@@ -70,8 +70,10 @@ def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> di
     filename = status.get("gguf_filename") if status.get("model_kind") == "gguf" else None
     quant = status.get("gguf_variant") or (extract_quant_token(filename) if filename else None)
     width, height = omitted_txt2img_size(status.get("family")) or (1024, 1024)
+    # One repo can hold several models (Turbo and Base), each with its own defaults: the file tells them apart.
+    checkpoint = str(status.get("gguf_filename") or "").replace("\\", "/").rpartition("/")[2]
     return {
-        "id": public_model_id(name) or label,
+        "id": (public_model_id(name) or label) + (f":{checkpoint}" if checkpoint else ""),
         "label": f"{label} {quant}" if quant else label,
         "family": status.get("family"),
         "workflows": list(status.get("workflows") or ["txt2img"]),
@@ -84,6 +86,11 @@ def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> di
         "supports_inpaint_only_masked": bool(status.get("supports_inpaint_only_masked")),
         "prompt_hint": status.get("prompt_hint"),
     }
+
+
+def repo_of(model_id: str) -> str:
+    """The id without its checkpoint, as an owner's list of shared models names it."""
+    return model_id.partition(":")[0]
 
 
 @dataclass(frozen = True)

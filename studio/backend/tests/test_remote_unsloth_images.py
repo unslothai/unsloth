@@ -36,7 +36,8 @@ from routes import unsloth_instance
 
 PEER = "office.test"
 KEY = "sk-unsloth-office"
-MODEL = "unsloth/Z-Image-Turbo-GGUF"
+REPO = "unsloth/Z-Image-Turbo-GGUF"
+MODEL = f"{REPO}:z-image-turbo-Q4_K_M.gguf"
 GENERATE = "/api/inference/images/generate"
 PROGRESS = "/api/inference/images/generate-progress"
 MODELS = "/api/inference/images/connected-models"
@@ -45,7 +46,7 @@ OWN = {"host": f"{PEER}:8888", "authorization": f"Bearer {KEY}"}
 OLD_HANDSHAKE = remote_unsloth.build_handshake(studio_version = "old", tools = True)
 LOADED = {
     "loaded": True,
-    "repo_id": MODEL,
+    "repo_id": REPO,
     "family": "z-image",
     "model_kind": "gguf",
     "gguf_filename": "z-image-turbo-Q4_K_M.gguf",
@@ -269,6 +270,7 @@ def test_a_computer_that_cannot_draw_is_named_with_its_reason_or_left_out(studio
     "change, asked, code, said",
     [
         ({"engine": {"loaded": False}}, {}, 409, "No image model is loaded"),
+        ({}, {"model": f"{REPO}:z-image-base-Q4_K_M.gguf"}, 409, "now has Z-Image-Turbo"),
         ({}, {"model": "unsloth/other"}, 409, "now has Z-Image-Turbo Q4_K_M loaded"),
         ({"key": "sk-unsloth-old"}, {}, 502, "refused this connection's API key"),
         ({"fail": RuntimeError("CUDA out of memory")}, {}, 502, "Office PC: "),

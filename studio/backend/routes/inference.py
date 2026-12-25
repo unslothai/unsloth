@@ -60056,7 +60056,8 @@ async def _external_image_generation(
 
     if config is None:
         raise HTTPException(status_code = 404, detail = f"Provider config not found: {provider_id}")
-    account_access.require_connection_model_allowed(config, external_model)
+    shared_name = remote_unsloth_images.repo_of(external_model) if on_computer else external_model
+    account_access.require_connection_model_allowed(config, shared_name)
     _refuse_media_connection(config["provider_type"], config.get("api_type"))
     if not config["is_enabled"]:
         raise HTTPException(
@@ -60104,7 +60105,7 @@ async def _external_image_generation(
                 status_code = 409,
                 detail = "Provider changed while the request was starting; retry.",
             )
-        account_access.require_connection_model_allowed(current, external_model)
+        account_access.require_connection_model_allowed(current, shared_name)
         api_key = await asyncio.to_thread(
             resolve_provider_api_key_or_400,
             provider_id,
@@ -62238,7 +62239,9 @@ async def _connected_image_computers() -> ConnectedImageModelsResponse:
                     problem = remote_unsloth_images.problem_text(reading.problem),
                 )
             )
-        elif not row.get("shared_by_owner") or reading.model.id in (row.get("models") or []):
+        elif not row.get("shared_by_owner") or remote_unsloth_images.repo_of(reading.model.id) in (
+            row.get("models") or []
+        ):
             model = reading.model
             limits = model.conditioning
             out.models.append(
