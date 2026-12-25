@@ -1703,8 +1703,7 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 
 def _fully_shard(fully_shard, module, **kwargs):
-    """fully_shard, whose FSDP<cls> then names the model's own file instead of torch's: code that finds a model's
-    helpers by its class (the router loss of packed MoE rows, masks) looks there."""
+    """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
     sharded = _fully_shard_class(fully_shard, module, **kwargs)
     for m in module if isinstance(module, (list, tuple)) else (module,):
         cls = type(m)
