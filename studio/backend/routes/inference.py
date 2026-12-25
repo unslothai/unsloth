@@ -2760,6 +2760,13 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
     )
 
 
+def _with_thoughts_that_fit(llama_backend, payload, body: dict) -> dict:
+    rule = getattr(llama_backend, "_with_thoughts_that_fit", None)
+    if rule is None or payload.preserve_thinking is not None:
+        return body
+    return rule(body)
+
+
 def _without_promoted_thought_echo(llama_backend, payload, messages):
     """Before admission counts it, so the duplicate is neither reserved for nor forwarded."""
     strip = getattr(llama_backend, "_without_promoted_thought_echo", None)
@@ -2803,6 +2810,16 @@ def _count_gguf_admission_prompt(
                 _continue_final_message(payload, thought = True)
                 and trailing_assistant_resume_kind(messages) is not None
             )
+            if _rolling_context_policy(payload) is None:
+                template_kwargs = _with_thoughts_that_fit(
+                    llama_backend,
+                    payload,
+                    {
+                        "messages": text_messages,
+                        "tools": tools,
+                        "chat_template_kwargs": template_kwargs,
+                    },
+                )["chat_template_kwargs"]
         else:
             template_kwargs = prepared_body.get("chat_template_kwargs")
             continue_final = bool(prepared_body.get("continue_final_message"))
@@ -4946,6 +4963,8 @@ def _sf_rendered_features(
     ):
         return _detect_safetensors_features(backend, shipped, **kwargs), shipped
     features = _detect_safetensors_features(backend, override, **kwargs)
+    if features.pop("adds_earlier_thoughts", False):
+        features["preserve_thinking_default"] = False
     if features.get("supports_tools") or model_info.get("is_vision"):
         return features, override
     fallback = _detect_safetensors_features(backend, shipped, **kwargs)
@@ -4960,6 +4979,45 @@ def _fill_preserve_thinking(payload, flags) -> None:
     """A request without the field renders with the default that load and status report."""
     if payload.preserve_thinking is None and (flags or {}).get("preserve_thinking_default"):
         payload.preserve_thinking = True
+
+
+async def _fill_preserve_thinking_that_fits(
+    backend, payload, info, flags, messages, system_prompt, *, counts: bool
+) -> None:
+    if payload.preserve_thinking is None and flags.get("adds_earlier_thoughts"):
+        if info.get("chat_template_override_requested") and not info.get(
+            "chat_template_override_reason"
+        ):
+            return
+        window = info.get("context_length")
+        if (
+            _rolling_context_policy(payload) is None
+            and window
+            and any(message.get("reasoning_content") for message in messages)
+        ):
+            # An engine refuses a prompt over its window, and not every one can count.
+            if not counts or is_managed_engine(info.get("engine")):
+                return
+            # No token is shorter than a character of this, so a short request is not counted.
+            size = len(json.dumps([messages, system_prompt, payload.tools], default = str))
+            if size > window // 2:
+                try:
+                    size, _ = await asyncio.to_thread(
+                        backend.count_chat_tokens,
+                        messages,
+                        system_prompt,
+                        tools = payload.tools,
+                        enable_thinking = payload.enable_thinking,
+                        reasoning_effort = payload.reasoning_effort,
+                        preserve_thinking = True,
+                    )
+                except Exception:
+                    logger.debug(
+                        "Counting a prompt with its earlier thoughts failed", exc_info = True
+                    )
+            if size > window // 2:
+                return
+    _fill_preserve_thinking(payload, flags)
 
 
 def _detect_safetensors_features(
@@ -5826,6 +5884,14 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
     return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
 
 
+# Tokens, characters and digest of the last requests counted with earlier thoughts; never their text.
+_anthropic_counts: collections.deque[tuple[int, int, str]] = collections.deque(maxlen = 8)
+
+
+def _digest_of(text: str) -> str:
+    return _hashlib.sha256(text.encode()).hexdigest()
+
+
 async def _anthropic_messages_that_fit(
     llama_backend, payload, request, messages, client_tools, server_tools, translate
 ):
@@ -5848,8 +5914,14 @@ async def _anthropic_messages_that_fit(
             llama_backend, payload, request, messages, server_tools
         )
     images = _anthropic_image_allowance(llama_backend, messages)
-    # No token is shorter than a character of this, so a short request is not counted.
-    if len(json.dumps([prompt, tools])) + images <= room:
+    # Short requests, or ones adding little to a counted one, are not counted: no token is under a character.
+    model = [getattr(llama_backend, "model_identifier", None), _anthropic_reasoning_args(payload)]
+    text = json.dumps([*model, tools, prompt])[:-2]
+    spare = room - images - 2 - len(text)
+    if spare >= 0 or any(
+        length <= len(text) and counted - length <= spare and _digest_of(text[:length]) == digest
+        for counted, length, digest in list(_anthropic_counts)
+    ):
         return messages
     try:
         args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, prompt)
@@ -5862,6 +5934,7 @@ async def _anthropic_messages_that_fit(
                 chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
             )
         )
+        _anthropic_counts.append((count, len(text), _digest_of(text)))
         if count + images <= room:
             return messages
     except Exception:
@@ -42704,7 +42777,15 @@ async def produce_openai_chat_completions(
             )
         from routes.managed_engine_chat import managed_tool_chat
 
-        _fill_preserve_thinking(payload, _sf_model_info.get("reasoning_flags"))
+        await _fill_preserve_thinking_that_fits(
+            backend,
+            payload,
+            _sf_model_info,
+            _sf_model_info.get("reasoning_flags") or {},
+            chat_messages,
+            system_prompt,
+            counts = False,
+        )
 
         response = await managed_tool_chat(
             payload,
@@ -42895,7 +42976,15 @@ async def produce_openai_chat_completions(
             prefer_tool_use = False,
         )
 
-    _fill_preserve_thinking(payload, _sf_features)
+    await _fill_preserve_thinking_that_fits(
+        backend,
+        payload,
+        _sf_model_info,
+        _sf_features,
+        chat_messages,
+        system_prompt,
+        counts = not (_sf_has_any_image or _video_clips or _sf_audios or _sf_server_tool_intent),
+    )
     # The safetensors thinking mode is only known from the template classified above.
     if _sf_features.get("supports_reasoning"):
         _fill_recommended_sampling_openai(
@@ -52002,8 +52091,16 @@ async def _mlx_count_chat_tokens(
     _refuse_resident_count(entry)
     managed = is_managed_engine(entry.get("engine"))
     # A managed engine declines to count with the field, so set it only where it changes the prompt.
-    if not managed or any(m.reasoning_content for m in payload.messages):
-        _fill_preserve_thinking(payload, _sf_rendered_features(backend, entry)[0])
+    if managed and any(m.reasoning_content for m in payload.messages):
+        await _fill_preserve_thinking_that_fits(
+            backend,
+            payload,
+            entry,
+            _sf_rendered_features(backend, entry)[0],
+            [{"reasoning_content": m.reasoning_content} for m in payload.messages],
+            "",
+            counts = False,
+        )
     if entry.get("engine") == "sglang":
         raise HTTPException(
             status_code = 503,
@@ -52287,10 +52384,20 @@ async def _mlx_count_chat_tokens(
     # The same normalization the completion applies before it renders.
     _normalize_chat_reasoning_controls(payload)
     if not managed:
+        _features, _template = _sf_rendered_features(backend, entry, tools = _tools_to_use)
         payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
-            payload.enable_thinking,
-            payload.reasoning_effort,
-            *_sf_rendered_features(backend, entry, tools = _tools_to_use),
+            payload.enable_thinking, payload.reasoning_effort, _features, _template
+        )
+        await _fill_preserve_thinking_that_fits(
+            backend,
+            payload,
+            entry,
+            _features,
+            messages,
+            system_prompt,
+            counts = not (
+                _renders_media or _tools_on or _explicit_studio_tool_loop_requested(payload)
+            ),
         )
     # Re-check right before taking the orchestrator lock: a chat may have started since entry.
     if model_slots.routed_generation_count() > 0:
@@ -52500,6 +52607,7 @@ def _count_chat_context_tokens(
         _compaction_fit_kwargs,
         _conversation_recall_reserve,
         _fit_with_instruction_pins,
+        _may_show_earlier_thoughts,
         _memory_tool_withheld,
         _sticky_compaction_details,
     )
@@ -52544,7 +52652,7 @@ def _count_chat_context_tokens(
             can_reset = can_reset,
             compaction_headroom_ratio = ratio,
         )
-        if sticky > 0:
+        if sticky > 0 or recap.get("sticky_thoughts"):
             fitted, truncation = _fit_with_instruction_pins(
                 messages,
                 context_length = context_length,
@@ -52554,6 +52662,9 @@ def _count_chat_context_tokens(
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
                 **recap,
+                thoughts_first = _may_show_earlier_thoughts(
+                    backend, (template_kwargs or {}).get("preserve_thinking")
+                ),
                 thread_id = thread_id,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
@@ -52913,6 +53024,14 @@ async def chat_count_tokens(
         await asyncio.to_thread(_replay_preserve_thinking, llama_backend, payload, openai_messages),
     )
     _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
+    if _takes_passthrough or _rolling_context_policy(payload) is None:
+        _priced = {
+            "messages": openai_messages,
+            "tools": openai_tools,
+            "chat_template_kwargs": _template_kwargs,
+        }
+        _priced = await asyncio.to_thread(_with_thoughts_that_fit, llama_backend, payload, _priced)
+        _template_kwargs = _priced["chat_template_kwargs"]
 
     # Another tab's load can swap the tokenizer unseen by the caller's guard, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
@@ -57503,7 +57622,7 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
-    return body
+    return _with_thoughts_that_fit(llama_backend, payload, body)
 
 
 def _thought_budget_applies(body: dict, llama_backend) -> bool:
@@ -57602,6 +57721,7 @@ async def _build_openai_passthrough_body_async(
     if (
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
+        or getattr(llama_backend, "_adds_earlier_thoughts", False)
         or _has_late_system_turn(payload.messages)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")
     ):
@@ -59009,7 +59129,9 @@ async def _selected_gpu_ordinal(
             return None
         # Automatic ranks the visible cards too (#8235); the current device is PCI slot 0.
         # Pinned for this request, so begin_load's own fallback reuses it (None included).
-        rule = diffusion_device.card_rule(request, fam) if fam is not None else {}
+        rule = {}
+        if fam is not None:  # stats the model file: off the event loop
+            rule = await asyncio.to_thread(diffusion_device.card_rule, request, fam)
         ordinal = await asyncio.to_thread(diffusion_device.resolve_auto_cuda_ordinal, **rule)
         diffusion_device._PLANNED_ORDINAL.set(ordinal)
         return ordinal
@@ -61053,7 +61175,7 @@ async def _generate_diffusion_image_run(
         load_lora_signature,
     )
 
-    from core.inference.diffusion_conditioning import LocalizedEdit, omitted_txt2img_size
+    from core.inference.diffusion_conditioning import LocalizedEdit, default_txt2img_size
     from core.inference.diffusion_memory import (
         IMAGE_REFUSAL_HEADER,
         IMAGE_REFUSAL_MEMORY_ESTIMATE,
@@ -61305,7 +61427,7 @@ async def _generate_diffusion_image_run(
                         "images.generate: status read for the omitted size failed: %s", exc
                     )
             size = (
-                omitted_txt2img_size(status.get("family"))
+                default_txt2img_size(status)
                 if status is not None and status.get("loaded")
                 else None
             )
