@@ -896,15 +896,22 @@ class NativeAudioBackend:
     def __init__(self, device_preference: Optional[str] = None) -> None:
         import torch
 
-        from core.inference.audio_device import audio_device_forces_cpu
+        from core.inference.audio_device import audio_device_forces_cpu, parse_audio_gpu_index
 
         self.device_preference = device_preference
+        gpu_index = parse_audio_gpu_index(device_preference)
         if audio_device_forces_cpu(device_preference):
             self.device = "cpu"
         elif torch.cuda.is_available():
-            self.device = "cuda"
+            if gpu_index is not None and gpu_index < torch.cuda.device_count():
+                self.device = f"cuda:{gpu_index}"
+            else:
+                self.device = "cuda"
         elif hasattr(torch, "xpu") and torch.xpu.is_available():
-            self.device = "xpu"
+            if gpu_index is not None and gpu_index < torch.xpu.device_count():
+                self.device = f"xpu:{gpu_index}"
+            else:
+                self.device = "xpu"
         elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
             self.device = "mps"
         else:
@@ -1031,7 +1038,7 @@ class NativeAudioBackend:
                 "Native audio models currently require a single selected GPU; "
                 "multi-GPU sharding is not supported yet."
             )
-        if audio_type == "minimax_music3" and self.device != "cuda":
+        if audio_type == "minimax_music3" and not self.device.startswith("cuda"):
             # Chosen, not missing: the generic message sends users hunting for a card.
             from core.inference.audio_device import audio_device_forces_cpu
             if audio_device_forces_cpu(self.device_preference):
@@ -1119,8 +1126,8 @@ class NativeAudioBackend:
         audio_tokenizer = getattr(processor, "audio_tokenizer", None)
         if audio_tokenizer is not None and hasattr(audio_tokenizer, "to"):
             processor.audio_tokenizer = audio_tokenizer.to(self.device)
-        attention = "sdpa" if self.device == "cuda" else "eager"
-        if self.device == "cuda":
+        attention = "sdpa" if self.device.startswith("cuda") else "eager"
+        if self.device.startswith("cuda"):
             self._configure_moss_cuda_sdpa()
         model = AutoModel.from_pretrained(
             source,
@@ -1147,8 +1154,8 @@ class NativeAudioBackend:
 
         token_kwargs = self._token_kwargs(hf_token)
         _moss_transformers5_config_compat(MOSS_NANO_CODEC_REPO, token_kwargs)
-        attention = "sdpa" if self.device == "cuda" else "eager"
-        if self.device == "cuda":
+        attention = "sdpa" if self.device.startswith("cuda") else "eager"
+        if self.device.startswith("cuda"):
             self._configure_moss_cuda_sdpa()
         model = AutoModelForCausalLM.from_pretrained(
             source,
@@ -1574,9 +1581,9 @@ class NativeAudioBackend:
         gc.collect()
         try:
             import torch
-            if self.device == "cuda":
+            if self.device.startswith("cuda"):
                 torch.cuda.empty_cache()
-            elif self.device == "xpu" and hasattr(torch, "xpu"):
+            elif self.device.startswith("xpu") and hasattr(torch, "xpu"):
                 torch.xpu.empty_cache()
             elif self.device == "mps" and hasattr(torch, "mps"):
                 torch.mps.empty_cache()

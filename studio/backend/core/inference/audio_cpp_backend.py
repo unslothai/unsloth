@@ -645,11 +645,18 @@ class AudioCppBackend:
             self._stop_server_locked()
             model_path = audio_cpp_files.materialize(model)
             served = _with_session_overrides(_with_companions(model), self._session_overrides)
+            from core.inference.audio_device import parse_audio_gpu_index
+
             force_cpu = self._force_cpu
+            gpu_index = None if force_cpu else parse_audio_gpu_index(self.device_preference)
             while True:
                 try:
                     self._server = AudioCppServer.start(
-                        served, model_path, force_cpu = force_cpu, cancel_event = cancel_event
+                        served,
+                        model_path,
+                        force_cpu = force_cpu,
+                        gpu_index = gpu_index,
+                        cancel_event = cancel_event,
                     )
                     break
                 except AudioCppStartCancelledError as exc:

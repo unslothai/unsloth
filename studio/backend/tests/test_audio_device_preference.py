@@ -370,3 +370,30 @@ def test_stt_unload_can_skip_a_sidecar_that_is_mid_transcription():
     assert inspect.signature(ri.stt_unload).parameters["wait"].default is True
     assert "wait" in inspect.signature(InferenceOrchestrator.unload_stt_model).parameters
     assert "wait" in inspect.signature(stt_registry.unload).parameters
+
+
+def test_indexed_gpu_preferences_parse_and_mask_accelerators(monkeypatch):
+    """Explicit gpu:<n> / cuda:<n> selects a specific GPU without breaking unknown-string fallback."""
+    from core.inference.audio_device import (
+        mask_accelerators_for_gpu_audio,
+        parse_audio_gpu_index,
+    )
+
+    assert normalize_audio_device("gpu:1") == "gpu"
+    assert normalize_audio_device("cuda:0") == "gpu"
+    assert parse_audio_gpu_index("gpu:1") == 1
+    assert parse_audio_gpu_index("cuda:0") == 0
+    assert parse_audio_gpu_index("hip:2") == 2
+    assert parse_audio_gpu_index("gpu-2") is None
+    assert parse_audio_gpu_index("auto") is None
+
+    monkeypatch.setenv("UNSLOTH_AUDIO_DEVICE", "gpu:3")
+    assert parse_audio_gpu_index(None) == 3
+
+    env: dict[str, str] = {}
+    mask_accelerators_for_gpu_audio(env, 2)
+    assert env == {
+        "CUDA_VISIBLE_DEVICES": "2",
+        "HIP_VISIBLE_DEVICES": "2",
+        "ZE_AFFINITY_MASK": "2",
+    }
