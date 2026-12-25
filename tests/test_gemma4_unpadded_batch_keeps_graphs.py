@@ -20,6 +20,13 @@ M = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(M)
 
 
+@pytest.fixture(autouse = True)
+def _block_env(monkeypatch):
+    # Other test modules set these for the whole process.
+    for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
+        monkeypatch.delenv(key, raising = False)
+
+
 def _mask(plain):
     """A 4D mask as _precheck_band leaves it: `plain` for a batch without padding inside the window."""
     mask = torch.ones(2, 1, 6, 6, dtype = torch.bool)
@@ -55,6 +62,7 @@ def test_a_run_without_padding_keeps_the_fast_path():
     not M._torch_supported(), reason = "decoder layers are compiled from torch 2.7 on"
 )
 def test_tiny_gemma4_compiles_nothing_at_the_first_unpadded_batch(monkeypatch):
+    pytest.importorskip("triton")  # without it Unsloth turns torch.compile off
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Gemma4TextConfig"):
         pytest.skip("this transformers has no Gemma 4")
