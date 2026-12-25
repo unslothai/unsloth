@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Windows 11 that only misses an update must be told so first, by setup, tool calls and the popup."""
-
 from __future__ import annotations
 
 import asyncio
@@ -49,7 +47,7 @@ def test_the_remediation_starts_with_the_windows_update(monkeypatch, tmp_path, u
 def test_the_update_is_not_named_when_it_would_not_help(monkeypatch, tmp_path, update):
     other = _remediation(monkeypatch, tmp_path, "the live MXC probe did not complete cleanly")
     assert "Windows Update" not in other
-    update(None)  # Windows Server, or a build with no such update
+    update(None)
     server = _remediation(monkeypatch, tmp_path, mxc_probe.NO_BUILTIN_CONTAINER_REASON)
     assert "Windows Update" not in server
 

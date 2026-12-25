@@ -46,7 +46,7 @@ def _coerce_bool(value: Any) -> bool | None:
 
 
 def _read_only(keys: list[str]) -> dict[str, Any]:
-    """For setup: get_app_settings would create studio.db, or migrate it before the backend repairs it."""
+    """For setup: unlike get_app_settings, never creates or migrates studio.db."""
     from storage import sqlite_gate
     from utils.account_context import OWNER, run_as
     from utils.paths.storage_roots import studio_db_path
@@ -76,7 +76,7 @@ def _stored() -> dict[str, Any] | None:
             from storage.studio_db import get_app_settings
             from utils.account_context import OWNER, run_as
 
-            # Installation-wide: the owner's store, whichever account's tool call is asking.
+            # Installation-wide: the owner's store, not the calling account's.
             stored = run_as(OWNER, get_app_settings, keys)
     except Exception:  # noqa: BLE001 - an unreadable store falls back to the shipped defaults
         return None

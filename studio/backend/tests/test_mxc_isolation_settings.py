@@ -64,13 +64,12 @@ def test_the_grants_environment_variable_decides_as_before(monkeypatch, value, e
 
 
 def test_outside_the_backend_the_store_is_only_read(monkeypatch, tmp_path):
-    # Setup asks before the backend ran: a new studio.db, or a migration ahead of its repair, is not its to make.
     path = tmp_path / "studio.db"
     monkeypatch.delitem(sys.modules, "storage.studio_db")
     assert settings.dacl_fallback_setting() is False
     assert not path.exists()
 
-    with closing(sqlite3.connect(path)) as conn:  # an older schema: this one table only
+    with closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value_json TEXT)")
         conn.execute("INSERT INTO app_settings VALUES (?, 'true')", (settings.DACL_SETTING_KEY,))
         conn.commit()

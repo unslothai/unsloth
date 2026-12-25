@@ -23,7 +23,6 @@ export type SandboxCapability = {
   // "no_elevation": owner is local but there is no passwordless sudo or desktop prompt.
   setupBlocked: "not_owner" | "not_local" | "no_elevation" | null;
   needsConsent: boolean;
-  /** A Windows update alone brings the sandbox: this PC's build and the first that has it. */
   windowsUpdate: { current: string; required: string } | null;
 };
 
