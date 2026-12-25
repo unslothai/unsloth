@@ -255,6 +255,12 @@ test("tables, headings, quotes, bold and code come without the page's styles and
   );
 });
 
+test("a space with an element of its own still parts two words", () => {
+  for (const space of ["<code> </code>", "<span> </span>", "<em> </em>"]) {
+    assert.equal(copy(`<p>left${space}<strong>right</strong></p>`)["text/html"], "<p>left <strong>right</strong></p>");
+  }
+});
+
 test("line breaks a message was typed with stay", () => {
   const written = copy('<p class="pre-wrap">one\n  two</p><ul><li>a</li><li>b</li></ul>');
   assert.equal(written["text/html"], "<p>one<br>&nbsp;&nbsp;two</p><ul><li>a</li><li>b</li></ul>");

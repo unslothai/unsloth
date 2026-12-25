@@ -147,11 +147,12 @@ export function selectionHtml(range: Range, text: string): string {
     const inner = parts.join("");
     // The selection only touches an empty item or cell at its edge; elsewhere they keep the count.
     const counts = tag === "li" ? !cutStart && !cutEnd : (tag === "td" || tag === "th") && !cutEnd;
-    if (!inner.trim() && !counts) return "";
+    const inline = /^(?:inline|contents)/.test(display);
+    // The space between two words can have an element of its own.
+    if (!inner.trim() && !counts) return inline ? inner : "";
     if (tag === "a") return link(element, inner);
     const name = element.getAttribute("data-streamdown") === "strong" ? "strong" : tag;
     if (!KEPT.test(name)) {
-      const inline = /^(?:inline|contents)/.test(display);
       const turned = direction(element);
       if (!turned && (inline || BLOCK_START.test(inner))) return inner;
       return inline ? `<span${turned}>${inner}</span>` : `<div${turned}>${inner}</div>`;
