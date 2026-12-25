@@ -41,11 +41,20 @@ def delete(monkeypatch):
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
     client = TestClient(app)
 
-    def _delete(path, export_type = "merged"):
+    def _delete(
+        path,
+        export_type = "merged",
+        gguf_variant = None,
+    ):
         return client.request(
             "DELETE",
             "/api/models/delete-finetuned",
-            json = {"model_path": str(path), "source": "exported", "export_type": export_type},
+            json = {
+                "model_path": str(path),
+                "source": "exported",
+                "export_type": export_type,
+                "gguf_variant": gguf_variant,
+            },
         )
 
     return _delete
@@ -246,6 +255,45 @@ def test_stray_or_hidden_subfolder_does_not_hide_the_export(delete):
     assert names == ["with-hidden", "with-stray"]
     # Removing the row would still take the stray weights: delete stays conservative.
     assert delete(stray).status_code == 409
+
+
+def _make_vision_gguf(directory: Path, *quants: str) -> list[Path]:
+    directory.mkdir(parents = True)
+    for name in ("model.BF16-mmproj.gguf", "export_metadata.json", "Modelfile"):
+        (directory / name).write_bytes(b"{}")
+    weights = [directory / f"model.{quant}.gguf" for quant in quants]
+    for weight in weights:
+        weight.write_bytes(b"GGUF")
+    return weights
+
+
+def test_deleting_the_last_gguf_quant_removes_the_whole_export(delete):
+    run = run_as(OWNER, storage_roots.exports_root) / "run"
+    q4, q8 = _make_vision_gguf(run / "checkpoint-1", "Q4_K_M", "Q8_0")
+
+    assert delete(q4, "gguf", "Q4_K_M").status_code == 200
+    assert sorted(p.name for p in q8.parent.iterdir()) == [
+        "Modelfile",
+        "export_metadata.json",
+        "model.BF16-mmproj.gguf",
+        "model.Q8_0.gguf",
+    ]
+
+    assert delete(q8, "gguf", "Q8_0").status_code == 200
+    assert not run.exists()
+
+
+def test_deleting_the_last_gguf_quant_keeps_files_the_export_did_not_write(delete):
+    export = run_as(OWNER, storage_roots.exports_root) / "run"
+    (q4,) = _make_vision_gguf(export, "Q4_K_M")
+    (export / "notes.txt").write_text("mine", encoding = "utf-8")
+
+    assert delete(q4, "gguf", "Q4_K_M").status_code == 200
+    assert sorted(p.name for p in export.iterdir()) == [
+        "Modelfile",
+        "export_metadata.json",
+        "notes.txt",
+    ]
 
 
 def test_eagle3_folder_before_its_manifest_is_written():
