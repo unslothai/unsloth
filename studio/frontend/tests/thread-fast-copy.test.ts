@@ -1667,6 +1667,17 @@ test("dragged text holds each formula once, in its plain and its formatted form"
   });
 });
 
+test("a formula that is not replaced keeps its place in a drag's formatted form", async () => {
+  const root = el("p", {
+    children: [el("span", { class: "katex", children: ["7"] }), " and ", formula("10")],
+  });
+
+  assert.deepEqual(await drag(root, { "text/html": markup(root), "text/plain": "7 and 1010" }), {
+    "text/html": '<p><span class="katex">7</span> and 10</p>',
+    "text/plain": "7 and 10",
+  });
+});
+
 test("a drag whose formatted form cannot be matched keeps only the plain one", async () => {
   assert.deepEqual(await drag(dose(), { "text/html": "<b>1010</b>", "text/plain": DOUBLED }), {
     "text/plain": "Take 10 mg in $\\frac{3}{4}$ cup at 350°F",

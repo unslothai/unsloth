@@ -509,14 +509,16 @@ function dragFormulasOnce(event: DragEvent, selection: Selection): void {
   const putFormulasBack = swapFormulas(selection);
   if (!putFormulasBack) return;
   let text: string;
-  let texts: string[];
+  let texts: Array<string | null>;
   try {
     const root = scopeElement(selection, document.body);
     text = faithfulSelectionText(selection, root).replace(/\n+$/, "");
     texts = parts.map((formula, index) =>
-      formula.style.display === "none" && parts.indexOf(formula) === index
-        ? (formula.previousSibling?.textContent ?? "")
-        : "",
+      formula.style.display !== "none"
+        ? null
+        : parts.indexOf(formula) === index
+          ? (formula.previousSibling?.textContent ?? "")
+          : "",
     );
   } finally {
     putFormulasBack();
@@ -529,7 +531,10 @@ function dragFormulasOnce(event: DragEvent, selection: Selection): void {
   if (!aligned) data.clearData();
   data.setData("text/plain", text);
   if (!aligned) return;
-  for (const formula of drawn) formula.replaceWith(texts[filled.indexOf(formula)] ?? "");
+  for (const formula of drawn) {
+    const once = texts[filled.indexOf(formula)];
+    if (once !== null) formula.replaceWith(once ?? "");
+  }
   // Safari drops what has it from html a page writes.
   for (const block of page.querySelectorAll<HTMLElement>(`[style*="content-visibility"]`)) {
     block.style.removeProperty("content-visibility");
