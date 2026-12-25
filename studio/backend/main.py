@@ -63,6 +63,15 @@ try:
 except Exception:
     pass
 
+# Ryzen AI PCs with little RAM under Windows: HIP gives freed memory back; before HIP initialises.
+try:
+    from utils.rocm_pal_env import (
+        apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
+    )
+    _apply_windows_rocm_small_ram_default()
+except Exception:
+    pass
+
 # Ryzen AI under Linux: before HIP initialises, so that copies stay right when the PC is short of memory.
 try:
     from utils.rocm_pal_env import (
