@@ -135,6 +135,7 @@ class DeepseekV41Cache:
         self.index_keys = {}  # layer that owns indexer keys -> _Rows
         self.prefilling = True
         self.recorder = TokenRecorder()
+        self.in_generate = False  # set by generate before each of its steps
         self.step = {}
 
     def get_seq_length(self, layer_idx = 0):
@@ -181,18 +182,21 @@ class DeepseekV41Cache:
             "Unsloth: DeepSeek-V4.1's cache cannot drop tokens (assisted decoding). Pass use_cache = False."
         )
 
+    def new_call(self, columns):
+        """A later generate call continues this cache, up to ``columns``."""
+        self.recorder, self.limit = TokenRecorder(), columns
+
     def reserve(self):
         """Room for the next token's rows in one go (to the end of the call when that is known): the bound is the host's
         column count, so no step reads a length back from the card."""
         for layer, rows in self.compressed.items():
-            ratio = self.ratios[layer]
-            need = self.columns // ratio + 1
-            if need > rows.data.shape[1]:
-                room = max(need, 2 * rows.data.shape[1], 64)
-                if self.limit is not None and self.limit >= self.columns + 1:
-                    room = max(need, -(-self.limit // ratio))
+            ratio, have = self.ratios[layer], rows.data.shape[1]
+            need = max(self.columns // ratio + 1, -(-(self.limit or 0) // ratio))
+            if need > have:
                 if self.recorder.graph is not None:
                     self.recorder.drop("the cache grew")
+                # No known end, or past it: grow by doubling.
+                room = need if self.columns < (self.limit or 0) else max(need, 2 * have, 64)
                 rows.reserve(room)
                 if layer in self.index_keys:
                     self.index_keys[layer].reserve(room)

@@ -293,3 +293,31 @@ def test_a_recorded_token_gives_the_same_text(monkeypatch, lengths):
     assert torch.equal(model.generate(**kwargs), expected)
     # 29 cached tokens: one recorded, the others replayed.
     assert (stats["recorded"], stats["replayed"], dict(stats["refused"])) == (1, 28, {})
+
+
+def test_a_recording_never_outlives_its_generate_call(monkeypatch):
+    """Weight addresses and LoRA scales are fixed in a recording. A caller who continues the cache may have changed
+    them: a later generate call records again, and the caller's own loop runs the usual step."""
+    model = _model()
+    ids, mask = _batch((9, 9))
+    backend, stats = _recording(monkeypatch)
+
+    def generate(ids, **more):
+        out = model.generate(
+            input_ids = ids,
+            attention_mask = torch.ones_like(ids),
+            max_new_tokens = 12,
+            min_new_tokens = 12,
+            return_dict_in_generate = True,
+            **more,
+        )
+        return out.sequences, getattr(out, "cache", None) or out.past_key_values
+
+    text, cache = generate(ids)
+    assert (stats["recorded"], stats["replayed"]) == (1, 10)
+    text, cache = generate(text, past_key_values = cache)
+    assert (stats["recorded"], stats["replayed"]) == (2, 21) and cache.columns == text.shape[1] - 1
+    with torch.no_grad():
+        model(input_ids = text[:, -1:], use_cache = True, past_key_values = cache)
+    assert (stats["recorded"], stats["replayed"]) == (2, 21)
+    assert dict(stats["refused"]) == {"not in generate": 1}

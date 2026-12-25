@@ -2379,7 +2379,14 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             cache.prefilling = False
         else:
             with one_token_step():
-                h = cache.recorder.run(self, cache, through_the_layers, inputs_embeds, engram_rows)
+                if cache.in_generate:
+                    h = cache.recorder.run(
+                        self, cache, through_the_layers, inputs_embeds, engram_rows
+                    )
+                else:  # a caller's own loop can change weights or adapters between two tokens
+                    cache.recorder.drop("not in generate")
+                    h = through_the_layers(inputs_embeds, engram_rows)
+                cache.in_generate = False
             cache.end_step()
         if (
             dst is not None
@@ -2663,12 +2670,13 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         logits_to_keep = None,
         past_key_values = None,
         use_cache = None,
+        cache = None,  # generate() only passes names found in this signature
         **kwargs,
     ):
         from .decode_cache import DeepseekV41Cache, cache_enabled
 
         # transformers >= 5.24 names it cache.
-        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
+        past_key_values = cache if cache is not None else past_key_values
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
         # Continue the cache only when it holds everything but the newest token; else start over.
@@ -2677,6 +2685,8 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             and past_key_values.columns == input_ids.shape[1] - 1
         ):
             past_key_values = None
+        if past_key_values is not None:
+            past_key_values.in_generate = True
         return {
             "input_ids": input_ids if past_key_values is None else input_ids[:, -1:],
             "attention_mask": attention_mask,
@@ -2691,11 +2701,15 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
 
     # generate's own copy of the config, with max_length already resolved.
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
-        from .decode_cache import cache_pays
+        from .decode_cache import DeepseekV41Cache, cache_pays
 
         mask = model_kwargs.get("attention_mask")
         given = model_kwargs.get("cache", model_kwargs.get("past_key_values"))
         length = generation_config.max_length
+        if isinstance(
+            given, DeepseekV41Cache
+        ):  # another call: the adapters may have changed since it was recorded
+            given.new_call(length)
         if given is None and length is not None:
             if mask is not None and not cache_pays(length - mask.shape[1]):
                 generation_config.use_cache = False
