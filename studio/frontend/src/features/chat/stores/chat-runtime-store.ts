@@ -8342,7 +8342,8 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         // Settings that finished loading here may have put an older list back.
         if (typeof edit.apps === "string") writeStorageValue(CHAT_MCP_SERVER_IDS_KEY, edit.apps);
         const ids = MCP_SERVER_IDS_SETTING.decode(readStorageValue(CHAT_MCP_SERVER_IDS_KEY) ?? "");
-        scalarSettingMutationVersions.mcpChatServerIds += 1;
+        // With no list known yet, the one still loading is the saved choice.
+        if (ids) scalarSettingMutationVersions.mcpChatServerIds += 1;
         for (const patch of queuedSettingsPatches()) {
           if (ids && patch.mcpChatServerIds) patch.mcpChatServerIds = ids as string[];
         }
