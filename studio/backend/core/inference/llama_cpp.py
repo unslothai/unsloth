@@ -15324,8 +15324,7 @@ def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -
     return dict(_KV_LEND_KEEP_SETS)
 
 
-# llama.cpp does not count the two staging buffers of a prompt group: an RTX 3090 held to 12 GB fell to 5 MiB free, with these
-# values 317. The recorded CUDA graphs must leave as much, else they take the room of the groups.
+# Room for a prompt group's two staging buffers, which llama.cpp does not count. The CUDA graphs must leave as much, or they take it.
 _QWEN4_PROMPT_ROOM = {
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
     "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
@@ -15335,7 +15334,7 @@ _QWEN4_PROMPT_ROOM = {
 def _qwen4_prompt_room_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
 ) -> dict[str, str]:
-    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
+    """Only for the launch it was measured on."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
