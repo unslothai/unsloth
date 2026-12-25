@@ -22,13 +22,19 @@ import {
 } from "@/features/chat";
 import { openImageViewer } from "@/components/image-viewer";
 import { useT } from "@/i18n";
+import { urlToBlob } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { type RefObject, memo, useEffect, useMemo, useRef } from "react";
 import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
-import { MAX_PICTURES_BELOW_CARD, picturesBelowCard } from "./tool-pictures";
+import {
+  MAX_PICTURES_BELOW_CARD,
+  type PictureCopy,
+  picturesBelowCard,
+  viewedCopy,
+} from "./tool-pictures";
 import { useMessageMemo } from "./use-message-memo";
 import { useSandboxImage } from "./use-sandbox-image";
 import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
@@ -68,12 +74,16 @@ function isStructuredResult(val: unknown): val is StructuredResult {
 function PythonToolImage({
   sessionId,
   filename,
+  size,
+  copy,
   loaded,
   onOpen,
 }: {
   sessionId: string;
   filename: string;
-  loaded: RefObject<Map<string, Blob>>;
+  size?: number | null;
+  copy?: PictureCopy;
+  loaded: RefObject<Map<string, Blob | string>>;
   onOpen: () => void;
 }) {
   const t = useT();
@@ -81,18 +91,20 @@ function PythonToolImage({
   const path = pythonToolImagePath(sessionId, filename);
   const { ref, state } = useSandboxImage(path);
   const blob = state.status === "loaded" ? state.blob : null;
+  const gone = state.status === "failed" || (blob !== null && size != null && blob.size !== size);
+  const kept = gone && copy ? `data:${copy.mimeType};base64,${copy.data}` : undefined;
+  const onPage = kept ?? blob;
 
   useEffect(() => {
-    if (!blob) return;
-    const blobs = loaded.current;
-    blobs.set(filename, blob);
+    if (!onPage) return;
+    const pictures = loaded.current;
+    pictures.set(filename, onPage);
     return () => {
-      blobs.delete(filename);
+      pictures.delete(filename);
     };
-  }, [loaded, filename, blob]);
+  }, [loaded, filename, onPage]);
 
-  // Deleted since: nothing to show.
-  if (state.status === "failed") return null;
+  if (state.status === "failed" && !kept) return null;
 
   return (
     <button
@@ -104,7 +116,7 @@ function PythonToolImage({
       <img
         ref={ref}
         data-chat-sandbox-path={path}
-        src={state.status === "loaded" ? state.url : undefined}
+        src={kept ?? (state.status === "loaded" ? state.url : undefined)}
         alt={filename}
         loading="lazy"
         className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-lg border border-border"
@@ -116,24 +128,29 @@ function PythonToolImage({
 export function ToolPictures({
   sessionId,
   images,
+  files,
+  copies,
   className,
 }: {
   sessionId: string;
   images: readonly string[];
+  files?: readonly SandboxFile[];
+  copies?: readonly (PictureCopy | undefined)[];
   className?: string;
 }) {
-  const loaded = useRef(new Map<string, Blob>());
+  const loaded = useRef(new Map<string, Blob | string>());
   if (!sessionId || images.length === 0) return null;
   const open = (index: number) =>
     openImageViewer(
       images.map((name) => {
         // A later run can overwrite the file: open the picture on the page, not the file as it is now.
-        const blob = loaded.current.get(name);
+        const shown = loaded.current.get(name);
         return {
           key: name,
           title: name,
           fileName: name.slice(name.lastIndexOf("/") + 1),
-          load: () => (blob ? Promise.resolve(blob) : loadSandboxFile(sessionId, name)),
+          load: async () =>
+            typeof shown === "string" ? urlToBlob(shown) : (shown ?? loadSandboxFile(sessionId, name)),
         };
       }),
       index,
@@ -145,6 +162,8 @@ export function ToolPictures({
           key={filename}
           sessionId={sessionId}
           filename={filename}
+          size={files?.find((file) => file.name === filename)?.size}
+          copy={copies?.[index]}
           loaded={loaded}
           onOpen={() => open(index)}
         />
@@ -153,24 +172,39 @@ export function ToolPictures({
   );
 }
 
-const sameNames = (a: readonly string[], b: readonly string[]) =>
-  a.length === b.length && a.every((name, index) => name === b[index]);
+const sameItems = <T,>(a: readonly T[], b: readonly T[]) =>
+  a.length === b.length && a.every((item, index) => item === b[index]);
 
 export function PicturesBelowCard({
   toolCallId,
   sessionId,
   images,
+  files,
 }: {
   toolCallId: string;
   sessionId: string;
   images: readonly string[];
+  files: readonly SandboxFile[];
 }) {
   const names = useMessageMemo(
     (message) => picturesBelowCard(message.parts, toolCallId, images),
     [toolCallId, images],
-    sameNames,
+    sameItems,
   );
-  return <ToolPictures className="ml-5" sessionId={sessionId} images={names} />;
+  const copies = useMessageMemo(
+    (message) => names.map((name) => viewedCopy(message.parts, toolCallId, name)),
+    [toolCallId, names],
+    sameItems,
+  );
+  return (
+    <ToolPictures
+      className="ml-5"
+      sessionId={sessionId}
+      images={names}
+      files={files}
+      copies={copies}
+    />
+  );
 }
 
 const PythonToolUIImpl: ToolCallMessagePartComponent = ({
@@ -288,7 +322,12 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
           )}
         </div>
       </ToolFallbackContent>
-      <PicturesBelowCard toolCallId={toolCallId} sessionId={sessionId} images={images} />
+      <PicturesBelowCard
+        toolCallId={toolCallId}
+        sessionId={sessionId}
+        images={images}
+        files={files}
+      />
       <SandboxFiles className="ml-5" sessionId={sessionId} files={files} />
     </ToolFallbackRoot>
   );

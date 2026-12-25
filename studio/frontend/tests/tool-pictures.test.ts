@@ -10,6 +10,7 @@ import { runInNewContext } from "node:vm";
 import { jsxRuntime, open, react } from "./helpers/component-view.ts";
 import { readSrc } from "./helpers/kit.ts";
 import ts from "./helpers/typescript.mjs";
+import { viewedCopy } from "../src/components/assistant-ui/tool-pictures.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -157,10 +158,9 @@ test("a run of many pictures stays in its closed card", async () => {
   assert.deepEqual(await pictures("onlyMany"), { card: 1, reply: 0, view: 0 });
 });
 
-test("a clicked chart opens as shown on the page after a later run overwrote the file", async () => {
+function picturesOnPage(onPage: Record<string, Blob | "deleted">) {
   const source = readSrc("components/assistant-ui/tool-ui-python.tsx");
-  const code = source.slice(source.indexOf("function PythonToolImage("), source.indexOf("const sameNames"));
-  const onPage: Record<string, Blob> = { "a.png": new Blob(["a1"]), "b.png": new Blob(["b1"]) };
+  const code = source.slice(source.indexOf("function PythonToolImage("), source.indexOf("const sameItems"));
   let viewer: { key: string; load: () => Promise<Blob> }[] = [];
   const context = {
     exports: {} as { ToolPictures: Parameters<typeof open>[0] },
@@ -169,11 +169,13 @@ test("a clicked chart opens as shown on the page after a later run overwrote the
     useT: () => (key: string) => key,
     cn: () => "",
     pythonToolImagePath: (_session: string, name: string) => name,
-    useSandboxImage: (name: string) => ({
-      ref: null,
-      state: onPage[name] ? { status: "loaded", url: name, blob: onPage[name] } : { status: "idle" },
-    }),
+    useSandboxImage: (name: string) => {
+      const blob = onPage[name];
+      if (blob === "deleted") return { ref: null, state: { status: "failed" } };
+      return { ref: null, state: blob ? { status: "loaded", url: name, blob } : { status: "idle" } };
+    },
     loadSandboxFile: async () => new Blob(["now"]),
+    urlToBlob: async (url: string) => new Blob([url]),
     openImageViewer: (images: typeof viewer) => {
       viewer = images;
     },
@@ -188,11 +190,45 @@ test("a clicked chart opens as shown on the page after a later run overwrote the
     }).outputText,
     context,
   );
-  const images = ["a.png", "b.png", "not-loaded.png"];
-  const view = open(context.exports.ToolPictures, () => ({ sessionId: "s1", images }));
-  await view.settle();
-  view.find("button")[0].props.onClick();
-  view.close();
-  const opened = await Promise.all(viewer.map(async (image) => (await image.load()).text()));
+  return async (props: Record<string, unknown>) => {
+    const view = open(context.exports.ToolPictures, () => ({ sessionId: "s1", ...props }));
+    await view.settle();
+    const shown = view.find("img").map((img) => img.props.src);
+    view.find("button")[0]?.props.onClick();
+    view.close();
+    return { shown, opened: await Promise.all(viewer.map(async (image) => (await image.load()).text())) };
+  };
+}
+
+test("a clicked chart opens as shown on the page after a later run overwrote the file", async () => {
+  const show = picturesOnPage({ "a.png": new Blob(["a1"]), "b.png": new Blob(["b1"]) });
+  const { opened } = await show({ images: ["a.png", "b.png", "not-loaded.png"] });
   assert.deepEqual(opened, ["a1", "b1", "now"]);
+});
+
+test("the copy the model viewed stands in once the file was overwritten or deleted", async () => {
+  const show = picturesOnPage({
+    "same.png": new Blob(["12345"]),
+    "redrawn.png": new Blob(["1234567"]),
+    "gone.png": "deleted",
+    "unseen.png": "deleted",
+  });
+  const copy = { data: "QQ==", mimeType: "image/png" };
+  const kept = "data:image/png;base64,QQ==";
+  const images = ["same.png", "redrawn.png", "gone.png", "unseen.png"];
+  assert.deepEqual(
+    await show({
+      images,
+      files: images.map((name) => ({ name, size: 5 })),
+      copies: [copy, copy, copy, undefined],
+    }),
+    { shown: ["same.png", kept, kept], opened: ["12345", kept, kept, "now"] },
+  );
+});
+
+test("the copy comes from the view_image call that opened this chart", () => {
+  const seen = view("chart.png");
+  const parts = [chart, view("old/chart.png"), seen];
+  assert.equal(viewedCopy(parts, chart.toolCallId, "chart.png"), seen.result.images[0]);
+  assert.equal(viewedCopy([seen, chart], chart.toolCallId, "chart.png"), undefined);
 });

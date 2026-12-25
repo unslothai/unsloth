@@ -136,7 +136,12 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
           )}
         </div>
       </ToolFallbackContent>
-      <PicturesBelowCard toolCallId={toolCallId} sessionId={sessionId} images={images} />
+      <PicturesBelowCard
+        toolCallId={toolCallId}
+        sessionId={sessionId}
+        images={images}
+        files={files}
+      />
       {/* Files stay outside even when the card is collapsed (#10425) */}
       <SandboxFiles className="ml-5" sessionId={sessionId} files={files} />
     </ToolFallbackRoot>

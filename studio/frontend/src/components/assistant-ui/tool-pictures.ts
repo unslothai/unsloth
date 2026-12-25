@@ -17,6 +17,8 @@ type Part = {
   readonly result?: unknown;
 };
 
+export type PictureCopy = { readonly data: string; readonly mimeType: string };
+
 const IMAGE_RE =
   /(?<!\\)!\[(?:[^[\]]|\[[^[\]]*\])*\]\(\s*(?:<([^>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))|<img\s[^>]*?\bsrc=["']([^"']+)/gi;
 
@@ -56,6 +58,13 @@ export function picturesBelowCard(
     }),
   );
   return images.filter((name) => !shown.has(name));
+}
+
+/** The copy a later view_image call took of the picture, which stays right once the file changes. */
+export function viewedCopy(parts: readonly Part[], toolCallId: string, name: string) {
+  const index = parts.findIndex((part) => part.toolCallId === toolCallId);
+  const view = parts.slice(index + 1).find((part) => isViewOf(part, name));
+  return view && (view.result as { images: PictureCopy[] }).images[0];
 }
 
 /** Whether a view_image call opened a picture that an earlier run already shows below its card. */
