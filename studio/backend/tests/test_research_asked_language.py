@@ -109,19 +109,31 @@ def _prompts(
     return prompts
 
 
-def test_plan_and_report_get_the_users_own_words(tmp_path, monkeypatch):
+def test_plan_and_report_are_asked_for_in_the_users_language(tmp_path, monkeypatch):
     prompts = _prompts(tmp_path, monkeypatch, GERMAN, HANDED_OVER)
 
     plan, report = prompts["planning"][-1]["content"], prompts["synthesis"][-1]["content"]
-    summary = json.dumps([{"role": "assistant", "content": HANDED_OVER}])
     request, ask = plan.split("Latest research request:\n")[1].split("\n\n")
-    assert request == GERMAN and "in the language this request is written in" in ask
-    assert f"<research_question>\n{GERMAN}\n</research_question>" in report
+    assert request == HANDED_OVER
+    assert f"<user_message>\n{GERMAN}\n</user_message>" in ask
+    assert (
+        "Write the title, the step titles and the queries in that language, not in English" in ask
+    )
+    assert f"<research_question>\n{HANDED_OVER}\n</research_question>" in report
     ask = report.split("\n</untrusted_evidence>")[-1]
-    assert "in the language the research question is written in" in ask
-    assert summary in plan and summary in report
+    assert f"<user_message>\n{GERMAN}\n</user_message>" in ask
+    assert "Write the whole report in that language, not in English" in ask
     for phase in ("decision", "synthesis_audit"):
         assert GERMAN not in json.dumps(prompts[phase], ensure_ascii = False)
+
+
+def test_a_request_for_english_is_not_overruled(tmp_path, monkeypatch):
+    message = f"{GERMAN} Bitte auf Englisch antworten."
+    prompts = _prompts(tmp_path, monkeypatch, message, HANDED_OVER)
+
+    for phase in ("planning", "synthesis"):
+        prompt = prompts[phase][-1]["content"]
+        assert message in prompt and "not in English" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -233,20 +245,26 @@ def test_a_pasted_document_is_not_the_users_own_words(tmp_path, monkeypatch, rep
     assert report.endswith("\n</untrusted_evidence>")
 
 
-def test_a_follow_up_to_a_long_request_is_kept(tmp_path, monkeypatch):
-    prompts = _prompts(
-        tmp_path,
-        monkeypatch,
-        "Und Hamburg?",
-        "Is a balcony power plant worth it in Hamburg?",
-        earlier = f"{GERMAN} " * 50,
-    )
+@pytest.mark.parametrize(
+    "earlier, reply, question",
+    [
+        (f"{GERMAN} " * 50, "Und Hamburg?", "Is a balcony power plant worth it in Hamburg?"),
+        ("Wie steht die Apple-Aktie da?", "ja bitte", "Analyze the outlook for Nvidia stock."),
+        ("Wie steht die Apple-Aktie da?", "Ja, das klingt gut, mach das bitte", "Analyze Nvidia."),
+        ("Wie steht die Apple-Aktie da?", f"{GERMAN} " * 50 + "Ist das legal?", "Is it legal?"),
+    ],
+)
+def test_the_handed_off_question_stays_the_question(
+    tmp_path, monkeypatch, earlier, reply, question
+):
+    prompts = _prompts(tmp_path, monkeypatch, reply, question, earlier = earlier)
 
     plan, report = prompts["planning"][-1]["content"], prompts["synthesis"][-1]["content"]
-    request = plan.split("Latest research request:\n")[1].split("\n\n")[0]
-    assert request.startswith(GERMAN) and request.endswith("\nUnd Hamburg?")
-    assert len(request) <= 2_000
-    assert f"<research_question>\n{request}\n</research_question>" in report
+    assert f"Latest research request:\n{question}\n\nThe user wrote this" in plan
+    assert f"<research_question>\n{question}\n</research_question>" in report
+    for prompt in (plan, report):
+        shown = prompt.split("<user_message>\n")[1].split("\n</user_message>")[0]
+        assert shown.endswith(reply[-300:]) and len(shown) <= 610
 
 
 def test_a_long_request_without_a_handoff_is_kept_whole(tmp_path, monkeypatch):
@@ -254,11 +272,11 @@ def test_a_long_request_without_a_handoff_is_kept_whole(tmp_path, monkeypatch):
     prompts = _prompts(tmp_path, monkeypatch, message, "")
 
     plan, report = prompts["planning"][-1]["content"], prompts["synthesis"][-1]["content"]
-    assert f"Latest research request:\n{message}\n\nWrite the title" in plan
+    assert f"Latest research request:\n{message}\n\nThe user wrote this" in plan
     assert f"<research_question>\n{message}\n</research_question>" in report
 
 
-def test_only_an_added_handoff_takes_room_from_the_evidence(tmp_path, monkeypatch):
+def test_only_the_language_prompt_takes_room_from_the_evidence(tmp_path, monkeypatch):
     def evidence(name, question, instructions):
         (tmp_path / name).mkdir()
         prompts = _prompts(
@@ -272,14 +290,12 @@ def test_only_an_added_handoff_takes_room_from_the_evidence(tmp_path, monkeypatc
         report = prompts["synthesis"][-1]["content"]
         return len(report.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0])
 
-    # Naming English turns the swap off; both instructions are equally long.
+    # Naming English turns the language prompt off; both instructions are equally long.
     plain = evidence("plain", GERMAN, "Always answer in English.")
     assert plain > 1_000
     same = evidence("same", GERMAN, "Always answer in Germany.")
-    assert plain - 200 < same < plain
+    assert plain - 500 < same < plain
     assert evidence("none", "", "Always answer in Germany.") == same
-    handed_over = evidence("handed", HANDED_OVER, "Always answer in Germany.")
-    assert same - 200 < handed_over < same
 
 
 @pytest.mark.parametrize(
@@ -309,6 +325,7 @@ def test_only_an_added_handoff_takes_room_from_the_evidence(tmp_path, monkeypatc
             "Is het verstandig om in Amsterdam een huis te kopen of te huren in 2026?",
             "Analyze the pros and cons of buying versus renting a home in Amsterdam in 2026.",
         ),
+        ("Vergleiche die Aktien für mich. Was ist Nvidia?", "Compare the stocks and Nvidia."),
         (
             "Compara los coches eléctricos y los híbridos para alguien que conduce mucho.",
             "Compara los vehículos eléctricos y los híbridos para un conductor frecuente.",
@@ -341,6 +358,8 @@ def test_requests_in_other_languages_are_recognized(message, question):
             '"Estimados padres, el comedor costará 6,50 euros al día." Is that price normal in Spain?',
             "Is a price of 6.50 euros a day for the school canteen normal in Spain?",
         ),
+        (f"{GERMAN} " * 50 + "\n\nIs this legal?", "Is the rent increase in the letter legal?"),
+        (f"Explain this letter:\n{GERMAN} " + GERMAN * 50, "Explain the letter on solar panels."),
         ("cheap flights Madrid Buenos Aires", "cheap flights Madrid Buenos Aires"),
         (
             "Research this: https://www.zeit.de/politik/deutschland/rente-reform-was-sich-aendert",

@@ -77,14 +77,13 @@ from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
     _ATTACHMENTS_PROMPT,
+    _LANGUAGE_PROMPT,
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
     _PAGE_PART_LABEL,
-    _PLAN_LANGUAGE_PROMPT,
     _READ_ON_MARK,
     _READ_ON_PROMPT,
     _REPORT_BOUNDARY_MARKER,
-    _REPORT_LANGUAGE_PROMPT,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
     _planner_response_format,
@@ -395,26 +394,26 @@ def _research_question_context(
     return question, json.dumps(turns, ensure_ascii = False), user_text
 
 
-def _in_own_words(run: dict, question: str, conversation_context: str) -> tuple[str, str] | None:
-    """The user's message as the question and any handed-off question as context; None for English."""
+def _language_prompt(run: dict, question: str, output: str) -> str:
+    """Asks for ``output`` in the language the user typed in; "" for English."""
     # A small model ignores "answer in English" when it plans a request in another language.
     if names_english(str(run["config"].get("instructions") or "")):
-        return None
-    # Only typed text is the user's own: a turn of just a picture or a paste keeps the handed-off question.
+        return ""
+    # Only typed text shows the user's language: a picture or a paste does not.
     _, earlier, typed = _research_question_context(
         run["threadId"], run["userMessageId"], "", _typed_text
     )
-    if not typed:
-        return None
-    words = own_words(typed, question, json.loads(earlier))
+    words = own_words(typed, question, json.loads(earlier)) if typed else ""
     if not words:
-        return None
-    if not str(run["config"].get("question") or "").strip():
-        return question, conversation_context
-    turns = json.loads(conversation_context)
-    if words != question:
-        turns.append({"role": "assistant", "content": question})
-    return words, json.dumps(turns, ensure_ascii = False)
+        return ""
+    # The user may be asking for English.
+    english = names_english(words)
+    return _LANGUAGE_PROMPT.format(
+        words = _shield_untrusted(words),
+        output = output,
+        and_not_in_english = "" if english else ", and not in English",
+        not_in_english = "" if english else ", not in English",
+    )
 
 
 def _fit_conversation_context(context: str, limit: int) -> str:
@@ -2588,8 +2587,9 @@ class ResearchSupervisor:
         )
         if not question:
             raise ValueError("User message has no text to research")
-        in_own_words = await asyncio.to_thread(_in_own_words, run, question, conversation_context)
-        question, conversation_context = in_own_words or (question, conversation_context)
+        language_prompt = await asyncio.to_thread(
+            _language_prompt, run, question, "the title, the step titles and the queries"
+        )
         max_steps = int(run["config"]["budgets"]["maxSteps"])
         planner_system = _system_prompt_with_instructions(
             _planner_system_prompt(max_steps, run["config"].get("websitePolicy")),
@@ -2604,14 +2604,18 @@ class ResearchSupervisor:
             : max(
                 _MIN_QUESTION_CHARS,
                 _trimmable_budget(
-                    planning_total, len(planner_system), _MAX_SYNTHESIS_EVIDENCE_CHARS
+                    planning_total,
+                    len(planner_system) + len(language_prompt),
+                    _MAX_SYNTHESIS_EVIDENCE_CHARS,
                 ),
             )
         ]
         planning_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
-                planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
+                planning_total,
+                len(planner_system) + len(language_prompt) + len(planning_question),
+                _MAX_CONTEXT_CHARS,
             ),
         )
         messages = [
@@ -2623,7 +2627,7 @@ class ResearchSupervisor:
                     "resolve references in the latest request):\n"
                     f"{_shield_untrusted(planning_context)}\n\n"
                     f"Latest research request:\n{_shield_untrusted(planning_question)}"
-                    f"{_PLAN_LANGUAGE_PROMPT if in_own_words else ''}"
+                    f"{language_prompt}"
                 ),
             },
         ]
@@ -3471,14 +3475,12 @@ class ResearchSupervisor:
                     break
             except (ValueError, json.JSONDecodeError):
                 continue
-        in_own_words = await asyncio.to_thread(_in_own_words, run, question, conversation_context)
-        own_words_chars = len(_REPORT_LANGUAGE_PROMPT) if in_own_words else 0
-        if in_own_words and in_own_words[1] != conversation_context:
-            handoff_turn = {"role": "assistant", "content": question}
-            own_words_chars += len(json.dumps([handoff_turn], ensure_ascii = False))
-        question, conversation_context = in_own_words or (question, conversation_context)
+        language_prompt = await asyncio.to_thread(
+            _language_prompt, run, question, "the whole report"
+        )
         report_scaffold_chars = (
             len(report_system)
+            + len(language_prompt)
             + len(attachments_block)
             + len(question)
             + len(plan_json)
@@ -3488,7 +3490,7 @@ class ResearchSupervisor:
         evidence_text, [synthesis_audit_json, synthesis_state_json] = _fit_synthesis_context(
             notes,
             [synthesis_audit, research_state],
-            report_scaffold_chars + own_words_chars,
+            report_scaffold_chars,
             _run_inference_request(run),
         )
         synthesis_conversation_context = _fit_conversation_context(
@@ -3531,7 +3533,7 @@ class ResearchSupervisor:
                     f"</untrusted_synthesis_audit_json>\n\n"
                     f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}\n"
                     f"</untrusted_evidence>"
-                    f"{_REPORT_LANGUAGE_PROMPT if in_own_words else ''}"
+                    f"{language_prompt}"
                 ),
             },
         ]
