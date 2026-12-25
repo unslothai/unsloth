@@ -86,11 +86,11 @@ def _connected(monkeypatch, calls):
 @pytest.mark.parametrize("run", [_gguf, _native, _connected])
 def test_a_command_with_another_number_each_time_ends_with_an_answer(monkeypatch, run):
     prompts, asked_to_answer = run(monkeypatch, [_grep(n) for n in range(100)])
-    # 30 calls, and the pass for the answer.
-    assert len(prompts) == 31 and asked_to_answer
+    # 50 calls, and the pass for the answer.
+    assert len(prompts) == 51 and asked_to_answer
     results = [str(m["content"]) for m in prompts[-1] if m["role"] == "tool"]
     told = [n for n, text in enumerate(results, 1) if "although they differ" in text]
-    assert told == [3, 8, 13, 18, 23, 28]
+    assert told == list(range(3, 50, 5))
     assert "for the last 3 calls" in results[2] and results[3] == results[4]
 
 
@@ -145,6 +145,22 @@ def test_calls_that_waited_are_left_alone():
     assert not run.ended
 
 
+def test_changes_confirmed_in_the_same_words_are_left_alone():
+    run = _Run()
+    told = [run(PAGE, name = "mcp__shop__update_price", article = n) for n in range(100)]
+    assert told == [PAGE] * 100 and not run.ended
+
+
+@pytest.mark.parametrize("name", ["mcp__shop__find", "web_search", "python"])
+def test_every_tool_that_reads_is_counted(monkeypatch, name):
+    monkeypatch.setattr("core.inference.tool_facts._mcp_reads", {"mcp__shop__find"})
+    run = _Run()
+    for n in range(50):
+        assert not run.ended
+        run(PAGE, name = name, query = f"milk {n}")
+    assert run.ended
+
+
 def test_pages_read_again_after_a_compaction_are_left_alone():
     run = _Run()
     pages = [f"Page {n}. {PAGE}" for n in range(40)]
@@ -155,9 +171,9 @@ def test_pages_read_again_after_a_compaction_are_left_alone():
 
 def test_two_results_in_turns_end_too():
     run = _Run()
-    shown = [run(text) for _ in range(15) for text in (PAGE, PAGE[::-1])]
-    # 31 with the first of the other one; none is told that the last calls gave exactly this.
-    assert not run.ended and shown == [PAGE, PAGE[::-1]] * 15
+    shown = [run(text) for _ in range(25) for text in (PAGE, PAGE[::-1])]
+    # 51 with the first of the other one; none is told that the last calls gave exactly this.
+    assert not run.ended and shown == [PAGE, PAGE[::-1]] * 25
     run(PAGE)
     assert run.ended
 

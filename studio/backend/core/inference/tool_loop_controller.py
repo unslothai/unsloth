@@ -1219,7 +1219,8 @@ _SAME_RESULTS = 200
 # The same for calls that differ, all with an error the tool gave before: more, since each can be a try of its own.
 _SAME_ERRORS = 30
 # And for calls that differ, all with a result one of the last few already gave. Long enough to be content, not "OK".
-_SAME_CONTENTS = 30
+# Not for an MCP tool that may change something: it can confirm 40 changes in the same words.
+_SAME_CONTENTS = 50
 _CONTENT_CHARS = 200
 _SAME_CONTENT_NOTES = range(3, _SAME_CONTENTS, 5)
 
@@ -1926,7 +1927,11 @@ class ToolLoopController:
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
         ).endswith(RAG_STALE_SEARCH_NUDGE)
-        if not (stale_search or failed or decision.waited):
+        may_change = decision.tool_name.startswith(_MCP_TOOL_PREFIX) and not reads_only(
+            decision.tool_name
+        )
+        own_work = may_change or repeatable(decision.tool_name) or decision.waited
+        if not (own_work or stale_search or failed):
             result_text = self._note_same_content(decision, result_text)
         elif not stale_search and outcome not in self._outcomes:
             self._contents.clear()
