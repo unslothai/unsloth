@@ -314,6 +314,7 @@ function readAloudError(
   detail: string,
   model: string | null,
   voiceId: string,
+  readAloud: boolean,
   characterVoice = false,
 ): Error {
   if (/no model loaded|not an audio model/i.test(detail)) {
@@ -322,14 +323,14 @@ function readAloudError(
     );
   }
   // The named model was unloaded after the listing (an image or video load, or idle unload).
-  if (model && /downloaded but not loaded|is not loaded/i.test(detail)) {
+  if (readAloud && model && /downloaded but not loaded|is not loaded/i.test(detail)) {
     return new Error(
       "The Unsloth speech model for read aloud is no longer loaded. Load it again in Audio › Text to Speech.",
     );
   }
   // Only this 404 is about the voice; another one (a model hidden from the account) must not
   // drop the user's choice.
-  if (voiceId && /saved voice no longer exists/i.test(detail)) {
+  if (readAloud && voiceId && /saved voice no longer exists/i.test(detail)) {
     // A character's own voice is fixed in its editor; the Settings choice stays.
     if (characterVoice) {
       return new Error("This character's saved voice no longer exists. Pick another one in the character's Voice section.");
@@ -400,18 +401,24 @@ export async function generateStudioTtsAudio(
   signal?: AbortSignal,
   voiceId?: string,
   speechModel?: { path: string; variant?: string; automatic: boolean },
+  voiceMode?: { model: string; voiceId: string },
 ): Promise<string> {
-  const ttsStudioVoiceId = voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
-  const model = speechModel
+  const ttsStudioVoiceId = voiceMode
+    ? voiceMode.voiceId
+    : voiceId || useVoiceSettingsStore.getState().ttsStudioVoiceId;
+  const model = voiceMode
+    ? voiceMode.model
+    : speechModel
     ? await ensureSpeechModel(speechModel.path, speechModel.variant, { automatic: speechModel.automatic, signal })
     : await resolveReadAloudModel(Boolean(ttsStudioVoiceId), signal);
   // Read after the load: a voice picked meanwhile applies.
   const settings = useVoiceSettingsStore.getState();
-  if (model && !speechModel && model !== settings.ttsStudioLastModel) {
+  if (model && !voiceMode && !speechModel && model !== settings.ttsStudioLastModel) {
     settings.setTtsStudioLastModel(model);
   }
   let builtinVoice = "";
-  if (!ttsStudioVoiceId && !(!voiceId && settings.ttsStudioVoiceId)) {
+  // Voice mode has its own voice picker: read aloud's built-in speaker is not its choice.
+  if (!voiceMode && !ttsStudioVoiceId && !(!voiceId && settings.ttsStudioVoiceId)) {
     const voices = settings.ttsStudioBuiltinVoices;
     builtinVoice = builtinVoiceFor(
       voices,
@@ -444,6 +451,7 @@ export async function generateStudioTtsAudio(
       formatApiErrorBody(body) ?? `HTTP ${response.status}`,
       model,
       ttsStudioVoiceId,
+      !voiceMode,
       Boolean(voiceId),
     );
   }

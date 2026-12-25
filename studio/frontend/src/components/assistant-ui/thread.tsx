@@ -255,6 +255,13 @@ import {
   sentAudioNames,
 } from "@/features/chat/api/chat-adapter";
 import {
+  loadVoiceMode,
+  noteTypedSend,
+  requestVoiceToggle,
+  useVoiceRequested,
+  voiceLoopSupported,
+} from "@/features/chat/voice/voice-loop-bridge";
+import {
   PromptStorageDialog,
   exportConversationShareGPT,
   exportConversationRawJsonl,
@@ -846,6 +853,13 @@ function resetPromptQueues() {
   clearPromptQueuePumpTimer();
   stopPromptQueueSubscription();
   syncPromptQueueUI();
+}
+
+// Only this thread's queue: a global reset would drop prompts queued in background chats.
+export function resetPromptQueuesForThread(threadId: string) {
+  for (const run of getPromptQueueRunsForThreadIds([threadId])) {
+    deletePromptQueueRun(run);
+  }
 }
 
 function requestPromptQueuePumpIfReady(delay = 0) {
@@ -2590,6 +2604,12 @@ export const Thread: FC<{
     context: autoScrollContext,
   } = useIntentAwareAutoScroll();
 
+  // Voice mode belongs to the main chat: a second engine or orb in the side chat would take over its loop.
+  const inSideChat = useInDetachedChat();
+  const voiceActive = useChatRuntimeStore((s) => s.voiceMode === "active") && !inSideChat;
+  const effectiveHideWelcome = hideWelcome || voiceActive;
+  const voiceRequested = useVoiceRequested() && !inSideChat;
+
   const isComposerAttachPending = useAuiState(({ threads }) =>
     targetThreadId ? threads.mainThreadId !== targetThreadId : false,
   );
@@ -2842,7 +2862,7 @@ export const Thread: FC<{
           {viewportEl !== null &&
             createPortal(
               <>
-          {!hideWelcome && (
+          {!effectiveHideWelcome && (
             <AuiIf
               condition={({ thread }) => thread.isEmpty && !thread.isLoading}
             >
@@ -2869,7 +2889,7 @@ export const Thread: FC<{
           {/* Bottom slack so the last message has room above the sticky
           scroll-to-bottom button (and floating composer in single mode),
           instead of butting against the footer. */}
-          <AuiIf condition={({ thread }) => hideWelcome || !thread.isEmpty}>
+          <AuiIf condition={({ thread }) => effectiveHideWelcome || !thread.isEmpty}>
             <div
               ref={spacerRef}
               className={cn(
@@ -2886,7 +2906,7 @@ export const Thread: FC<{
             />
           </AuiIf>
 
-          <AuiIf condition={({ thread }) => hideWelcome || !thread.isEmpty}>
+          <AuiIf condition={({ thread }) => effectiveHideWelcome || !thread.isEmpty}>
             <ThreadPrimitive.ViewportFooter
               className={cn(
                 "aui-thread-viewport-footer pointer-events-none sticky z-20 flex w-full justify-center bg-transparent",
@@ -2945,6 +2965,12 @@ export const Thread: FC<{
             hideComposer={hideComposer}
             bottomOffsetPx={footerBottomPx}
           />
+          {/* Compare's read-only panes hide the composer: the orb would cover both conversations. */}
+          {voiceRequested && !hideComposer && (
+            <Suspense fallback={null}>
+              <VoiceOrb />
+            </Suspense>
+          )}
 
           {!hideComposer && (
             <AuiIf
@@ -2952,7 +2978,7 @@ export const Thread: FC<{
               // must not hand its composer to the dock for that window: the dock composer then
               // unmounts when the load ends, closing any menu opened on it and moving focus.
               condition={({ thread }) =>
-                hideWelcome ||
+                effectiveHideWelcome ||
                 composerAtBottom ||
                 (!thread.isEmpty && !thread.isLoading)
               }
@@ -3131,6 +3157,7 @@ const ThreadComposerDock: FC<{
   onHeightChange?: (height: number | null) => void;
 }> = ({ disabled, threadId, onHeightChange }) => {
   const { overlay } = useGeneratedImageOverlay();
+  const voiceOrbActive = useChatRuntimeStore((s) => s.voiceOrbState !== null);
   const activeThreadId = useShownThreadId();
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
@@ -3273,7 +3300,7 @@ const ThreadComposerDock: FC<{
       className={cn(
         // Inset both sides: keeps the bottom fade off the scrollbar without shifting the centre.
         "aui-thread-composer-dock pointer-events-none absolute bottom-0 left-0 right-0 md:left-[var(--thread-scrollbar-gutter,10px)] md:right-[var(--thread-scrollbar-gutter,10px)]",
-        overlay ? "z-40" : "z-20",
+        overlay || voiceOrbActive ? "z-40" : "z-20",
       )}
     >
       {/* Column width only: across empty gutters the gradient rounds to a visible seam. */}
@@ -3613,6 +3640,9 @@ const Composer: FC<{
   const t = useT();
   const aui = useAui();
   const isDictating = useAuiState((s) => s.composer.dictation != null);
+  const inSideChat = useInDetachedChat();
+  const voiceEngaged = useChatRuntimeStore((s) => s.voiceMode !== "off") && !inSideChat;
+  const showDictationUi = isDictating && !voiceEngaged;
   const pageDragging = useContext(PageDragContext);
   const nativeDragging = useContext(NativeAttachmentDragContext);
   const { overlay, closeOverlay } = useGeneratedImageOverlay();
@@ -3649,7 +3679,6 @@ const Composer: FC<{
     threadHasResearchMessage(thread.messages, liveResearchRunId),
   );
   const researchUsed = researchThreadClaimed || hasResearchMessage;
-  const inSideChat = useInDetachedChat();
   const researchOff = researchUsed || inSideChat;
   const effectiveDeepResearchEnabled = deepResearchEnabled && !researchOff;
   const [researchWebsiteAccessOpen, setResearchWebsiteAccessOpen] =
@@ -5862,7 +5891,8 @@ const Composer: FC<{
     try {
       aui.composer().startDictation();
       const session = activeStudioDictation();
-      if (session) {
+      // A voice mode turn never reports its end, so binding it would leave a stale recording.
+      if (session?.onEnd) {
         bindDictation(
           composerIdentity,
           session,
@@ -6139,6 +6169,7 @@ const Composer: FC<{
         event.preventDefault();
         return;
       }
+      if (!inSideChat) noteTypedSend();
       // A command, not a prompt: ahead of the model and queue gates, so it works with no model loaded.
       if (
         command &&
@@ -6421,6 +6452,7 @@ const Composer: FC<{
       shouldBlockSend,
       steerParkedSend,
       hasPendingQueueStart,
+      inSideChat,
       threadIsRunning,
     ],
   );
@@ -6655,24 +6687,24 @@ const Composer: FC<{
 
   const composerContent = (
     <>
-      {!isDictating && !overlay ? <CharacterSpeakerBar /> : null}
-      {!isDictating ? attachments : null}
+      {!showDictationUi && !overlay ? <CharacterSpeakerBar /> : null}
+      {!showDictationUi ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
         className="unsloth-composer-line"
         // The permission pill is always visible, so stay two-row unless dictating.
-        data-expanded={!isDictating ? "true" : "false"}
-        data-dictating={isDictating ? "true" : undefined}
+        data-expanded={!showDictationUi ? "true" : "false"}
+        data-dictating={showDictationUi ? "true" : undefined}
       >
         <div
           ref={pillRowRef}
           className="unsloth-composer-left"
           data-pill-compact={pillCompact}
         >
-          {!isDictating ? toolsMenu : null}
-          {!isDictating ? pills : null}
+          {!showDictationUi ? toolsMenu : null}
+          {!showDictationUi ? pills : null}
         </div>
-        {isDictating ? (
+        {showDictationUi ? (
           <ChatDictationBar
             session={dictationFor(composerIdentity)}
             chatActive={chatActive}
@@ -6806,10 +6838,10 @@ const Composer: FC<{
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
-      {!isDictating ? toolStatus : null}
+      {!showDictationUi ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
-      <div className={isDictating ? "hidden" : "contents"}>
+      <div className={showDictationUi ? "hidden" : "contents"}>
         {documentsBar}
       </div>
       {youtubeOfferUrl && !isDictating && !disabled ? (
@@ -7366,6 +7398,9 @@ const ComposerToolsMenu: FC<{
 }> = ({ inputRef, side = "bottom", researchAvailable, audioUploadBusy }) => {
   const t = useT();
   const navigate = useNavigate();
+  const voiceMode = useChatRuntimeStore((s) => s.voiceMode);
+  const inSideChat = useInDetachedChat();
+  const voiceAvailable = voiceLoopSupported() && !inSideChat;
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
@@ -7864,7 +7899,25 @@ const ComposerToolsMenu: FC<{
   const shows = (key: string) =>
     !query || matchesPlusQuery(key, query, searchLabel(key));
   const headingLabels = plusHeadingLabels;
+  const voiceOn = voiceMode !== "off";
   const contextualRows: Record<string, { on: boolean; node: ReactNode }> = {
+    voice: {
+      on: voiceAvailable,
+      node: (
+        <DropdownMenuItem
+          className={voiceOn ? "text-primary font-medium" : undefined}
+          onSelect={() => {
+            if (searchOn(voiceOn) !== voiceOn) requestVoiceToggle();
+          }}
+        >
+          <MicIcon className="size-[calc(18px*var(--ui-space-scale,1))]" />
+          <PlusItemText
+            label="Voice"
+            description={voiceOn ? plusOffText("Voice") : PLUS_ITEM_DESCRIPTIONS.voice}
+          />
+        </DropdownMenuItem>
+      ),
+    },
     permissions: { on: isDictating, node: <BypassPermissionsMenuItem /> },
   };
   const panelNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
@@ -8299,52 +8352,63 @@ const ComposerRightControls: FC<{
         !controlsRef.current.closest('[aria-hidden="true"], [inert]'),
     },
   );
+  const voiceEngaged = useChatRuntimeStore((s) => s.voiceMode !== "off");
+  const inSideChat = useInDetachedChat();
+  const voiceRequested = useVoiceRequested() && !inSideChat;
   return (
     <div
       ref={controlsRef}
       className="aui-composer-action-wrapper flex shrink-0 items-center gap-1.5"
     >
       <ComposerModelPicker side={menuSide} />
-      <ComposerPrimitive.If dictation={false}>
-        {audioUploadBusy ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-9 gap-1.5 rounded-full px-2.5 text-muted-foreground"
-            aria-label={t("settings.voice.dictation.audioUploadCancel")}
-            title={t("settings.voice.dictation.audioUploadCancel")}
-            onClick={onAudioUploadCancel}
-          >
-            <Spinner className="size-4" />
-            <span>
-              {audioUploadProgress === null
-                ? t("settings.voice.dictation.audioUploadTranscribing")
-                : audioUploadProgress.minutesLeft === null
-                  ? t("settings.voice.dictation.recordingPercent", {
-                      percent: audioUploadProgress.percent,
-                    })
-                  : t("settings.voice.dictation.recordingPercentLeft", {
-                      percent: audioUploadProgress.percent,
-                      minutes: audioUploadProgress.minutesLeft,
-                    })}
-            </span>
-            <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
-          </Button>
-        ) : (
-          <TooltipIconButton
-            tooltip={micLabel}
-            aria-label={micLabel}
-            type="button"
-            variant="ghost"
-            className="size-9 rounded-full text-foreground"
-            disabled={dictationDisabled}
-            onClick={onDictateClick}
-          >
-            <MicIcon className="unsloth-dictate-icon size-6" />
-          </TooltipIconButton>
-        )}
-      </ComposerPrimitive.If>
+      {voiceRequested && (
+        <Suspense fallback={null}>
+          <VoiceEngine />
+          <VoiceControlButton />
+        </Suspense>
+      )}
+      {!voiceEngaged && (
+        <ComposerPrimitive.If dictation={false}>
+          {audioUploadBusy ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-9 gap-1.5 rounded-full px-2.5 text-muted-foreground"
+              aria-label={t("settings.voice.dictation.audioUploadCancel")}
+              title={t("settings.voice.dictation.audioUploadCancel")}
+              onClick={onAudioUploadCancel}
+            >
+              <Spinner className="size-4" />
+              <span>
+                {audioUploadProgress === null
+                  ? t("settings.voice.dictation.audioUploadTranscribing")
+                  : audioUploadProgress.minutesLeft === null
+                    ? t("settings.voice.dictation.recordingPercent", {
+                        percent: audioUploadProgress.percent,
+                      })
+                    : t("settings.voice.dictation.recordingPercentLeft", {
+                        percent: audioUploadProgress.percent,
+                        minutes: audioUploadProgress.minutesLeft,
+                      })}
+              </span>
+              <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : (
+            <TooltipIconButton
+              tooltip={micLabel}
+              aria-label={micLabel}
+              type="button"
+              variant="ghost"
+              className="size-9 rounded-full text-foreground"
+              disabled={dictationDisabled}
+              onClick={onDictateClick}
+            >
+              <MicIcon className="unsloth-dictate-icon size-6" />
+            </TooltipIconButton>
+          )}
+        </ComposerPrimitive.If>
+      )}
       <AuiIf
         condition={({ thread }) =>
           !thread.isRunning && !isQueueRunning && !isResearchActive
@@ -9606,6 +9670,23 @@ const MORE_MENU_CONTENT_CLASS =
   "aui-action-bar-more-content dropdown-surface z-50 min-w-32 max-h-(--radix-dropdown-menu-content-available-height) flex flex-col overflow-hidden rounded-xl bg-popover px-[calc(8px*var(--ui-space-scale,1))] py-2 text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)]";
 const MORE_MENU_ITEM_CLASS =
   "aui-action-bar-more-item flex cursor-pointer select-none items-center gap-2 rounded-md px-3 py-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
+
+// Not rendered until Voice is clicked: rendering a lazy component is what fetches its chunk.
+const VoiceEngine = lazy(() =>
+  loadVoiceMode().then((module) => ({
+    default: module.VoiceEngine,
+  })),
+);
+const VoiceControlButton = lazy(() =>
+  loadVoiceMode().then((module) => ({
+    default: module.VoiceControlButton,
+  })),
+);
+const VoiceOrb = lazy(() =>
+  loadVoiceMode().then((module) => ({
+    default: module.VoiceOrb,
+  })),
+);
 
 // Loaded on first use: the dialog is not part of the first screen.
 const LazyRewindDialog = lazy(() =>
