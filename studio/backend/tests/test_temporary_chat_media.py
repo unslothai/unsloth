@@ -432,6 +432,26 @@ def test_a_chat_saved_while_the_sweep_runs_keeps_its_media(isolated, monkeypatch
     assert on_page(kind) == [item]
 
 
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_clip_is_held_before_its_file_appears(isolated, monkeypatch, tmp_path, moved):
+    directory, replace, held = audio_gallery.gallery_dir(), os.replace, []
+
+    def placed(source, target):
+        if Path(target).suffix == ".wav":
+            held.append(Path(target).stem in gallery_flags.held(directory))
+        return replace(source, target)
+
+    def save():
+        (tmp_path / "stem.wav").write_bytes(b"RIFF")
+        if moved:
+            return audio_gallery.save_file(tmp_path / "stem.wav", {"prompt": "private"})
+        return audio_gallery.save(b"RIFF", {"prompt": "private"})
+
+    monkeypatch.setattr(audio_gallery.os, "replace", placed)
+    in_chat(monkeypatch, save)
+    assert held == [True]
+
+
 def test_the_gallery_lock_can_be_taken_again_by_its_holder(tmp_path):
     with gallery_flags.exclusive(tmp_path, require_file_lock = True):
         with gallery_flags.exclusive(tmp_path, require_file_lock = True):

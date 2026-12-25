@@ -62,10 +62,10 @@ def save(
         if source_wav is not None:
             shutil.copyfile(source_wav, source_tmp)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
+        temporary_media.hold(directory, audio_id)
         os.replace(wav_tmp, wav_path)
         if source_wav is not None:
             os.replace(source_tmp, source_path)
-        temporary_media.hold(directory, audio_id)
         os.replace(sidecar_tmp, sidecar)
     except BaseException:
         for path in (wav_tmp, sidecar_tmp, source_tmp, wav_path, source_path, sidecar):
@@ -92,6 +92,7 @@ def save_file(
     sidecar = directory / f"{audio_id}.json"
     sidecar_tmp = directory / f".{audio_id}.json.tmp"
     try:
+        temporary_media.hold(directory, audio_id)
         try:
             os.replace(src, wav_path)
         except OSError as exc:
@@ -100,7 +101,6 @@ def save_file(
             shutil.copyfile(src, wav_tmp)
             os.replace(wav_tmp, wav_path)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
-        temporary_media.hold(directory, audio_id)
         os.replace(sidecar_tmp, sidecar)
     except BaseException:
         for path in (wav_tmp, sidecar_tmp, wav_path, sidecar):
