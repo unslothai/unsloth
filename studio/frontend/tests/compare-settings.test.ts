@@ -720,6 +720,23 @@ test("a second clear of a fork's Max Tokens that fails is tried again too", asyn
   assert.equal(threadRows.rows.get("fork")?.maxTokens, null);
 });
 
+test("a clear overtaken by one that failed as the tab was hidden is tried again", async () => {
+  const page = await start("compare-fork-release-hidden");
+  const row = { maxTokens: 512, compare: { preset: "Default", changed: ["maxTokens"] } };
+  threadRows.rows.set("fork", row);
+  page.newChat().setActiveThreadId("fork");
+  page.compare.adoptChatMaxTokens("fork", row as never);
+  await settle();
+  page.slide("maxTokens", 700);
+  settingsHttp.patchStatus = 500;
+  browser.fireWindowEvent("pagehide", {});
+  settingsHttp.patchStatus = 200;
+  await settle();
+  assert.equal(threadRows.rows.get("fork")?.maxTokens, 512);
+  await page.compare.settleThreadScopedSettingsForCopy("fork");
+  assert.equal(threadRows.rows.get("fork")?.maxTokens, null);
+});
+
 test("every copy of a chat waits for its Compare settings", () => {
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/components/chat-row-menu.ts", "features/chat/prompt-storage/prompt-storage-dialog.tsx"])
     assert.match(readSrc(file), /import \{[^}]*settleThreadScopedSettingsForCopy[^}]*\} from "[^"]*compare-settings-store"/, file);

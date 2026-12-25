@@ -390,7 +390,8 @@ function saveNow(leaving = false): void {
     });
     beacons.set(id, { row, done });
   }
-  for (const [id, release] of unsavedReleases) {
+  for (const id of unsavedReleases.keys()) {
+    const release = startRelease(id);
     void sendThreadScopedSettingsBeacon(id, RELEASED, true).then((saved) => saved && releaseSaved(id, release));
   }
 }
@@ -647,10 +648,15 @@ const unsavedReleases = new Map<string, symbol>();
 const RELEASED: CompareRow = { maxTokens: null };
 
 async function saveReleasedMaxTokens(threadId: string): Promise<void> {
-  const release = Symbol();
-  unsavedReleases.set(threadId, release);
+  const release = startRelease(threadId);
   await mergeThreadScopedSettingsIntoRow(threadId, RELEASED);
   releaseSaved(threadId, release);
+}
+
+function startRelease(threadId: string): symbol {
+  const release = Symbol();
+  unsavedReleases.set(threadId, release);
+  return release;
 }
 
 function releaseSaved(threadId: string, release: symbol): void {
