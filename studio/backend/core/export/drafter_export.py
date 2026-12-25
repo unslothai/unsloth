@@ -215,21 +215,41 @@ def package_merged(
     return info
 
 
+def _gguf_model_stem(ggufs: list[str]) -> str:
+    if not ggufs:
+        return "model"
+    first = ggufs[0]
+    try:
+        from utils.gguf_names import GGUF_QUANT_RE, is_mmproj_filename
+        first = next(
+            (g for g in ggufs if not is_mmproj_filename(os.path.basename(g))),
+            ggufs[0],
+        )
+    except ImportError:
+        GGUF_QUANT_RE = None
+    stem = re.sub(r"\.gguf$", "", os.path.basename(first), flags = re.IGNORECASE)
+    stem = re.sub(r"-\d{3,}-of-\d{3,}$", "", stem, flags = re.IGNORECASE)
+    if GGUF_QUANT_RE is not None:
+        try:
+            stem = re.sub(
+                rf"[.-](?:{GGUF_QUANT_RE.pattern})(?:-\d+(?:\.\d+)?bpw)?$",
+                "",
+                stem,
+                flags = re.IGNORECASE,
+            )
+        except re.error as exc:
+            logger.warning("drafter_export: could not strip GGUF quant from %s: %s", first, exc)
+    return stem or "model"
+
+
 def eagle3_gguf_name(ggufs: list[str]) -> str:
-    stem = os.path.basename(ggufs[0]).split(".")[0] if ggufs else ""
     # `eagle3-` prefix: Studio's model pickers treat it as a drafter companion, not a model.
-    return f"eagle3-{stem or 'model'}-F16.gguf"
+    return f"eagle3-{_gguf_model_stem(ggufs)}-F16.gguf"
 
 
 def dspark_gguf_name(ggufs: list[str]) -> str:
     """Drafter GGUF name without the quant, so detect_dspark_file pairs it with every `<model>.<quant>.gguf`."""
-    stem = os.path.basename(ggufs[0]).split(".")[0] if ggufs else ""
-    try:
-        from utils.gguf_names import GGUF_QUANT_RE
-        stem = re.sub(rf"-(?:{GGUF_QUANT_RE.pattern})$", "", stem, flags = re.IGNORECASE)
-    except Exception:
-        pass
-    return f"dspark-{stem or 'model'}-F16.gguf"
+    return f"dspark-{_gguf_model_stem(ggufs)}-F16.gguf"
 
 
 def convert_dspark_to_gguf(
