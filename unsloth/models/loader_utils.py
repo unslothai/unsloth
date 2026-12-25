@@ -3119,7 +3119,8 @@ def _offline_quantize_to_fp8(
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    cache_name += "-" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    version = _fp8_source_version(source, config)
+    cache_name += "-" + hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
     if revision is not None:
         # Sanitizing is lossy (release/v1 and release.v1 collapse), so a digest of the raw ref rides along and two refs never share an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3143,7 +3144,8 @@ def _offline_quantize_to_fp8(
             else "auto"
         )
         load_kwargs = dict(
-            torch_dtype = "auto",
+            # torchao converts while loading: its row mode takes bfloat16 only, and "auto" keeps a float32 / float16 repo.
+            torch_dtype = torch.bfloat16,
             device_map = device_map,
             trust_remote_code = trust_remote_code,
         )
@@ -3197,6 +3199,20 @@ def _offline_quantize_to_fp8(
 
 
 FP8_SOURCE_FILE = "unsloth_fp8_source.json"
+
+
+def _fp8_source_version(source, config):
+    """Changes with the weights behind `source`: a model saved to the same folder again, or a repo's new commit,
+    must not load the FP8 copy of the old weights."""
+    if not os.path.isdir(source):
+        commit = getattr(config, "_commit_hash", None)
+        return f"\n{commit}" if commit else ""
+    files = []
+    for entry in os.scandir(source):
+        if entry.name.endswith((".safetensors", ".bin", ".json", ".py")) and entry.is_file():
+            info = entry.stat()
+            files.append((entry.name, info.st_size, info.st_mtime_ns))
+    return "".join(f"\n{name} {size} {changed}" for name, size, changed in sorted(files))
 
 
 def _record_fp8_source(artifact, source, revision):
