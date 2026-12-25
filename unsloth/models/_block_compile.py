@@ -4521,6 +4521,14 @@ def _hub_func_cell(fn):
     return cells.get("func")
 
 
+def _tree_op_cell(fn):
+    # GRPO's PrefixGrouper and TRL's tree patch (rl.py) wrap the kernel's module global and hold it as `op`.
+    if not getattr(fn, "_unsloth_tree_recurrent", False):
+        return None
+    code = getattr(fn, "__code__", None)
+    return dict(zip(code.co_freevars, fn.__closure__ or ())).get("op") if code else None
+
+
 def _raw_fla_kernel(fn):
     return (
         callable(fn)
@@ -4550,7 +4558,7 @@ def _gdn_call_target(fn, depth = 6):
         else:
             code = getattr(fn, "__code__", None)
             cells = dict(zip(code.co_freevars, fn.__closure__ or ())) if code is not None else {}
-            cell = cells.get("implementation")
+            cell = cells.get("implementation") or _tree_op_cell(fn)
         if cell is None:
             return None
         try:
