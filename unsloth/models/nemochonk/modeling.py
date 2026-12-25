@@ -525,7 +525,7 @@ class NemoChonkExperts(nn.Module):
         return out if lora is None else out + lora
 
     def forward(self, x, top_k_index, weights):
-        # The name matters: unsloth_zoo.offloaded_experts reads the routed experts from it.
+        # offload_layers reads only the routed experts in generate: it finds their ids by this name.
         self.finalize_packed()
         whole = frozen_experts(self, x, top_k_index, weights)
         if whole is not None:
