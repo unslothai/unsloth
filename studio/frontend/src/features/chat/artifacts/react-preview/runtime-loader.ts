@@ -65,5 +65,3 @@ export function createRuntimeLoader(manifest: PreviewRuntimeManifest, fetchBytes
     tailwind: manifest.tailwind,
   };
 }
-
-export type RuntimeLoader = ReturnType<typeof createRuntimeLoader>;

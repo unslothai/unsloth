@@ -356,7 +356,7 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
 
     try:
         assert rows(3) == list(range(1, 33)) and rows(3, lora = False) == rows(3, env = "0") == []
-        assert rows(0) == list(range(2, 9)) and rows(0, lora = False) == []
+        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == []
         assert rows(1) == rows(2, lora = False) == rows(4, lora = False) == []
         assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
         assert rows(1, env = "16") == rows(1, False, "16") == list(range(1, 17))
