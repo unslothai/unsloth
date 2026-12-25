@@ -83,8 +83,7 @@ class _Unkeyable(Exception):
 
 
 def _code_digest(code: types.CodeType, h: Any) -> None:
-    # Not marshal.dumps: its bytes follow the reference counts, so the next process got another key and probed again.
-    # A constant it cannot identify raises TypeError: no fingerprint at all (see fingerprint), never a guess.
+    # An unidentifiable constant raises TypeError, which makes fingerprint return None: never guess instead.
     from .diffusion_code_digest import code_digest
     h.update(code_digest(code).encode())
 
@@ -107,7 +106,7 @@ def _callable_digest(
     if isinstance(fn, types.MethodType):
         _callable_digest(fn.__func__, h, depth + 1)
         return
-    if isinstance(fn, functools.partial):  # transformers' GELUTanh, in the vision part of Qwen3-VL
+    if isinstance(fn, functools.partial):
         bound = [list(fn.args), sorted(fn.keywords.items())]
         if not _simple(bound):
             raise _Unkeyable("partial over an object")
@@ -137,7 +136,7 @@ def _callable_digest(
     if isinstance(
         fn, (types.BuiltinFunctionType, types.MethodWrapperType, types.WrapperDescriptorType)
     ):
-        # Not repr: a bound builtin's holds the address of its object.
+        # Not repr: it may hold the address of the owner.
         owner = getattr(fn, "__self__", None)
         if not isinstance(owner, (type(None), types.ModuleType, type)):
             raise _Unkeyable(f"builtin bound to a {type(owner).__name__}")
@@ -270,8 +269,7 @@ def fingerprint(
             encoder = getattr(pipe, attr, None)
             if not isinstance(encoder, torch.nn.Module):
                 continue
-            # Ordered by their own digests, not by name: the stand-in of a cut layer carries the layer's name, and two
-            # equal names came out of the set in either order, a coin toss per process that moved the key.
+            # Sort by digest, not name: a cut layer's stand-in shares the layer's name, so ties follow set order.
             digests = []
             for klass in {type(m) for m in encoder.modules()}:
                 klass_h = hashlib.sha256()

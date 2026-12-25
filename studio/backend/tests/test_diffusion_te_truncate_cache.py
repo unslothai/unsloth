@@ -230,8 +230,6 @@ def test_meta_weights_are_unkeyable():
     assert cache.fingerprint(_Pipe(encoder), encoder_attrs = ("text_encoder",)) is None
 
 
-# Two processes of one install: the same pipeline class, but the second one also holds on to pieces of its code (as an
-# import in another order, a debugger or a compiler does), and strings hash differently.
 _NEW_PROCESS = """
 import sys, types
 sys.path.insert(0, sys.argv[1])
@@ -295,7 +293,6 @@ def test_a_builtin_bound_to_an_object_is_never_keyed_by_its_address():
 
 
 def test_an_encoder_with_a_partial_activation_is_stored_too(probes):
-    """Qwen-Image-2.1's Qwen3-VL holds functools.partial(gelu, approximate = "tanh"): it was probed on every load."""
     gelu = torch.nn.functional.gelu
 
     def pipe(**bound):
@@ -313,12 +310,11 @@ def test_an_encoder_with_a_partial_activation_is_stored_too(probes):
 
 
 def test_the_stand_in_of_a_cut_layer_does_not_move_the_key():
-    """It carries the layer's own name, so the two classes came out of a set in either order: a coin toss per process."""
     encoder = _qwen3()
     layers = encoder.model.layers
     real = layers[LAYERS - 1]
     keys, held = set(), []
-    for _ in range(24):  # each time a new class at another address, as in another process
+    for _ in range(24):  # a fresh class each time, as in another process
         tt._passthrough_class.cache_clear()
         layers[LAYERS - 1] = tt._make_passthrough(real, {})
         held.append(type(layers[LAYERS - 1]))
