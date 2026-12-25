@@ -2636,6 +2636,16 @@ export const he = {
         sttLoaded: "נטען",
         sttUnavailable:
           "אינו מותקן בשרת זה. הרץ `unsloth studio update` כדי להפעיל הכתבה מקומית.",
+        sttWhisperCppPending:
+          "whisper.cpp עדיין אינו מותקן, ולכן ההכתבה פועלת באמצעות Transformers. Studio יתקין אותו ברקע ברגע שתהיה גרסה מתאימה.",
+        sttWhisperCppMissing:
+          "whisper.cpp אינו מותקן, ולכן ההכתבה פועלת באמצעות Transformers.",
+        sttWhisperCppIncomplete:
+          "חסרים קבצים של whisper.cpp, ולכן ההכתבה פועלת באמצעות Transformers.",
+        sttWhisperCppRepair:
+          "הרץ `unsloth studio update` כדי לתקן אותו.",
+        sttWhisperCppFailed:
+          "whisper.cpp נכשל, ולכן ההכתבה פועלת באמצעות Transformers עד להפעלה מחדש של Studio.",
         sttRetry: "נסה שוב",
         sttDownloadChecking: "בודק סטטוס הורדה…",
         sttNotDownloaded: "לא הורד",

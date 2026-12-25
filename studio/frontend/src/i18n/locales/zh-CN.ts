@@ -2555,6 +2555,16 @@ export const zhCN = {
         sttLoaded: "已加载",
         sttUnavailable:
           "此服务器上未安装。请运行 `unsloth studio update` 以启用本地语音输入。",
+        sttWhisperCppPending:
+          "尚未安装 whisper.cpp，因此语音输入改用 Transformers。一旦有匹配的版本，Studio 会在后台自动安装。",
+        sttWhisperCppMissing:
+          "未安装 whisper.cpp，因此语音输入改用 Transformers。",
+        sttWhisperCppIncomplete:
+          "whisper.cpp 缺少文件，因此语音输入改用 Transformers。",
+        sttWhisperCppRepair:
+          "请运行 `unsloth studio update` 进行修复。",
+        sttWhisperCppFailed:
+          "whisper.cpp 运行失败，在 Studio 重启之前语音输入改用 Transformers。",
         sttRetry: "重试",
         sttDownloadChecking: "正在检查下载状态…",
         sttNotDownloaded: "未下载",

@@ -429,9 +429,10 @@ def get_document(conn: sqlite3.Connection, document_id: str) -> dict | None:
 
 
 def document_rewrite_identity(conn: sqlite3.Connection, document_id: str) -> dict | None:
-    """What a re-embed carries over (rowid, archive_ordinal, created_at); SELECT * would omit rowid."""
+    """What a re-embed needs of the row it replaces; SELECT * would omit rowid."""
     row = conn.execute(
-        "SELECT rowid, archive_ordinal, created_at FROM documents WHERE id=?", (document_id,)
+        "SELECT rowid, archive_ordinal, created_at, embedding_model FROM documents WHERE id=?",
+        (document_id,),
     ).fetchone()
     return dict(row) if row else None
 
@@ -783,6 +784,36 @@ def delete_document(
 ) -> None:
     """Remove a document and all its chunks (+ fts + vec rows)."""
     delete_documents(conn, [document_id], commit = commit)
+
+
+def fts_rowids_by_document(conn: sqlite3.Connection, scope: str) -> dict[str, list[int]]:
+    by_document: dict[str, list[int]] = {}
+    if not rag_db.fts_scope_index_exists(conn):
+        return by_document
+    for r in conn.execute(
+        f"SELECT id, c1 FROM chunks_fts_content INDEXED BY {rag_db.FTS_SCOPE_INDEX} WHERE c2=?",
+        (scope,),
+    ):
+        by_document.setdefault(r["c1"].rpartition(":")[0], []).append(r["id"])
+    return by_document
+
+
+def delete_vectorless_document(
+    conn: sqlite3.Connection, document_id: str, fts_rowids: list[int] | None
+) -> None:
+    """``fts_rowids`` may be stale; current ones spare a scan of every scope's rows."""
+    chunks = conn.execute(
+        "SELECT count(*) FROM chunks WHERE document_id=?", (document_id,)
+    ).fetchone()[0]
+    if fts_rowids and len(fts_rowids) == chunks <= _ID_BATCH:
+        gone = conn.execute(
+            f"DELETE FROM chunks_fts WHERE rowid IN ({','.join('?' * chunks)}) "
+            "AND chunk_id IN (SELECT id FROM chunks WHERE document_id=?)",
+            (*fts_rowids, document_id),
+        ).rowcount
+        if gone == chunks:
+            conn.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
+    delete_documents(conn, [document_id], commit = False, vec = False)
 
 
 def delete_documents(

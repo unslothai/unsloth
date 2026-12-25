@@ -2587,6 +2587,16 @@ export const ptBR = {
         sttLoaded: "Carregado",
         sttUnavailable:
           "Não instalado neste servidor. Execute `unsloth studio update` para habilitar o ditado local.",
+        sttWhisperCppPending:
+          "O whisper.cpp ainda não está instalado, por isso o ditado usa o Transformers. O Studio o instala em segundo plano assim que houver uma versão compatível.",
+        sttWhisperCppMissing:
+          "O whisper.cpp não está instalado, por isso o ditado usa o Transformers.",
+        sttWhisperCppIncomplete:
+          "Faltam arquivos do whisper.cpp, por isso o ditado usa o Transformers.",
+        sttWhisperCppRepair:
+          "Execute `unsloth studio update` para repará-lo.",
+        sttWhisperCppFailed:
+          "O whisper.cpp falhou, por isso o ditado usa o Transformers até o Studio ser reiniciado.",
         sttRetry: "Tentar novamente",
         sttDownloadChecking: "Verificando o status do download…",
         sttNotDownloaded: "Não baixado",

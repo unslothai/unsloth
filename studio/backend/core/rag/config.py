@@ -29,6 +29,7 @@ RERANK_REPO = os.environ.get("RAG_RERANK_GGUF_REPO", "").strip() or DEFAULT_RERA
 # Whole-document context: a file under this budget is injected in full instead of top-K retrieval.
 THREAD_WHOLE_DOC = os.environ.get("RAG_THREAD_WHOLE_DOC", "1") == "1"
 WHOLE_DOC_MAX_TOKENS = int(os.environ.get("RAG_WHOLE_DOC_MAX_TOKENS", "6000"))
+WHOLE_DOC_FILLS_CONTEXT = "RAG_WHOLE_DOC_MAX_TOKENS" not in os.environ
 
 # Off: evicted turns are dropped, no recall reserve taken. Applies once the window evicts (opt-in: context_overflow truncate_oldest).
 CONVERSATION_ARCHIVE = os.environ.get("RAG_CONVERSATION_ARCHIVE", "1") == "1"

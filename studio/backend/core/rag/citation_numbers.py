@@ -8,7 +8,6 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
-from xml.sax.saxutils import quoteattr
 
 # Beside the passages, as small models pass over the same request in the system prompt.
 CITE_REMINDER = "\n\n(End each sentence that uses a passage with that passage's id in square brackets, like [{example}].)"
@@ -17,12 +16,15 @@ _HEADER = re.compile(r'^<chunk id="(\d+)" source=', re.MULTILINE)
 
 
 def last_citation(conversation: Sequence[Mapping[str, Any]]) -> int:
+    from core.inference.tools import _DOCUMENT_MOVED_NOTE
+
     highest = 0
     for message in conversation:
         content = message.get("content")
         # Not by tool name, which a replayed result may lack.
-        if message.get("role") == "tool" and isinstance(content, str) and _HEADER.match(content):
-            highest = max([highest, *(int(n) for n in _HEADER.findall(content))])
+        if message.get("role") == "tool" and isinstance(content, str):
+            if _HEADER.match(content) or content.startswith(_DOCUMENT_MOVED_NOTE):
+                highest = max([highest, *(int(n) for n in _HEADER.findall(content))])
     return highest
 
 
@@ -31,25 +33,26 @@ def cite_reminder(sources: Sequence[Mapping[str, Any]]) -> str:
     return CITE_REMINDER.format(example = first) if first else ""
 
 
-def renumber(text: str, sources: list[dict], after: int) -> str:
-    if after <= 0:
-        return text
-    parts, at = [], 0
+def first_citation(text: str) -> int:
+    header = _HEADER.match(text)
+    return int(header[1]) if header else 1
+
+
+def renumber(
+    text: str,
+    sources: Sequence[dict],
+    after: int,
+    *,
+    resent: int = 0,
+    first: int = 1,
+) -> str:
+    """Numbers passages from after + 1, but the leading ``resent`` ones as before, from ``first``.
+    Rendered passages have their own ``<chunk`` tags escaped, so every header here is a real one."""
+
+    def moved(number: int) -> int:
+        return number + first - 1 if number <= resent else number - resent + after
+
     for source in sources:
-        number = source.get("citationId")
-        if not isinstance(number, int):
-            continue
-        source["citationId"] = number + after
-        header = f'<chunk id="{number}" source={quoteattr(source.get("filename") or "unknown")}'
-        found = text.find(header, at)
-        if found < 0:
-            continue
-        parts += [text[at:found], f'<chunk id="{number + after}"']
-        at = found + len(f'<chunk id="{number}"')
-        # Step over the passage itself, which may quote markup like this.
-        body = text.find("\n", at) + 1
-        end = body + len(source.get("text") or "")
-        if text[body:end] == (source.get("text") or ""):
-            parts.append(text[at:end])
-            at = end
-    return "".join(parts) + text[at:]
+        if isinstance(source.get("citationId"), int):
+            source["citationId"] = moved(source["citationId"])
+    return _HEADER.sub(lambda m: f'<chunk id="{moved(int(m[1]))}" source=', text)

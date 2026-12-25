@@ -374,6 +374,11 @@ def refresh_pending() -> bool:
         return bool(_STATE["refresh"] or _STATE["staged"])
 
 
+def refreshes() -> int:
+    """How many renders re-recorded on changed kernels: timings from before and after do not compare."""
+    return _REFRESHES[0]
+
+
 def pending(index: Any = None) -> bool:
     with _COND:
         if index is None:
@@ -911,6 +916,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             _STATE["began"] = time.perf_counter()
             refresh, _STATE["refresh"] = _STATE["refresh"], False
             released, _STATE["released"] = _STATE["released"], False
+            _REFRESHES[0] += bool(refresh)
             if refresh and _STATE.get("again"):
                 _STATE["again"] = False
                 _AFTER_RENDER.append((None, request_refresh))
@@ -960,6 +966,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
 
 # (owner, fn)
 _AFTER_RENDER: list = []
+_REFRESHES = [0]
 
 
 def after_render(fn: Callable[[], Any], owner: Any = None) -> None:

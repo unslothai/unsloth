@@ -64,7 +64,7 @@ test("both toggles are off by default and only poll loaded models when one is on
   // Not while suppressed beside Run settings: nothing shows it.
   assert.match(
     monitor,
-    /\{\(wantsModels \|\| npuActive\(npuStatus\)\) && !suppressed && \(\s*<Suspense/,
+    /\{\(wantsModels \|\| npuActive\(npuStatus\)\) && !suppressed && \(\s*<LazyImportBoundary fallback=\{null\}>\s*<Suspense/,
   );
 });
 

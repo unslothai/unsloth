@@ -4563,9 +4563,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ggufSettled.status === "rejected" || modelsSettled.status === "rejected";
     if (inventoryIncomplete) hadNonTrustFailure = true;
 
-    // A deferred verdict admits non-GGUF caches a chat-only host refuses; GGUF-only caches skip the probe.
+    // An unmeasured verdict, a running check included, admits non-GGUF caches a chat-only host refuses; GGUF-only skips it.
     if (
-      usePlatformStore.getState().detectionDeferred &&
+      usePlatformStore.getState().capabilitiesUnknown() &&
       (allModelRepos.some(isChattableCachedRepo) ||
         localRows.some(
           (row) =>
@@ -6383,6 +6383,10 @@ export function createOpenAIStreamAdapter(
       const isManagedEngineForCompaction =
         !isExternalModelId(params.checkpoint) && runtime.loadedEngine !== "auto";
       const isNpuForCompaction = isNpuModelId(params.checkpoint);
+      const isTransformersForCompaction =
+        !isExternalModelId(params.checkpoint) &&
+        runtime.loadedIsGguf === false &&
+        runtime.loadedIsMlx === false;
       const isCloudForCompaction = isExternalModelId(params.checkpoint);
       // Taken once, so a retried request still carries it and the next turn does not.
       const compactNow =
@@ -6731,7 +6735,7 @@ export function createOpenAIStreamAdapter(
         ...roleplayCustom,
       });
       let incompleteReason: IncompleteReason | null = null;
-      // MLX reports finish_reason "stop" even at the cap, so an exhausted budget is its only truncation signal.
+      // Where MLX gave no finish_reason, an exhausted budget is the only truncation signal.
       let requestedMaxTokens: number | undefined;
       // Served window: null if unknown, Infinity if only the output cap can bind.
       let servedContextLength: number | null = null;
@@ -7846,6 +7850,7 @@ export function createOpenAIStreamAdapter(
               isMlx: isMlxForCompaction,
               isManagedEngine: isManagedEngineForCompaction,
               isNpu: isNpuForCompaction,
+              isTransformers: isTransformersForCompaction,
               autoCompactEnabled: runtime.autoCompactEnabled,
               rolling: characterRun != null,
               compactNow,
@@ -9782,6 +9787,7 @@ export function createOpenAIStreamAdapter(
             isMlx: isMlxRequest,
             maxTokens: requestedMaxTokens,
             completionTokens: meta?.usage?.completion_tokens,
+            finishReason: lastFinishReason,
           })
         ) {
           incompleteReason = "length";

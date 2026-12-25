@@ -18,6 +18,13 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)  # sets the env vars on import
         break
 
+_amx = _iso.parents[1] / "unsloth" / "_onednn_amx_env.py"
+if _amx.is_file():
+    _spec = _ilu.spec_from_file_location("_unsloth_onednn_amx_env", _amx)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _mod.install()
+
 # One CPU share per xdist worker, set before torch import or each worker's OpenMP pool spans the
 # machine; an explicit thread setting wins; loaded by path, as tests/_shared is not on sys.path.
 import os as _os  # noqa: E402
@@ -278,6 +285,19 @@ def _fresh_bitsandbytes_overrides():
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
     if manager is not None:
         manager.initialize()
+
+
+@pytest.fixture(autouse = True)
+def _mode_switch_env_restored():
+    """Undo the env writes of for_inference / for_training so the next test in the worker does not inherit them."""
+    names = ("UNSLOTH_RETURN_LOGITS", "UNSLOTH_RETURN_HIDDEN_STATES")
+    before = {name: os.environ.get(name) for name in names}
+    yield
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 # The variables that pick unsloth's device route. Every test in a worker, and every interpreter it spawns,

@@ -2634,6 +2634,16 @@ export const zhTW = {
         sttLoaded: "已載入",
         sttUnavailable:
           "此伺服器尚未安裝。執行 `unsloth studio update` 以啟用本機聽寫。",
+        sttWhisperCppPending:
+          "尚未安裝 whisper.cpp，因此聽寫改用 Transformers。一有相符的版本，Studio 就會在背景自動安裝。",
+        sttWhisperCppMissing:
+          "未安裝 whisper.cpp，因此聽寫改用 Transformers。",
+        sttWhisperCppIncomplete:
+          "whisper.cpp 缺少檔案，因此聽寫改用 Transformers。",
+        sttWhisperCppRepair:
+          "執行 `unsloth studio update` 即可修復。",
+        sttWhisperCppFailed:
+          "whisper.cpp 執行失敗，在 Studio 重新啟動之前聽寫改用 Transformers。",
         sttRetry: "重試",
         sttDownloadChecking: "正在檢查下載狀態…",
         sttNotDownloaded: "尚未下載",

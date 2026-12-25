@@ -1137,6 +1137,160 @@ def test_build_rag_autoinject_context_budget_falls_back(rag_conn, monkeypatch):
     assert _injected_text(result) == "TOPK_CONTEXT_FALLBACK"
 
 
+def _prompt_room(context = 32_768):
+    def room(messages):
+        # Real tokenizers charge a CSV about one token per 1.86 characters.
+        spent = sum(len(m["content"]) + len(str(m.get("tool_calls", ""))) for m in messages)
+        return context - context // 4 - int(spent / 1.86)
+
+    return room
+
+
+def _add_orders(
+    conn,
+    rows,
+    doc_id = "d1",
+):
+    lines = [
+        f"ORD-{10412 + i},2026-03-02,Marlow Print,Filing cabinet,Furniture,4,632.00,Refunded"
+        for i in range(rows)
+    ]
+    texts = ["\n".join(lines[i : i + 14]) for i in range(0, rows, 14)]
+    # The embedder's own count, which runs low on a sheet.
+    tokens = [int(len(text) / 2.5) for text in texts]
+    _add_doc(conn, store.thread_scope("t1"), doc_id, "orders.csv", doc_id, texts, tokens = tokens)
+    return lines
+
+
+def _passages(monkeypatch):
+    from core.rag import citation_numbers
+
+    monkeypatch.setattr(citation_numbers, "cite_reminder", lambda _sources: "")
+    hit = [{"citationId": 1, "filename": "orders.csv", "text": "x"}]
+    monkeypatch.setattr(tool, "search_for_autoinject", lambda **kw: ("PASSAGES", hit))
+
+
+def test_long_file_that_fits_the_loaded_context_is_sent_whole(rag_conn, monkeypatch):
+    _passages(monkeypatch)
+    lines = _add_orders(rag_conn, 200)
+    scope = {"thread_id": "t1", "context_length": 32_768}
+    result = inf_tools.build_rag_autoinject(_convo(), scope, prompt_room = _prompt_room())
+    assert result["whole_document"] is True
+    assert all(line in _injected_text(result) for line in lines)
+
+
+@pytest.mark.parametrize("reason", ["too_long", "passages_only", "no_counter", "limit_set"])
+def test_long_file_still_gets_passages(rag_conn, monkeypatch, reason):
+    from core.rag import config
+
+    rows, context = (350, 16_384) if reason == "too_long" else (200, 32_768)
+    if reason == "limit_set":
+        monkeypatch.setattr(config, "WHOLE_DOC_FILLS_CONTEXT", False)
+    _passages(monkeypatch)
+    _add_orders(rag_conn, rows)
+    result = inf_tools.build_rag_autoinject(
+        _convo(),
+        {"thread_id": "t1", "context_length": context},
+        passages_only = reason == "passages_only",
+        prompt_room = None if reason == "no_counter" else _prompt_room(context),
+    )
+    assert result["whole_document"] is False and _injected_text(result) == "PASSAGES"
+
+
+def test_only_the_newest_copy_of_a_long_file_uses_room(rag_conn, monkeypatch):
+    _passages(monkeypatch)
+    lines = _add_orders(rag_conn, 200)
+    room = _prompt_room()
+    scope = {"thread_id": "t1", "context_length": 32_768}
+    chat = []
+    for turn in range(6):
+        chat.append({"role": "user", "content": f"question {turn}"})
+        built = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
+        assert built["whole_document"] is True
+        assert [m["content"] for m in chat if lines[-1] in str(m["content"])] == [
+            m["content"] for m, _ in built["earlier_copies"]
+        ]
+        chat += [*built["messages"], {"role": "assistant", "content": "word " * 120}]
+
+    _add_doc(rag_conn, store.thread_scope("t1"), "d2", "late.txt", "h2", ["added later"])
+    built = inf_tools.build_rag_autoinject([*_convo()], scope, prompt_room = room)
+    assert "added later" in _injected_text(built) and built["earlier_copies"] == []
+
+
+def test_an_earlier_copy_is_found_when_a_character_costs_several_tokens(rag_conn, monkeypatch):
+    _passages(monkeypatch)
+    _add_doc(rag_conn, store.thread_scope("t1"), "d1", "a.txt", "h1", ["𒀀" * 4000], tokens = [8000])
+    scope = {"thread_id": "t1", "context_length": 32_768}
+
+    def room(messages):
+        return 24_576 - sum(2 * len(m["content"]) for m in messages)
+
+    chat = _convo("first")
+    first = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
+    chat += [*first["messages"], {"role": "assistant", "content": "ok"}, *_convo("second")]
+    second = inf_tools.build_rag_autoinject(chat, scope, prompt_room = room)
+    assert second["whole_document"] is True
+    assert [m for m, _ in second["earlier_copies"]] == [first["messages"][1]]
+
+
+def test_project_passages_outlive_the_earlier_copy_they_came_with(rag_conn, monkeypatch):
+    lines = _add_orders(rag_conn, 200)
+    scope = {"thread_id": "t1", "project_id": "p1", "context_length": 32_768}
+
+    def project(text):
+        hit = {"chunkId": "p", "documentId": "p", "filename": "policy.txt", "text": text}
+        monkeypatch.setattr(tool, "search_for_autoinject", lambda **kw: ("P", [hit]))
+
+    project("Refunds close after 45 days")
+    chat = _convo("What is the refund rule?")
+    first = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
+    project("Unrelated passage")
+    chat += [*first["messages"], {"role": "assistant", "content": "45 days"}, *_convo("Thanks")]
+    second = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
+    ((message, kept),) = second["earlier_copies"]
+    assert message is first["messages"][1]
+    assert "Refunds close after 45 days" in kept and lines[0] not in kept
+
+
+def test_a_file_sent_again_keeps_its_numbers_and_new_passages_get_new_ones(rag_conn, monkeypatch):
+    from core.inference.tool_loop_controller import RagSearchProgress
+    from core.rag.citation_numbers import last_citation
+
+    _add_orders(rag_conn, 200)
+    hit = {"chunkId": "p", "documentId": "p", "filename": "policy.txt", "text": "45 days"}
+    monkeypatch.setattr(tool, "search_for_autoinject", lambda **kw: ("P", [dict(hit)]))
+    scope = {"thread_id": "t1", "project_id": "p1", "context_length": 32_768}
+    earlier = [{"citationId": i, "filename": "old.txt", "text": "old"} for i in range(1, 5)]
+    chat = [*_convo("q0"), {"role": "tool", "content": tool.render_sources(earlier)}]
+    numbers = []
+    for turn in range(3):
+        chat += _convo(f"q{turn + 1}")
+        built = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
+        text, sources = (
+            _injected_text(built),
+            json.loads(built["events"][2]["result"].partition(inf_tools.RAG_SOURCES_SENTINEL)[2]),
+        )
+        numbers.append([source["citationId"] for source in sources])
+        assert all(f'<chunk id="{n}" source=' in text for n in numbers[-1])
+        chat += [*built["messages"], {"role": "assistant", "content": "ok"}]
+    first = numbers[0]
+    assert first == list(range(5, 5 + len(first)))
+    assert numbers[1:] == [[*first[:-1], first[-1] + 1], [*first[:-1], first[-1] + 2]]
+
+    # The shortened copy still holds a numbered project passage.
+    ((_, kept),) = built["earlier_copies"][-1:]
+    assert last_citation([{"role": "tool", "content": kept}]) == numbers[1][-1]
+    assert RagSearchProgress(chat)._last_number == numbers[2][-1]
+
+
+def test_real_count_overrules_a_high_embedder_count(rag_conn):
+    _add_doc(rag_conn, store.thread_scope("t1"), "d1", "zh.txt", "h1", ["漢" * 900], tokens = [900])
+    args = {"scope_thread_id": "t1", "max_tokens": 700}
+    assert tool.whole_document_context(**args) is None
+    assert tool.whole_document_context(**args, count_tokens = lambda text: 600) is not None
+    assert tool.whole_document_context(**args, count_tokens = lambda text: 701) is None
+
+
 def test_whole_doc_budget_reserves_image_parts(monkeypatch):
     from core.rag import config
 
@@ -1495,3 +1649,20 @@ def test_named_subset_does_not_force_every_attachment_into_the_overview(
     text = _injected_text(result)
     assert "Liquidated damages clause" in text
     assert "charlie opening" not in text
+
+
+def test_an_excerpt_keeps_the_cited_numbers_and_one_copy_of_a_repeated_page(rag_conn, monkeypatch):
+    pages = [{"filename": "a.pdf", "text": text} for text in ["one", *["same"] * 5, "last"]]
+    pages.insert(0, {"filename": "b.pdf", "text": "shared\nlast"})
+    # A search returns the text a chunk shares with the one before it.
+    found = [{"filename": "a.pdf", "text": text} for text in ("shared\nlast", "same")]
+    monkeypatch.setattr(
+        tool, "search_for_autoinject", lambda **_kw: (tool.render_sources(found), found)
+    )
+    _add_orders(rag_conn, 14)
+    excerpt = inf_tools.document_excerpt(
+        tool.render_sources(pages), _convo(), {"thread_id": "t1", "context_length": 32_768}
+    )
+    assert excerpt == (
+        '<chunk id="3" source="a.pdf">\nsame\n</chunk>\n\n<chunk id="8" source="a.pdf">\nshared\nlast\n</chunk>'
+    )

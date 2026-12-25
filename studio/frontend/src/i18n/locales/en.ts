@@ -2590,6 +2590,16 @@ export const en = {
         sttLoaded: "Loaded",
         sttUnavailable:
           "Not installed on this server. Run `unsloth studio update` to enable local dictation.",
+        sttWhisperCppPending:
+          "whisper.cpp is not installed yet, so dictation runs on Transformers. Studio installs it in the background as soon as a version fits.",
+        sttWhisperCppMissing:
+          "whisper.cpp is not installed, so dictation runs on Transformers.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp is missing files, so dictation runs on Transformers.",
+        sttWhisperCppRepair:
+          "Run `unsloth studio update` to repair it.",
+        sttWhisperCppFailed:
+          "whisper.cpp failed, so dictation runs on Transformers until Studio restarts.",
         sttRetry: "Retry",
         sttDownloadChecking: "Checking download status…",
         sttNotDownloaded: "Not downloaded",

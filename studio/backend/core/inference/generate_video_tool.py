@@ -135,12 +135,13 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         return NOT_LOADED_MSG
 
     fields: dict = {"prompt": prompt}
-    if arguments.get("seconds") is not None:
+    # Some models write 0 for what they leave out; a seed of 0 is one.
+    if arguments.get("seconds"):
         fields["seconds"] = _number_text(arguments["seconds"])
     width, height = arguments.get("width"), arguments.get("height")
-    if width is not None and height is not None:
+    if width and height:
         fields["size"] = f"{_number_text(width)}x{_number_text(height)}"
-    if arguments.get("seed") is not None and _seed_supported():
+    if arguments.get("seed") not in (None, "") and _seed_supported():
         fields["seed"] = arguments["seed"]
     body = VideoJobCreateRequest(**fields)
 

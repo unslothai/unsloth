@@ -2771,6 +2771,16 @@ export const nl = {
         sttLoaded: "Geladen",
         sttUnavailable:
           "Niet geïnstalleerd op deze server. Voer `unsloth studio update` uit om lokaal dicteren in te schakelen.",
+        sttWhisperCppPending:
+          "whisper.cpp is nog niet geïnstalleerd, dus dicteren gebruikt Transformers. Studio installeert het op de achtergrond zodra er een passende versie is.",
+        sttWhisperCppMissing:
+          "whisper.cpp is niet geïnstalleerd, dus dicteren gebruikt Transformers.",
+        sttWhisperCppIncomplete:
+          "Er ontbreken bestanden van whisper.cpp, dus dicteren gebruikt Transformers.",
+        sttWhisperCppRepair:
+          "Voer `unsloth studio update` uit om het te herstellen.",
+        sttWhisperCppFailed:
+          "whisper.cpp is mislukt, dus dicteren gebruikt Transformers tot Studio opnieuw start.",
         sttRetry: "Opnieuw proberen",
         sttDownloadChecking: "Downloadstatus controleren…",
         sttNotDownloaded: "Niet gedownload",

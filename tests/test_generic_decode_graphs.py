@@ -320,6 +320,41 @@ def test_counts_captures_refusals_and_recompiles_separately(host, llama):
     assert sum(g.replays for g in host.graphs) == 2 * 8
 
 
+@pytest.mark.parametrize("bsz, many", [(1, False), (4, False), (4, True)])
+def test_expert_cache_replays_every_step_plain_graphs_replay(host, llama, monkeypatch, bsz, many):
+    ids, mask = _ids(llama, bsz)
+    _both(llama, ids, mask)
+    plain = GG.stats(llama)
+
+    caches, cuts = [], []
+    capture = GG._capture
+
+    def seen(state, key, forward, kwargs, leaves, cache):
+        caches.append(GG._self_attention_cache(cache))
+        return capture(state, key, forward, kwargs, leaves, cache)
+
+    def between_fills(pool, fn, experts):
+        cuts.append(experts)
+        return host.record(pool, fn, caches[-1])
+
+    monkeypatch.setattr(GG, "_capture", seen)
+    monkeypatch.setattr(GG, "_record_between_fills", between_fills)
+    experts = types.SimpleNamespace(cut = None, serial = 1, many = lambda tokens: many)
+    swap = types.SimpleNamespace(blocks = [0], _experts = experts)
+    monkeypatch.setitem(llama.__dict__, "_unsloth_block_swap", swap)
+    s = _both(llama, ids, mask)
+    _fresh(llama)
+    if many:
+        assert (
+            not cuts
+            and s["replays"] == 0
+            and list(s["refusals"]) == ["offload_layers streams whole expert stacks in this step"]
+        )
+        return
+    assert cuts == [experts] and s["captures"] == 1 and s["refusals"] == {}, s
+    assert s["replays"] == plain["replays"] == 8, (s, plain)
+
+
 def test_graph_path_runs_the_compiled_variant_eager_runs(host, llama):
     """A compiled region on the step's args (zoo's create_causal_mask) guards on inference-ness and
     strides: the graph path must reuse the eager variant and logits; Dynamo's global guard covers
