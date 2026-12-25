@@ -41,6 +41,7 @@ MIN_CTX = 4096
 
 @pytest.fixture(scope = "module")
 def plan(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("launch_plan")
     out = root / "plan.json"
     # CPUs this process may run on (affinity / cpuset), not the host's count.
@@ -370,6 +371,8 @@ def test_rdna4_prompt_kernels_keep_the_context(plan):
         assert not kernels & added(f"{group}|qwen4_35b_a3b_q4kxl|v16|g4|r64|r9700_hip_torch_pk")
         gemma = added(f"{group}|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700_hip_pk")
         assert ("GGML_HIP_FA_512_GROUP" in gemma) == linux and not kernels & gemma
+        assert ("LLAMA_SWA_KV_MAX" in gemma) == linux
+        assert "LLAMA_SWA_KV_MAX" not in added(cell + "r9700_hip_pk")
 
 
 def test_strix_halo_prompt_kernels_change_nothing_else(plan):
@@ -455,6 +458,7 @@ def test_golden_launch_table(plan):
 
 def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
     """UNSLOTH_MOE_PIN_AVAIL_EXPERTS=0 relaunches every cell the pinned-expert RAM pricing moves exactly as before."""
+    H.needs_fork()
     path = os.path.join(H.FIXTURES, "golden_moe_pin_avail_off.txt")
     with open(path, encoding = "utf-8") as f:
         want = dict(
