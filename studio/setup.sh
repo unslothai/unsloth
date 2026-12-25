@@ -1014,6 +1014,16 @@ _cg_rel() {
     return 0
 }
 
+# The host's tree bound into a container has the root "/../..": our group is that many levels down
+# under a name the namespace hides, so take the one that lists this shell.
+_cg_find() {
+    local _root=$1 _point=$2 _rel=${3%/} _found
+    [[ "$_root" =~ ^(/\.\.)+$ ]] || return 0
+    _found=$(grep -lxs "$$" "$_point"${_root//../*}"$_rel/cgroup.procs" | head -n 1) || true
+    _found=${_found%/cgroup.procs}
+    printf '%s' "${_found#"$_point"}"
+}
+
 # Every containing mount is inspected and the smallest allowance wins (nested rootless podman).
 _cg_pick_mounts() {
     local _rel=$1 _root _point _droot _any="" _firstroot="" _firstpoint=""
@@ -1062,6 +1072,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v2rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v2rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.current")
             for _name in memory.max memory.high; do
@@ -1077,6 +1088,7 @@ _cgroup_free_mb() {
         _mpoint=$(_cg_unesc "$_mpoint"; printf X); _mpoint=${_mpoint%X}
         [ -d "$_mpoint" ] || continue
         _rel=$(_cg_rel "$_mroot" "$_v1rel")
+        [ -n "$_rel" ] || _rel=$(_cg_find "$_mroot" "$_mpoint" "$_v1rel")
         while IFS= read -r -d '' _dir; do
             _used=$(_cg_read "$_dir/memory.usage_in_bytes")
             _limit=$(_cg_limit "$(_cg_read "$_dir/memory.limit_in_bytes")")

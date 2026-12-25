@@ -541,6 +541,7 @@ def _mounted(
         f"36 30 0:30 {base} {target} rw,nosuid shared:8 - cgroup2 cgroup2 rw\n",
     )
     monkeypatch.setattr(host_memory, "PROC_SELF_MOUNTINFO", str(info), raising = False)
+    host_memory.cgroup_path_in_mount.cache_clear()
 
 
 @reader
@@ -590,6 +591,8 @@ def test_limit_of_a_container_that_sees_the_hosts_tree(fake_cgroup, host, monkey
     assert _cgroup_v2_cpu_quota(str(fake_cgroup.root), host_memory.PROC_SELF_CGROUP) == 4.0
     # Not found (cgroup.procs unreadable): as before, only the mount itself is read.
     _write(ours / relative.strip("/") / "cgroup.procs", "0\n")
+    assert host_memory.cgroup_limit_mib() == 16 * 1024  # the tree is searched once
+    host_memory.cgroup_path_in_mount.cache_clear()
     assert host_memory.cgroup_limit_mib() is None
 
 

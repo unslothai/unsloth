@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import glob
 import os
 import re
@@ -81,6 +82,8 @@ def _reclaimable_file_bytes(
     return inactive + max(active - mapped - dirty - writeback, 0)
 
 
+# Cached: finding the group in a host's tree reads hundreds of files, and a moved process gets another ``relative``.
+@functools.lru_cache(maxsize = 64)
 def cgroup_path_in_mount(root: str, relative: str) -> str:
     """``relative``, a path from /proc/self/cgroup, as the mount at ``root`` shows it. They differ when the mount starts
     inside the tree (a group bound over /sys/fs/cgroup) or above this cgroup namespace (docker run -v
@@ -100,12 +103,12 @@ def cgroup_path_in_mount(root: str, relative: str) -> str:
     if base.strip("/.") == "":
         # "/../..": our group is two levels below the mount under a name the namespace hides, so find the one we are in.
         pid = str(os.getpid())
-        for directory in glob.iglob(glob.escape(root) + "/*" * base.count("..")):
-            path = os.path.normpath(directory + relative)
+        ours = "/*" * base.count("..") + glob.escape(relative)
+        for procs in glob.iglob(f"{glob.escape(root)}{ours}/cgroup.procs"):
             try:
-                with open(os.path.join(path, "cgroup.procs"), encoding = "utf-8") as f:
+                with open(procs, encoding = "utf-8") as f:
                     if pid in f.read().split():
-                        return path[len(root) :]
+                        return os.path.normpath(os.path.dirname(procs))[len(root) :]
             except OSError:
                 continue
     return relative
