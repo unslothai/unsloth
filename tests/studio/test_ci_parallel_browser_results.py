@@ -83,6 +83,7 @@ CHECKS = [
     "settings_tabs",
     "settings_tabs_blocked",
     "find_in_page",
+    "slide_tables",
     "keyboard_shortcuts",
     "strip_ansi_smoke",
     "composer_icons",

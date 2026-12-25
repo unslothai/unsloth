@@ -1470,6 +1470,21 @@ def test_research_budget_defaults_support_long_runs():
     )
 
 
+def test_a_run_takes_an_assistants_whole_prompt():
+    from core.characters.cards import MAX_FIELD_CHARS
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    prompt = "x" * (MAX_FIELD_CHARS + 1_000)
+    payload = CreateResearchRun(
+        threadId = "thread-1",
+        userMessageId = "user-1",
+        inferenceRequest = {"model": "local-model"},
+        instructions = prompt,
+    )
+
+    assert _sanitize_config(payload, {"modelId": "local-model"})["instructions"] == prompt
+
+
 def test_research_budget_limits_allow_unlimited_model_requests():
     from fastapi import HTTPException
     from routes.research_runs import CreateResearchRun, _sanitize_config
@@ -3105,6 +3120,60 @@ def test_terminal_sse_event_contains_report_and_complete_snapshot(research_home)
     assert payload["run"]["status"] == "completed"
     assert payload["run"]["report"] == report
     assert payload["run"]["sources"][0]["url"] == "https://example.com/final"
+
+
+def _replay(after = 0) -> list[tuple[str, dict]]:
+    from routes.research_runs import research_events
+
+    class FakeRequest:
+        async def is_disconnected(self):
+            return False
+
+    async def consume():
+        response = await research_events(
+            "run-1", FakeRequest(), after = after, last_event_id = None, current_subject = "alice"
+        )
+        return "".join([chunk async for chunk in response.body_iterator])
+
+    events = []
+    for block in asyncio.run(consume()).split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if "data" in lines:
+            events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+@pytest.mark.parametrize("batch", [1000, 7])
+def test_a_replay_sends_the_run_once_per_batch(research_home, monkeypatch, batch):
+    """Every event carried the whole run, so opening a finished research downloaded it dozens of times."""
+    from routes.research_runs import _DELTA_ONLY_EVENTS
+
+    _shared_setup_2()
+    for n in range(12):
+        research_db.append_event("run-1", "reasoning.updated", {"delta": "x", "offset": n})
+        research_db.upsert_source("run-1", 0, f"https://example.com/{n}", f"Source {n}", "Evidence")
+    research_db.finish("run-1", "worker-1", "completed", event_payload = {"report": "Done"})
+    run = json.loads(json.dumps(research_db.get_run("run-1")))
+    real = research_db.list_events
+    monkeypatch.setattr(
+        research_db, "list_events", lambda run_id, after = 0: real(run_id, after, batch)
+    )
+
+    events = _replay()
+
+    assert len(events) == run["lastEventSeq"]
+    # What followResearchRun makes of it: an event without a run keeps the last one.
+    current = None
+    for kind, data in events:
+        current = data.get("run", current)
+        if kind not in _DELTA_ONLY_EVENTS:
+            assert current == run, kind
+    assert events[-1][0] == "run.completed" and events[-1][1]["run"] == run
+    batches = -(-len(events) // batch)
+    assert sum("run" in data for _, data in events) <= batches + 1
+    # A reader that comes back halfway gets it at once too.
+    later = next(data for kind, data in _replay(9) if kind not in _DELTA_ONLY_EVENTS)
+    assert later["run"] == run
 
 
 @pytest.mark.parametrize(

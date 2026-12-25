@@ -355,6 +355,14 @@ def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
         assert _env(plans[key], "GGML_CPU_Q8_THREE") is None, key
 
 
+def test_text_only_retry_carries_the_logits_guard_too(tmp_path):
+    retry = {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    row = H.plan_variants(tmp_path, [([CELLS["g12"]], {}, retry)])[0][CELLS["g12"]][0]
+    assert row["retry_via_start"]
+    for env in (row["env_added"], row["retry_env_added"]):
+        assert (env[f"{KV_LEND}_KEEP"], env[LOGITS_PRESERVE]) == ("2", "0")
+
+
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
     lending = ("g12", "g12_no_keep", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
     for key in lending:

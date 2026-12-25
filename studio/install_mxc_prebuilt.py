@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 from typing import Callable
 import urllib.request
 
@@ -23,7 +22,13 @@ if str(_STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(_STUDIO_DIR))
 
 from backend.core.inference import mxc_runtime  # noqa: E402
-from prebuilt_core import BusyInstallConflict, install_lock, install_lock_path, swap_into_place  # noqa: E402
+from prebuilt_core import (  # noqa: E402
+    BusyInstallConflict,
+    install_lock,
+    install_lock_path,
+    make_staging_dir,
+    swap_into_place,
+)
 
 
 class MxcInstallError(RuntimeError):
@@ -119,10 +124,59 @@ def _validate_install(install_dir: Path, pin: mxc_runtime.MxcPin) -> None:
 def _already_installed(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
     try:
         _validate_install(install_dir, pin)
-    except mxc_runtime.MxcRuntimeUnavailable:
+    except (mxc_runtime.MxcRuntimeUnavailable, OSError):
+        # OSError: a folder an elevated run left unreadable (#24860) is replaced, not fatal.
         return False
     # A wxc-host-prep left beside a pin without one is an unapproved binary.
     return pin.has_host_prep or not (install_dir / "wxc-host-prep.exe").exists()
+
+
+def _acl_blocks_inheritance(path: Path) -> bool:
+    import ctypes
+    from ctypes import wintypes
+    try:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error = True)
+        needed = wintypes.DWORD()
+        read = advapi32.GetFileSecurityW
+        read.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        dacl = 0x4  # DACL_SECURITY_INFORMATION
+        read(str(path), dacl, None, 0, ctypes.byref(needed))
+        descriptor = ctypes.create_string_buffer(needed.value)
+        if not needed.value or not read(str(path), dacl, descriptor, needed, ctypes.byref(needed)):
+            return False
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        if not advapi32.GetSecurityDescriptorControl(
+            descriptor, ctypes.byref(control), ctypes.byref(revision)
+        ):
+            return False
+        return bool(control.value & 0x1000)  # SE_DACL_PROTECTED
+    except (AttributeError, OSError):
+        return False
+
+
+def _share_with_the_user(install_dir: Path, pin: mxc_runtime.MxcPin) -> bool:
+    if not _is_elevated() or not _acl_blocks_inheritance(install_dir):
+        return False
+    stage = make_staging_dir(install_dir.parent, f".{install_dir.name}-")
+    try:
+        for target, _size in _approved_members(pin).values():
+            shutil.copyfile(install_dir / target, stage / target)
+        _validate_install(stage, pin)
+        swap_into_place(stage, install_dir)
+    except (OSError, BusyInstallConflict, mxc_runtime.MxcRuntimeUnavailable) as exc:
+        # Not fatal: administrators can still use it, and the next install retries.
+        print(f"[mxc-prebuilt] could not reset the runtime folder's permissions: {exc}")
+        return False
+    finally:
+        shutil.rmtree(stage, ignore_errors = True)
+    mxc_runtime.forget_verified_runtime()
+    return True
 
 
 def _replay_retiring_journal(install_dir: Path, incoming: mxc_runtime.MxcPin | None = None) -> None:
@@ -333,9 +387,9 @@ def install_mxc_release(
         if _already_installed(install_dir, pin):
             if qualify is not None:
                 qualify(install_dir)
-            return False
+            return _share_with_the_user(install_dir, pin)
 
-        stage = Path(tempfile.mkdtemp(prefix = f".{install_dir.name}-", dir = install_dir.parent))
+        stage = make_staging_dir(install_dir.parent, f".{install_dir.name}-")
         try:
             archive = stage / ".mxc-sdk.tgz"
             _download_verified(archive, pin)
@@ -563,6 +617,20 @@ def _align_studio_home(install_dir: Path) -> None:
         os.environ["UNSLOTH_STUDIO_HOME"] = str(install_dir.parent.parent)
 
 
+def _usable_install_dir(install_dir: Path) -> Path:
+    usable = mxc_runtime.usable_package_root(install_dir)
+    if usable != install_dir:
+        print(f"[mxc-prebuilt] only administrators can read {install_dir}; using {usable}")
+    return usable
+
+
+def _drop_the_spare(install_dir: Path) -> None:
+    """Remove the folder an unelevated install used while ``install_dir`` was closed to it."""
+    spare = mxc_runtime.user_package_root(install_dir)
+    if spare.is_dir() and not _acl_blocks_inheritance(install_dir):
+        shutil.rmtree(spare, ignore_errors = True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("--install-dir", type = Path)
@@ -576,6 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.install_dir is not None:
         # Before either branch: pin selection reads the marker and journal under the Studio home.
         _align_studio_home(args.install_dir.expanduser().resolve())
+        args.install_dir = _usable_install_dir(args.install_dir.expanduser().resolve())
     if args.prepare_host:
         try:
             steps = prepare_host(args.install_dir or mxc_runtime._installed_package_root())
@@ -607,6 +676,7 @@ def main(argv: list[str] | None = None) -> int:
     except (MxcInstallError, mxc_runtime.MxcRuntimeUnavailable, OSError) as exc:
         print(f"[mxc-prebuilt] {exc}", file = sys.stderr)
         return 1
+    _drop_the_spare(install_dir)
     version = pin.version
     print(
         f"[mxc-prebuilt] MXC {version} installed and validated"

@@ -6981,6 +6981,17 @@ _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# On an 8 GB card Auto drafts under that floor, with the same context (32,768) and slot (1) as without; "0" turns it off.
+# RTX 3060 held to 8 GB, UD-IQ3_XXS, q8_0 KV: writing 1.29x and prompts 1.13 to 1.20x on PCIe 4 x16, 1.08x and 1.21 to
+# 1.28x on PCIe 3 x16.
+_QWEN4_MTP_SMALL_CACHE_ENV = "UNSLOTH_QWEN4_MTP_SMALL_CACHE"
+_QWEN4_SMALL_CACHE_FREE_MIB = (7168, 8192)
+# PCIe 4 x8 / 3 x16. A cache miss crosses the link: calculated from these runs, writing falls to 0.90 to 0.96x on 3 x8.
+_QWEN4_SMALL_CACHE_MIN_LINK_GBPS = 15.0
+# --fit-target: over 73 requests 1152 left 247 MiB free at the lowest, 1280 left 299 (366 with llama.cpp b13656-mix-4a00bd3).
+_QWEN4_SMALL_CACHE_FIT_TARGET_MIB = 1280
+_QWEN4_SMALL_CACHE_UBATCH = 1024
+_QWEN4_SMALL_CACHE_DRAFT_UBATCH = 256
 # Auto context for a spilled Qwen4 under the expert cache stops where its KV (and MTP) would leave the projected
 # cache under this share of the routed expert bytes, down to _REASONING_SLOT_CTX_FLOOR. RTX 3080 10 GB, UD-IQ3_XXS,
 # PCIe 3 x8: 114K left a 4.6 GB cache (0.34 share, 91% decode hits); 32K left 6.2 GB (0.46, 94%) and decoded 12-22%
@@ -15141,7 +15152,9 @@ _HIP_LISTED_ARCH_BY_NAME = {
     "AMD Radeon RX 9070 GRE": "gfx1201",
     "AMD Radeon RX 9060 XT": "gfx1200",
 }
-_HIP_LISTED_GFX1151_RE = re.compile(r"(?<![\w-])radeon(?:\(tm\))?\s+80[456]0s(?!\w)", re.IGNORECASE)
+_HIP_LISTED_GFX1151_RE = re.compile(
+    r"(?<![\w-])radeon(?:\(tm\))?\s+80(?:[456]0|65)s(?!\w)", re.IGNORECASE
+)
 
 
 def _hip_listed_arch(listed, sole_discrete: Optional[dict] = None) -> Optional[str]:
@@ -15478,6 +15491,23 @@ def _qwen4_long_context(
     if (available_mib or 0) < _QWEN4_LONG_CTX_MIN_RAM_MIB:
         return None
     return (want, start) if start <= now < want else None
+
+
+def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -> dict[str, str]:
+    """Measured on an RTX 3060 only. Builds without unslothai/llama.cpp#929 die at the first growth after a sampled reply."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if (
+        not model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or "--cache-type-k" in cmd
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or any(name.startswith("LLAMA_KV_LEND_") for name in env)
+        or not _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_KEEP_MARKER)
+        or not _kv_lend_saves_logits_first(lib_dir)
+    ):
+        return {}
+    return dict(_KV_LEND_KEEP_SETS)
 
 
 def _kv_resident_flags(
@@ -15966,6 +15996,10 @@ def _cache_fit_target_argv(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
         want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
+    elif model.startswith(_QWEN4_LONG_CTX_QUANTS[1]) and _last_flag_value(
+        cmd, frozenset({"--spec-draft-n-ubatch"})
+    ) == str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH):
+        want = _QWEN4_SMALL_CACHE_FIT_TARGET_MIB
     out[at] = str(want)
     return out
 
@@ -16415,6 +16449,10 @@ def _cpu_experts_no_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _planned_without_fit(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return not fit_is_effectively_on(cmd, env) and not _device_selection_is_cpu(cmd, env)
+
+
 def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if _extra_args_set_any_flag(cmd, ("--moe-cache-mib",)):
         return _argv_moe_cache_enabled(cmd)
@@ -16708,11 +16746,15 @@ def _argv_gguf_ints_match(
 # Models that cannot step back in a chat read a prompt in up to three passes to save checkpoints. 64 leaves out a pass whose
 # checkpoint saves a later request at most 64 tokens; the cost is a slower refresh of a reply to a short message.
 _CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
+_CKPT_MIN_SPAN_ARCHS = {
+    "linux": _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
+    "win32": _INKLING2_ARCHS | frozenset({"qwen35"}),
+}
 
 
-def _hip_ckpt_min_span_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured on Linux only, with the whole model on the GPU."""
-    return sys.platform.startswith("linux") and _argv_fully_gpu_resident(cmd, env)
+def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with the whole model on the GPU."""
+    return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
 
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
@@ -17556,16 +17598,19 @@ _PIN_OPT_INS = (
         for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
         for name in (_HIP_PROMPT_GFX11_ENV, *names)
     ),
-    _PinOptIn(
-        _CKPT_MIN_SPAN_ENV,
-        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
-        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
-        _INKLING2_ARCHS | _QWEN4_ARCHS | frozenset({"qwen35"}),
-        backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _hip_ckpt_min_span_ok,
-        value = "64",
-        gpu_only = True,
-        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    *(
+        _PinOptIn(
+            _CKPT_MIN_SPAN_ENV,
+            "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+            ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+            archs,
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            when = functools.partial(_hip_ckpt_min_span_ok, system),
+            value = "64",
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
     ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
@@ -17724,6 +17769,17 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         gpu_only = True,
         free_mib = (13 * 1024, 1 << 20),
+    ),
+    # On ROCm every context takes 70 to 80 MiB for hipBLAS at the start, used or not; 0 waits for the first use. Not with
+    # --fit on, which must see that memory.
+    _PinOptIn(
+        "GGML_CUDA_BLAS_PREINIT",
+        "UNSLOTH_INKLING_ROCM_BLAS_PREINIT",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _INKLING2_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _planned_without_fit,
+        value = "0",
     ),
 )
 
@@ -18278,6 +18334,28 @@ def _spill_mtp_floor(*, cached: bool = False) -> float:
 
 def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
     return resident_share is not None and resident_share < _spill_mtp_floor(cached = cached)
+
+
+def _qwen4_small_cache_drafts(
+    model_path: Optional[str],
+    caps: Mapping[str, object],
+    free_mib: Optional[int],
+    link_gbps: Callable[[], Optional[float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether Auto drafts beside a small expert cache on this 8 GB card. An unreadable link keeps drafting off."""
+    low, high = _QWEN4_SMALL_CACHE_FREE_MIB
+    if (
+        _moe_switch(_QWEN4_MTP_SMALL_CACHE_ENV, env) == "off"
+        or not sys.platform.startswith("linux")
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        or not caps.get("mtp_token")
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or not low < (free_mib or 0) <= high
+    ):
+        return False
+    link = link_gbps()
+    return link is not None and link >= _QWEN4_SMALL_CACHE_MIN_LINK_GBPS
 
 
 # With the expert cache refused and the CPU experts outgrowing RAM they page from disk, and each drafted token reads
@@ -36340,7 +36418,7 @@ class LlamaCppBackend:
             mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
-    def _at_inkling2_mask_price(self, price: Callable[..., int], *args) -> int:
+    def _at_inkling2_mask_price(self, price: Callable[..., Any], *args) -> Any:
         saved, self._inkling2_dense_margins = self._inkling2_dense_margins, None
         try:
             return price(*args)
@@ -47175,13 +47253,22 @@ class LlamaCppBackend:
                                     for s in range(least, n_parallel + 1)
                                 )
 
-                            def _mm_ctx_cost(proj: int) -> Optional[tuple]:
+                            def _mm_ctx_beside(proj: int) -> tuple:
                                 # The plan may still drop the drafter for a longer context.
                                 _on = max(_mm_plan_ctx(proj), _mm_max_ctx(proj, False, n_parallel))
-                                if _on >= _MMPROJ_MIN_CTX:
-                                    return None
-                                _off = _mm_plan_ctx(0)
-                                return (_on, _off) if _off >= max(1, _on) * 2 else None
+                                return (_on, 0 if _on >= _MMPROJ_MIN_CTX else _mm_plan_ctx(0))
+
+                            def _mm_ctx_cost(proj: int) -> Optional[tuple]:
+                                costs = lambda pair: pair[1] >= max(1, pair[0]) * 2
+                                _pair = _mm_ctx_beside(proj)
+                                # The dense graph on ROCm shortens both contexts; that alone must not move the
+                                # projector to the card.
+                                if costs(_pair) or (
+                                    self._architecture in _INKLING2_ARCHS
+                                    and costs(self._at_inkling2_mask_price(_mm_ctx_beside, proj))
+                                ):
+                                    return _pair
+                                return None
 
                             def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
                                 if not (
@@ -56664,6 +56751,41 @@ class LlamaCppBackend:
                     or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
                     or _args_keep_target_on_cpu(_spec_args, _spec_placement_env)
                 )
+                _small_cache_mtp = bool(
+                    _spill_mtp_stands_down
+                    and _spill_mtp_under_floor
+                    and not _spill_mtp_paging_now
+                    and not _spill_mtp_host_too_weak(
+                        _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                    )
+                    and _cache_capped_live
+                    and _moe_cache_switch == "auto"
+                    and effective_ctx == _REASONING_SLOT_CTX_FLOOR
+                    and n_parallel == 1
+                    and n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                    and not extra_args
+                    and not _user_named_batch
+                    and not gguf_lora_path
+                    and not (launch_mmproj_path and not _mmproj_cpu_pinned)
+                    and _scratch_cache_type_kv in ("f16", "q8_0")
+                    and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                    # A target the user set is not raised, and at 512 a draft overruns the card.
+                    and fit_target_margin_in((), os.environ) is None
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and _qwen4_small_cache_drafts(
+                        model_path,
+                        server_caps,
+                        _detected_gpus[0][1],
+                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                    )
+                )
+                if _small_cache_mtp:
+                    _spill_mtp_stands_down = False
+                    logger.info(
+                        "Auto: drafting after all, this card and link gain from it beside a small expert cache (%s=0 turns it off).",
+                        _QWEN4_MTP_SMALL_CACHE_ENV,
+                    )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
@@ -56724,7 +56846,7 @@ class LlamaCppBackend:
                         self._moe_cache_on_any_spill(model_path) or _dense_spill_kv_stepped
                     )
                     and not _spill_mtp_stands_down,
-                    spill_cache_capped = _cache_floor_live,
+                    spill_cache_capped = _cache_floor_live and not _small_cache_mtp,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.
@@ -56830,6 +56952,14 @@ class LlamaCppBackend:
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                 ):
                     spec_flags.extend(["--spec-draft-n-ubatch", "128"])
+                if (
+                    _small_cache_mtp
+                    and self._speculative_type == "draft-mtp"
+                    and "--model-draft" not in spec_flags
+                ):
+                    spec_flags.extend(
+                        ["--spec-draft-n-ubatch", str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH)]
+                    )
                 _q4_draft_ub = (
                     self._qwen4_pinned_draft_n_ubatch(server_caps, extra_args, os.environ)
                     if self._speculative_type == "draft-mtp" and "--model-draft" not in spec_flags
@@ -59874,6 +60004,7 @@ class LlamaCppBackend:
                         if _lend_now:
                             _attempt_env = {
                                 **env,
+                                **_qwen4_keep_env(run_cmd, env, _llama_lib_dir(binary)),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
                             }
@@ -69457,6 +69588,8 @@ class LlamaCppBackend:
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
+            ROOM_FOR_MOST,
+            LaterRoom,
             StartedUrlRead,
             build_rag_autoinject,
             document_excerpt,
@@ -73639,18 +73772,29 @@ class LlamaCppBackend:
                                 if _result_budget < int(
                                     self._effective_context_length * _PAGE_CONTEXT_SHARE
                                 ):
-                                    _price = _after_next_fit(_size_probe)
-                                    if _price is not None:
-                                        _spent = min(_spent, _price)
-                                        _result_budget = max(
-                                            _result_budget,
-                                            tool_result_budget(
-                                                self._effective_context_length,
-                                                _iteration_max_tokens,
-                                                _spent + _pending_args,
-                                            )
-                                            // (len(_pending) + 1),
+
+                                    @functools.cache
+                                    def _price_after(spent = _spent):
+                                        price = _after_next_fit(_size_probe)
+                                        return spent if price is None else min(spent, price)
+
+                                    def _grown(budget = _result_budget):
+                                        return max(
+                                            budget, _room(_iteration_max_tokens, _price_after())
                                         )
+
+                                    # The recall tools read the price itself.
+                                    if (
+                                        _result_budget >= ROOM_FOR_MOST
+                                        and decision.tool_name
+                                        not in (
+                                            "search_conversation",
+                                            "search_knowledge_base",
+                                        )
+                                    ):
+                                        _result_budget = LaterRoom(_result_budget, _grown)
+                                    else:
+                                        _result_budget, _spent = _grown(), _price_after()
                                 if (
                                     _result_budget < _SHORT_RESULT_TOKENS
                                     and decision.tool_call_id

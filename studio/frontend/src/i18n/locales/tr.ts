@@ -6406,6 +6406,7 @@ export const tr = {
     dropFile: "Metnini çevirmek için bir dosya bırakın",
     fileNotText: "Bu dosyada çevrilecek metin yok.",
     truncated: "Yalnızca ilk {max} karakter tutuldu.",
+    textReplaced: "Metniniz değiştirildi.",
     copy: "Çeviriyi kopyala",
     copied: "Kopyalandı",
     useAsSource: "Bu metni çevir",
@@ -8614,6 +8615,7 @@ export const tr = {
       clear: "Temizle",
       changed: "Sohbet veya istem değişti. Kaydetmeden önce düzenleyiciyi yeniden açın.",
       characterChat: "Karakter yanıtları bu istemi kullanmaz; ne kullandıklarını \"İstemi görüntüle\" gösterir. Derin araştırma yine de onu okur.",
+      assistantChat: "Burada yanıtlar ve derin araştırma bu istemi değil, asistanı izler; ne kullandıklarını \"İstemi görüntüle\" gösterir.",
     },
     sampling: {
       temperature: "Sıcaklık",
@@ -9931,6 +9933,7 @@ export const tr = {
         group: "Arka plan görevleri {count} kez kontrol edildi",
       },
       tool: { done: "Kullanıldı: {subject}", running: "Kullanılıyor: {subject}…", group: "{subject} {count} kez kullanıldı" },
+      denied: "İzin verilmedi: {subject}",
       stopped: "durduruldu",
       side: "Yan sohbette yanıtlanıyor…",
       failed: {
