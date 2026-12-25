@@ -42,6 +42,7 @@ from ._cache_kwarg import get_cache_kwarg, output_cache
 __all__ = [
     "wanted",
     "plan",
+    "would_replay",
     "ineligible",
     "begin",
     "end",
@@ -686,6 +687,21 @@ def plan(model, args, kwargs, input_ids):
             return "eager"
     PLANS["graph kept" if kept else "graph"] += 1
     return "graph"
+
+
+def would_replay(model, args, kwargs, input_ids):
+    """Whether plan() would pick graphs once the call decodes over a static cache; keeps no state, drops nothing."""
+    if not wanted(model):
+        return False
+    try:
+        prompt = _decoder_prompt(kwargs) if _encoder_decoder(model) else int(input_ids.shape[1])
+        rows = G.decode_batch(
+            int(input_ids.shape[0]), kwargs, getattr(model, "generation_config", None)
+        )
+    except Exception:
+        return False
+    max_len = _plan_len(model, args, kwargs)
+    return rows <= MAX_BSZ and bool(max_len) and max_len - prompt - 1 >= G.CAPTURE_MIN_STEPS
 
 
 def ineligible(model):

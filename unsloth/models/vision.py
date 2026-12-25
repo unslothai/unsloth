@@ -237,6 +237,7 @@ from ._utils import (
     resolve_attention_implementation,
     requests_flex_attention,
     _EXPLICIT_FLEX_ATTR,
+    _is_sdpa_excluded,
     _config_prefers_flex_attention,
     _config_set,
     _iter_attention_configs,
@@ -2302,6 +2303,107 @@ class _NonFlexGenerate:
                     _config_set(c, field, value)
 
 
+# Flash attention builds no mask for a static cache's empty slots, so its models decode on a growing cache, without
+# CUDA graphs. "1" keeps them there.
+_FLASH_GENERATE_ENV_VAR = "UNSLOTH_FLASH_ATTENTION_GENERATE"
+_FLASH_GENERATE_LOCKS = _ModelMap()
+
+
+class _SdpaGenerate:
+    """The text decoder of a flash attention model on SDPA for one generate call; vision towers keep theirs."""
+
+    def __init__(self, model, configs):
+        self.model, self.configs, self.saved = model, configs, None
+
+    def __enter__(self):
+        base = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        with _FLEX_GENERATE_LOCK:
+            self.lock = _FLASH_GENERATE_LOCKS.get(base)
+            if self.lock is None:
+                self.lock = threading.RLock()
+                _FLASH_GENERATE_LOCKS.set(base, self.lock)
+        self.lock.acquire()
+        # Parents first: the transformers setter also writes sub-configs.
+        self.saved = [
+            (c, field, _config_get(c, field, None))
+            for c in _iter_attention_configs(self.model.config)
+            for field in ("_attn_implementation", "attn_implementation")
+            if _config_get(c, field, None) is not None
+        ]
+        text = {id(c) for c in self.configs}
+        # A parent's setter writes its children, so the text configs come last.
+        for c, field, value in self.saved:
+            if id(c) not in text:
+                _config_set(c, field, value)
+        for c in self.configs:
+            _config_set(c, "_attn_implementation", "sdpa")
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            for c, field, value in self.saved:
+                _config_set(c, field, value)
+        finally:
+            self.lock.release()
+        return False
+
+
+def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
+    """_SdpaGenerate where this call of a flash attention model would then replay CUDA graphs, else None."""
+    if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
+        return None
+    if os.environ.get("UNSLOTH_DISABLE_STATIC_GENERATION", "0") != "0":
+        return None
+    generation_config = kwargs.get("generation_config") or getattr(model, "generation_config", None)
+    if any(
+        (kwargs[k] if k in kwargs else getattr(generation_config, k, None)) is not None
+        for k in ("assistant_model", "prompt_lookup_num_tokens", "assistant_early_exit")
+    ):
+        return None
+    if (
+        kwargs.get("cache") is not None
+        or kwargs.get("past_key_values") is not None
+        or kwargs.get("cache_implementation") is not None
+        or kwargs.get("synced_gpus")
+        or _wants_attentions(model, kwargs)
+        or getattr(model, "_unsloth_bfloat16_mixed_precision", False)
+    ):
+        return None
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    cls = type(base)
+    # Transformers' own classes read the attention from the config in every call; remote code may fix it at load.
+    if not any(
+        c.__module__.startswith("transformers.models.") and c.__name__ == cls.__name__
+        for c in cls.__mro__
+    ):
+        return None
+    config = getattr(base, "config", None)
+    if (
+        not getattr(cls, "_supports_sdpa", False)
+        or not getattr(cls, "_supports_static_cache", getattr(cls, "_can_compile_fullgraph", False))
+        or _is_sdpa_excluded(str(getattr(config, "model_type", None) or ""))
+    ):
+        return None
+    configs = [
+        c
+        for c in _text_attention_configs(config)
+        if _config_get(c, "_attn_implementation", None) == "flash_attention_2"
+    ]
+    if not configs:
+        return None
+    with _decode_graphs.generate_scope():
+        if not _generic_decode_graphs.would_replay(model, args, kwargs, input_ids):
+            return None
+    if _needs_bidirectional_multimodal_mask(model, kwargs) or _static_cache_does_not_fit(
+        model, input_ids, kwargs
+    ):
+        return None
+    scope = _SdpaGenerate(model, configs)
+    with scope:
+        # A sub-config this scope does not cover still names flash attention.
+        return None if _uses_flash_attention_for_generation(model.config) else scope
+
+
 def _compiles_decode(model):
     if unsloth_decode_compile is None:
         return False
@@ -2874,6 +2976,12 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         isinstance(unsupported_fields, dict) and "cache_implementation" in unsupported_fields
     )
     if _uses_flash_attention_for_generation(self.config):
+        # Guarded: tests exec this function alone.
+        _on_sdpa = globals().get("_sdpa_generate_for_graphs")
+        _on_sdpa = _on_sdpa and _on_sdpa(self, args, kwargs, input_ids)
+        if _on_sdpa:
+            with _on_sdpa:
+                return unsloth_base_fast_generate(self, *args, **kwargs)
         # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL); skip it when the caller passed a cache.
         if _caller_cache is None and not rejects_cache_fields:
             _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)

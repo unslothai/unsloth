@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""generate() of a model that loaded on flash attention runs its text decoder on SDPA where CUDA graphs then replay the
+decode steps, and leaves the model as it found it. No flash attention or GPU needed: the attention is only a name here."""
+
+import types
+
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+
+from unsloth.models import _decode_graphs as G
+from unsloth.models import _generic_decode_graphs as GG
+from unsloth.models import vision
+
+
+def _olmoe():
+    config = transformers.OlmoeConfig(
+        vocab_size = 64, hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 4,
+        num_key_value_heads = 4, num_experts = 4, num_experts_per_tok = 2, max_position_embeddings = 128,
+        pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
+    )  # fmt: skip
+    return transformers.OlmoeForCausalLM(config).eval()
+
+
+def _name(config, value):
+    # The setter would check that flash attention is installed.
+    config._attn_implementation_internal = value
+
+
+def _ready(
+    model,
+    seen,
+    fail = None,
+):
+    model._old_generate = model.generate
+
+    def generate(self, *args, **kwargs):
+        seen.append(
+            (self.config.get_text_config()._attn_implementation, kwargs.get("cache_implementation"))
+        )
+        if fail is not None:
+            raise fail
+        return torch.zeros(1, 1)
+
+    model._old_generate = types.MethodType(generate, model)
+    model.generate = types.MethodType(vision.unsloth_base_fast_generate, model)
+    return model
+
+
+IDS = torch.randint(3, 60, (2, 7))
+
+
+@pytest.fixture
+def graphs(monkeypatch):
+    calls = []
+
+    def would_replay(model, args, kwargs, input_ids):
+        calls.append(G.enabled.__name__)
+        return True
+
+    monkeypatch.setattr(GG, "would_replay", would_replay)
+    monkeypatch.delenv("UNSLOTH_FLASH_ATTENTION_GENERATE", raising = False)
+    monkeypatch.delenv("UNSLOTH_DISABLE_STATIC_GENERATION", raising = False)
+    return calls
+
+
+def test_generates_on_sdpa_with_a_static_cache_and_restores(graphs):
+    seen, model = [], _olmoe()
+    _name(model.config, "flash_attention_2")
+    _ready(model, seen)
+    for _ in range(2):
+        model.generate(input_ids = IDS, max_new_tokens = 32)
+        assert model.config._attn_implementation == "flash_attention_2"
+    assert seen == [("sdpa", "static")] * 2
+
+
+def test_restores_after_an_error(graphs):
+    seen, model = [], _olmoe()
+    _name(model.config, "flash_attention_2")
+    _ready(model, seen, fail = ValueError("stop"))
+    with pytest.raises(ValueError, match = "stop"):
+        model.generate(input_ids = IDS, max_new_tokens = 32)
+    assert seen == [("sdpa", "static")] and model.config._attn_implementation == "flash_attention_2"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["no graphs", "env", "output_attentions", "past_key_values", "cache_implementation", "synced_gpus", "remote code",
+     "no sdpa"],
+)  # fmt: skip
+def test_keeps_flash_attention_and_the_growing_cache(graphs, monkeypatch, reason):
+    seen, model, kwargs = [], _olmoe(), {}
+    _name(model.config, "flash_attention_2")
+    if reason == "no graphs":
+        monkeypatch.setattr(GG, "would_replay", lambda *a: False)
+    elif reason == "env":
+        monkeypatch.setenv("UNSLOTH_FLASH_ATTENTION_GENERATE", "1")
+    elif reason == "output_attentions":
+        kwargs["output_attentions"] = True
+    elif reason == "past_key_values":
+        kwargs["past_key_values"] = transformers.DynamicCache()
+    elif reason == "cache_implementation":
+        kwargs["cache_implementation"] = "dynamic"
+    elif reason == "synced_gpus":
+        kwargs["synced_gpus"] = True
+    else:
+        name = "OlmoeForCausalLM" if reason == "no sdpa" else "SomebodysModel"
+        fields = {"_supports_sdpa": False} if reason == "no sdpa" else {}
+        model.__class__ = type(name, (type(model),), {**fields, "__module__": "modeling_somebody"})
+    _ready(model, seen).generate(input_ids = IDS, max_new_tokens = 32, **kwargs)
+    assert len(seen) == 1 and seen[0][0] == "flash_attention_2" and seen[0][1] != "static", seen
+    assert model.config._attn_implementation == "flash_attention_2"
+
+
+def test_a_vision_tower_keeps_its_attention(graphs):
+    config = transformers.Qwen2_5_VLConfig()
+    for c in vision._iter_attention_configs(config):
+        _name(c, "flash_attention_2")
+    model = types.SimpleNamespace(config = config)
+    text = [
+        c
+        for c in vision._text_attention_configs(config)
+        if c._attn_implementation == "flash_attention_2"
+    ]
+    with vision._SdpaGenerate(model, text):
+        assert config.get_text_config()._attn_implementation == "sdpa"
+        assert config.vision_config._attn_implementation == "flash_attention_2"
+    assert {c._attn_implementation for c in vision._iter_attention_configs(config)} == {
+        "flash_attention_2"
+    }
+
+
+def test_would_replay_reads_the_call(monkeypatch):
+    model = _olmoe()
+    monkeypatch.setattr(GG, "wanted", lambda model: True)
+    before = dict(GG.PLANS)
+    assert GG.would_replay(model, (), {"input_ids": IDS, "max_new_tokens": 64}, IDS)
+    assert not GG.would_replay(model, (), {"input_ids": IDS, "max_new_tokens": 2}, IDS)
+    many = IDS[:1].expand(GG.MAX_BSZ + 1, -1)
+    assert not GG.would_replay(model, (), {"input_ids": many, "max_new_tokens": 64}, many)
+    monkeypatch.setattr(GG, "wanted", lambda model: False)
+    assert not GG.would_replay(model, (), {"input_ids": IDS, "max_new_tokens": 64}, IDS)
+    assert dict(GG.PLANS) == before
