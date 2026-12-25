@@ -14214,7 +14214,13 @@ class _AutoCheckpointSkip:
         self.trainer = None
         self.oom_seen = False
         self.recompute_next = False
-        self.first_shape = self.plan_shape = None
+        self.given_shape = self.plan_shape = None
+        self.counting = False
+        self.whole = 1
+        self.cells, self.measured_cells = (
+            {},
+            {},
+        )  # batch x tokens per layer: a whole forward, the measured call
         self.layer_rows = 1
         self.layer_batch = 1
         self.target_batch = None
@@ -14386,14 +14392,23 @@ class _AutoCheckpointSkip:
             return tuple(args[0].shape[:2])
         return None
 
+    def _document_rows(self):
+        return getattr(self.model, "_unsloth_packed_rows_per_document", False)
+
+    def _size_whole_forward(self):
+        """Documents of mixed lengths run in several groups, and only the last (shortest) was measured."""
+        self.whole = max([1, *(self.cells.get(i, n) / n for i, n in self.measured_cells.items())])
+        if self.whole > 1:
+            self.layer_bytes = int(self.layer_bytes * self.whole)
+            self.layer_bytes_min = int(self.layer_bytes_min * self.whole)
+            self.kind_bytes = {k: int(v * self.whole) for k, v in self.kind_bytes.items()}
+
     def _layer_shape(self, hidden):
         """(batch, tokens) of a layer input: [batch, tokens, hidden], [tokens, hidden] when packed, or
         [batch, tokens, streams, hidden] with several residual streams."""
-        if self.first_shape is not None and getattr(
-            self.model, "_unsloth_packed_rows_per_document", False
-        ):
+        if self.given_shape is not None and self._document_rows():
             # Packed documents run on rows of their own there: count what the model was given, as later forwards do.
-            return self.first_shape
+            return self.given_shape
         shape = hidden.shape[:-1]
         if len(shape) == 3:
             config = getattr(self.model, "config", None)
@@ -14412,18 +14427,21 @@ class _AutoCheckpointSkip:
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
         if torch.compiler.is_compiling():
             return
-        if not module.training or not torch.is_grad_enabled():
+        self.counting = module.training and torch.is_grad_enabled()
+        if not self.counting:
             return
         device = self._plan_device()
         if device is None:
             return
+        if self.layer_bytes is None:
+            self.given_shape = self._input_shape(args, kwargs)
+            self.cells.clear()
         if self.started is None:
             # Step-local peak: a model-loading spike must not count as activations. The quiet default leaves the
             # user's peak statistics alone and sizes from the all-time peak instead (never lower: conservative).
             if not self.quiet:
                 torch.cuda.reset_peak_memory_stats(device)
             self.started = torch.cuda.memory_allocated(device)
-            self.first_shape = self._input_shape(args, kwargs)
             self.fresh_grads = [
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
@@ -14457,6 +14475,8 @@ class _AutoCheckpointSkip:
             # one set of activations per call. Forward calls are the reentrant checkpoint's no-grad pass, or grad
             # calls outside backward under non-reentrant checkpointing; recomputes are neither.
             self.calls[index] = self.calls.get(index, 0) + 1
+            if self.counting and self._document_rows() and args and torch.is_tensor(args[0]):
+                self.cells[index] = self.cells.get(index, 0) + math.prod(args[0].shape[:2])
         if self.started is None or index in self.measured or not module.training:
             return
         if not torch.is_grad_enabled():
@@ -14486,6 +14506,8 @@ class _AutoCheckpointSkip:
         hidden = args[0] if args and torch.is_tensor(args[0]) else None
         if hidden is not None and hidden.is_cuda:
             self.layer_batch, self.layer_rows = self._layer_shape(hidden)
+            if self._document_rows():
+                self.measured_cells[index] = max(1, math.prod(hidden.shape[:2]))
             self.before = (
                 index,
                 torch.cuda.memory_allocated(hidden.device),
@@ -14666,6 +14688,7 @@ class _AutoCheckpointSkip:
     def plan(self, device):
         self.remove()
         self._recheck_probes()
+        self._size_whole_forward()
         single = self._single_process()
         layout = None if single else self._distributed_layout()
         # Every DDP / TP / FSDP2 rank still votes (0 if none kept), or the others hang in the agreement collective.
@@ -14890,7 +14913,7 @@ class _AutoCheckpointSkip:
             max((cost[i] for i in last.values()), default = 0) if self.non_reentrant else most
         )
         measured = [i for i in self.measured if i in cost and i not in last.values()]
-        self.extra = sum(cost[i] for i in measured) if self.non_reentrant else 0
+        self.extra = sum(cost[i] for i in measured) / self.whole if self.non_reentrant else 0
 
     def _chosen(self, count):
         chosen = []

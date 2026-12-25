@@ -1884,6 +1884,45 @@ def test_a_packed_row_split_by_document_is_counted_as_the_model_got_it(monkeypat
     monkeypatch.undo()
 
 
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_every_document_group_of_a_packed_row_is_counted(monkeypatch, reentrant):
+    """A 1000-token document and 12 of 2 tokens run as two groups. Only one is measured; a kept layer holds both."""
+    ns, found = _load()
+    cell = 1 << 20
+    memory = _fake_cuda(monkeypatch, ns, usable = 6 * 1024 * cell)
+    model = _FakeModel([0] * 8, memory)
+    model._unsloth_packed_rows_per_document = True
+    model.max_seq_length = 1024
+    ns["skip_checkpointing"](model, "auto")
+    planner, layers = model._unsloth_auto_skip, model.model.layers
+
+    def run(group):
+        for layer in layers if grad is None else reversed(layers):
+            layer.cost = cell * group[0] * group[1]
+            held = memory["allocated"]
+            layer(torch.zeros(*group, 4))
+            if layer.gradient_checkpointing:
+                memory["allocated"] = held
+
+    groups, grad = [(1, 1000), (12, 2)], None
+    model(torch.zeros(1, 1024, 4))
+    with torch.set_grad_enabled(not reentrant):
+        for group in groups:
+            run(group)
+    with torch.no_grad():  # a reference model's pass is not part of what a kept layer holds
+        model(torch.zeros(1, 1024, 4))
+        run((1, 1024))
+    if reentrant:
+        grad = True
+        for group in reversed(groups):
+            run(group)
+    model(torch.zeros(1, 1024, 4))
+    assert planner.layer_bytes == 1024 * cell
+    assert (planner.layer_batch, planner.layer_rows) == (1, 1024)
+    assert 0 < len(planner.kept) < 6
+    monkeypatch.undo()
+
+
 def _backward(model):
     (sum(layer.adapter.sum() for layer in model.model.layers) * 0).backward()
 
