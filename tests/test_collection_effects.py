@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("torch")
+pytest.importorskip("transformers")
 
 _SHARED = Path(__file__).resolve().parent / "_shared"
 
@@ -18,8 +19,12 @@ os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 import torch
 torch.cuda.device_count = lambda: 77
 torch.cuda.pretended = True
+torch.cuda.is_available = lambda: True
+torch.cuda.is_bf16_supported = lambda *a, **k: True
 
 def test_inside():
+    from transformers.utils import is_torch_bf16_gpu_available
+    assert is_torch_bf16_gpu_available()
     assert os.environ["TORCHDYNAMO_DISABLE"] == "1" and torch.cuda.device_count() == 77 and torch.cuda.pretended
     os.environ = os.environ.copy()  # importing unsloth replaces it as well
 """
@@ -30,6 +35,8 @@ import os, torch
 def test_outside():
     assert "TORCHDYNAMO_DISABLE" not in os.environ
     assert torch.cuda.device_count() != 77 and not hasattr(torch.cuda, "pretended")
+    from transformers.utils import is_torch_bf16_gpu_available as bf16  # keeps its first answer
+    assert bf16() == getattr(bf16, "__wrapped__", bf16)()
 """
 
 

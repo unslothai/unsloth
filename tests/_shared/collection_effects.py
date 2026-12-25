@@ -66,6 +66,15 @@ def _compiler_as_outside(known):
         config.disable = os.environ.get("TORCH_COMPILE_DISABLE", "0") == "1"
 
 
+def _ask_again():
+    """Transformers keeps the first answer of its device checks, for example whether the GPU has bf16: it has to ask again
+    once the pretended GPU came or went."""
+    checks = sys.modules.get("transformers.utils.import_utils")
+    for name, check in list(vars(checks).items()) if checks is not None else ():
+        if name.startswith("is_torch_") and hasattr(check, "cache_clear"):
+            check.cache_clear()
+
+
 def _difference(before, after):
     changes = []
     for (old, _), (new, put) in zip(before, after):
@@ -90,6 +99,8 @@ def pytest_make_collect_report(collector):
     changes = _CHANGES[str(collector.path)] = _difference(before, list(_places()))
     for put, key, outside, _ in changes:
         put(key, outside)
+    if changes:
+        _ask_again()
     _compiler_as_outside(known)
 
 
@@ -99,7 +110,11 @@ def _what_the_file_changed_while_loading(request):
     known = "torch._dynamo.config" in sys.modules
     for put, key, _, inside in changes:
         put(key, inside)
+    if changes:
+        _ask_again()
     yield
     for put, key, outside, _ in changes:
         put(key, outside)
+    if changes:
+        _ask_again()
     _compiler_as_outside(known)
