@@ -1075,6 +1075,16 @@ class TestUvConfigurationFilesDecideWherePyPIIs:
             ("https://pypi.org.corp.example/simple", False, "a subdomain lookalike"),
             ("https://packages.example/api/pypi/pypi.org/simple", False, "the name in the path"),
             ("https://test.pypi.org/simple", False, "TestPyPI does not carry these packages"),
+            (
+                "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple",
+                True,
+                "the installers' own fallback mirror copies PyPI",
+            ),
+            (
+                "https://tuna.mirrors.cernet.edu.cn/pytorch/whl/cpu",
+                False,
+                "that host's PyTorch index",
+            ),
             ("pypi.org/simple", False, "no scheme, no host"),
             ("", False, "empty"),
         ],
