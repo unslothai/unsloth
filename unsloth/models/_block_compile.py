@@ -82,11 +82,11 @@ def _fixed_sum_blocks_supported():
     return hasattr(inductor_config, "dynamic_scale_rblock")
 
 
-# One block size for the sum inside a norm (_norm_sums_in_fixed_blocks). Inductor builds a second kernel with half the
-# block where a norm needs many registers and keeps the faster one of a short timing at first use, and it starts from
-# half the block where a kernel reads many tensors. The graphs with and without gradients are timed and counted on their
-# own, so policy and reference could add the same squares in another order: a fresh LoRA on Gemma 4 E2B scored a DPO
-# loss of up to 2.8 instead of log 2, in some runs only. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
+# One block size for the sum inside a norm (_norm_sums_in_fixed_blocks). Inductor has two sizes to offer where the model
+# is wider than 2048 or the norm needs many registers, and keeps the faster one of a short timing at first use. They are
+# within 1% of each other, so chance decides, and the graphs with and without gradients are timed on their own: policy
+# and reference could add the same squares in another order, and a fresh LoRA on Gemma 4 scored a DPO loss of up to 2.8
+# instead of log 2, in some runs only. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
 if (
     os.environ.get("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "1").strip() != "0"
     and _fixed_sum_blocks_supported()
@@ -6098,11 +6098,12 @@ def _sdpa_alignment_without_guard():
 
 
 def _norm_sums_in_fixed_blocks():
-    """Kernels of our regions report a load count that depends only on their number of sums. Inductor takes half the block
-    from 10 loads + sums on: a training kernel with two fused norms gets there, the same norms without gradients may not.
-    So two sums count as 10, as in training, and one sum stays below. The count is written into the generated kernel,
-    so compile workers and Inductor's disk cache follow, and `dynamic_scale_rblock` in the options (the switch of this
-    hook, and of the timing) is part of the cache key. Kernels outside our regions keep Inductor's choice."""
+    """Kernels of our regions report a load count that depends only on their number of sums, as Inductor reads the block
+    size off loads + sums: up to 8 it offers a second, larger block and times both, from 10 on it halves the block. A
+    training kernel with two fused norms gets to 10, the same norms without gradients may not. So two sums count as 10,
+    as in training, and one sum as 9, which leaves one size each. The count is written into the generated kernel, so
+    compile workers and Inductor's disk cache follow, and `dynamic_scale_rblock` in the options (the switch of this hook,
+    and of the timing by registers) is part of the cache key. Kernels outside our regions keep Inductor's choice."""
     if _COMPILE_OPTIONS.get("dynamic_scale_rblock", True):
         return False
     try:
@@ -6121,7 +6122,7 @@ def _norm_sums_in_fixed_blocks():
         loads, sums = getattr(self, "num_load", 0), getattr(self, "num_reduction", 0)
         if not loads or not sums or inductor_config.dynamic_scale_rblock:
             return original(self, *args, **kwargs)
-        self.num_load = 10 - sums if 1 < sums < 10 else 0
+        self.num_load = max((10 if sums > 1 else 9) - sums, 0)
         try:
             return original(self, *args, **kwargs)
         finally:

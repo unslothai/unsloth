@@ -4,7 +4,9 @@
 """A norm adds its squares in blocks, and another block size is another order of the same float32 sum. Inductor picks the
 size per kernel, by the number of tensors it reads and by timing two sizes, separately for the graph with gradients (the
 DPO policy pass) and the one without (the reference), so the same norm could round differently in the two passes. Our
-regions give both the size of the training graph, untimed; UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves it to Inductor."""
+regions give both one size, untimed; UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves it to Inductor. Inductor offers a second
+size in two ways: a larger block for models wider than 2048 (Gemma 4 E4B: 2560), half the block where a norm needs many
+registers (Gemma 4 E2B: 1536)."""
 
 import contextlib
 import importlib.util
@@ -25,6 +27,7 @@ _PATH = os.path.join(
     "_block_compile.py",
 )
 PASSES = [(adapter, grad) for adapter in (True, False) for grad in (True, False)]
+WIDTHS = [1536, 2560]
 
 
 def _load(name):
@@ -40,12 +43,13 @@ class _Generated(BaseException):
 
 
 class _Layer(torch.nn.Module):
-    """A post-attention norm, a residual add and the next norm, which Inductor fuses into one kernel."""
+    """A post-attention norm, a residual add and (`norms` = 2) the next norm, which Inductor fuses into one kernel."""
 
-    def __init__(self):
+    def __init__(self, width, norms):
         super().__init__()
-        self.weight = torch.nn.Parameter(torch.zeros(2, 1536, dtype = torch.bfloat16), False)
-        self.adapter = torch.nn.Parameter(torch.zeros(1536, dtype = torch.bfloat16), False)
+        self.norms = norms
+        self.weight = torch.nn.Parameter(torch.zeros(2, width, dtype = torch.bfloat16), False)
+        self.adapter = torch.nn.Parameter(torch.zeros(width, dtype = torch.bfloat16), False)
 
     def norm(self, x, weight):
         y = x.float()
@@ -56,7 +60,7 @@ class _Layer(torch.nn.Module):
     def forward(self, x, attention, adapter):
         attention = attention + x * self.adapter if adapter else attention
         x = x + self.norm(attention, self.weight[0])
-        return x + self.norm(x, self.weight[1])
+        return x + self.norm(x, self.weight[1]) if self.norms > 1 else x
 
 
 def _hooked(
@@ -95,7 +99,8 @@ def _options(M):
 
 
 def _norm_kernels(monkeypatch, run):
-    """[(sizes, warps), timed?] of every norm kernel Inductor writes for the first graph `run` compiles."""
+    """[sizes, half the block too?] of every norm kernel Inductor writes for the first graph `run` compiles. More than
+    one size, or half the block too: Inductor times them at first use and keeps the fastest."""
     import torch.utils._triton as triton_utils
     from torch._inductor.graph import GraphLowering
     from torch._inductor.runtime import triton_heuristics
@@ -129,28 +134,28 @@ def _norm_kernels(monkeypatch, run):
     device = DeviceProperties(**{k: v for k, v in card.items() if k in known})
     choose, found = triton_heuristics._reduction_configs, []
     known = inspect.signature(choose).parameters
-    for sizes, meta in re.findall(
-        r"@triton_heuristics\.reduction\(\n\s*size_hints=(\{.*?\}),(.*?)\n\)\n@triton\.jit",
-        written[0],
-        re.S,
+    for kernel in re.findall(
+        r"@triton_heuristics\.reduction\(\n(.*?)\n\)\n@triton\.jit", written[0], re.S
     ):
-        counts = {k: int(v) for k, v in re.findall(r"'(num_load|num_reduction)': (\d+)", meta)}
-        assert set(counts) == {"num_load", "num_reduction"}
+        # The whole record, not only the counts: the offer of a larger block is one of its entries.
+        meta = eval(re.search(r"^\s*inductor_meta=(\{.*\}),?$", kernel, re.M)[1])
+        assert {"num_load", "num_reduction", "dynamic_scale_rblock"} <= set(meta)
         given = dict(
-            size_hints = eval(sizes),
-            inductor_meta = {"reduction_hint": ReductionHint.INNER, **counts},
+            size_hints = eval(re.search(r"size_hints=(\{.*?\})", kernel)[1]),
+            inductor_meta = {**meta, "reduction_hint": ReductionHint.INNER},
             triton_meta = {"device": device},
             num_dynamic = 0,
         )
         configs = choose(**{k: v for k, v in given.items() if k in known})
-        timed = re.search(r"'dynamic_scale_rblock': (True|False)", meta)[1] == "True"
-        found.append(([(dict(c.kwargs), c.num_warps) for c in configs], timed))
+        found.append(
+            ([(dict(c.kwargs), c.num_warps) for c in configs], meta["dynamic_scale_rblock"])
+        )
     return found
 
 
-def _small_layer(monkeypatch, M, adapter, grad):
-    layer, compiled = _Layer(), torch.compile(_Layer.forward, options = _options(M))
-    x, attention = (torch.zeros(8, 160, 1536, dtype = torch.bfloat16) for _ in range(2))
+def _small_layer(monkeypatch, M, width, norms, adapter, grad):
+    layer, compiled = _Layer(width, norms), torch.compile(_Layer.forward, options = _options(M))
+    x, attention = (torch.zeros(8, 160, width, dtype = torch.bfloat16) for _ in range(2))
 
     def run():
         with torch.set_grad_enabled(grad):
@@ -159,27 +164,41 @@ def _small_layer(monkeypatch, M, adapter, grad):
     return _norm_kernels(monkeypatch, run)
 
 
-def _sizes(kernels):
-    return [sizes for sizes, _ in kernels]
+def _timed(kernels):
+    return any(len(sizes) > 1 or half_too for sizes, half_too in kernels)
 
 
-def test_every_pass_gets_the_untimed_size_of_the_training_graph(monkeypatch):
-    stock = _small_layer(monkeypatch, _hooked(monkeypatch, "_ublock_stock", "0"), True, True)
-    assert stock and all(timed for _, timed in stock)
+@pytest.mark.parametrize("norms", [1, 2])
+@pytest.mark.parametrize("width", WIDTHS)
+def test_every_pass_gets_the_same_untimed_size(monkeypatch, width, norms):
+    M = _hooked(monkeypatch, "_ublock_stock", "0")
+    stock = _small_layer(monkeypatch, M, width, norms, True, True)
+    assert stock and _timed(stock)
     M = _hooked(monkeypatch, "_ublock_fixed")
     for adapter, grad in PASSES:
-        kernels = _small_layer(monkeypatch, M, adapter, grad)
-        assert _sizes(kernels) == _sizes(stock), (adapter, grad)
-        assert not any(timed for _, timed in kernels), (adapter, grad)
+        kernels = _small_layer(monkeypatch, M, width, norms, adapter, grad)
+        assert not _timed(kernels), (adapter, grad)
+        # The size is one that Inductor has for the training graph.
+        assert len(kernels) == len(stock), (adapter, grad)
+        assert all(k[0][0] in s[0] for k, s in zip(kernels, stock)), (adapter, grad)
+
+
+def test_models_wider_than_2048_are_offered_two_sizes(monkeypatch):
+    """Without this offer the hook would not be needed for them: then the count of 9 in it can go."""
+    M = _hooked(monkeypatch, "_ublock_offer", "0")
+    M._COMPILE_OPTIONS["dynamic_scale_rblock"] = False
+    ((sizes, half_too),) = _small_layer(monkeypatch, M, 2560, 1, True, True)
+    assert len(sizes) > 1 and not half_too
 
 
 def test_kernels_outside_our_regions_keep_inductors_choice(monkeypatch):
     M = _hooked(monkeypatch, "_ublock_other")
     M._COMPILE_OPTIONS.pop("dynamic_scale_rblock", None)
-    assert all(timed for _, timed in _small_layer(monkeypatch, M, True, True))
+    assert _timed(_small_layer(monkeypatch, M, 1536, 2, True, True))
 
 
-def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch):
+@pytest.mark.parametrize("width", WIDTHS)
+def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch, width):
     """adapter + gradients: training. adapter, no gradients: the first pass of a checkpointed layer. No adapter, no
     gradients: the reference of DPO, KTO and GRPO's KL term."""
     gemma4 = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
@@ -188,8 +207,8 @@ def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch):
     config = gemma4.Gemma4TextConfig(
         vocab_size = 64,
         vocab_size_per_layer_input = 64,
-        hidden_size = 1536,
-        intermediate_size = 6144,
+        hidden_size = width,
+        intermediate_size = 4 * width,
         num_hidden_layers = 1,
         num_kv_shared_layers = 0,
         num_attention_heads = 8,
@@ -222,7 +241,7 @@ def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch):
         layer.forward = torch.compile(forward, options = _options(M))
 
         def run():
-            embeds = torch.zeros(8, 160, 1536, dtype = torch.bfloat16, requires_grad = grad)
+            embeds = torch.zeros(8, 160, width, dtype = torch.bfloat16, requires_grad = grad)
             ids = torch.ones(8, 160, dtype = torch.long)
             per_layer = torch.zeros(8, 160, 1, 256, dtype = torch.bfloat16)
             off = contextlib.nullcontext() if adapter else model.disable_adapter()
@@ -238,4 +257,4 @@ def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch):
     training = found[True, True]
     assert len(training) >= 3
     assert all(kernels == training for kernels in found.values()), found
-    assert not any(timed for _, timed in training)
+    assert not _timed(training)
