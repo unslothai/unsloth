@@ -504,8 +504,16 @@ def PatchRL(FastLanguageModel):
             with torch.no_grad():
                 if has_labels or loss_without_labels:
                     with self.compute_loss_context_manager():
+                        from unsloth.models._utils import (
+                            eval_count_batch,
+                            eval_rows_kept,
+                            score_kept_eval_rows,
+                        )
+
+                        kept = eval_rows_kept(self)
+                        if kept is not None:
+                            inputs = score_kept_eval_rows(inputs, *kept)
                         try:
-                            from unsloth.models._utils import eval_count_batch
                             num_items_in_batch = self._get_num_items_in_batch(
                                 [eval_count_batch(self, inputs)], self.args.device
                             )
@@ -518,6 +526,11 @@ def PatchRL(FastLanguageModel):
                             num_items_in_batch = num_items_in_batch,
                         )
                     loss = loss.mean().detach()
+                    if kept is not None and num_items_in_batch is not None:
+                        # Each rank holds its part of the batch's token mean, and evaluate() drops the ranks past the
+                        # end of the dataset: give all of them the whole mean.
+                        loss = loss if kept[0] else torch.zeros_like(loss)
+                        loss = self.accelerator.gather(loss.reshape(1)).mean()
 
                     if isinstance(outputs, dict):
                         logits = tuple(

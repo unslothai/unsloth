@@ -135,7 +135,7 @@ def row_bucket(m: int) -> int:
 def _store() -> Any:
     if _STORE[0] is None:
         from .diffusion_probe_cache import Namespace
-        _STORE[0] = Namespace("rdna_int8_tiles", _SOURCES)
+        _STORE[0] = Namespace("rdna_int8_tiles", _SOURCES, quant_sources = False)
     return _STORE[0]
 
 
