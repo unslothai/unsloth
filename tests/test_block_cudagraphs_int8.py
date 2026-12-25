@@ -9,11 +9,6 @@ import torch
 import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models._block_compile as bc
 
-# Unsloth sets UNSLOTH_COMPILE_DISABLE=1 on a host without Triton or a C++ compiler (Windows): no block is wrapped there.
-needs_block_compile = pytest.mark.skipif(
-    not bc._enabled(), reason = "block compile is off on this host (UNSLOTH_COMPILE_DISABLE)"
-)
-
 
 class _Linear8bitLt(torch.nn.Linear):
     pass
@@ -199,7 +194,6 @@ def test_a_block_used_before_it_has_adapters_is_asked_again():
     assert bc._graphs_unsafe_dora(peft.get_peft_model(layer, config).base_model.model)
 
 
-@needs_block_compile
 def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
     """The compiled block itself, with UNSLOTH_BLOCK_CUDAGRAPHS=1: which copy a call takes."""
     ran = []
@@ -209,6 +203,7 @@ def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
         return lambda *args, **kw: (ran.append(tag), fn(*args, **kw))[1]
 
     monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_enabled", lambda: True)  # off on Windows without Triton
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     for dora in (True, False):
 
@@ -238,7 +233,6 @@ def test_a_dora_adapter_added_later_on_another_layer_is_seen():
     assert bc._graphs_unsafe_dora(block)
 
 
-@needs_block_compile
 def test_a_chain_of_lora_blocks_keeps_graphs_on_every_layer(monkeypatch):
     ran = []
 
@@ -251,6 +245,7 @@ def test_a_chain_of_lora_blocks_keeps_graphs_on_every_layer(monkeypatch):
             return hidden_states + 1
 
     monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_enabled", lambda: True)  # off on Windows without Triton
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     bc._wrap(ChainDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
     bases = ["bnb-4bit", "gguf", "nvfp4", "fp8", "int8", "16-bit"]
