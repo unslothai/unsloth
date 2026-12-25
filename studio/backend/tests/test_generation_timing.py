@@ -156,6 +156,13 @@ def test_a_tool_loop_keeps_the_decode_rate_of_its_turns():
     assert total["timings"]["predicted_per_second"] == pytest.approx(100.0, rel = 0.001)
     assert total["timings"]["predicted_per_token_ms"] == pytest.approx(10.0, rel = 0.001)
 
+    total = None
+    for tokens in (1, 1, 1):
+        total = _summed_tool_loop_stats(total, turn(tokens, 10.0))
+    assert (total["timings"]["predicted_n"], total["timings"]["predicted_per_second"]) == (3, 0.0)
+    total = _summed_tool_loop_stats(total, turn(5, 10.0))
+    assert total["timings"]["predicted_per_second"] == pytest.approx(100.0, rel = 0.001)
+
     mixed = _summed_tool_loop_stats(turn(11, 10.0), turn(11, 40.0))
     assert mixed["timings"]["predicted_per_second"] == pytest.approx(40.0)
 

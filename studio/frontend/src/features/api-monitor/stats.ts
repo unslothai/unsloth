@@ -88,12 +88,14 @@ export function computeStats(entries: ApiMonitorEntry[]): MonitorStats {
       const generated = completionTokens(entry);
       // Rate the decode window: duration_ms includes queue wait and prefill.
       const decodeMs = entry.decode_ms;
-      if (decodeMs != null && decodeMs > 0 && generated != null && generated > 1) {
+      if (decodeMs != null && decodeMs > 0 && generated != null) {
         // Every tool round has such a first token; only the reply's own rate knows how many.
         const rate = entry.tok_per_sec;
-        generatedTokens +=
-          rate != null && rate > 0 ? (rate * decodeMs) / 1000 : generated - 1;
-        generatedDurationMs += decodeMs;
+        const decoded = rate != null ? (rate * decodeMs) / 1000 : generated - 1;
+        if (decoded > 0) {
+          generatedTokens += decoded;
+          generatedDurationMs += decodeMs;
+        }
       }
     }
   }

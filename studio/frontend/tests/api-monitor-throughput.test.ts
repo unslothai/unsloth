@@ -72,6 +72,11 @@ test("a reply written in several parts counts by its own rate", () => {
   assert.equal(stats.tokensPerSecond, 100);
 });
 
+test("a reply rated 0 has nothing to rate", () => {
+  const rounds = queuedEntry({ completion_tokens: 3, decode_ms: 1, tok_per_sec: 0 });
+  assert.equal(computeStats([rounds]).tokensPerSecond, null);
+});
+
 test("tokens split into what requests sent in and what the model sent back", () => {
   const stats = computeStats([
     queuedEntry({ id: "a", prompt_tokens: 30, completion_tokens: 10 }),
