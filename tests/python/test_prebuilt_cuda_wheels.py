@@ -109,8 +109,12 @@ class TestWorkflowAndResolverAgree:
                         if prebuilt_wheels.python_tag(v) in extra
                     )
                 )
-                for python_version in pythons:
-                    for package in packages:
+                for package in packages:
+                    # flash-attn on win_arm64 is published for every interpreter it is built for.
+                    shared = package in prebuilt_wheels._platform(platform, "shared_device_code")
+                    for python_version in (
+                        prebuilt_wheels._platform_pythons(platform, package) if shared else pythons
+                    ):
                         published.add(
                             prebuilt_wheels.wheel_name(
                                 package, torch_version, python_version, platform

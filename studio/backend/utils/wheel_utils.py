@@ -261,9 +261,13 @@ _UNSLOTH_PREBUILT_EXTRA_CELL_PREFIXES: dict[str, frozenset[str]] = {
     "linux_aarch64": frozenset({"causal_conv1d", "mamba_ssm"}),
 }
 
-# Windows on ARM CUDA torch is NVIDIA's (2.14.0+cu134 first, CUDA 13.4 being the first Windows ARM64 nvcc), and NVIDIA publishes flash-attn for it, so only these two are ours there, built for torch 2.14 only.
-_UNSLOTH_WIN_ARM64_PREFIXES = frozenset({"causal_conv1d", "mamba_ssm"})
-_WIN_ARM64_TORCH_MM = "2.14"
+# Windows on ARM CUDA torch is NVIDIA's (2.14.0+cu134 first, CUDA 13.4 being the first Windows ARM64 nvcc). prefix -> torch minor -> interpreters, exactly what the release carries for win_arm64. flash-attn is about 45 MB here; NVIDIA's own wheel (below, for every other cell) downloads 447 MB and installs 1.6 GB.
+_WIN_ARM64_FLASH_PYTHONS = frozenset({"cp311", "cp312", "cp313", "cp314"})
+_UNSLOTH_WIN_ARM64_CELLS: dict[str, dict[str, frozenset[str]]] = {
+    "flash_attn": {"2.14": _WIN_ARM64_FLASH_PYTHONS, "2.15": _WIN_ARM64_FLASH_PYTHONS},
+    "causal_conv1d": {"2.14": frozenset({"cp313"})},
+    "mamba_ssm": {"2.14": frozenset({"cp313"})},
+}
 _WIN_ARM64_MIN_CUDA = (13, 4)
 
 
@@ -275,7 +279,7 @@ def _cuda_at_least(env: dict[str, str], floor: tuple[int, int]) -> bool:
     return (major, minor) >= floor
 
 
-# NVIDIA's flash-attn for Windows on ARM, one release per torch minor the WoA installer can take. Not ours to sign: each file is pinned by GitHub's asset sha256 via a #sha256= fragment, which uv and pip both enforce.
+# NVIDIA's flash-attn for Windows on ARM, one release per torch minor the WoA installer can take, used for the cells _UNSLOTH_WIN_ARM64_CELLS lacks. Not ours to sign: each file is pinned by GitHub's asset sha256 via a #sha256= fragment, which uv and pip both enforce.
 NVIDIA_WOA_FLASH_ATTN_RELEASE_URL = (
     "https://github.com/NVIDIA/pytorch-windows-ci/releases/download/Flash-Attention-for-WoA"
 )
@@ -335,6 +339,14 @@ def nvidia_woa_flash_attn_wheel_url(env: dict[str, str] | None) -> str | None:
     return f"{release_url}/{filename}#sha256={digest}"
 
 
+def is_nvidia_woa_flash_attn(version: str | None) -> bool:
+    """Whether an installed flash-attn is NVIDIA's 1.6 GB Windows on ARM build: its metadata carries +cu13torchX.Y, ours is the plain version."""
+    return bool(
+        wheel_platform_tag() == "win_arm64"
+        and re.fullmatch(r"[0-9.]+\+cu13torch[0-9.]+", str(version or ""))
+    )
+
+
 def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | None) -> str | None:
     """Our own prebuilt wheel for this environment, or None to leave resolution unchanged.
 
@@ -345,7 +357,12 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
     platform_tag = str(env.get("platform_tag") or "")
     torch_mm = str(env.get("torch_mm"))
     asset_torch_mm = _UNSLOTH_PREBUILT_REUSED_TORCH_MM.get((platform_tag, torch_mm), torch_mm)
-    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
+    if platform_tag == "win_arm64":
+        extra_pythons = _UNSLOTH_WIN_ARM64_CELLS.get(filename_prefix, {}).get(torch_mm)
+        if extra_pythons is None or not _cuda_at_least(env, _WIN_ARM64_MIN_CUDA):
+            return None
+    else:
+        extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
     if asset_torch_mm not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
         return None
     # cu13 only. The workflow builds against the CUDA 13 toolkit and nothing else.
@@ -360,12 +377,6 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
         if extra_prefixes is not None and filename_prefix not in extra_prefixes:
             return None
         published_pythons = extra_pythons
-    if env.get("platform_tag") == "win_arm64" and (
-        filename_prefix not in _UNSLOTH_WIN_ARM64_PREFIXES
-        or env.get("torch_mm") != _WIN_ARM64_TORCH_MM
-        or not _cuda_at_least(env, _WIN_ARM64_MIN_CUDA)
-    ):
-        return None
     # Every Linux torch pip wheel from 2.7 on is built with _GLIBCXX_USE_CXX11_ABI=1, so there is no abiFALSE variant to publish. A torch built otherwise -- a source build, an NGC image -- is not something these wheels can serve.
     if env.get("cxx11abi") != cxx11abi:
         return None

@@ -73,15 +73,20 @@ CCACHE_TAG = "fatbin-size-sass"
 # for its own arch (ptxas schedules 87 / 103 / 121 differently from 80 / 100 / 120), so nothing
 # falls back to a sibling's cubin. flash-attn keeps its list in its SPECS env
 # (FLASH_ATTN_CUDA_ARCHS); the patch only drops the PTX its setup.py adds for the newest arch.
+# On win_arm64 it is sm_120 alone: the integrated N1X is sm_121 and any other card such a PC can
+# take is sm_120, and nvcc writes the same bytes for both (all 3538 kernels of NVIDIA's own wheel
+# compare equal). That is 41 MB of device code; NVIDIA's wheel carries 1.6 GB, mostly uncompressed,
+# for sm_80 / 100 / 120 / 121 and PTX.
 SSM_SASS = "75;80;90;100;103;120"
 SSM_SASS_ARM = "75;80;87;90;100;103;110;120;121"
 SSM_SASS_BY_PLATFORM = {"linux_aarch64": SSM_SASS_ARM, "win_arm64": SSM_SASS_ARM}
+FLASH_SASS_BY_PLATFORM = {"win_arm64": "120"}
 
 
 def cuda_archs(package: str, platform: str) -> str:
     """The SASS targets one cell must contain, ';'-separated, as the gate checks them."""
     if package == "flash-attn":
-        return SPECS[package]["env"]["FLASH_ATTN_CUDA_ARCHS"]
+        return FLASH_SASS_BY_PLATFORM.get(platform, SPECS[package]["env"]["FLASH_ATTN_CUDA_ARCHS"])
     return SSM_SASS_BY_PLATFORM.get(platform, SSM_SASS)
 
 
@@ -126,9 +131,9 @@ PLATFORMS = {
         "extra_torches": ("2.10.0", "2.11.0", "2.12.0"),
         "extra_torch_packages": ("causal-conv1d", "mamba-ssm"),
     },
-    # NVIDIA publishes flash-attn for Windows on ARM itself (studio resolves it), so only the other
-    # two are built here, against the CUDA torches that exist for it on NVIDIA's index:
-    # 2.14.0+cu134 (CUDA 13.4, the first toolkit with a Windows ARM64 nvcc) and 2.15.0+cu135.
+    # Built against the CUDA torches that exist for it on NVIDIA's index: 2.14.0+cu134 (CUDA 13.4,
+    # the first toolkit with a Windows ARM64 nvcc) and 2.15.0+cu135. NVIDIA publishes flash-attn for
+    # them too, 447 MB to download and 1.6 GB installed; ours is about 45 MB.
     # Each torch builds with the toolkit its own +cuNNN tag names, from WIN_ARM64_CUDA_REDIST.
     "win_arm64": {
         "os": "windows",
@@ -137,7 +142,8 @@ PLATFORMS = {
         "label": " / win_arm64",
         "pytorch_nvcc": "C:/ccache/ccache.exe C:/cuda/bin/nvcc.exe",
         "torches": ("2.14.0", "2.15.0"),
-        "packages": ("causal-conv1d", "mamba-ssm"),
+        "extra_pythons": {"flash-attn": ("3.14",)},
+        "shared_device_code": ("flash-attn",),
         "torch_locals": {"2.14.0": "cu134", "2.15.0": "cu135"},
         "torch_index_args": "--extra-index-url https://pypi.nvidia.com/nvtorch_oot",
     },
@@ -164,6 +170,11 @@ WIN_ARM64_CUDA_REDIST = {
 _PLATFORM_DEFAULTS = {
     "torches": None,  # every TORCH_VERSIONS entry
     "packages": None,  # every SPECS entry
+    "extra_pythons": None,  # package -> interpreters beyond PYTHON_VERSIONS
+    # Packages whose .cu sources include no Python header: the warm slices of one interpreter serve
+    # all of them, as the workflow keeps torch at one path there; only flash_api.cpp is compiled
+    # per interpreter.
+    "shared_device_code": (),
     "extra_torch_packages": None,  # packages built for `extra_torches` (None = `packages`)
     "torch_local": "",
     "torch_locals": None,  # torch version -> local tag, over `torch_local`
@@ -307,8 +318,28 @@ ALLOWED_TORCH = tuple(
 )
 
 # cp313 is the default because each extra interpreter is a whole flash-attn build; 3.14 is absent:
-# torch has a cu130 wheel for it, but nothing in the Unsloth stack is tested on 3.14 yet.
+# torch has a cu130 wheel for it, but nothing in the Unsloth stack is tested on 3.14 yet. Only
+# flash-attn on win_arm64 takes it (`extra_pythons`), where NVIDIA's own wheel covers 3.14.
 PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
+
+
+def _platform_pythons(platform: str, package: str) -> tuple[str, ...]:
+    """The interpreters one platform builds a package for."""
+    return PYTHON_VERSIONS + (_platform(platform, "extra_pythons") or {}).get(package, ())
+
+
+# Accepted from a dispatch; a cell outside its platform's own list is left out.
+ALLOWED_PYTHON = tuple(
+    sorted(
+        {
+            v
+            for platform in PLATFORMS
+            for package in SPECS
+            for v in _platform_pythons(platform, package)
+        },
+        key = lambda v: tuple(map(int, v.split("."))),
+    )
+)
 
 DEFAULT_PACKAGES = tuple(SPECS)
 DEFAULT_TORCH = TORCH_VERSIONS
@@ -378,7 +409,7 @@ def _resolve(raw: str, allowed, default, label: str) -> list[str]:
 def _build_env(spec: dict, platform: str) -> str:
     """The package's NAME=VALUE pairs for one platform.
 
-    The only per-platform value is flash-attn's FORCE_CXX11_ABI, which makes its setup.py set
+    Per platform: flash-attn's FLASH_ATTN_CUDA_ARCHS, and its FORCE_CXX11_ABI, which makes its setup.py set
     torch._C._GLIBCXX_USE_CXX11_ABI before it builds and names the wheel. It follows the platform's
     `abi`, so the name it writes always agrees with the one the build asserts. Today that is TRUE on
     both platforms, which on a torch already reporting True is a no-op.
@@ -388,6 +419,8 @@ def _build_env(spec: dict, platform: str) -> str:
     for key, value in spec["env"].items():
         if key.endswith("FORCE_CXX11_ABI"):
             value = abi
+        elif key == "FLASH_ATTN_CUDA_ARCHS":
+            value = cuda_archs("flash-attn", platform)
         pairs.append(f"{key}={value}")
     return " ".join(pairs)
 
@@ -410,7 +443,7 @@ def build_matrix(
 ) -> list[dict]:
     chosen_packages = _resolve(packages, DEFAULT_PACKAGES, DEFAULT_PACKAGES, "package")
     chosen_torch = _resolve(torches, ALLOWED_TORCH, DEFAULT_TORCH, "torch version")
-    chosen_python = _resolve(pythons, PYTHON_VERSIONS, DEFAULT_PYTHON, "python version")
+    chosen_python = _resolve(pythons, ALLOWED_PYTHON, DEFAULT_PYTHON, "python version")
     chosen_platforms = _resolve(platforms, tuple(PLATFORMS), DEFAULT_PLATFORMS, "platform")
 
     include = []
@@ -423,9 +456,12 @@ def build_matrix(
             local = _torch_local(platform, torch_version)
             redist_version, redist_url, redist_sha256 = _cuda_redist(platform, torch_version)
             packages_here = _platform_packages(platform, torch_version)
+            warm_python = next((v for v in DEFAULT_PYTHON if v in chosen_python), chosen_python[0])
             for python_version in chosen_python:
                 for package in chosen_packages:
                     if package not in packages_here:
+                        continue
+                    if python_version not in _platform_pythons(platform, package):
                         continue
                     spec = SPECS[package]
                     smoke_exclude, smoke_extra = _smoke(package, torch_version, platform)
@@ -442,6 +478,11 @@ def build_matrix(
                             "torch_mm": torch_minor(torch_version),
                             "python": python_version,
                             "python_tag": python_tag(python_version),
+                            "warm_python_tag": python_tag(
+                                warm_python
+                                if package in _platform(platform, "shared_device_code")
+                                else python_version
+                            ),
                             "cuda_tag": CUDA_TAG,
                             "abi": target["abi"],
                             "max_jobs": spec["max_jobs"],
@@ -478,8 +519,8 @@ def build_matrix(
     if not include:
         raise SystemExit(
             "no cells: none of the chosen platforms builds that package / torch combination "
-            "(torch 2.10.0 to 2.12.0 build flash-attn on win_amd64 only; win_arm64 builds "
-            "causal-conv1d and mamba-ssm for torch 2.14.0 and 2.15.0 only)."
+            "(torch 2.10.0 to 2.12.0 build flash-attn on win_amd64 only; win_arm64 builds for torch "
+            "2.14.0 and 2.15.0 only; python 3.14 is flash-attn on win_arm64 only)."
         )
     return include
 
@@ -562,7 +603,8 @@ def check_pure_wheel(wheel: str) -> list[str]:
 
 
 def warm_matrix(include: list[dict]) -> list[dict]:
-    """One warm job per (cell, shard), for the cells whose package is sharded."""
+    """One warm job per (cell, shard), for the cells whose package is sharded. Cells that share
+    their device code are warmed once, by the interpreter `warm_python_tag` names."""
     return [
         {
             **cell,
@@ -570,6 +612,7 @@ def warm_matrix(include: list[dict]) -> list[dict]:
             "label": f"{cell['label']} / shard {shard + 1} of {cell['shards']}",
         }
         for cell in include
+        if cell["python_tag"] == cell["warm_python_tag"]
         for shard in range(cell["shards"])
     ]
 
@@ -764,7 +807,7 @@ def _cmd_wheel_name(args: argparse.Namespace) -> int:
         raise SystemExit(f"unknown package: {args.package}")
     if args.torch not in ALLOWED_TORCH:
         raise SystemExit(f"unknown torch version: {args.torch}")
-    if args.python not in PYTHON_VERSIONS:
+    if args.python not in ALLOWED_PYTHON:
         raise SystemExit(f"unknown python version: {args.python}")
     if args.platform not in PLATFORMS:
         raise SystemExit(f"unknown platform: {args.platform}")
@@ -773,6 +816,8 @@ def _cmd_wheel_name(args: argparse.Namespace) -> int:
         raise SystemExit(f"torch {args.torch} is not built for {args.platform}")
     if args.package not in _platform_packages(args.platform, args.torch):
         raise SystemExit(f"{args.package} for torch {args.torch} is not built for {args.platform}")
+    if args.python not in _platform_pythons(args.platform, args.package):
+        raise SystemExit(f"{args.package} is not built for python {args.python} on {args.platform}")
     print(wheel_name(args.package, args.torch, args.python, args.platform))
     return 0
 

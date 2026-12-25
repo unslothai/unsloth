@@ -233,7 +233,8 @@ class TestCudaArchs:
         for cell in cells:
             archs = cell["cuda_archs"].split(";")
             if cell["package"] == "flash-attn":
-                assert archs == ["80", "90", "100", "120"]
+                arm_windows = cell["platform"] == "win_arm64"
+                assert archs == (["120"] if arm_windows else ["80", "90", "100", "120"])
             elif cell["platform"] in ("linux_aarch64", "win_arm64"):
                 # The full upstream list: only -lineinfo goes.
                 assert set(archs) == set(

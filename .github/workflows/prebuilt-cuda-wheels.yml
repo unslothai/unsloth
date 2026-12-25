@@ -25,11 +25,11 @@ on:
   workflow_dispatch:
     inputs:
       torch_versions:
-        description: 'torch versions to build for, comma separated (2.13.0, 2.14.0; 2.10.0, 2.11.0 and 2.12.0: every package on win_amd64, causal-conv1d and mamba-ssm on Linux; 2.15.0: causal-conv1d and mamba-ssm on win_arm64)'
+        description: 'torch versions to build for, comma separated (2.13.0, 2.14.0; 2.10.0, 2.11.0 and 2.12.0: every package on win_amd64, causal-conv1d and mamba-ssm on Linux; 2.15.0: win_arm64)'
         type: string
         default: '2.13.0,2.14.0'
       python_versions:
-        description: 'interpreters, comma separated (3.11, 3.12, 3.13). Each one is a full extra build'
+        description: 'interpreters, comma separated (3.11, 3.12, 3.13; 3.14: flash-attn on win_arm64). Each one is a full extra build, except flash-attn on win_arm64, which compiles its device code once per torch'
         type: string
         default: '3.13'
       packages:
@@ -186,6 +186,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+
+      # One path for torch whatever the interpreter: the kernels include c10/cuda/CUDAException.h, and
+      # its path is in the text ccache hashes. With it every interpreter takes the device code one of
+      # them compiled (measured with 3.13 and 3.12: preprocessed_cache_hit; without it a miss).
+      - name: Use one path for every interpreter (Windows ARM64)
+        if: matrix.platform == 'win_arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv 'C:\buildenv'
+          if ($LASTEXITCODE -ne 0) { throw "venv exited $LASTEXITCODE" }
+          'C:\buildenv\Scripts' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       # From NVIDIA's apt repo, not a third-party action: this compiler builds binaries we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit
@@ -499,7 +511,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.python_tag }}-shard${{ matrix.shard }}
+          name: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.warm_python_tag }}-shard${{ matrix.shard }}
           path: ccache
           if-no-files-found: warn
           compression-level: 0
@@ -592,6 +604,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+
+      # One path for torch whatever the interpreter: the kernels include c10/cuda/CUDAException.h, and
+      # its path is in the text ccache hashes. With it every interpreter takes the device code one of
+      # them compiled (measured with 3.13 and 3.12: preprocessed_cache_hit; without it a miss).
+      - name: Use one path for every interpreter (Windows ARM64)
+        if: matrix.platform == 'win_arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv 'C:\buildenv'
+          if ($LASTEXITCODE -ne 0) { throw "venv exited $LASTEXITCODE" }
+          'C:\buildenv\Scripts' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit
         if: runner.os == 'Linux'
@@ -858,7 +882,7 @@ jobs:
         if: matrix.shards > 0
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.python_tag }}-shard*
+          pattern: ccache-${{ matrix.platform }}-${{ matrix.dist }}-torch${{ matrix.torch_mm }}-${{ matrix.warm_python_tag }}-shard*
           path: ccache-slices
 
       - name: Merge the warm slices into the ccache

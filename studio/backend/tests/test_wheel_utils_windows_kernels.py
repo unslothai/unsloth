@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows kernel wheel resolution: our win_amd64 builds on prebuilt-wheels-cu13, NVIDIA's win_arm64
-flash-attn, nothing upstream, and Linux URLs exactly as before."""
+"""Windows kernel wheel resolution: our win_amd64 and win_arm64 builds on prebuilt-wheels-cu13,
+NVIDIA's win_arm64 flash-attn for the cells we do not publish, nothing upstream, and Linux URLs
+exactly as before."""
 
 import itertools
 import subprocess
@@ -160,7 +161,7 @@ def test_no_windows_url_ever_names_an_upstream_release():
         ("cp314", "cp314t"),
     ],
 )
-def test_win_arm64_flash_attn_is_nvidias_wheel_with_its_sha256(python_tag, abi_tag):
+def test_nvidias_win_arm64_wheel_carries_its_sha256(python_tag, abi_tag):
     e = env(
         platform_tag = "win_arm64",
         torch_mm = "2.14",
@@ -169,7 +170,7 @@ def test_win_arm64_flash_attn_is_nvidias_wheel_with_its_sha256(python_tag, abi_t
         torch_version = "2.14.0+cu134",
         cuda_version = "13.4",
     )
-    url = wheel_utils.flash_attn_wheel_url(e)
+    url = wheel_utils.nvidia_woa_flash_attn_wheel_url(e)
     digest = wheel_utils.NVIDIA_WOA_FLASH_ATTN_SHA256[abi_tag]
     assert url == (
         f"{NVIDIA}flash_attn-2.8.4+cu13torch2.14-{python_tag}-{abi_tag}-win_arm64.whl#sha256={digest}"
@@ -195,7 +196,7 @@ TORCH215_SHA256 = {
 @pytest.mark.parametrize(
     "torch_version, cuda_version", [("2.15.0+cu135", "13.5"), ("2.15.0+cu134", "13.4")]
 )
-def test_win_arm64_flash_attn_for_torch_2_15(abi_tag, torch_version, cuda_version):
+def test_nvidias_win_arm64_wheel_for_torch_2_15(abi_tag, torch_version, cuda_version):
     python_tag = abi_tag.rstrip("t")
     e = env(
         platform_tag = "win_arm64",
@@ -205,13 +206,45 @@ def test_win_arm64_flash_attn_for_torch_2_15(abi_tag, torch_version, cuda_versio
         torch_version = torch_version,
         cuda_version = cuda_version,
     )
-    assert wheel_utils.flash_attn_wheel_url(e) == (
+    assert wheel_utils.nvidia_woa_flash_attn_wheel_url(e) == (
         f"{NVIDIA_TORCH215}flash_attn-2.8.4+cu13torch2.15-{python_tag}-{abi_tag}-win_arm64.whl"
         f"#sha256={TORCH215_SHA256[abi_tag]}"
     )
-    # Our own kernels are built for torch 2.14 only, so 2.15 gets none of them yet.
+    # Our causal-conv1d and mamba-ssm are built for torch 2.14 only, so 2.15 gets none of them yet.
     assert kernel_install.CAUSAL_CONV1D.wheel_url(e) is None
     assert kernel_install.MAMBA_SSM.wheel_url(e) is None
+
+
+@pytest.mark.parametrize("torch_mm, cuda", [("2.14", "13.4"), ("2.15", "13.5")])
+@pytest.mark.parametrize("abi_tag", ["cp311", "cp312", "cp313", "cp314", "cp314t", "cp315"])
+def test_win_arm64_flash_attn_is_ours_first_and_nvidias_elsewhere(torch_mm, cuda, abi_tag):
+    python_tag = abi_tag.rstrip("t")
+    e = woa_env(torch_mm = torch_mm, cuda_version = cuda, python_tag = python_tag, abi_tag = abi_tag)
+    url = wheel_utils.flash_attn_wheel_url(e)
+    if abi_tag in ("cp311", "cp312", "cp313", "cp314"):
+        assert url == (
+            f"{OURS}flash_attn-2.8.4+cu13torch{torch_mm}cxx11abiTRUE-{abi_tag}-{abi_tag}-win_arm64.whl"
+        )
+    else:
+        # NVIDIA's torch 2.14 release has no cp315 wheel.
+        assert url == wheel_utils.nvidia_woa_flash_attn_wheel_url(e)
+        assert (url is None) == (abi_tag == "cp315" and torch_mm == "2.14")
+
+
+@pytest.mark.parametrize(
+    "platform_tag, version, theirs",
+    [
+        ("win_arm64", "2.8.4+cu13torch2.15", True),
+        ("win_arm64", "2.8.4+cu13torch2.14", True),
+        ("win_arm64", "2.8.4", False),  # our wheels carry the plain version
+        ("win_arm64", "2.8.4+cu13torch2.15cxx11abitrue", False),
+        ("win_arm64", None, False),
+        ("win_amd64", "2.8.4+cu13torch2.15", False),
+    ],
+)
+def test_nvidias_installed_build_is_told_from_ours(monkeypatch, platform_tag, version, theirs):
+    monkeypatch.setattr(wheel_utils, "wheel_platform_tag", lambda: platform_tag)
+    assert wheel_utils.is_nvidia_woa_flash_attn(version) is theirs
 
 
 @pytest.mark.parametrize(
@@ -251,8 +284,6 @@ def test_win_arm64_unpublished_interpreters_resolve_to_nothing(python_tag):
     e = woa_env(python_tag = python_tag, abi_tag = python_tag)
     assert kernel_install.CAUSAL_CONV1D.wheel_url(e) is None
     assert kernel_install.MAMBA_SSM.wheel_url(e) is None
-    # flash-attn stays NVIDIA's, which publishes every interpreter.
-    assert wheel_utils.flash_attn_wheel_url(e).startswith(NVIDIA)
 
 
 @pytest.mark.parametrize("python_tag", ["cp313"])
@@ -264,8 +295,6 @@ def test_win_arm64_causal_conv1d_and_mamba_are_ours(python_tag):
     assert kernel_install.MAMBA_SSM.wheel_url(e) == (
         f"{OURS}mamba_ssm-2.3.2.post1+cu13torch2.14cxx11abiTRUE-{python_tag}-{python_tag}-win_arm64.whl"
     )
-    # flash-attn stays NVIDIA's even though the platform is in our table.
-    assert wheel_utils.flash_attn_wheel_url(e).startswith(NVIDIA)
 
 
 @pytest.mark.parametrize(
@@ -287,7 +316,8 @@ def test_win_arm64_kernels_only_for_the_cells_we_build(overrides):
 def test_an_env_without_abi_tag_is_read_as_a_gil_build():
     e = woa_env()
     del e["abi_tag"]
-    assert wheel_utils.flash_attn_wheel_url(e).endswith(
+    assert wheel_utils.flash_attn_wheel_url(e).endswith("-cp313-cp313-win_arm64.whl")
+    assert wheel_utils.nvidia_woa_flash_attn_wheel_url(e).endswith(
         "-cp313-cp313-win_arm64.whl#sha256=" + wheel_utils.NVIDIA_WOA_FLASH_ATTN_SHA256["cp313"]
     )
     e = env()

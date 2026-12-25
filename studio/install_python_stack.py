@@ -69,6 +69,8 @@ from backend.utils.wheel_utils import (
     flash_attn_wheel_url,
     int8_gemm_platform_supported,
     int8_gemm_wheel_url,
+    is_nvidia_woa_flash_attn,
+    nvidia_woa_flash_attn_wheel_url,
     TRITON_HELPER_DISTRIBUTION,
     TRITON_HELPER_VERSION,
     triton_helper_wheel_url,
@@ -8244,6 +8246,37 @@ def _flash_attn_gpu_below_floor() -> bool:
     return gpu_below_flash_attn_floor()
 
 
+def _replace_nvidia_woa_flash_attn(env: dict[str, str] | None) -> None:
+    """Swap a working NVIDIA flash-attn (1.6 GB) for our small build; any failure keeps or restores it."""
+    ours = _build_flash_attn_wheel_url(env) if env else None
+    nvidia = nvidia_woa_flash_attn_wheel_url(env)
+    if not ours or ours == nvidia or not url_exists(ours):
+        return
+    _count_install_action()
+    with _install_heartbeat("flash-attn"):
+        for wheel_url in (ours, nvidia):
+            outcome = install_prebuilt(
+                wheel_url,
+                install = install_wheel,
+                verify = _flash_attn_importable,
+                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
+                    f"Replacing flash-attn with the smaller wheel with {installer}",
+                    wheel_result,
+                ),
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = True,
+            )
+            if outcome == "installed":
+                return
+            # A failed download leaves the working copy in place; only a rejected wheel replaced it.
+            if outcome == "failed" and _flash_attn_importable():
+                return
+            if not nvidia:
+                break
+    _remove_stale_flash_attn()
+
+
 def _ensure_flash_attn() -> None:
     if _flash_attn_install_disabled():
         return
@@ -8251,7 +8284,8 @@ def _ensure_flash_attn() -> None:
         return
     if IS_MACOS:
         return
-    if _flash_attn_importable():
+    works = _flash_attn_importable()
+    if works and not is_nvidia_woa_flash_attn(_installed_distribution_version("flash-attn")):
         return
 
     # Bounded like the import probe: a wedged Windows driver must not hang setup.
@@ -8261,6 +8295,9 @@ def _ensure_flash_attn() -> None:
     )
     # a failed flash-attn probe proves staleness only when torch still imports.
     stale = env is not None and _installed_distribution_version("flash-attn") is not None
+    if works:
+        _replace_nvidia_woa_flash_attn(env)
+        return
     if env is not None and env.get("hip_version") and not IS_WINDOWS:
         _ensure_rocm_triton_flash_attn(env, stale)
         return

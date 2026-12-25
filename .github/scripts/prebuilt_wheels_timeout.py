@@ -14,6 +14,7 @@ Usage: prebuilt_wheels_timeout.py <duration, e.g. 300m, 90s, 2h> -- <command> [a
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -60,6 +61,9 @@ def kill_tree(process: subprocess.Popen) -> None:
 
 
 def run(seconds: float, command: list[str]) -> int:
+    # CreateProcess looks beside the running python.exe before PATH, and in a virtual environment that
+    # is the base interpreter, without torch: name the program PATH finds.
+    command = [shutil.which(command[0]) or command[0], *command[1:]]
     if os.name == "nt":
         process = subprocess.Popen(command, creationflags = subprocess.CREATE_NEW_PROCESS_GROUP)
     else:
