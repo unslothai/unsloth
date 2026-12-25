@@ -1489,8 +1489,13 @@ def _docx_write_checkboxes(body) -> None:
     for box in list(body.iter(_W14 + "checkbox")):
         props = box.getparent()
         run = next(props.getparent().iterfind(f"{_W}sdtContent//{_W}r"), None)
-        # Two for a glyph and its variation selector; anything longer is a label.
-        if run is None or len(_docx_run_text(run).strip()) > 2:
+        if run is None:
+            continue
+        shown = _docx_run_text(run).strip()
+        # The control names its two glyphs; "X" can be one. Any other letters are a label.
+        glyphs = {(state.get(_W14 + "val") or "").upper() for state in box}
+        own = len(shown) == 1 and f"{ord(shown):04X}" in glyphs
+        if not own and any(map(str.isalnum, shown)):
             continue
         for child in [child for child in run if child.tag != _W + "rPr"]:
             run.remove(child)
