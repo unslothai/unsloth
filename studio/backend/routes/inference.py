@@ -62452,13 +62452,46 @@ def retire_account_image_jobs(account_id: str) -> None:
         queue.loop.call_soon_threadsafe(queue.retire, account_id)
 
 
+def _queued_h3_image_prompts() -> list[str]:
+    """Prompts the waiting MiniMax-H3-Image jobs will encode as typed, next first. Called on the render's thread."""
+    from core.inference import flux3_prompt_upsampler as pup
+    from core.inference import h3_image_prompt_enhancer as h3pe
+    from core.inference.diffusion_engine_router import get_active_diffusion_engine
+
+    prompts: list[str] = []
+    loaded = rewrites = None
+    for job in _image_queue.waiting() if _image_queue is not None else ():
+        request = job.request
+        family = getattr(job.load[0], "family", None)
+        if (
+            not pup.uses_h3_image_enhancer(family)
+            or request.init_image is not None
+            or request.reference_images
+        ):
+            continue
+        if loaded is None:
+            loaded = _resident_load(get_active_diffusion_engine().status())
+        if job.load != loaded:
+            continue  # fails at its turn
+        if pup.resolve_enhance(family, request.enhance_prompt):
+            if rewrites is None:
+                rewrites = h3pe.model_path() is not None
+            if rewrites:
+                continue
+        prompts.extend(p for p in request.prompts or [request.prompt] if p)
+    return prompts
+
+
 def _get_image_queue():
     global _image_queue
     if _image_queue is None:
+        from core.inference import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
         from core.inference.image_queue import ImageGenerationQueue
+
         _image_queue = ImageGenerationQueue(
             _run_queued_image_job, _wait_for_direct_image_runs, _pair_queued_image_jobs
         )
+        h3_shared_encode.read_queue(_queued_h3_image_prompts)
     return _image_queue
 
 
