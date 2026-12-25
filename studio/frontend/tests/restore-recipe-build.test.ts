@@ -74,6 +74,10 @@ test("a pick is matched to the recipe by repo, file and folder", () => {
   const file = { model: "/models", model_kind: "single_file", gguf_filename: "mine.safetensors" };
   assert.ok(pickRunsRecipe(file, "/models/mine.safetensors", "mine.safetensors"));
   assert.ok(!pickRunsRecipe(file, "/models/other.safetensors", "other.safetensors"));
+  // The Video page picks a catalog file as repo/file and passes what it loads from on its own.
+  const dev = { model: "Lightricks/LTX-2.3", model_kind: "single_file", gguf_filename: "ltx-2.3-22b-dev.safetensors" };
+  assert.ok(!pickRunsRecipe(dev, "Lightricks/LTX-2.3/ltx-2.3-22b-distilled.safetensors", null, "Lightricks/LTX-2.3"));
+  assert.ok(pickRunsRecipe({ ...dev, model: "/cache/snap" }, "Lightricks/LTX-2.3/ltx-2.3-22b-dev.safetensors", null, "/cache/snap"));
   // Recorded before builds were.
   assert.ok(pickRunsRecipe({ model: "org/model-GGUF" }, "org/model-GGUF", "model-Q4_K_M.gguf"));
 });

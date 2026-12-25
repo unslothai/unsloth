@@ -73,7 +73,7 @@ export function pickRunsRecipe(
   const made = norm(recipe.gguf_filename);
   if (made && norm(id) === `${model}/${made}`) return true;
   if (norm(id) !== model && norm(loadId) !== model) return false;
-  const picked = basename(filename ?? "");
+  const picked = basename(filename ?? (/\.(?:gguf|safetensors)$/i.test(id) ? id : ""));
   if (made && picked) return basename(made) === picked;
   return !recipe.model_kind || (norm(recipe.model_kind) === "gguf") === picked.endsWith(".gguf");
 }
