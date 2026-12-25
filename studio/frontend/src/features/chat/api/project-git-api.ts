@@ -56,6 +56,21 @@ export type GitLog = {
   github: string | null;
 };
 
+export type PullRequest = {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+  added: number;
+  removed: number;
+  comments: number;
+  checks: {
+    state: "passed" | "pending" | "failed";
+    passed: number;
+    total: number;
+  } | null;
+};
+
 export type GitBranch = {
   name: string;
   current: boolean;
@@ -114,6 +129,12 @@ export async function getGitState(
       code && code !== "unsupported" ? new GitError(code, message ?? "") : null,
   };
 }
+
+/** Null when GitHub could not be asked, for one because its CLI is not signed in. */
+export const getPullRequests = (projectId: string, signal?: AbortSignal) =>
+  request<{ pulls: PullRequest[] | null }>(projectId, "/pulls", { signal }).then(
+    ({ pulls }) => pulls,
+  );
 
 export const gitCommit = (
   projectId: string,

@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useBrowserStore } from "@/features/browser";
@@ -16,18 +17,27 @@ import { type LearnedMemory, requestLearnedMemory } from "@/features/settings/ap
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { ProjectIcon } from "@/lib/project-icon";
 import { toast } from "@/lib/toast";
-import { useT } from "@/i18n";
+import { type TranslationKey, useT } from "@/i18n";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openExternalLink, openLink } from "@/lib/open-link";
+import { titleWhenCut } from "@/lib/title-when-cut";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
   Attachment01Icon,
+  BubbleChatIcon,
   CheckListIcon,
   ComputerIcon,
-  ComputerTerminal01Icon,
+  FileEditIcon,
   GitCommitHorizontalIcon,
+  GitMergeIcon,
+  GitPullRequestClosedIcon,
+  GitPullRequestDraftIcon,
   GitPullRequestIcon,
   LaptopIcon,
+  Layers01Icon,
+  LinkSquare02Icon,
   Note01Icon,
   Telescope02Icon,
   Brain03Icon,
@@ -37,6 +47,7 @@ import {
   MoreHorizontalIcon,
   PlusMinusSquare01Icon,
   PlusSignIcon,
+  RepositoryIcon,
 } from "@hugeicons/core-free-icons";
 import { WrenchIcon } from "@/lib/wrench-icon";
 import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
@@ -54,18 +65,21 @@ import { useChatActive } from "../runtime-provider";
 import { taskProgress } from "../lib/task-list";
 import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useChatEdits } from "../stores/chat-edits-store";
+import { usePullRequests, useUncommittedCounts } from "../hooks/use-branch-changes";
 import { useStudioDevice } from "../hooks/use-studio-device";
-import { pullRequestUrl, syncStep } from "../lib/git-actions";
-import { useResearchRunStore } from "../stores/research-run-store";
+import type { GitState, PullRequest } from "../api/project-git-api";
+import { githubRepository, pullRequestUrl, syncStep } from "../lib/git-actions";
+import { terminalResearchStatuses, useResearchRunStore } from "../stores/research-run-store";
 import { useInstructionsRequest } from "../stores/run-settings-dock";
-import { useFinishedSteps, useRunningActivityLine } from "./activity";
+import { type RunningTask, useBackgroundWork } from "./activity";
 import {
   openProjectFolderFiles,
   useFilesProjectId,
   useFilesProjectTurns,
 } from "./chat-files-menu";
 import { openChanges, useGitState } from "./git-common";
-import { Counts } from "./edits";
+import { Counts, MenuIcon, MoreMenu } from "./edits";
+import { StopTask, TaskTime } from "./task-controls";
 import { useTaskList } from "./task-list";
 import { openAppsPage } from "@/features/connectors";
 import { useEnabledMcpServersStore } from "../stores/enabled-mcp-servers-store";
@@ -113,6 +127,9 @@ export const SUMMARY_PREVIEW_ROWS = 5;
 export const SUMMARY_ROW =
   "sidebar-nav-btn flex h-[calc(30px*var(--ui-space-scale,1))] w-full min-w-0 cursor-pointer items-center gap-[calc(8.5px*var(--ui-space-scale,1))] rounded-full pl-3 pr-3 text-start text-ui-14p5 leading-ui-19 tracking-nav font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 export const SUMMARY_ICON = "size-icon shrink-0";
+// For a row that holds more than one button.
+const ROW_TARGET =
+  "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-[calc(8.5px*var(--ui-space-scale,1))] rounded-full pl-3 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 const META = "max-w-[45%] shrink-0 truncate text-ui-13 font-normal tabular-nums text-nav-fg-muted";
 const SECTION_STATE_KEY = "unsloth_chat_summary_sections";
 
@@ -177,9 +194,9 @@ export function SummarySection({
   return (
     <section
       data-summary-section={id}
-      className="[&+&]:mt-[calc(10px*var(--ui-space-scale,1))] [&+&]:border-t [&+&]:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] [&+&]:pt-[calc(10px*var(--ui-space-scale,1))] dark:[&+&]:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
+      className="[&+&]:before:mx-3 [&+&]:before:my-[calc(12px*var(--ui-space-scale,1))] [&+&]:before:block [&+&]:before:border-t [&+&]:before:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:[&+&]:before:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
     >
-      <div className="group/sidebar-header flex h-[calc(28px*var(--ui-space-scale,1))] items-center gap-1 pl-3 pr-[calc(5px*var(--ui-space-scale,1))] text-ui-14 leading-ui-17 font-medium text-[#80868b] dark:text-[#9aa0a6]">
+      <div className="group/sidebar-header flex h-[calc(28px*var(--ui-space-scale,1))] items-center gap-1 pl-3 pr-[calc(5px*var(--ui-space-scale,1))] text-ui-14 leading-ui-17 font-medium text-nav-fg/75">
         <button
           type="button"
           onClick={toggle}
@@ -216,7 +233,6 @@ export function SummaryRow({
   label,
   meta,
   muted = false,
-  wide = false,
   onClick,
   data,
 }: {
@@ -224,7 +240,6 @@ export function SummaryRow({
   label: ReactNode;
   meta?: ReactNode;
   muted?: boolean;
-  wide?: boolean;
   onClick?: () => void;
   data?: string;
 }) {
@@ -234,7 +249,7 @@ export function SummaryRow({
       <span dir="auto" className="min-w-0 flex-1 truncate">
         {label}
       </span>
-      {meta ? <span className={cn(META, wide && "max-w-[75%]")}>{meta}</span> : null}
+      {meta ? <span className={META}>{meta}</span> : null}
     </>
   );
   return (
@@ -414,17 +429,12 @@ function MemoryRow() {
   );
 }
 
-function ActivitySection({ onClose }: { onClose: () => void }) {
+function ProgressSection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const plan = useTaskList();
-  const running = useRunningActivityLine();
-  const edits = useChatEdits();
-  const { finished, failed } = useFinishedSteps();
   const research = useLatestResearch();
-  if (!plan && !running && !research && !finished && edits.length === 0)
-    return null;
+  if (!plan && !research) return null;
   const progress = plan ? taskProgress(plan) : null;
-  const open = () => afterClose(onClose, () => useBrowserStore.getState().openSurface({ surface: "activity" }));
   return (
     <SummarySection id="activity" label={t("chatFiles.summary.activity")}>
       {progress ? (
@@ -433,36 +443,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
           icon={summaryGlyph(CheckListIcon)}
           label={t("browser.surfaces.plan")}
           meta={t("browser.surfaces.tasksProgress", { done: progress.done, total: progress.total })}
-          onClick={open}
-        />
-      ) : null}
-      {running ? (
-        <SummaryRow
-          data="running"
-          icon={summaryGlyph(ComputerTerminal01Icon)}
-          label={t("browser.surfaces.activityRunning")}
-          meta={running}
-          onClick={open}
-        />
-      ) : null}
-      {finished > 0 ? (
-        <SummaryRow
-          data="finished"
-          wide={true}
-          icon={summaryGlyph(ComputerTerminal01Icon)}
-          label={t("browser.surfaces.activity")}
-          meta={
-            <>
-              {t("browser.surfaces.activityFinished", { count: finished })}
-              {failed ? (
-                <span className="text-destructive">
-                  {" · "}
-                  {t("browser.surfaces.activityFailed", { count: failed })}
-                </span>
-              ) : null}
-            </>
-          }
-          onClick={open}
+          onClick={() => afterClose(onClose, openBackgroundTasks)}
         />
       ) : null}
       {research ? (
@@ -479,28 +460,74 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
           }
         />
       ) : null}
-      {edits.length > 0 ? (
+    </SummarySection>
+  );
+}
+
+const openBackgroundTasks = () =>
+  useBrowserStore.getState().openSurface({ surface: "activity" });
+
+function RunningTaskRow({ task, onClick }: { task: RunningTask; onClick: () => void }) {
+  const { item, text, icon } = task;
+  return (
+    <li
+      data-summary-row={item.id}
+      className={cn(SUMMARY_ROW, "pr-[calc(5px*var(--ui-space-scale,1))] pl-0")}
+    >
+      <button type="button" onClick={onClick} onMouseEnter={titleWhenCut(text)} className={ROW_TARGET}>
+        {summaryGlyph(icon)}
+        <span dir="auto" className="min-w-0 flex-1 truncate">
+          {text}
+        </span>
+      </button>
+      <TaskTime since={item.since} className="text-ui-13p5 font-normal" />
+      <span className="flex size-7 shrink-0 items-center justify-center">
+        {item.stop ? <StopTask item={item} name={text} /> : <Spinner className="size-3.5" />}
+      </span>
+    </li>
+  );
+}
+
+function BackgroundTasksSection({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const { running, finished, failed } = useBackgroundWork();
+  if (!running.length && !finished) return null;
+  const open = () => afterClose(onClose, openBackgroundTasks);
+  const shown = running.slice(0, SUMMARY_PREVIEW_ROWS);
+  return (
+    <SummarySection id="tasks" label={t("browser.surfaces.activity")}>
+      {shown.map((task) => (
+        <RunningTaskRow key={task.item.id} task={task} onClick={open} />
+      ))}
+      {running.length > shown.length ? (
+        <SummaryViewAll
+          label={t("chatFiles.summary.viewAll", { count: running.length })}
+          onClick={open}
+        />
+      ) : null}
+      {finished > 0 ? (
         <SummaryRow
-          data="edits"
-          icon={summaryGlyph(PlusMinusSquare01Icon)}
-          label={t("browser.file.changes")}
-          meta={
-            <Counts
-              added={edits.reduce((sum, file) => sum + file.added, 0)}
-              removed={edits.reduce((sum, file) => sum + file.removed, 0)}
-            />
+          data="finished"
+          icon={summaryGlyph(Layers01Icon)}
+          label={
+            <>
+              {t("browser.surfaces.activityFinished", { count: finished })}
+              {failed ? (
+                <span className="text-destructive">
+                  {" · "}
+                  {t("browser.surfaces.activityFailed", { count: failed })}
+                </span>
+              ) : null}
+            </>
           }
-          onClick={() =>
-            afterClose(onClose, () =>
-              useBrowserStore.getState().openSurface({ surface: "edits" }),
-            )
-          }
+          onClick={open}
         />
       ) : null}
     </SummarySection>
   );
 }
 
+/** Once it has ended: a running one is a background task. */
 function useLatestResearch(): { runId: string; title?: string } | null {
   const threadId = useChatRuntimeStore((state) => state.activeThreadId);
   const runId = useResearchRunStore((state) =>
@@ -509,71 +536,205 @@ function useLatestResearch(): { runId: string; title?: string } | null {
   const title = useResearchRunStore((state) =>
     runId ? state.sessions[runId]?.run.plan?.title : undefined,
   );
-  return runId ? { runId, title } : null;
+  const ended = useResearchRunStore((state) =>
+    terminalResearchStatuses.has(runId ? (state.sessions[runId]?.run.status ?? "") : ""),
+  );
+  return runId && ended ? { runId, title } : null;
 }
 
-function GitSection({ onClose }: { onClose: () => void }) {
-  const t = useT();
+type ProjectGit = {
+  projectId: string | null;
+  refresh: string;
+  branch?: string;
+  state: GitState | null;
+};
+
+function useProjectGit(): ProjectGit {
   const projectId = useFilesProjectId();
-  const turns = useFilesProjectTurns();
+  const refresh = String(useFilesProjectTurns());
   const { projects } = useChatProjects();
   const known = projects.find(({ id }) => id === projectId)?.workingFolderBranch;
-  const { state } = useGitState(known ? projectId : null, String(turns));
-  const branch = state?.branch ?? known;
-  if (!branch) return null;
-  const counts = [
-    state?.ahead ? `↑${state.ahead}` : null,
-    state?.incoming || state?.behind ? `↓${state.incoming || state.behind}` : null,
-  ];
-  const meta = [state?.worktree ? t("chatFiles.summary.worktree") : null, ...counts]
-    .filter(Boolean)
-    .join(" ");
-  const pullRequest = state && !syncStep(state) ? pullRequestUrl(state) : null;
+  const { state } = useGitState(known ? projectId : null, refresh);
+  return { projectId, refresh, branch: state?.branch ?? known ?? undefined, state };
+}
+
+const PULL_LOOK: Record<PullRequest["state"], [IconSvgElement, string, TranslationKey]> = {
+  open: [GitPullRequestIcon, "text-emerald-600 dark:text-emerald-400", "chatExtras.git.pullOpen"],
+  draft: [GitPullRequestDraftIcon, "text-nav-fg-muted", "chatExtras.git.pullDraft"],
+  merged: [GitMergeIcon, "text-violet-600 dark:text-violet-400", "chatExtras.git.pullMerged"],
+  closed: [GitPullRequestClosedIcon, "text-red-600 dark:text-red-400", "chatExtras.git.pullClosed"],
+};
+const CHECKS_DOT = {
+  passed: "bg-emerald-600 dark:bg-emerald-400",
+  pending: "bg-amber-500 dark:bg-amber-400",
+  failed: "bg-red-600 dark:bg-red-400",
+};
+
+function PullRequestRow({ pull, onClick }: { pull: PullRequest; onClick: () => void }) {
+  const t = useT();
+  const { checks } = pull;
+  const [icon, color, label] = PULL_LOOK[pull.state];
+  const checksLabel = checks && t("chatExtras.git.checksPassed", { passed: checks.passed, total: checks.total });
+  const commentsLabel = t("chatExtras.git.pullComments", { count: pull.comments });
+  return (
+    <li
+      data-summary-row={`pull:${pull.number}`}
+      className="sidebar-nav-btn group/pull relative rounded-xl text-ui-14p5 leading-ui-19 tracking-nav font-medium"
+    >
+      <button
+        type="button"
+        onClick={onClick}
+        className={cn(ROW_TARGET, "h-auto w-full items-start rounded-xl py-[calc(6px*var(--ui-space-scale,1))] pr-3")}
+      >
+        <span title={t(label)} className={cn("shrink-0", color)}>
+          {summaryGlyph(icon)}
+          <span className="sr-only">{t(label)}</span>
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex pe-7">
+            <span dir="auto" onMouseEnter={titleWhenCut(pull.title)} className="truncate">
+              {pull.title}
+            </span>
+          </span>
+          <span className="flex items-center gap-2 text-ui-13p5 font-normal tabular-nums text-nav-fg-muted">
+            <span>#{pull.number}</span>
+            <Counts added={pull.added} removed={pull.removed} zeros={true} className="text-ui-13p5" />
+            <span className="ms-auto flex items-center gap-2.5">
+              {pull.comments ? (
+                <span title={commentsLabel} className="flex items-center gap-1">
+                  <HugeiconsIcon icon={BubbleChatIcon} strokeWidth={1.75} aria-hidden="true" className="size-3.5" />
+                  <span aria-hidden="true">{pull.comments}</span>
+                  <span className="sr-only">{commentsLabel}</span>
+                </span>
+              ) : null}
+              {checks && pull.state !== "merged" && pull.state !== "closed" ? (
+                <span title={checksLabel ?? undefined} data-checks={checks.state} className="flex items-center gap-1.5">
+                  <span className={cn("size-2 rounded-full", CHECKS_DOT[checks.state])} />
+                  {checks.state === "passed" ? null : (
+                    <span aria-hidden="true">
+                      {checks.passed}/{checks.total}
+                    </span>
+                  )}
+                  <span className="sr-only">{checksLabel}</span>
+                </span>
+              ) : null}
+            </span>
+          </span>
+        </span>
+      </button>
+      <span className="absolute end-[calc(5px*var(--ui-space-scale,1))] top-[calc(6px*var(--ui-space-scale,1))] flex h-[1lh] items-center">
+        <MoreMenu className="text-nav-fg">
+          <DropdownMenuItem onSelect={() => openExternalLink(pull.url)}>
+            <MenuIcon icon={LinkSquare02Icon} />
+            {t("chatExtras.git.openPull", { number: pull.number })}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void copyToClipboard(pull.url)}>
+            <MenuIcon icon={Copy01Icon} />
+            {t("browser.copyLink")}
+          </DropdownMenuItem>
+        </MoreMenu>
+      </span>
+    </li>
+  );
+}
+
+function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
+  const t = useT();
+  const { projectId, refresh, state } = git;
+  const edits = useChatEdits();
+  const pulls = usePullRequests(projectId, state, refresh);
+  const counts = useUncommittedCounts(projectId, state, refresh);
+  const createPull = state && pulls !== undefined && !pulls?.length && !syncStep(state) ? pullRequestUrl(state) : null;
+  const last = pulls?.length ? null : state?.last;
   const show = (scope: "uncommitted" | "history") => () =>
     afterClose(onClose, () => openChanges(scope));
+  const edited = {
+    added: edits.reduce((sum, file) => sum + file.added, 0),
+    removed: edits.reduce((sum, file) => sum + file.removed, 0),
+  };
+  const uncommittedToo = counts?.added === edited.added && counts.removed === edited.removed;
+  if (!pulls?.length && !state?.changed && !edits.length && !last && !createPull) return null;
   return (
-    <SummarySection id="git" label="Git">
-      <SummaryRow
-        data="branch"
-        icon={
-          <GitBranchIcon aria-hidden="true" strokeWidth={1.75} className={SUMMARY_ICON} />
-        }
-        label={branch}
-        meta={meta}
-        onClick={show("uncommitted")}
-      />
+    <SummarySection id="changes" label={t("browser.file.changes")}>
+      {pulls?.map((pull) => (
+        <PullRequestRow key={pull.url} pull={pull} onClick={() => openExternalLink(pull.url)} />
+      ))}
       {state?.changed ? (
         <SummaryRow
           data="uncommitted"
           icon={summaryGlyph(PlusMinusSquare01Icon)}
           label={t("chatExtras.edits.uncommitted")}
-          meta={state.changed}
+          meta={counts ? <Counts {...counts} zeros={true} className="text-ui-13p5" /> : state.changed}
           onClick={show("uncommitted")}
         />
       ) : null}
-      {state?.last ? (
+      {edits.length > 0 && !uncommittedToo ? (
+        <SummaryRow
+          data="edits"
+          icon={summaryGlyph(FileEditIcon)}
+          label={t("chatExtras.edits.allEdits")}
+          meta={<Counts {...edited} zeros={true} className="text-ui-13p5" />}
+          onClick={() =>
+            afterClose(onClose, () =>
+              useBrowserStore.getState().openSurface({ surface: "edits" }),
+            )
+          }
+        />
+      ) : null}
+      {last ? (
         <SummaryRow
           data="last-commit"
           icon={summaryGlyph(GitCommitHorizontalIcon)}
-          label={state.last.subject}
+          label={last.subject}
           onClick={show("history")}
         />
       ) : null}
-      {pullRequest ? (
+      {createPull ? (
         <SummaryRow
           data="pull-request"
           icon={summaryGlyph(GitPullRequestIcon)}
           label={t("chatExtras.git.createPullRequest")}
-          onClick={() => openExternalLink(pullRequest)}
+          onClick={() => openExternalLink(createPull)}
         />
       ) : null}
     </SummarySection>
   );
 }
 
+function GitRows({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
+  const t = useT();
+  const { branch, state } = git;
+  if (!branch) return null;
+  const meta = [
+    state?.worktree ? t("chatFiles.summary.worktree") : null,
+    state?.ahead ? `↑${state.ahead}` : null,
+    state?.incoming || state?.behind ? `↓${state.incoming || state.behind}` : null,
+  ];
+  const repository = state && githubRepository(state);
+  return (
+    <>
+      <SummaryRow
+        data="branch"
+        icon={<GitBranchIcon aria-hidden="true" strokeWidth={1.75} className={SUMMARY_ICON} />}
+        label={branch}
+        meta={meta.filter(Boolean).join(" ")}
+        onClick={() => afterClose(onClose, () => openChanges("uncommitted"))}
+      />
+      {repository ? (
+        <SummaryRow
+          data="repository"
+          icon={summaryGlyph(RepositoryIcon)}
+          label={repository}
+          onClick={() => openExternalLink(`https://github.com/${repository}`)}
+        />
+      ) : null}
+    </>
+  );
+}
+
 type Tool = "search" | "code" | "mcp" | "research";
 
-function EnvironmentSection({ onClose }: { onClose: () => void }) {
+function EnvironmentSection({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
   const pickModel = () => afterClose(onClose, () => triggerShortcut("openModelPicker"));
   const pickTools = () => afterClose(onClose, () => triggerShortcut("openComposerMenu"));
   const t = useT();
@@ -636,6 +797,7 @@ function EnvironmentSection({ onClose }: { onClose: () => void }) {
           onClick={() => afterClose(onClose, openProjectFolderFiles)}
         />
       ) : null}
+      <GitRows git={git} onClose={onClose} />
       <SummaryRow
         data="instructions"
         icon={summaryGlyph(Note01Icon)}
@@ -686,9 +848,14 @@ export function ChatSummaryPage({
   onClose: () => void;
 }) {
   const t = useT();
+  const git = useProjectGit();
   const create = () => afterClose(onClose, () => triggerShortcut("openComposerMenu"));
   return (
     <div data-chat-summary="">
+      <EnvironmentSection git={git} onClose={onClose} />
+      <ChangesSection git={git} onClose={onClose} />
+      <ProgressSection onClose={onClose} />
+      <BackgroundTasksSection onClose={onClose} />
       <SummarySection
         id="outputs"
         label={t("chatFiles.summary.outputs")}
@@ -698,9 +865,6 @@ export function ChatSummaryPage({
         {outputs}
       </SummarySection>
       <SourcesSection onJump={onJump} onClose={onClose} />
-      <ActivitySection onClose={onClose} />
-      <GitSection onClose={onClose} />
-      <EnvironmentSection onClose={onClose} />
       <ConnectorsSection onClose={onClose} />
     </div>
   );

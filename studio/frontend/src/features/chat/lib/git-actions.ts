@@ -54,14 +54,20 @@ export function afterFailedRead(
 const GITHUB =
   /^(?:(?:www\.)?github\.com|ssh\.github\.com:443)\/([\w-]+)\/([\w.-]+)$/i;
 
+/** "owner/name" when the branch is pushed to GitHub. */
+export function githubRepository(state: GitState): string | null {
+  const found = GITHUB.exec(state.remoteUrl ?? "");
+  return found && `${found[1]}/${found[2]}`;
+}
+
 export function pullRequestUrl(state: GitState): string | null {
   const { branch, published, mainBranch, operation } = state;
-  const repository = GITHUB.exec(state.remoteUrl ?? "");
+  const repository = githubRepository(state);
   if (!branch || !repository || !published || mainBranch || operation)
     return null;
   if (state.ahead || state.incoming) return null;
   const name = branch.split("/").map(encodeURIComponent).join("/");
-  return `https://github.com/${repository[1]}/${repository[2]}/pull/new/${name}`;
+  return `https://github.com/${repository}/pull/new/${name}`;
 }
 
 export type Unticked = {

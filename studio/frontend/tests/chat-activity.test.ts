@@ -85,3 +85,18 @@ test("a streamed token hands back the same list, and a call that moves, ends or 
   assert.deepEqual(read([done, { ...open, result: "ok" }]).map((item) => item.state), ["done", "done"]);
   assert.deepEqual(read([done, open], false).map((item) => item.state), ["done", "stopped"]);
 });
+
+test("a call that moved to the background follows its task, and one whose call was edited away is still listed", () => {
+  const notice = "Output so far:\ntick\n[Started in the background as task bg-k3f9q2mx, and it keeps running. Do not start it again.\n- See its progress: background_task with {}]";
+  const [call, plain] = activity.chatToolActivity([turn("m", tool("terminal", { command: "npm test" }, notice), tool("terminal", { command: "ls" }, "ok"))]);
+  assert.deepEqual([call.task, plain.task], ["bg-k3f9q2mx", undefined]);
+  const task = { label: "bg-k3f9q2mx", kind: "terminal", command: "npm test", state: "running", exitCode: null, note: "" } as const;
+  const orphan = { ...task, label: "bg-aaaaaaaa" };
+  assert.deepEqual(activity.tasksWithoutCall([task, orphan, { ...orphan, state: "finished" }], [call, plain]), [orphan]);
+  const ends = [{}, { state: "stopped" }, { state: "finished", exitCode: 0 }, { state: "finished", exitCode: 3 }, { state: "finished", note: "Execution error: x" }, { state: "finished" }] as const;
+  assert.deepEqual(ends.map((end) => activity.taskActivityState({ ...task, ...end })), ["running", "stopped", "done", "failed", "failed", "done"]);
+});
+
+test("elapsed time keeps its width as it ticks", () => {
+  assert.deepEqual([0, 41.9, 65, 724, 7440].map(activity.formatElapsed), ["0s", "41s", "1m 05s", "12m 04s", "2h 04m"]);
+});

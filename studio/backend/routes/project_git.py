@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
-from core import project_files, project_git
+from core import project_files, project_git, project_pulls
 from loggers import get_logger
 from utils.account_context import is_owner_context, via_api_key_context
 
@@ -144,6 +144,17 @@ def get_state(project_id: str):
         return {"writable": True, "replying": _replying(project_id), **project_git.state(root)}
     except project_git.GitRefused as exc:
         return {"writable": False, "code": exc.code, "message": exc.detail}
+
+
+@router.get("/pulls")
+def get_pull_requests(project_id: str):
+    root = _root(project_id)
+    if not _may_write():
+        return {"pulls": None}
+    try:
+        return {"pulls": project_pulls.pull_requests(root)}
+    except project_git.GitRefused:
+        return {"pulls": None}
 
 
 @router.post("/commit")
