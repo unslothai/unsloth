@@ -525,6 +525,45 @@ def test_model_offload_sends_the_vae_back_when_the_first_frame_encode_raises():
     assert pipe.vae.__dict__["encode"] is _boom
 
 
+@pytest.mark.parametrize("first_frame", [False, True])
+def test_a_real_clip_that_fails_sends_its_transformer_back(monkeypatch, first_frame):
+    hooks = pytest.importorskip("accelerate.hooks")
+    from PIL import Image
+
+    from core.inference.diffusion_memory import offload_after_failed_render
+    from core.inference.video_i2v import first_frame_pipeline
+
+    torch, pipe = _tiny_wan_pipe()
+    onloaded = set()
+    pre_forward, init_hook = hooks.CpuOffload.pre_forward, hooks.CpuOffload.init_hook
+
+    def _on(hook, module, *args, **kwargs):
+        onloaded.add(type(module).__name__)
+        return pre_forward(hook, module, *args, **kwargs)
+
+    def _off(hook, module):
+        onloaded.discard(type(module).__name__)
+        return init_hook(hook, module)
+
+    monkeypatch.setattr(hooks.CpuOffload, "pre_forward", _on)
+    monkeypatch.setattr(hooks.CpuOffload, "init_hook", _off)
+    pipe.enable_model_cpu_offload(device = "cpu")
+    image = {"image": Image.new("RGB", (32, 32), (200, 40, 40))} if first_frame else {}
+
+    def _boom(*_):
+        raise RuntimeError("CUDA out of memory")
+
+    with first_frame_pipeline(pipe, "WanImageToVideoPipeline" if first_frame else None):
+        handle = pipe.transformer.blocks[0].register_forward_pre_hook(_boom)
+        with pytest.raises(RuntimeError, match = "out of memory"):
+            _render(torch, pipe, **image)
+        handle.remove()
+        assert "WanTransformer3DModel" in onloaded
+        offload_after_failed_render(pipe, "model")
+        assert not onloaded
+        _render(torch, pipe, **image)
+
+
 def test_availability_follows_the_module_not_a_reused_id(monkeypatch):
     """i2v_pipeline_available cached by id(diffusers). Once a replaced module is collected, its id can
     be handed to the next one, and the next module then inherits the first one's answer: a fake

@@ -6,10 +6,18 @@ import types
 
 import pytest
 
-from core.inference import diffusion_small_host, sd_cpp_args, sd_cpp_backend, sd_cpp_multigpu
+from core.inference import (
+    diffusion_small_host,
+    sd_cpp_args,
+    sd_cpp_backend,
+    sd_cpp_engine,
+    sd_cpp_multigpu,
+)
 from core.inference import video as v
 from core.inference import video_minimax_h3 as h3
 from utils import host_memory
+
+from ._sparse_file import extend_sparse
 
 GIB = 1024**3
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
@@ -257,3 +265,167 @@ def test_modules_on_the_cpu_need_a_build_that_keeps_their_repack(
     for module in ("--clip-on-cpu", "--vae-on-cpu"):
         assert ("--mmap" in image_host(8, offload = ("--offload-to-cpu", module))) is keeps_repack
     assert "--mmap" in image_host(8)
+
+
+@pytest.mark.parametrize("mode", ["auto", "balanced"])
+@pytest.mark.parametrize("host, swap", [(10, 0), (20, 0), (32, 4), (24, 16)])
+def test_h3_on_a_mac_keeps_the_encoder_on_the_gpu(mode, host, swap):
+    fit = _fit(AUTO, mode, host, swap = swap, accelerator = "metal")
+    assert fit.refusal is None and fit.flags == AUTO
+    assert "from the disk" in fit.notice
+    roomy = _fit(AUTO, mode, 40, accelerator = "metal")
+    assert roomy == h3.H3NativeFit(AUTO)
+
+
+def test_h3_on_a_mac_without_mapping_needs_ram_and_swap_for_the_weights():
+    assert _fit(AUTO, "balanced", 24, swap = 16, accelerator = "metal", mappable = False).flags == AUTO
+    assert "36.0 GiB" in _fit(AUTO, "auto", 24, accelerator = "metal", mappable = False).refusal
+
+
+def test_h3_on_a_mac_below_the_floor_is_refused():
+    fit = _fit(AUTO, "auto", 9.9, swap = 30, accelerator = "metal")
+    assert "needs about 10.0 GiB of free memory on a Mac" in fit.refusal
+    low = _fit(LOW_VRAM, "low_vram", 20, accelerator = "metal")
+    assert "Memory mode to Auto" in low.refusal
+    assert _fit(LOW_VRAM, "low_vram", 28, accelerator = "metal").flags == LOW_VRAM
+    swapping = _fit(LOW_VRAM, "low_vram", 24, swap = 16, accelerator = "metal")
+    assert swapping == h3.H3NativeFit(LOW_VRAM)
+
+
+@pytest.mark.parametrize("mode", ["auto", "balanced"])
+def test_h3_on_a_mac_counts_an_encoder_the_launch_puts_on_the_cpu(monkeypatch, mode):
+    monkeypatch.setattr(sd_cpp_args, "metal_text_encoder_flags", lambda: ["--clip-on-cpu"])
+    fit = _fit(AUTO, mode, 17, accelerator = "metal")
+    assert "needs about 27.0 GiB" in fit.refusal and "Set Memory mode" not in fit.refusal
+    roomy = _fit(AUTO, mode, 28, accelerator = "metal")
+    assert roomy.refusal is None and roomy.flags == AUTO
+
+
+def test_h3_on_a_mac_the_cpu_encoder_retry_is_fitted_again(monkeypatch):
+    inputs = h3.H3NativeFitInputs(
+        base_flags = AUTO,
+        accelerator = "metal",
+        check_gtt = False,
+        gtt_pci_slot = None,
+        device_name = None,
+        mappable = True,
+        **Q4,
+    )
+    runtime = types.SimpleNamespace(fit_inputs = inputs)
+    latched = []
+    monkeypatch.setattr(
+        sd_cpp_args, "metal_te_cpu_rung", lambda *a: not latched and not latched.append(1)
+    )
+    monkeypatch.setattr(
+        sd_cpp_args, "metal_text_encoder_flags", lambda: ["--clip-on-cpu"] if latched else []
+    )
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda *a, **k: 14 * GIB)
+    runs = []
+
+    def run(flags):
+        runs.append(flags)
+        if len(runs) == 1:
+            raise RuntimeError("unsupported op")
+        return "clip"
+
+    def render(ram):
+        latched.clear()
+        runs.clear()
+        monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (ram * GIB, 0))
+        return v._h3_one_shot_with_vram_retry(runtime, run, AUTO, threading.Event())
+
+    with pytest.raises(h3.H3NativeMemoryRefusal, match = "27.0 GiB"):
+        render(17)
+    assert len(runs) == 1
+    assert render(40) == "clip" and len(runs) == 2
+
+
+def test_h3_mac_launch_budget_follows_free_ram(monkeypatch):
+    inputs = h3.H3NativeFitInputs(
+        base_flags = AUTO,
+        accelerator = "metal",
+        check_gtt = False,
+        gtt_pci_slot = None,
+        device_name = None,
+        mappable = True,
+        **Q4,
+    )
+    runtime = types.SimpleNamespace(fit_inputs = inputs, vram_free_probe = lambda: None)
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda *a, **k: 14 * GIB)
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (17 * GIB, 0))
+    render = v._h3_launch_flags(runtime, list(AUTO), "auto")
+    assert render == list(AUTO)
+    out = v._h3_budgeted_launch_flags(runtime, render)
+    assert float(out[out.index("--max-vram") + 1]) == 12.0
+    monkeypatch.setattr(v, "_h3_metal_unified_free_bytes", lambda *a, **k: 48 * GIB)
+    out = v._h3_budgeted_launch_flags(runtime, render)
+    assert float(out[out.index("--max-vram") + 1]) == 46.0
+    resident = ["--diffusion-fa", "--max-vram", "-1"]
+    assert v._h3_budgeted_launch_flags(runtime, resident) == resident
+
+
+def test_metal_maps_weights_answers_what_a_launch_does(monkeypatch):
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV, raising = False)
+    tags = {"/new/sd-cli": "master-982-0518b34", "/old/sd-cli": "master-812-ea7f0c8"}
+    monkeypatch.setattr(sd_cpp_args, "_installed_sd_cpp_tag", tags.get)
+    maps = sd_cpp_args.metal_maps_weights
+    assert maps("/new/sd-cli") and maps(None, to_install = True)
+    assert not (maps("/old/sd-cli") or maps("/unknown/sd-cli") or maps(None))
+    monkeypatch.setenv(sd_cpp_args.SD_CPP_MMAP_ENV, "0")
+    assert not (maps("/new/sd-cli") or maps(None, to_install = True))
+
+
+def test_h3_advice_on_a_mac_has_the_same_floor(monkeypatch):
+    monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: True)
+    monkeypatch.setattr(sd_cpp_args, "metal_maps_weights", lambda *a, **k: True)
+    assert "disk" in h3.h3_gguf_host_advice(12 * GIB)
+    assert "does not fit" in h3.h3_gguf_host_advice(9 * GIB)
+
+
+@pytest.mark.parametrize("mode", ["auto", "balanced"])
+@pytest.mark.parametrize("ram, swap", [(24, 16), (17, 0)])
+def test_h3_load_on_a_mac_commits_no_cpu_encoder(monkeypatch, tmp_path, mode, ram, swap):
+    """The real load on Apple Silicon: main refused Balanced here after the download and moved Auto's encoder."""
+    sizes = {
+        "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf": 8.90,
+        h3.H3_QWEN_Q4: 16.97,
+        h3.H3_VIDEO_VAE: 4.98,
+        h3.H3_AUDIO_VAE: 0.43,
+    }
+
+    def fetch(_repo, wanted, *_a, **_k):
+        path = tmp_path / wanted.rsplit("/", 1)[-1]
+        with open(path, "wb") as f:
+            extend_sparse(f, int(sizes[wanted] * GIB))
+        return str(path)
+
+    binary = tmp_path / "sd-cli"
+    binary.write_text("", encoding = "utf-8")
+    helps = "stable-diffusion.cpp version master\n  --mmap\n  --ref-video\n  --max-vram\n  --stream-layers\n"
+    monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
+    monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: helps)
+    monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: False)
+    monkeypatch.setattr(sd_cpp_args, "mac_mmap_flags", lambda *a, **k: ["--mmap"])
+    monkeypatch.setattr(sd_cpp_backend, "ensure_h3_sd_cpp_binary", lambda **k: str(binary))
+    monkeypatch.setattr(sd_cpp_backend, "usable_or_recorded_failure", lambda b, *a: b)
+    monkeypatch.setattr(sd_cpp_engine.SdCppEngine, "version", lambda self, **k: "master")
+    target = types.SimpleNamespace(backend = "mps", device = "mps", dtype = None)
+    monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *a, **k: target)
+    monkeypatch.setattr(v, "_h3_resident_free_bytes", lambda *a, **k: ram * GIB)
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (ram * GIB, swap * GIB))
+    monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", fetch)
+    backend = v.VideoBackend()
+    backend._run_load_h3_native(
+        fam = v.detect_video_family("unsloth/MiniMax-H3-GGUF"),
+        token = None,
+        cancel_event = threading.Event(),
+        repo_id = "unsloth/MiniMax-H3-GGUF",
+        gguf_filename = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf",
+        memory_mode = mode,
+        local_files_only = True,
+    )
+    runtime = backend._state.pipe
+    assert runtime.fit_inputs.accelerator == "metal" and runtime.fit_inputs.mappable
+    flags = v._h3_launch_flags(runtime, list(runtime.offload_flags), mode)
+    assert flags == list(runtime.offload_flags) and "--clip-on-cpu" not in flags
