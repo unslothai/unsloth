@@ -1015,62 +1015,31 @@ test("adopting a migrated row never puts the Max marker on screen", async () => 
   );
 });
 
-const QWEN35 = "unsloth/Qwen3.5-9B-GGUF";
-const THINKING_SNAPSHOT = {
-  ...LEGACY_SNAPSHOT,
-  minP: 0,
-  presencePenalty: 1.5,
-};
-
-function seedThinkingRow(): void {
-  resetHttp({
-    ...BUILTIN_DEFAULT,
-    inferenceParamsByModel: { [QWEN35]: THINKING_SNAPSHOT },
-  });
+test("0.6 beside current values is the user's own and stays", async () => {
+  // The database upgrade moved the previous thinking defaults once, before any client read them.
+  const qwen35 = "unsloth/Qwen3.5-9B-GGUF";
+  const row = { ...LEGACY_SNAPSHOT, minP: 0, presencePenalty: 1.5 };
+  resetHttp({ ...BUILTIN_DEFAULT, inferenceParamsByModel: { [qwen35]: row } });
   seedActiveQwen({
-    params: {
-      ...useChatRuntimeStore.getState().params,
-      ...THINKING_SNAPSHOT,
-      checkpoint: QWEN35,
-    },
-    paramsByModel: { [QWEN35]: THINKING_SNAPSHOT },
+    params: { ...useChatRuntimeStore.getState().params, ...row, checkpoint: qwen35 },
+    paramsByModel: { [qwen35]: row },
   });
-}
-
-test("the previous thinking defaults move to the model card's", async () => {
-  seedThinkingRow();
 
   await adoptQwenDefaults();
 
-  assert.equal(serverRow(QWEN35).temperature, 1);
-  assert.equal(useChatRuntimeStore.getState().params.temperature, 1);
-});
-
-test("a temperature saved for the model survives a load and a reload", async () => {
-  seedThinkingRow();
-  settingsHttp.savedSampling = { temperature: 0.6 };
-
-  await adoptQwenDefaults();
-
-  assert.equal(serverRow(QWEN35).temperature, 0.6);
-  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
-
-  useChatRuntimeStore.setState({ settingsHydrated: false });
-  await useChatRuntimeStore.getState().hydratePersistedSettings();
-  await sleep(50);
-
-  assert.equal(serverRow(QWEN35).temperature, 0.6);
+  assert.equal(serverRow(qwen35).temperature, 0.6);
   assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
 });
 
 test("an unreadable saved default leaves the row alone", async () => {
-  seedThinkingRow();
+  resetHttp({ ...LEGACY_SETTINGS });
   settingsHttp.savedSampling = "unavailable";
+  seedActiveQwen();
 
   await adoptQwenDefaults();
 
-  assert.equal(serverRow(QWEN35).temperature, 0.6);
-  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
+  assert.equal(serverRow().temperature, 0.6);
+  assert.equal(serverRow().minP, 0.01);
 });
 
 test("a saved field is kept while the rest of the old defaults migrate", async () => {

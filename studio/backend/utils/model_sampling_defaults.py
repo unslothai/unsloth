@@ -60,12 +60,7 @@ def _fold(key: str) -> Optional[str]:
     return key.casefold()
 
 
-def _index(account) -> tuple[dict[str, dict], dict[str, Optional[dict]]]:
-    raw = _stored(account)
-    with _index_lock:
-        hit = _index_cache.get(account.account_id)
-        if hit is not None and hit[0] is raw:
-            return hit[1], hit[2]
+def _build_index(raw: Any) -> tuple[dict[str, dict], dict[str, Optional[dict]]]:
     exact: dict[str, dict] = {}
     folded: dict[str, Optional[dict]] = {}
     if isinstance(raw, dict):
@@ -78,6 +73,16 @@ def _index(account) -> tuple[dict[str, dict], dict[str, Optional[dict]]]:
             fold = _fold(key)
             if fold is not None:
                 folded[fold] = None if fold in folded else entry
+    return exact, folded
+
+
+def _index(account) -> tuple[dict[str, dict], dict[str, Optional[dict]]]:
+    raw = _stored(account)
+    with _index_lock:
+        hit = _index_cache.get(account.account_id)
+        if hit is not None and hit[0] is raw:
+            return hit[1], hit[2]
+    exact, folded = _build_index(raw)
     with _index_lock:
         _index_cache[account.account_id] = (raw, exact, folded)
     return exact, folded
@@ -111,7 +116,17 @@ def sampling_defaults_key(model_id: str) -> str:
 def saved_sampling_defaults(model_id: Optional[str]) -> dict[str, Any]:
     if not model_id or not isinstance(model_id, str):
         return {}
-    exact, folded = _index(current_account())
+    return _find(model_id, *_index(current_account()))
+
+
+def saved_sampling_in(raw: Any, model_id: str) -> dict[str, Any]:
+    """:func:`saved_sampling_defaults` on the stored value itself, for the database upgrade."""
+    return _find(model_id, *_build_index(raw))
+
+
+def _find(
+    model_id: str, exact: dict[str, dict], folded: dict[str, Optional[dict]]
+) -> dict[str, Any]:
     if not exact:
         return {}
     candidates = [model_id]

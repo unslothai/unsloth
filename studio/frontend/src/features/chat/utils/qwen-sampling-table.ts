@@ -14,9 +14,15 @@ export type QwenThinkingParams = {
 };
 
 // Boundary-anchored so "Qwen3.80" or "Qwen3.8B" do not match.
-const PRESENCE_BUMP_QWEN = /(?:^|[^a-z0-9])qwen3\.(?:5|6|8)(?:$|[^a-z0-9])/;
-const QWEN_NO_THINKING_PRESENCE = /(?:^|[^a-z0-9])qwen3\.(?:8|6[-_:\/]27b|5[-_:\/]397b(?:[-_]a17b)?)(?:$|[^a-z0-9])/;
-const QWEN35_397B = /(?:^|[^a-z0-9])qwen3\.5[-_:\/]397b(?:[-_]a17b)?(?:$|[^a-z0-9])/;
+const QWEN_CARD = /(?:^|[^a-z0-9])(qwen3\.[568])(?:[-_:\\/](\d+b))?(?![a-z0-9])/g;
+/** [temperature, presence penalty] with Thinking on, as each model card gives them; _QWEN_CARD_THINKING mirrors it. */
+const QWEN_CARD_THINKING: Record<string, readonly [number, number]> = {
+  "qwen3.5": [1.0, 1.5],
+  "qwen3.5-397b": [0.6, 0.0],
+  "qwen3.6": [1.0, 1.5],
+  "qwen3.6-27b": [1.0, 0.0],
+  "qwen3.8": [1.0, 0.0],
+};
 
 const OLLAMA_MANIFEST_REF_PREFIX = "ollama-manifest:";
 
@@ -63,8 +69,16 @@ function familyName(checkpoint: string): string {
   return parts.slice(Math.max(named.lastIndexOf(true), 0)).join("/");
 }
 
+/** The card's Thinking values for a name from familyName; null for any other family. */
+function qwenCardThinking(name: string): readonly [number, number] | null {
+  const family = MODEL_FAMILIES.find((pattern) => name.includes(pattern));
+  const card = [...name.matchAll(QWEN_CARD)].filter((match) => match[1] === family).at(-1);
+  if (!card) return null;
+  return QWEN_CARD_THINKING[`${card[1]}-${card[2]}`] ?? QWEN_CARD_THINKING[card[1]];
+}
+
 export function isPresenceBumpQwen(modelId: string): boolean {
-  return PRESENCE_BUMP_QWEN.test(familyName(modelId));
+  return qwenCardThinking(familyName(modelId)) !== null;
 }
 
 export function resolveQwenThinkingParams(
@@ -88,18 +102,11 @@ export function resolveQwenThinkingParams(
     return null;
   }
 
-  const needsPresencePenalty = PRESENCE_BUMP_QWEN.test(normalized);
-  if (needsPresencePenalty && thinkingOn) {
-    return {
-      temperature: QWEN35_397B.test(normalized) ? 0.6 : 1.0,
-      topP: 0.95,
-      topK: 20,
-      minP: 0.0,
-      presencePenalty: QWEN_NO_THINKING_PRESENCE.test(normalized) ? 0.0 : 1.5,
-    };
+  const card = qwenCardThinking(normalized);
+  if (!thinkingOn) {
+    const base = { temperature: 0.7, topP: 0.8, topK: 20, minP: 0.0 };
+    return card ? { ...base, presencePenalty: 1.5 } : base;
   }
-  const base = thinkingOn
-    ? { temperature: 0.6, topP: 0.95, topK: 20, minP: 0.0 }
-    : { temperature: 0.7, topP: 0.8, topK: 20, minP: 0.0 };
-  return needsPresencePenalty ? { ...base, presencePenalty: 1.5 } : base;
+  const base = { temperature: 0.6, topP: 0.95, topK: 20, minP: 0.0 };
+  return card ? { ...base, temperature: card[0], presencePenalty: card[1] } : base;
 }

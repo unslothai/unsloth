@@ -3,6 +3,7 @@
 
 """Precedence: UNSLOTH_SAMPLING_* pin, client value, model recommendation, then schema default."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -129,28 +130,18 @@ def test_qwen38_reuses_qwen36_sampling_defaults():
     }
 
 
-@pytest.mark.parametrize(
-    "model_id, thinking, expected",
-    [
-        ("unsloth/Qwen3.5-4B-GGUF", True, (1.0, 0.95, 1.5)),
-        ("qwen3.5:397b", True, (0.6, 0.95, 0.0)),
-        ("qwen3.6:27b", True, (1.0, 0.95, 0.0)),
-        ("ollama-manifest:%2Flibrary%2Fqwen3.6%2F27b", True, (1.0, 0.95, 0.0)),
-        ("qwen3.6:27b", False, (0.7, 0.8, 1.5)),
-        ("unsloth/Qwen3.5-397B-A17B-GGUF", True, (0.6, 0.95, 0.0)),
-        ("unsloth/Qwen3.6-35B-A3B-MTP-GGUF", True, (1.0, 0.95, 1.5)),
-        ("unsloth/Qwen3.6-27B-MTP-GGUF", True, (1.0, 0.95, 0.0)),
-        ("unsloth/Qwen3.8-27B-GGUF", True, (1.0, 0.95, 0.0)),
-        ("unsloth/Qwen3.8-Flash-Next-GGUF", True, (1.0, 0.95, 0.0)),
-        ("unsloth/Qwen3.8-27B-GGUF", False, (0.7, 0.8, 1.5)),
-        ("unsloth/Qwen3-8B-GGUF", True, (0.6, 0.95, 0.0)),
-    ],
+# The chat page's table is tested on the same file (qwen38-sampling-defaults.test.ts).
+_QWEN_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "qwen_thinking_sampling.json").read_text(encoding = "utf-8")
 )
-def test_qwen_thinking_sampling_follows_the_model_card(model_id, thinking, expected):
-    effective = resolve_effective_sampling(model_id, _all_omitted(), thinking = thinking)
 
-    assert (effective["temperature"], effective["top_p"], effective["presence_penalty"]) == expected
-    assert (effective["top_k"], effective["min_p"]) == (20, 0.0)
+
+@pytest.mark.parametrize("case", _QWEN_CASES, ids = lambda case: case["model"])
+def test_qwen_thinking_sampling_follows_the_model_card(case):
+    fields = ("temperature", "top_p", "top_k", "min_p", "presence_penalty")
+    for thinking, expected in ((True, case["thinking"]), (False, case["nonThinking"])):
+        effective = resolve_effective_sampling(case["model"], _all_omitted(), thinking = thinking)
+        assert [effective[field] for field in fields] == expected
 
 
 def test_repetition_penalty_not_auto_recommended(monkeypatch):
