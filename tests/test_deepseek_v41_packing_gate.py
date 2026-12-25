@@ -825,11 +825,11 @@ def test_rows_keep_their_width_where_a_table_follows_them(monkeypatch):
     widths = []
     model.model.layers[0].register_forward_pre_hook(lambda m, args: widths.append(args[0].shape[1]))
 
-    def width():
+    def width(mask = mask):
         model(input_ids = ids, attention_mask = mask, use_cache = False)
         return widths.pop()
 
-    assert width() == 24
+    assert width() == width(mask.float()) == 24
     with monkeypatch.context() as patch:
         patch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
         assert width() == 23

@@ -2556,7 +2556,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         ):
             return None
         if attention_mask is not None and attention_mask.dim() == 2:
-            lengths = attention_mask.sum(1).tolist()
+            lengths = attention_mask.bool().sum(1).tolist()
         else:
             lengths = [seqlen] * bsz
         return [(row, 0, length) for row, length in enumerate(lengths) if length] or None
