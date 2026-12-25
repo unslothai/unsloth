@@ -151,6 +151,7 @@ def saving(monkeypatch, tmp_path):
             return records.get("commit_info", "commit-info")
 
     env = dict(
+        IS_KAGGLE_ENVIRONMENT = False,
         os = os,
         json = json,
         sys = sys,
@@ -216,6 +217,8 @@ def saving(monkeypatch, tmp_path):
         "_refuse_unsaveable_text_core",
         "_assert_merge_has_adapter_layers",
         "_cast_state_dict_16bit",
+        "_in_ram",
+        "_temporary_merge_parent",
         "_requests_float32",
         "_collect_garbage",
         # Real code: a non-LFM3-Audio save leaves config.json alone and pushes nothing extra.

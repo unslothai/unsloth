@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
@@ -49,17 +49,23 @@ export function EditsBridge() {
 export function Counts({
   added,
   removed,
+  zeros = false,
   className,
-}: { added: number; removed: number; className?: string }) {
+}: { added: number; removed: number; zeros?: boolean; className?: string }) {
+  const locale = useLocale();
   if (!added && !removed) return null;
   return (
-    <span className={cn("shrink-0 text-xs tabular-nums", className)}>
-      {added ? (
-        <span className="text-emerald-700 dark:text-emerald-400">+{added}</span>
+    <span dir="ltr" className={cn("shrink-0 text-xs tabular-nums", className)}>
+      {added || zeros ? (
+        <span className="text-emerald-700 dark:text-emerald-400">
+          +{added.toLocaleString(locale)}
+        </span>
       ) : null}
-      {added && removed ? " " : null}
-      {removed ? (
-        <span className="text-red-700 dark:text-red-400">−{removed}</span>
+      {(added && removed) || zeros ? " " : null}
+      {removed || zeros ? (
+        <span className="text-red-700 dark:text-red-400">
+          −{removed.toLocaleString(locale)}
+        </span>
       ) : null}
     </span>
   );

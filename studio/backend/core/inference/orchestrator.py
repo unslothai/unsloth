@@ -4250,7 +4250,7 @@ class InferenceOrchestrator:
                 messages_without_unpriced_media,
             )
             from core.inference.llama_cpp import (
-                _archive_is_degraded,
+                _archive_known_degraded,
                 _can_reset_epoch,
                 _fit_without_reset,
                 _memory_tool_withheld,
@@ -4310,7 +4310,7 @@ class InferenceOrchestrator:
                     recalled_message_ids = _epoch_recall_ids,
                     turn_record = _turn_record.preview(),
                     checkpoint_source = _request_branch,
-                    can_reset = lambda: not _archive_is_degraded(),
+                    can_reset = lambda: not _archive_known_degraded(),
                     searchable = "search_conversation"
                     in {(tool.get("function") or {}).get("name") for tool in active_tools or ()},
                     force_reset = True,

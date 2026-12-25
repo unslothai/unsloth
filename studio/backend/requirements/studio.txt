@@ -9,7 +9,8 @@ uvicorn==0.52.1; python_version >= "3.10"
 uvicorn==0.39.0; python_version < "3.10"
 pydantic==2.13.4
 packaging==26.3
-matplotlib==3.10.9
+matplotlib==3.10.9; sys_platform != "win32"  # Windows: see extras.txt
+pillow>=8; sys_platform == "win32"  # the backend opens pictures with it; matplotlib brings it elsewhere
 # Held at 2.3.3 rather than the 3.0.x line: single-env/constraints.txt pins
 # pandas==2.3.3, and 2.3.3 is also the newest release that still installs on
 # 3.9. Bump both together. Windows on ARM is the exception: win_arm64 pandas wheels
@@ -44,10 +45,7 @@ ddgs==9.14.4; python_version >= "3.10"
 ddgs==9.8.0; python_version < "3.10"
 # Web search needs primp. Smart App Control refuses 2.0.3 (2026-12-24): try a newer one on Windows before raising this.
 primp==2.0.2; python_version >= "3.10" and sys_platform == "win32"
-cryptography>=42.0.0; sys_platform != "win32" or platform_machine != "ARM64"
-# Windows on ARM: 46.0.7 has no win_arm64 wheel and its sdist needs Rust. Matches
-# constraints.txt, which a plain pip install of the extra never reaches.
-cryptography>=42.0.0,<=46.0.3; sys_platform == "win32" and platform_machine == "ARM64"
+cryptography>=42.0.0
 httpx>=0.27.0
 websockets>=15.0.1
 # zstd request bodies (TypeSafe SDK clients compress JSON of 1 KB or more); stdlib on 3.14.

@@ -373,11 +373,19 @@ def _free_bytes(device: Any) -> Optional[int]:
         return None
 
 
+def _limited_free_bytes(device: Any) -> Optional[int]:
+    """``_free_bytes`` less what a Radeon card's limit keeps from PyTorch: a decode planned past it is refused memory."""
+    from .rocm_card_room import over_limit_bytes
+
+    free = _free_bytes(device)
+    return None if free is None else max(0, free - over_limit_bytes(device))
+
+
 def decode_free_bytes(device: Any, logger: Any = None) -> Optional[int]:
-    """``_free_bytes`` for a decode about to run. On a shared-memory AMD GPU under Windows the driver counts what is
+    """``_limited_free_bytes`` for a decode about to run. On a shared-memory AMD GPU under Windows the driver counts what is
     in use twice and reads 0 with tens of GB left; there the Windows counters may raise the figure. Only decodes ask:
     the request guard and the LTX-2.5 encoder's cache release keep the driver's reading."""
-    free = _free_bytes(device)
+    free = _limited_free_bytes(device)
     if getattr(device, "type", str(device).split(":")[0]) != "cuda":
         return free
     try:
@@ -848,7 +856,7 @@ def _make_rocm_room(pipe: Any, device: Any, want: int, free: int, logger: Any) -
             return free, None
         repin = _free_decode_cache_before_repin(restore, device, logger)
         torch.cuda.empty_cache()  # whole segments back, so the decode's largest allocation maps
-        now = _free_bytes(device)
+        now = _limited_free_bytes(device)
         return free if now is None else now, repin
     except Exception as exc:  # noqa: BLE001 - the decode picks a plan for what is free
         if logger is not None:
@@ -1239,7 +1247,7 @@ def install_untiled_decode(
         device = _decode_device(vae, z)
         if _uses_measured_margin(family, shape, itemsize, device):
             # the wide tiles this card decoded in before the measured allowance, not the small stock ones
-            plan, _ = _natural(shape, itemsize, device, need, _free_bytes(device))
+            plan, _ = _natural(shape, itemsize, device, need, _limited_free_bytes(device))
             if plan[0] == "wide":
                 return _run(z, args, kwargs, plan, need, used)
         out = decode(z, *args, **kwargs)

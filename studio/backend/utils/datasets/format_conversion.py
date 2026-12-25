@@ -6,6 +6,8 @@
 import contextvars
 import functools
 import os
+import re
+import sys
 from itertools import islice, repeat
 from numbers import Number
 
@@ -1145,7 +1147,7 @@ def _refuse_hub_playlist(local_path, name):
     except OSError:
         return local_path  # unreadable: the decoder reports it
     if head.startswith(_PLAYLIST_HEADS):
-        raise ValueError(f"Video '{name}' is a playlist or text document, not a video file.")
+        raise ValueError(f"'{name}' is a playlist or text document, not a media file.")
     return local_path
 
 
@@ -1269,7 +1271,10 @@ def _own_video_part(
     resolved = hub.resolve(video) if hub is not None else None
     if resolved is not None:
         return resolved
-    return _own_image_path(video, account)
+    opened = [] if account.is_owner else list(_opened_paths(video))
+    for path in opened or [video]:
+        _own_image_path(path, account)
+    return video
 
 
 def own_message_videos(
@@ -1301,27 +1306,88 @@ def own_message_videos(
     return rows
 
 
-def _message_image_path(value):
-    """The local file a messages-row image value names, else None (decoded images, bytes, URLs)."""
+_AUDIO_KEYS = ("audio", "audio_url")
+_VIDEO_KEYS = ("video", "video_url", "input_video")
+_PART_MEDIA_KEYS = ("image", "image_url", *_VIDEO_KEYS, *_AUDIO_KEYS)
+# Only the MLX collator opens clips from a column beside the messages.
+_READS_VIDEO_COLUMNS = sys.platform == "darwin"
+_PROTOCOL = re.compile(r"[A-Za-z0-9+.-]{2,}:|subfile,")
+
+
+def _refuse_media(path):
+    from utils.security.dataset_media import MediaPathRefused
+    raise MediaPathRefused(f"Dataset media path is not readable by this account: {path}")
+
+
+def _file_uri_path(uri):
+    """The file a ``file://`` URI names; must stay equal to unsloth_zoo's resolve_file_uri_to_path."""
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
+
+    parsed = urlparse(uri)
+    host, path = parsed.netloc, parsed.path
+    if len(host) == 2 and host[0].isalpha() and host[1] in ":|":
+        host, path = "", f"/{host}{path}"
+    if host not in ("", "localhost"):
+        return uri
+    return url2pathname(path) or uri
+
+
+def _opened_paths(text, audio = False):
+    """Exact text only: the collator does not trim or lowercase, so any other spelling of a URL is a file name."""
+    if text.startswith(("http://", "https://")):
+        return
+    # Windows folds `..` even after a missing folder.
+    if text.startswith("data:") and ".." not in text:
+        if audio:
+            _refuse_inline_playlist(text)
+        return
+    path = _file_uri_path(text) if text.startswith("file://") else text
+    if _PROTOCOL.match(path):
+        _refuse_media(text)
+    yield path
+    # ffmpeg opens the rest of the URI undecoded.
+    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
+        yield text[7:]
+
+
+def _refuse_inline_playlist(uri):
+    import base64
+    payload = re.match(r"data:[^,]*;base64,((?:[A-Za-z0-9+/]{4}){1,16})", uri)
+    if payload is None or base64.b64decode(payload.group(1)).startswith(_PLAYLIST_HEADS):
+        _refuse_media(uri[:64])
+
+
+def _local_media_paths(value, audio = False):
+    if isinstance(value, (list, tuple)):
+        if audio and value and isinstance(value[0], (int, float)):
+            return
+        for item in value:
+            yield from _local_media_paths(item, audio)
+        return
     if isinstance(value, dict):
-        if value.get("bytes"):
-            return None
-        value = value.get("url") or value.get("path")
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    lowered = text.lower()
-    if lowered.startswith(("http://", "https://", "data:")):
-        return None
-    if lowered.startswith("file://"):
-        from urllib.parse import unquote, urlparse
-        return unquote(urlparse(text).path)
-    return text
+        yield from _local_media_paths(value.get("url"), audio)
+        yield from _local_media_paths(value.get("video"), audio)
+        if not audio and isinstance(value.get("bytes"), str):
+            yield from _local_media_paths(value["bytes"])
+        # `path` is opened unless embedded `array` (audio) or `bytes` (image) is what the collator reads.
+        array = value.get("array")
+        if audio and isinstance(array, str):
+            yield from _local_media_paths(array, audio)
+        elif not (array is not None if audio else value.get("bytes")):
+            path = value.get("path")
+            if isinstance(path, bytes):
+                path = os.fsdecode(path)
+                if _PROTOCOL.match(path):
+                    _refuse_media(path)
+            yield from _local_media_paths(path, audio)
+        return
+    if isinstance(value, str) and value.strip():
+        yield from _opened_paths(value, audio)
 
 
-def require_own_message_images(rows) -> None:
-    """Managed accounts: every local image a messages row names must be one the account may read.
-    The vision collator opens these strings itself, outside the typed media and flat-column checks."""
+def require_own_message_images(rows, videos_checked = False) -> None:
+    """Managed accounts: the vision collator opens messages-row files itself, outside the typed media checks."""
     from utils.account_context import current_account
 
     account = current_account()
@@ -1330,20 +1396,47 @@ def require_own_message_images(rows) -> None:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        values = []
-        for key in ("images", "image"):
-            cell = row.get(key)
-            values.extend(cell if isinstance(cell, list) else [cell])
-        messages = row.get("messages")
-        for message in messages if isinstance(messages, list) else []:
-            content = message.get("content") if isinstance(message, dict) else None
-            for part in content if isinstance(content, list) else []:
-                if isinstance(part, dict):
-                    values.extend(part.get(key) for key in ("image", "image_url"))
-        for value in values:
-            path = _message_image_path(value)
-            if path is not None:
+        values = [(key, row.get(key)) for key in ("images", "image", "audio")]
+        if isinstance(row.get("images"), dict):
+            values.append(("images", list(row["images"])))
+        bare_video = False
+        for column in ("messages", "conversations", "prompt", "completion"):
+            messages = row.get(column)
+            bare_video = bare_video or (
+                column in ("prompt", "completion") and isinstance(messages, str)
+            )
+            for message in messages if isinstance(messages, list) else []:
+                content = message.get("content") if isinstance(message, dict) else None
+                for part in content if isinstance(content, list) else []:
+                    if not isinstance(part, dict):
+                        continue
+                    checked = (
+                        videos_checked and column == "messages" and part.get("type") == "video"
+                    )
+                    bare_video = bare_video or (
+                        part.get("type") in _VIDEO_KEYS
+                        and all(part.get(key) is None for key in _VIDEO_KEYS)
+                    )
+                    values.extend(
+                        (key, part.get(key))
+                        for key in _PART_MEDIA_KEYS
+                        if not (checked and key == "video")
+                    )
+                    clip = part.get("audio")
+                    if part.get("type") == "audio" and (
+                        clip is None or (isinstance(clip, str) and not clip)
+                    ):
+                        values.extend(("audio", part.get(key)) for key in ("path", "url"))
+        if _READS_VIDEO_COLUMNS:
+            values.append(("videos", row.get("videos")))
+            if bare_video:
+                values.append(("video", row.get("video")))
+        for key, value in values:
+            audio = key in _AUDIO_KEYS
+            for path in _local_media_paths(value, audio):
                 _own_image_path(path, account)
+                if audio:
+                    _refuse_hub_playlist(path, path)
 
 
 def convert_video_to_vlm_format(

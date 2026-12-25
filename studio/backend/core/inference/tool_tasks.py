@@ -226,7 +226,7 @@ class ToolTask:
         a background task. False: the drain goes on as it always did, and returns the normal result
         if the process ended meanwhile. Stop, the notice's room, the caps and the exit are all
         decided here, under the lock the caller's Stop also takes."""
-        from .tools import _model_text_fits
+        from .tools import _model_text_fits, _request_result_room
 
         with self.lock:
             label = _new_label()
@@ -254,6 +254,8 @@ class ToolTask:
         if self.on_handoff is not None:
             # Before the reply moves on: a next call in this folder would share what changed so far.
             self.on_handoff()
+        # Asked while the reply still waits: the room for the end of the output is that of this call.
+        _request_result_room()
         self.handed_off.set()
         return True
 
