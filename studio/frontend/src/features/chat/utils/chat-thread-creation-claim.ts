@@ -5,7 +5,6 @@
 export type ThreadCreationClaim = {
   projectId: string | null;
   incognito: boolean;
-  /** Memory was switched off before the first message. */
   memoryOff?: boolean;
   modelId: string;
   modelGgufVariant: string | null;

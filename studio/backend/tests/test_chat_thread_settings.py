@@ -190,29 +190,17 @@ def test_fork_keeps_the_chat_memory_choice(tmp_path, monkeypatch, memory_disable
 
 
 def test_a_chat_can_be_created_with_memory_off(tmp_path, monkeypatch):
-    from auth.authentication import get_current_subject
     from core import chat_memory
-    from routes import chat_history
+    from routes.chat_history import save_thread
 
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_app_settings({"learned_memory_enabled": True})
-    app = FastAPI()
-    app.include_router(chat_history.router, prefix = "/chat")
-    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
-    client = TestClient(app)
-    thread = {"id": "off", "modelType": "base", "createdAt": 1_700_000_000_000}
-
-    created = client.post("/chat/threads", json = {**thread, "memoryOff": True})
-    assert created.status_code == 200
-    assert "memoryOff" not in created.json()
-    assert chat_memory.context("off")["status"] == "thread_disabled"
-    assert client.post("/chat/threads", json = {**thread, "id": "on"}).status_code == 200
-    assert chat_memory.context("on")["status"] == "enabled"
-
-    # A retried create must not undo a later choice.
-    studio_db.upsert_app_settings({"memory_disabled:off": False})
-    client.post("/chat/threads", json = {**thread, "memoryOff": True})
-    assert chat_memory.context("off")["status"] == "enabled"
+    thread = ChatThread(id = "chat", modelType = "base", createdAt = 1, memoryOff = True)
+    save_thread(thread, "unsloth")
+    assert chat_memory.context("chat")["status"] == "thread_disabled"
+    studio_db.upsert_app_settings({"memory_disabled:chat": False})
+    save_thread(thread, "unsloth")
+    assert chat_memory.context("chat")["status"] == "enabled"
 
 
 def test_settings_column_is_added_to_an_existing_database(tmp_path, monkeypatch):

@@ -78,7 +78,6 @@ export interface ThreadRecord {
   scheduledTaskId?: string | null;
   sleepUntil?: number | null;
   sleepEvent?: "run" | null;
-  /** Sent only when creating the chat, so memory is off before its first reply; never returned. */
   memoryOff?: boolean;
   /** this chat's own settings, applied when it is opened; absent means the global ones. */
   settings?:

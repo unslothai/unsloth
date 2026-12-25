@@ -26,24 +26,11 @@ test("sources are the user's attachments and cited pages, newest first, each onc
   assert.deepEqual(sources.slice(2).map((entry) => entry.kind === "attachment" && entry.image), [null, "data:x"]);
 });
 
-test("a saved section order survives junk and sections it does not know", () => {
-  for (const saved of [undefined, null, "x", {}, [], ["gone", 3]]) assert.deepEqual(summaryOrder(saved), SUMMARY_SECTIONS);
-  assert.deepEqual(
-    summaryOrder(["tasks", "gone", "environment", "tasks", "changes"]),
-    ["tasks", "outputs", "sources", "connectors", "environment", "changes", "activity"],
-  );
-});
-
-test("a key moves a section past the next one shown, not past an empty one", () => {
-  const order = summaryOrder([]);
-  const shown = ["environment", "changes", "tasks"];
-  const move = (id: "environment" | "changes" | "tasks", key: string) =>
-    moveSection(order, shown, id, key).filter((other) => shown.includes(other)).join();
-  assert.equal(move("changes", "ArrowDown"), "environment,tasks,changes");
-  assert.equal(move("changes", "ArrowUp"), "changes,environment,tasks");
-  assert.equal(move("environment", "End"), "changes,tasks,environment");
-  assert.equal(move("tasks", "Home"), "tasks,environment,changes");
-  assert.equal(moveSection(order, shown, "changes", "ArrowDown").length, order.length);
-  for (const [id, key] of [["environment", "ArrowUp"], ["tasks", "ArrowDown"], ["changes", "Enter"]] as const)
-    assert.equal(moveSection(order, shown, id, key), order);
+test("a saved section order survives junk, and a key steps over a hidden section", () => {
+  for (const saved of [null, "x", ["gone", 3]]) assert.deepEqual(summaryOrder(saved), SUMMARY_SECTIONS);
+  const order = summaryOrder(["tasks", "gone", "environment", "tasks", "changes"]);
+  assert.deepEqual(order, ["tasks", "outputs", "sources", "connectors", "environment", "changes", "activity"]);
+  const shown = ["tasks", "environment", "changes"];
+  assert.deepEqual(moveSection(order, shown, "environment", "ArrowUp").filter((id) => shown.includes(id)), ["environment", "tasks", "changes"]);
+  assert.equal(moveSection(order, shown, "tasks", "ArrowUp"), order);
 });

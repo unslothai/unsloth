@@ -42,7 +42,6 @@ export type ToolActivity = {
   action?: string;
   files?: string[];
   delta?: [number, number];
-  /** The label of the background task this call became. */
   task?: string;
   state: ActivityState;
 };
@@ -358,7 +357,7 @@ export function taskActivityState(task: TaskLike): ActivityState {
   return task.exitCode || task.note ? "failed" : "done";
 }
 
-/** Tasks no listed call started: editing a message drops the call, but the task keeps running. */
+/** Editing a message drops the call, but its task keeps running. */
 export function tasksWithoutCall<T extends TaskLike>(
   tasks: readonly T[],
   calls: readonly Pick<ToolActivity, "task">[],
@@ -367,7 +366,6 @@ export function tasksWithoutCall<T extends TaskLike>(
   return tasks.filter((task) => task.state === "running" && !listed.has(task.label));
 }
 
-/** "41s", "1m 05s", "2h 04m". */
 export function formatElapsed(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   if (total < 60) return `${total}s`;

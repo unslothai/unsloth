@@ -102,7 +102,6 @@ export type ActivityEntry = Pick<
   tool?: string;
   text?: string;
   since?: number;
-  /** Seconds. A call has it only while this page saw it run. */
   took?: number;
   stop?: () => Promise<unknown>;
   open?: () => void;

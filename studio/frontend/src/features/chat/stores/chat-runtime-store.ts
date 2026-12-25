@@ -3549,7 +3549,7 @@ type ChatRuntimeStore = {
   activeProjectId: string | null;
   /** Lives only in memory, never studio.db, so a refresh always exits incognito. */
   incognito: boolean;
-  /** Unsent chats with memory switched off: "" for the new chat, else a comparison's pair id. */
+  /** Unsent chats with memory off: "" for the new chat, else a comparison's pair id. */
   draftMemoryOff: readonly string[];
   settingsPanelOpen: boolean;
   editingMessageId: string | null;
@@ -6539,7 +6539,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           ? clearDraftChatSettings(state)
           : {}),
         chatFullAccessPendingRunId: null,
-        // The new chat took its choice when it was created, so the next one starts fresh.
         ...(activeThreadId || state.activeThreadId
           ? { draftMemoryOff: state.draftMemoryOff.filter(Boolean) }
           : {}),

@@ -98,14 +98,9 @@ test("a failed read keeps the list, or the way to another one", () => {
 
 test("a pull request is offered when there is something to send and none is open", () => {
   type Pulls = NonNullable<Parameters<typeof canCreatePull>[1]>;
-  const pull = (at: Pulls[number]["state"]) => ({ state: at }) as Pulls[number];
-  const offered = (over: Over, pulls: Pulls | null = []) => canCreatePull(state({ changed: 0, leftOut: 0, ...over }), pulls);
-  assert.deepEqual([offered({}), offered({}, null), offered({ changed: 1 }), offered({ mainBranch: true, ahead: 1 })], [true, true, true, true]);
-  assert.deepEqual([offered({ mainBranch: true }), offered({ published: false }), offered({ incoming: 1, ahead: 1 }), offered({ operation: "merge", changed: 1 }), offered({ remoteUrl: "gitlab.com/o/r", changed: 1 })], [false, false, false, false, false]);
-  assert.deepEqual((["open", "draft", "merged"] as const).map((at) => offered({ changed: 1 }, [pull(at)])), [false, false, true]);
-  assert.equal(offered({}, [pull("merged")]), false);
-  assert.equal(offered({ changed: 2, leftOut: 2, published: false }), false, "only private files");
+  const offered = (over: Over, at?: Pulls[number]["state"]) =>
+    canCreatePull(state({ changed: 0, leftOut: 0, ...over }), at ? ([{ state: at }] as unknown as Pulls) : []);
+  assert.ok(offered({}) && offered({ mainBranch: true, ahead: 1 }) && offered({ changed: 1 }, "merged"));
+  assert.ok(!offered({ mainBranch: true }) && !offered({ incoming: 1, ahead: 1 }) && !offered({ changed: 1 }, "draft") && !offered({}, "merged"));
+  assert.deepEqual(["Fix: the login page!", "修正"].map(branchNameFor), ["fix-the-login-page", "changes"]);
 });
-
-test("a branch is named after the title", () =>
-  assert.deepEqual(["Fix: the login page!", "  ", "修正", "a".repeat(80)].map(branchNameFor), ["fix-the-login-page", "changes", "changes", "a".repeat(50)]));

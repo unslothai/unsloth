@@ -22,7 +22,6 @@ function save(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Blocked storage: kept until the page reloads.
   }
 }
 
@@ -31,7 +30,6 @@ const savedDismissed = load(DISMISSED_KEY);
 export const usePullStore = create<{
   kind: PullKind;
   dismissed: string[];
-  /** The project whose pull request is being written. */
   writing: string | null;
 }>(() => ({
   kind: PULL_KINDS.find((kind) => kind === load(KIND_KEY)) ?? "create",

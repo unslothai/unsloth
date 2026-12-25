@@ -48,7 +48,6 @@ async function latest(projectId: string): Promise<GitState> {
   return state;
 }
 
-/** Reads the state again before each step, so a retry goes on from the step that failed. */
 async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ url: string; made: boolean }> {
   let state = await latest(projectId);
   if (state.mainBranch) await gitSwitch(projectId, { name: draft.branch, create: true });
@@ -66,7 +65,7 @@ async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ 
     const { url } = await createPullRequest(projectId, { title, body, draft: kind === "draft", branch, head });
     return { url, made: true };
   } catch (error) {
-    // No GitHub CLI, or it is not signed in: the branch is pushed, so GitHub's own page can finish it.
+    // No signed-in GitHub CLI: the branch is pushed, so GitHub's page can finish it.
     if ((error as { code?: string }).code === "gh") return { url: page, made: false };
     throw error;
   }
@@ -160,7 +159,6 @@ function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullK
 export function CreatePullDialog() {
   const projectId = usePullStore((state) => state.writing);
   const kind = usePullStore((state) => state.kind);
-  // Kept through the close animation.
   const [shown, setShown] = useState(projectId);
   if (projectId && projectId !== shown) setShown(projectId);
   const close = () => usePullStore.setState({ writing: null });

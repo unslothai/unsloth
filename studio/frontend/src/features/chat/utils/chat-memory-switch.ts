@@ -10,13 +10,13 @@ import { useContextReportStore } from "../stores/context-report-store";
 import { ensureStoredChatThread, listStoredChatThreads } from "./chat-history-storage";
 import { refreshContextUsage } from "./refresh-context-usage";
 
-/** The chat on screen: no `threadId` until it is created. A comparison is one chat made of two threads. */
+/** No `threadId` until the chat is created. */
 export type MemoryChat = { threadId?: string; pairId?: string };
 
 async function createdThreads({ threadId, pairId }: MemoryChat): Promise<string[]> {
   if (pairId) return (await listStoredChatThreads({ pairId })).map(({ id }) => id);
   if (!threadId) return [];
-  // The first message can still be saving the chat, and the server only takes this for a saved one.
+  // The server only takes this for a saved chat, and the first message can still be saving it.
   await ensureStoredChatThread(threadId);
   return [threadId];
 }
@@ -24,7 +24,6 @@ async function createdThreads({ threadId, pairId }: MemoryChat): Promise<string[
 const threadQuery = (threadId: string) =>
   new URLSearchParams({ thread_id: threadId }).toString();
 
-/** `thread_enabled` covers every pane, and a new chat's choice that has no thread to live on yet. */
 export async function loadChatMemory(
   chat: MemoryChat,
   projectId: string | null,
@@ -63,7 +62,6 @@ export async function turnMemoryOffForChat(chat: MemoryChat): Promise<void> {
   recount();
 }
 
-/** Resolves to an undo when this switched memory on for the whole account, not just this chat. */
 export async function turnMemoryOn(
   chat: MemoryChat,
   before: Pick<LearnedMemory, "enabled" | "thread_enabled">,

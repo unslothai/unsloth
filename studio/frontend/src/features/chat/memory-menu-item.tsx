@@ -17,13 +17,12 @@ import {
   turnMemoryOn,
 } from "./utils/chat-memory-switch";
 
-// Off is for this chat; Settings turns memory off everywhere. On also turns it on everywhere if it was off.
+// Off is for this chat; on also turns memory on everywhere if it was off.
 export function MemoryMenuItem({
   threadId,
   pairId,
   temporary,
 }: {
-  /** Unset until the chat is created; an unsent chat carries its choice into the first send. */
   threadId?: string;
   pairId?: string;
   temporary?: boolean;
@@ -45,7 +44,6 @@ export function MemoryMenuItem({
       cancelled = true;
     };
   }, [threadId, pairId, projectId, incognito]);
-  // A project that has memory off wins over both switches.
   const projectOff = memory?.project_mode === "off";
   const on =
     !incognito &&

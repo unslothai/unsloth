@@ -235,7 +235,7 @@ class ChatThread(BaseModel):
     sleepUntil: Optional[SqliteInt] = None
     sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
-    # Create only: memory is off in this chat before its first reply can read or save any.
+    # Create only, so memory is off before the first reply.
     memoryOff: bool = Field(default = False, exclude = True)
 
     @field_serializer("settings")

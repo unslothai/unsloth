@@ -21,7 +21,6 @@ _FOLDERS = (
     if os.name == "nt"
     else ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin")
 )
-# A fork's pull requests are listed by the repository it was forked from.
 _QUERY = """
 query($owner: String!, $name: String!, $branch: String!) {
   repository(owner: $owner, name: $name) { ...pulls parent { ...pulls } }
@@ -123,7 +122,6 @@ def _public(pull: dict) -> dict:
 
 
 def pull_requests(root: str) -> Optional[list[dict]]:
-    """The branch's open pull requests, or its latest one. None when GitHub could not be asked."""
     gh = _gh()
     if not gh:
         return None
@@ -146,7 +144,6 @@ def pull_requests(root: str) -> Optional[list[dict]]:
 
 
 def create(root: str, title: str, body: str, draft: bool, branch: str, head: str) -> dict:
-    """Open a pull request for a pushed branch, in the repository a fork came from if it is one."""
     repo = project_git.open_repo(root)
     found = _head(repo)
     if (

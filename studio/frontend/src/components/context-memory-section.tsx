@@ -15,7 +15,7 @@ const OFF_REASONS = {
 } as const;
 const ROW = "px-3 py-2";
 
-/** Reads on mount, so the closed heading can say how many there are; `load` must be referentially stable. */
+/** `load` must be referentially stable. */
 export function ContextMemorySection({
   title,
   load,

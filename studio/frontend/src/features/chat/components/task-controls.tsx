@@ -20,7 +20,7 @@ import {
 import { formatElapsed } from "../lib/activity";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 
-/** `since` is this computer's time, in ms: Studio can run on one whose clock differs. */
+/** `since` is on this computer's clock; Studio's can differ. */
 export type ChatTask = BackgroundTask & { since: number };
 
 const NO_TASKS: ChatTask[] = [];
@@ -40,7 +40,6 @@ export const useChatTasksThread = () =>
 export const rereadChatTasks = () =>
   useTasksStore.setState((state) => ({ asked: state.asked + 1 }));
 
-/** A task that only ran on stays the same object, so its row is not drawn again. */
 function kept(last: ChatTask[], found: BackgroundTask[]): ChatTask[] {
   const next = found.map((task) => {
     const before = last.find(({ id }) => id === task.id);
@@ -52,7 +51,6 @@ function kept(last: ChatTask[], found: BackgroundTask[]): ChatTask[] {
   return same ? last : next;
 }
 
-/** `labels` names the tasks the chat's calls became, so a new one is read at once. */
 export function useChatTasksPoll(threadId: string | null, labels: string) {
   const asked = useTasksStore((state) => state.asked);
   useEffect(
@@ -126,7 +124,6 @@ export async function stopTask({ id, stop }: Stoppable): Promise<void> {
   }
 }
 
-/** Keeps its spinner until the task has ended, when its row leaves the running list. */
 export function StopTask({ item, name }: { item: Stoppable; name: string }) {
   const t = useT();
   const { id } = item;

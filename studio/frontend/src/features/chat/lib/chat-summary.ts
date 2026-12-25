@@ -46,7 +46,6 @@ export const SUMMARY_SECTIONS = [
 ] as const;
 export type SummarySectionId = (typeof SUMMARY_SECTIONS)[number];
 
-/** The saved order; a section it does not name follows its usual neighbour. */
 export function summaryOrder(saved: unknown): SummarySectionId[] {
   const order = SUMMARY_SECTIONS.filter(
     (id) => Array.isArray(saved) && saved.includes(id),
@@ -58,7 +57,6 @@ export function summaryOrder(saved: unknown): SummarySectionId[] {
   return order;
 }
 
-/** `shown` leaves out the empty sections, which a key press steps over. */
 export function moveSection(
   order: SummarySectionId[],
   shown: readonly string[],

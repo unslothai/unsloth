@@ -76,7 +76,6 @@ export function surfaceOpenKey(target: SurfaceTarget): string {
     : `surface:${target.surface}`;
 }
 
-/** The views with something running. `beside`: the page already shows it next to the panel button. */
 export const usePanelRunning = create<{
   running: readonly SurfaceId[];
   beside: boolean;

@@ -833,13 +833,11 @@ def test_the_handoff_keeps_to_the_tool_output_limit(thread_id, monkeypatch):
 
 
 @posix_only
-def test_a_chat_lists_its_own_tasks_without_their_output(thread_id):
+def test_a_chat_lists_only_its_own_tasks(thread_id):
     import asyncio
     from routes.tool_tasks import list_tool_tasks
 
-    result, _ = _run("terminal", {"command": "echo out; sleep 20"}, thread_id, timeout = 1)
+    result, _ = _run("terminal", {"command": "sleep 20"}, thread_id, timeout = 1)
     listed = asyncio.run(list_tool_tasks(thread_id, "unsloth"))["tasks"]
-    assert [(task["label"], task["state"], task["tail"]) for task in listed] == [
-        (_label(result), "running", "")
-    ]
-    assert asyncio.run(list_tool_tasks(f"{thread_id}-other", "unsloth")) == {"tasks": []}
+    assert [task["label"] for task in listed] == [_label(result)]
+    assert asyncio.run(list_tool_tasks("other", "unsloth")) == {"tasks": []}

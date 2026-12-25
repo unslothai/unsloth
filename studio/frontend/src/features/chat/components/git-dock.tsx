@@ -260,7 +260,7 @@ function CommitBox({
             submit(false);
           }
         }}
-        // Margins, not padding: they keep the scrollbar clear of the box's rounded corner.
+        // Margins, not padding: they move the scrollbar clear of the rounded corner.
         className="field-sizing-content mt-2.5 me-1.5 block max-h-37.5 min-h-9.5 w-[calc(100%-var(--spacing)*1.5)] resize-none bg-transparent ps-3 pe-1.5 text-ui-13 outline-none placeholder:text-muted-foreground"
       />
       <div className="flex items-center gap-1.5 p-1.5">

@@ -146,7 +146,6 @@ export const SUMMARY_PREVIEW_ROWS = 5;
 export const SUMMARY_ROW =
   "sidebar-nav-btn flex h-[calc(30px*var(--ui-space-scale,1))] w-full min-w-0 cursor-pointer items-center gap-[calc(8.5px*var(--ui-space-scale,1))] rounded-full pl-3 pr-3 text-start text-ui-14p5 leading-ui-19 tracking-nav font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 export const SUMMARY_ICON = "size-icon shrink-0";
-// For a row that holds more than one button.
 const ROW_TARGET =
   "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-[calc(8.5px*var(--ui-space-scale,1))] rounded-full pl-3 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 const META = "max-w-[45%] shrink-0 truncate text-ui-13 font-normal tabular-nums text-nav-fg-muted";
@@ -199,7 +198,7 @@ function SectionHandle({ id, label, onPointerDown }: { id: SummarySectionId; lab
     if (next === order) return;
     event.preventDefault();
     setSummaryOrder(next);
-    // Moving the section in the page drops its focus.
+    // Moving the section drops its focus.
     window.requestAnimationFrame(() => handle.focus());
   };
   return (
@@ -240,7 +239,7 @@ function SummarySection({
   const t = useT();
   const controls = useDragControls();
   const bounds = useContext(SectionBounds);
-  // Until it has landed: the drag's own layer ends on release, with the card still over its neighbour.
+  // The drag's own layer ends on release, before the card has landed.
   const [lifted, setLifted] = useState(false);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed()[id] === true);
   const toggle = () => {
@@ -263,7 +262,6 @@ function SummarySection({
       onDragStart={() => setLifted(true)}
       onDragTransitionEnd={() => setLifted(false)}
       data-summary-section={id}
-      // The divider takes no room, so a section keeps its height wherever it is dropped.
       className={cn(
         "relative rounded-2xl py-[calc(12px*var(--ui-space-scale,1))] [&+&]:before:absolute [&+&]:before:inset-x-3 [&+&]:before:top-0 [&+&]:before:border-t [&+&]:before:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:[&+&]:before:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]",
         lifted && "z-10! bg-popover shadow-lg before:hidden",
@@ -540,7 +538,6 @@ function BackgroundTasksSection({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Once it has ended: a running one is a background task. */
 function useLatestResearch(): { runId: string; title?: string } | null {
   const threadId = useChatRuntimeStore((state) => state.activeThreadId);
   const runId = useResearchRunStore((state) =>
@@ -563,7 +560,6 @@ type ProjectGit = {
   state: GitState | null;
 };
 
-// Activity makes way for Run settings and back, and should not come back empty.
 const lastGit = new Map<string, GitState>();
 
 function useProjectGit(): ProjectGit {

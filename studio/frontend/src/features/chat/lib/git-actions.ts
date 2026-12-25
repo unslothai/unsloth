@@ -54,7 +54,6 @@ export function afterFailedRead(
 const GITHUB =
   /^(?:(?:www\.)?github\.com|ssh\.github\.com:443)\/([\w-]+)\/([\w.-]+)$/i;
 
-/** "owner/name" when the branch is pushed to GitHub. */
 export function githubRepository(state: GitState): string | null {
   const found = GITHUB.exec(state.remoteUrl ?? "");
   return found && `${found[1]}/${found[2]}`;
@@ -66,7 +65,7 @@ export function pullRequestUrl(state: GitState): string | null {
   return newPullUrl(state);
 }
 
-/** Null `pulls`: GitHub could not be asked, so there may be one already. */
+/** Null `pulls`: GitHub could not be asked. */
 export function canCreatePull(
   state: GitState,
   pulls: readonly PullRequest[] | null,

@@ -23,6 +23,5 @@ export function setSummaryOrder(order: SummarySectionId[]): void {
   try {
     window.localStorage.setItem(KEY, JSON.stringify(order));
   } catch {
-    // Blocked storage: the order lasts until the page reloads.
   }
 }

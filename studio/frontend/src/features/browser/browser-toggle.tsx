@@ -43,7 +43,6 @@ function openNewTab(layout: Layout) {
   if (layout === "fullView") state.setFullView(true);
 }
 
-/** The button's dot says something is running, so a panel with nothing else to show opens on it. */
 function openPanelAtRunning() {
   useBrowserStore.getState().openPanel();
   const { running } = usePanelRunning.getState();

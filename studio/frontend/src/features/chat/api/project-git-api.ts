@@ -18,7 +18,6 @@ export type GitState = {
   rewritten: boolean;
   mainBranch: boolean;
   replying: string[];
-  /** A tool runs in the folder, so Git changes are refused. */
   inUse: boolean;
   operation: string | null;
   conflicts: number;
@@ -132,7 +131,6 @@ export async function getGitState(
   };
 }
 
-/** Null when GitHub could not be asked, for one because its CLI is not signed in. */
 export const getPullRequests = (projectId: string, signal?: AbortSignal) =>
   request<{ pulls: PullRequest[] | null }>(projectId, "/pulls", { signal }).then(
     ({ pulls }) => pulls,
