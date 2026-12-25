@@ -5797,11 +5797,12 @@ async def _anthropic_messages_that_fit(llama_backend, payload, messages, tools, 
         return messages
     # Agents ask for a max_tokens far above what they write, often the whole window.
     room = window - min(payload.max_tokens or window, window // 2)
+    images = _anthropic_image_allowance(llama_backend, messages)
     # Two characters per token overprices, so a short request is not counted.
-    if (
-        estimate_messages_tokens_conservative([*messages, {"tools": tools}], dense_ascii = True)
-        <= room
-    ):
+    estimate = estimate_messages_tokens_conservative(
+        [*messages, {"tools": tools}], dense_ascii = True
+    )
+    if estimate + images <= room:
         return messages
     try:
         args = await _resolved_anthropic_reasoning_args_async(llama_backend, payload, messages)
@@ -5814,7 +5815,7 @@ async def _anthropic_messages_that_fit(llama_backend, payload, messages, tools, 
                 chat_template_kwargs = _anthropic_count_template_kwargs(llama_backend, args),
             )
         )
-        if count + _anthropic_image_allowance(llama_backend, messages) <= room:
+        if count + images <= room:
             return messages
     except Exception:
         logger.debug("Counting a request with its earlier thoughts failed", exc_info = True)

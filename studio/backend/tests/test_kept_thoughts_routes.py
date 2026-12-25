@@ -239,3 +239,19 @@ def test_a_short_request_costs_no_count_and_a_failed_count_drops_the_thoughts(mo
     assert fit() is kept and not counted
     backend.context_length = 2
     assert fit() == "without" and counted
+
+
+@pytest.mark.parametrize("pictures, kept", [(1, True), (8, False)])
+def test_a_picture_costs_its_tokens_not_its_text(monkeypatch, pictures, kept):
+    backend = _mock_backend(
+        monkeypatch, count_chat_tokens = lambda *a, **k: 100, context_length = 32_000, is_vision = True
+    )
+    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+    messages = [{"role": "user", "content": [picture] * pictures}]
+
+    async def without(preserve_thinking):
+        return "without"
+
+    fit = asyncio.run(inf._anthropic_messages_that_fit(backend, payload, messages, None, without))
+    assert (fit is messages) is kept
