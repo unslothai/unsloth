@@ -503,6 +503,10 @@ class DecodeSession:
             return int(release_kept("the video decode ran out of memory") > 0)
         if self.freed or pipe is None or getattr(self.device, "type", None) != "cuda":
             return 0
+        from .rocm_card_room import ram_is_limited
+
+        if ram_is_limited():
+            return 0  # the weights would take the RAM that the limit keeps free
         self.freed = True
         released = 0
         # Captured graphs pin their pool and the weights' addresses: drop them before any weight moves (the image and
