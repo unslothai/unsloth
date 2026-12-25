@@ -161,13 +161,29 @@ def _variants(name, renames) -> list:
     return list(dict.fromkeys(out))
 
 
+def _one_name_for_all_experts(names) -> list:
+    """`x.experts.0.up_proj` ... `x.experts.511.up_proj` as `x.experts.*.up_proj`, if none is left out: 49,000 names
+    of a 550B model would make a pattern of 8 MB."""
+    groups, out = {}, []
+    for name in names:
+        m = re.fullmatch(r"(.*\.experts\.)(\d+)(\..*)", str(name))
+        if m:
+            groups.setdefault((m[1], m[3]), {})[int(m[2])] = name
+        else:
+            out.append(name)
+    for (head, tail), found in groups.items():
+        whole = len(found) == max(found) + 1
+        out += [f"{head}*{tail}"] if whole else found.values()
+    return out
+
+
 def _only_these_linears(names, config) -> str:
     """compressed-tensors `re:` ignore entry matching every module outside ``names`` (and their children)."""
     from .modelopt_fp8 import _checkpoint_renames
 
     renames = _checkpoint_renames(config)
     keep = []
-    for name in names:
+    for name in _one_name_for_all_experts(names):
         for v in _variants(name, renames):
             if any(c in v for c in "*?["):
                 # fnmatch.translate gives "(?s:...)\\Z" (Python 3.14: "\\z"); keep the body so the alternation can be prefixed.

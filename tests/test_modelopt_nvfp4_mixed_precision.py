@@ -7,6 +7,7 @@ Nemotron-3.5-Lightning) are decoded to 16 bit with their scale."""
 
 import json
 import os
+import re
 
 import pytest
 import torch
@@ -199,6 +200,18 @@ def test_glob_entries_in_quantized_layers():
     allow = [e for e in plan["ignore"] if e.startswith("re:^(?!")][0][3:]
     assert not re.match(allow, "model.layers.7.mlp.experts.0.gate_proj")
     assert re.match(allow, "model.layers.7.self_attn.q_proj")
+
+
+def test_a_list_of_every_expert_becomes_one_name():
+    head = "model.layers.3.mlp.experts"
+    every = [f"{head}.{e}.up_proj" for e in range(300)]
+    names = ["model.layers.3.mlp.up_proj", *every]
+    assert mo._one_name_for_all_experts(names) == [names[0], f"{head}.*.up_proj"]
+    # One expert is not listed: it keeps its 16-bit weight, so the list stays as it is.
+    assert mo._one_name_for_all_experts(every[:7] + every[8:]) == every[:7] + every[8:]
+    ignored = re.compile(mo._only_these_linears(names, None)[3:])
+    assert not ignored.match(f"{head}.299.up_proj") and ignored.match(f"{head}.0.down_proj")
+    assert not ignored.match(names[0]) and ignored.match("model.layers.13.mlp.up_proj")
 
 
 def test_unknown_mixed_algorithm_is_not_rewritten():
