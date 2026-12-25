@@ -18,6 +18,7 @@ from core.inference import diffusion_int8_fused as int8_fused  # noqa: E402
 from core.inference import diffusion_int8_gemm as gemm  # noqa: E402
 from core.inference import diffusion_int8_lora_columns as cols  # noqa: E402
 from core.inference import diffusion_lora_addmm as addmm  # noqa: E402
+from core.inference.diffusion_multigpu import _mirror_scales  # noqa: E402
 
 BF = torch.bfloat16
 K = 512
@@ -460,7 +461,14 @@ def test_a_copy_on_another_card_builds_its_own_columns():
         )
         assert cols.rebuild_replica(m, replica) == 3
         assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
-        assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
+        before = cols.forward(replica.to_q, x)
+        assert torch.equal(before, cols.forward(m.to_q, x))
+        # another strength reaches the copy's own columns in place
+        for t in QKV:
+            getattr(m, t).scaling["style"].fill_(0.3)
+            assert not _mirror_scales(getattr(replica, t).scaling, getattr(m, t).scaling)
+        after = cols.forward(replica.to_q, x)
+        assert torch.equal(after, cols.forward(m.to_q, x)) and not torch.equal(after, before)
     assert cols.rebuild_replica(_attn(), _attn()) == 0
 
 
