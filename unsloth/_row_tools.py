@@ -56,6 +56,11 @@ _TRAINER_ONLY = {
 }
 
 _ORIGINAL = {}
+_TRL_RENDERS_TOOL_RESULT = (0, 26)
+
+
+def _version(text):
+    return tuple(int(part) for part in text.split(".")[:2])
 
 
 def _without_nulls(value):
@@ -84,10 +89,51 @@ def row_tools(value):
     return tools if tools and all(isinstance(tool, dict) for tool in tools) else None
 
 
+def _ends_on_tool_result(example):
+    prompt = example.get("prompt")
+    return isinstance(prompt, list) and bool(prompt) and prompt[-1].get("role") == "tool"
+
+
+def _render_tool_result_prompt(
+    example,
+    tokenizer,
+    tools = None,
+    **template_kwargs,
+):
+    # TRL 0.26.0 `apply_chat_template` for a prompt that ends on a tool result.
+    def render(messages, **kwargs):
+        return tokenizer.apply_chat_template(
+            messages,
+            tools = tools,
+            tokenize = False,
+            **kwargs,
+            **example.get("chat_template_kwargs", {}),
+            **template_kwargs,
+        )
+
+    prompt = render(example["prompt"], continue_final_message = False, add_generation_prompt = True)
+    output = {}
+    for key in ("chosen", "rejected", "completion"):
+        if key in example:
+            full = render(example["prompt"] + example[key])
+            prompt = "".join(
+                x
+                for x, _ in itertools.takewhile(lambda pair: pair[0] == pair[1], zip(prompt, full))
+            )
+            output[key] = full[len(prompt) :]
+    output = {"prompt": prompt, **output}
+    if "label" in example:
+        output["label"] = example["label"]
+    return output
+
+
 def _maybe_apply_chat_template(example, *args, **kwargs):
     own = row_tools(example.get("tools"))
     if own is not None and len(args) < 2:
         kwargs["tools"] = own
+    if not _ORIGINAL["renders_tool_result"] and _ends_on_tool_result(example):
+        # TRL 0.18.2 to 0.25.1 raise "Invalid role in the last message: tool".
+        return _render_tool_result_prompt(example, *args, **kwargs)
     return _ORIGINAL["maybe_apply_chat_template"](example, *args, **kwargs)
 
 
@@ -100,6 +146,9 @@ def patch_trl_row_tools():
     if original is _maybe_apply_chat_template:
         return
     _ORIGINAL["maybe_apply_chat_template"] = original
+    _ORIGINAL["renders_tool_result"] = _TRL_RENDERS_TOOL_RESULT <= _version(
+        importlib.import_module("trl").__version__
+    )
     # A trainer module imported earlier holds the function under its own name.
     for name, module in list(sys.modules.items()):
         if name.partition(".")[0] == "trl" and module is not None:
