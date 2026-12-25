@@ -196,4 +196,8 @@ def test_only_a_t4_adds_the_lora_first_in_two_launches(monkeypatch):
     U = pytest.importorskip("unsloth.kernels.utils")
     monkeypatch.setattr(U, "_CAPABILITIES", {0: (7, 5), 1: (8, 9), 2: (12, 0)})
     monkeypatch.setattr(U, "_is_rocm_torch", lambda torch: False)
-    assert [U._lora_first_decode(torch.device("cuda", i)) for i in range(4)] == [True] + [False] * 3
+    for on in (True, False):  # with the one launch kernel, UNSLOTH_NF4_LORA_ROWS_CUDA
+        monkeypatch.setattr(U, "_nf4_lora_takes", lambda rows, index, lora = True, on = on: on)
+        assert [U._lora_first_decode(torch.device("cuda", i)) for i in range(4)] == [on] + [
+            False
+        ] * 3

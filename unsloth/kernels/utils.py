@@ -875,8 +875,12 @@ LORA_FIRST_STATS = {"calls": 0}
 
 
 def _lora_first_decode(device):
-    # An RTX 4060 Ti and an RTX 5060 Ti take 1% more time per one-row step that way.
-    return _CAPABILITIES.get(device.index) == (7, 5) and not _is_rocm_torch(torch)
+    # Only where the one launch kernel is on. An RTX 4060 Ti and an RTX 5060 Ti take 1% more time per one-row step.
+    return (
+        _CAPABILITIES.get(device.index) == (7, 5)
+        and not _is_rocm_torch(torch)
+        and _nf4_lora_takes(1, device.index)
+    )
 
 
 _NF4_LORA_ROWS = 32
