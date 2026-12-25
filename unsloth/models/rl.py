@@ -8546,6 +8546,11 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         patch_trl_tool_chat_templates()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch TRL tool-call chat template matching: {e}")
+    try:
+        from ._batch_prefetch import install_evaluation
+        install_evaluation()
+    except Exception as e:
+        logger.info(f"Unsloth: Could not prepare evaluation batches in the background: {e}")
     patch_trl_rl_trainers()
     patch_trl_openenv()
     patch_trl_vllm_generation()
