@@ -438,6 +438,21 @@ def test_auto_takes_the_hosted_int8_dit_where_unified_memory_refuses_bf16(monkey
     assert _planned_quant(monkeypatch, requested) == "int8"
 
 
+@pytest.mark.parametrize("int8_first", [False, True])  # Windows, Linux
+@pytest.mark.parametrize("held_gib", [0, 10])  # by other programs
+def test_the_row_for_shared_memory_starts_at_a_size_the_load_admits(
+    monkeypatch, int8_first, held_gib
+):
+    from core.inference.media_fit_rows import _LTX25, _RADEON_SHARED
+
+    monkeypatch.setattr(  # the hosted int8 text encoder, as after the load's own look at the Hub
+        "core.inference.diffusion_te_prequant.te_prequant_sources_confirmed", lambda _sources: True
+    )
+    pool = int(_RADEON_SHARED["gfx1151"][_LTX25])
+    _unified_host(monkeypatch, free_gib = pool - held_gib, total_gib = pool, int8_first = int8_first)
+    assert _planned_quant(monkeypatch) == "int8"
+
+
 @pytest.mark.parametrize(
     "host, requested, speed_mode",
     [

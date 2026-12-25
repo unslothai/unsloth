@@ -144,7 +144,7 @@ def test_a_ryzen_ai_max_gets_the_rows_it_was_run_on(monkeypatch):
         (["gfx1201"], []),
     ):
         chips[:] = found
-        assert _shared() == _shared(repo = _IMAGE) == rows
+        assert _shared() == _shared(repo = _IMAGE) == _shared(repo = _LTX) == rows
     chips.clear()
     with monkeypatch.context() as m:
         assert _shared("Radeon 8060S Graphics") == [(72.0, 0.0)]
@@ -178,7 +178,8 @@ def test_no_row_where_the_load_refuses_for_ram(monkeypatch, system, ram_gib, off
     monkeypatch.setattr(hardware, "IS_ROCM", True)
     _pc(monkeypatch, system, ram_gib)
     name = "AMD Radeon(TM) 8060S Graphics"
-    assert bool(_shared(name)) == bool(_shared(name, repo = _IMAGE)) == offered
+    for repo in ("minimaxai/minimax-h3", _IMAGE, _LTX):
+        assert bool(_shared(name, repo = repo)) == offered
     refusal = h3.h3_diffusers_preload_host_shortfall(whole_set_resident = system != "Windows")
     assert (refusal is None) == offered
 
