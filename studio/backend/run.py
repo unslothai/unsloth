@@ -1440,7 +1440,6 @@ def _console_event_is_shutdown(event: int) -> bool:
     return event in _CONSOLE_SHUTDOWN_EVENTS
 
 
-# Log-off and power-off, unlike a closed window.
 _CONSOLE_SYSTEM_SHUTDOWN_EVENTS = (5, 6)
 
 

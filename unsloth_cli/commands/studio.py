@@ -3466,7 +3466,7 @@ def stop():
     if stopped:
         typer.echo(f"Unsloth server{'s' if stopped > 1 else ''} stopped ({stopped}).")
         if sys.platform == "win32":
-            # taskkill /F also ended the model servers, perhaps mid-computation.
+            # taskkill /F ended the model servers too.
             from studio.backend.utils.gpu_stop import wake_card
             wake_card()
     for pid, _paths in pending:

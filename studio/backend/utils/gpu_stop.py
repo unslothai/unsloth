@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows + NVIDIA: a server ended by force mid-compute can leave the card busy (seen only without a visible console
-window, as the desktop app runs Studio), so the card is opened after such an end."""
+"""Windows + NVIDIA: a server force-ended mid-compute can leave the card busy; open the card after such an end."""
 
 from __future__ import annotations
 
@@ -18,9 +17,9 @@ from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-# Well under the ~5 s the desktop app gives Studio before a force end.
+# The desktop app force-ends Studio 5 s after it asked it to close.
 IDLE_BUDGET_S = 2.0
-# llama.cpp's keep-alive kernel computes for 0.2 s after the last graph.
+# llama.cpp's keep-alive kernel runs for 0.2 s after the last graph.
 _TAIL_S = 0.3
 _POLL_S = 0.025
 _WAKE_TIMEOUT_S = 3.0

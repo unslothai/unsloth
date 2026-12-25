@@ -65105,7 +65105,7 @@ class LlamaCppBackend:
         if not gpu_stop.card_can_stay_busy() or not callable(poll) or poll() is not None:
             return True
         if not getattr(self, "_healthy", False):
-            # Still loading: a retry reopens the card at once; a closing Studio does not.
+            # Still loading: a retry reopens the card at once, a closing Studio does not.
             return not teardown
 
         def _last_reply_ended():
