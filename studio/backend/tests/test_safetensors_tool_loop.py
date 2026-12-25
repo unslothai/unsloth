@@ -2253,6 +2253,33 @@ class TestLoopBasic:
         assert "<!doctype html>" in real[0]["arguments"]["code"]
         assert exec_fn.calls[0][0] == "render_html"
 
+    def test_a_call_that_nobody_may_allow_does_not_repeat_for_ever(self, monkeypatch):
+        monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", lambda *_a, **_k: "deny")
+        monkeypatch.setattr(safetensors_agentic, "decision_reason", lambda _slot: "refused")
+        turns = []
+
+        def _gen(_messages):
+            turns.append(1)
+            yield (
+                '<tool_call>{"name":"python","arguments":{"code":"x"}}</tool_call>'
+                if len(turns) < 100
+                else "Done."
+            )
+
+        _collect_events(
+            run_safetensors_tool_loop(
+                single_turn = _gen,
+                messages = [{"role": "user", "content": "run it"}],
+                tools = [{"type": "function", "function": {"name": "python"}}],
+                execute_tool = lambda *_a, **_k: pytest.fail("ran"),
+                confirm_tool_calls = True,
+                permission_mode = "ask",
+                session_id = "sess",
+                max_tool_iterations = 9999,
+            )
+        )
+        assert 10 < len(turns) < 15
+
     @pytest.mark.parametrize("verdict", ["allow", "deny"])
     def test_an_allowed_call_tells_every_follower_before_tool_end(self, monkeypatch, verdict):
         """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""

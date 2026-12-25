@@ -72918,6 +72918,7 @@ class LlamaCppBackend:
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                             denial = decision.tool_denied_event(_decision_reason)
+                            tool_controller.record_refusal(decision, _decision_reason)
                             yield denial
                             denied_message = {
                                 "role": "tool",

@@ -1927,29 +1927,11 @@ class ToolLoopController:
             else:
                 self._whole_pages[address] = decision.key
         output = hash(result_text) if decision.output is None else decision.output
-        outcome = (decision.key, output)
         # A reworded search is another call each time, so only the note on its result tells.
         stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
             result_text, decision.tool_name
         ).endswith(RAG_STALE_SEARCH_NUDGE)
-        if not stale_search and outcome not in self._outcomes:
-            self._outcomes.add(outcome)
-            self._failed_again = self._nothing_new = 0
-        else:
-            self._nothing_new += 1
-            self._failed_again += stale_search or (failed and not decision.waited)
-            self._force_final_answer = (
-                self._force_final_answer
-                or self._failed_again >= _SAME_FAILURES
-                or self._nothing_new >= _SAME_RESULTS
-            )
-        if failed:
-            error = (decision.tool_name, output)
-            self._same_errors += error in self._errors and not decision.waited
-            self._errors.add(error)
-            self._force_final_answer = self._force_final_answer or self._same_errors >= _SAME_ERRORS
-        elif not self._nothing_new:
-            self._same_errors = 0
+        self._count_outcome(decision, output, failed, stale_search)
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -2024,6 +2006,40 @@ class ToolLoopController:
             if decision.tool_name == ASK_USER_TOOL_NAME:
                 self._asked_user = True
         return completion
+
+    def _count_outcome(
+        self,
+        decision: ToolCallDecision,
+        output: Any,
+        failed: bool,
+        stale_search: bool = False,
+    ) -> None:
+        """Ends a run whose calls only bring what they brought before."""
+        outcome = (decision.key, output)
+        if not stale_search and outcome not in self._outcomes:
+            self._outcomes.add(outcome)
+            self._failed_again = self._nothing_new = 0
+        else:
+            self._nothing_new += 1
+            self._failed_again += stale_search or (failed and not decision.waited)
+            self._force_final_answer = (
+                self._force_final_answer
+                or self._failed_again >= _SAME_FAILURES
+                or self._nothing_new >= _SAME_RESULTS
+            )
+        if failed:
+            error = (decision.tool_name, output)
+            self._same_errors += error in self._errors and not decision.waited
+            self._errors.add(error)
+            self._force_final_answer = self._force_final_answer or self._same_errors >= _SAME_ERRORS
+        elif not self._nothing_new:
+            self._same_errors = 0
+
+    def record_refusal(self, decision: ToolCallDecision, reason: str | None) -> None:
+        """A call refused without asking anyone gets the same answer each time, like one that fails."""
+        from state.tool_approvals import DECISION_REFUSED, DECISION_UNATTENDED
+        if reason in (DECISION_REFUSED, DECISION_UNATTENDED):
+            self._count_outcome(decision, reason, True)
 
     def picture_not_shown(self, decision: ToolCallDecision, shown_tool: str) -> None:
         """Lets the call run again; only once if another tool's picture, which can repeat, took its place."""

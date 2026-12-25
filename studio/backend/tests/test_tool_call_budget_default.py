@@ -6,6 +6,7 @@
 import ast
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from core.inference import tool_loop_controller
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from core.inference.tool_loop_controller import RagSearchProgress, ToolLoopController
 from models.inference import ChatCompletionRequest
+from state.tool_approvals import DECISION_ANSWERED, DECISION_UNATTENDED, TOOL_REFUSED_MESSAGE
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_rag_search_budget as rag  # noqa: E402
@@ -88,6 +90,7 @@ def _run_with_the_default(
     monkeypatch,
     calls,
     result = "Page {}",
+    **options,
 ):
     """Every scripted call, then the answer; the requests sent and the text shown."""
     from core.inference import tools
@@ -102,7 +105,9 @@ def _run_with_the_default(
     # No server to ask: on Windows each refused connection takes two seconds.
     monkeypatch.setattr(backend, "count_chat_tokens", lambda *_args, **_kwargs: 100)
     events = backend.generate_chat_completion_with_tools(
-        messages = [{"role": "user", "content": "Read every page"}], tools = [_WEB_SEARCH_TOOL]
+        messages = [{"role": "user", "content": "Read every page"}],
+        tools = [_WEB_SEARCH_TOOL],
+        **options,
     )
     return payloads, [event["text"] for event in events if event.get("type") == "content"]
 
@@ -128,6 +133,27 @@ def test_a_run_that_only_fails_the_same_way_still_ends(monkeypatch, calls):
 def test_a_run_that_rewords_a_call_with_the_same_error_ends(monkeypatch):
     payloads, _ = _run_with_the_default(monkeypatch, range(120), "Error: invalid filter.")
     assert 30 < len(payloads) < 40 and payloads[-1].get("tool_choice") in (None, "none")
+
+
+def test_a_call_that_nobody_may_allow_does_not_repeat_for_ever(monkeypatch):
+    refusing = threading.Event()
+    refusing.approval_refuse = True
+    asked = dict(confirm_tool_calls = True, permission_mode = "ask", cancel_event = refusing)
+    payloads, _ = _run_with_the_default(monkeypatch, [7] * 120, **asked)
+    assert 10 < len(payloads) < 15 and payloads[-1].get("tool_choice") in (None, "none")
+    assert TOOL_REFUSED_MESSAGE in str(payloads[-1]["messages"])
+    # Other calls are tries of their own.
+    payloads, _ = _run_with_the_default(monkeypatch, range(25), **asked)
+    assert len(payloads) == 26
+
+
+def test_only_a_refusal_without_a_question_counts():
+    for reason, ends in ((DECISION_UNATTENDED, True), (DECISION_ANSWERED, False), (None, False)):
+        controller = ToolLoopController(tools = None)
+        for i in range(12):
+            call = {"id": f"c{i}", "function": {"name": "terminal", "arguments": {"command": "x"}}}
+            controller.record_refusal(controller.prepare_call(call), reason)
+        assert controller.force_final_answer is ends
 
 
 def test_an_error_now_and_then_does_not_end_a_run():
