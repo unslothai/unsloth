@@ -3792,6 +3792,24 @@ def replans_on_linux_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
     return _wrapper
 
 
+# Set by the planner in the second run: the denoiser streams because it does not fit the GPU's pool in one piece.
+_POOL_STREAMS_DENOISER = "apu_pool_streams_denoiser"
+
+
+def _pool_too_small_for_denoiser(
+    model_dense_mib: Optional[int],
+    companion_dense_mib: Optional[int],
+    base_overhead_mib: int,
+    budget_mib: Optional[int],
+) -> bool:
+    """Whether whole-module offload, which copies the denoiser to the GPU in one piece, leaves no room for the steps.
+    FLUX.2 klein 4B in 16-bit (7,393 MiB) on a 32 GB PC under Windows: pictures of 1536 and 2048 px ran out of memory."""
+    if not apu_pool_is_card() or None in (model_dense_mib, companion_dense_mib, budget_mib):
+        return False
+    denoiser = int(model_dense_mib) - int(companion_dense_mib)
+    return denoiser > 0 and denoiser + int(base_overhead_mib) > int(budget_mib)
+
+
 def system_ram_reserve_mib(available_mib: int) -> int:
     """RAM that such a load and its pictures leave to the desktop and other programs."""
     return max(4096, int(available_mib * 0.10))
@@ -4239,6 +4257,15 @@ def _plan_diffusion_memory_one(
         policy = OFFLOAD_GROUP
         stream_text_encoders = True
         reasons.append(_STREAMED_TE_REASON)
+    elif _pool_too_small_for_denoiser(
+        model_dense_mib, companion_dense_mib, base_overhead_mib, budget
+    ):
+        policy = OFFLOAD_GROUP
+        stream_text_encoders = True
+        estimates[_POOL_STREAMS_DENOISER] = 1
+        reasons.append(
+            "the GPU's pool cannot hold the whole transformer and room to work; it streams, and so do the text encoders"
+        )
     else:
         policy = OFFLOAD_MODEL
         # An UNKNOWN companion split fails the group tiers too; don't report it as 'exceeds budget'.
@@ -6386,6 +6413,8 @@ def prefer_whole_module_offload(
         ):
             return refined
         est = refined.estimates
+        if est.get(_POOL_STREAMS_DENOISER):
+            return refined
         calibrated = bool(
             str(family or "") in _CALIBRATED_KEEPS_WHOLE_MODULE
             and est.get("calibrated_over_streamed_transformer")
