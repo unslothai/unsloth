@@ -247,7 +247,7 @@ def _launched(
     platform, is_wsl = OSES[os_label]
     monkeypatch.setattr(llama_cpp.sys, "platform", platform, raising = False)
     monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: is_wsl, raising = False)
-    if not hasattr(os, "uname"):  # A Windows host acting as another system.
+    if not hasattr(os, "uname"):
         machine = types.SimpleNamespace(machine = "x86_64")
         monkeypatch.setattr(os, "uname", lambda: machine, raising = False)
     monkeypatch.setitem(

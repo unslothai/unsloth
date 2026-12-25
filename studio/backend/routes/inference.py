@@ -2761,7 +2761,6 @@ def _replay_preserve_thinking(llama_backend, payload, messages):
 
 
 def _with_thoughts_that_fit(llama_backend, payload, body: dict) -> dict:
-    """``body`` as generation sends it when no fit has made room for the earlier thoughts."""
     rule = getattr(llama_backend, "_with_thoughts_that_fit", None)
     if rule is None or payload.preserve_thinking is not None:
         return body
@@ -4964,7 +4963,6 @@ def _sf_rendered_features(
     ):
         return _detect_safetensors_features(backend, shipped, **kwargs), shipped
     features = _detect_safetensors_features(backend, override, **kwargs)
-    # As for a GGUF, a user's own template takes the default its text renders.
     if features.pop("adds_earlier_thoughts", False):
         features["preserve_thinking_default"] = False
     if features.get("supports_tools") or model_info.get("is_vision"):
@@ -4986,7 +4984,6 @@ def _fill_preserve_thinking(payload, flags) -> None:
 async def _fill_preserve_thinking_that_fits(
     backend, payload, info, flags, messages, system_prompt, *, counts: bool
 ) -> None:
-    """``_fill_preserve_thinking``, but what only Studio adds needs a fit, or half of the window free."""
     if payload.preserve_thinking is None and flags.get("adds_earlier_thoughts"):
         if info.get("chat_template_override_requested") and not info.get(
             "chat_template_override_reason"
@@ -5917,8 +5914,7 @@ async def _anthropic_messages_that_fit(
             llama_backend, payload, request, messages, server_tools
         )
     images = _anthropic_image_allowance(llama_backend, messages)
-    # No token is shorter than a character of this, so a short request is not counted, nor one that
-    # adds little to a request counted before.
+    # Short requests, or ones adding little to a counted one, are not counted: no token is under a character.
     model = [getattr(llama_backend, "model_identifier", None), _anthropic_reasoning_args(payload)]
     text = json.dumps([*model, tools, prompt])[:-2]
     spare = room - images - 2 - len(text)
@@ -36827,15 +36823,15 @@ async def _proxy_to_external_provider(
             update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
     _earlier_thoughts = set()
-    if payload.preserve_thinking and provider_type in ("vllm", "unsloth_studio", "llama_cpp"):
-        from core.inference.llama_cpp import _template_preserve_thinking_default
-
-        # A llama.cpp template that keeps them by itself does so at any length.
-        _template = provider_type == "llama_cpp" and await client.served_chat_template(model)
-        if not _template or not _template_preserve_thinking_default(_template, own = True):
-            _earlier_thoughts = {
-                m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
-            }
+    # The page and a rolling chat; another caller who asks for them gets them as asked.
+    if (
+        payload.preserve_thinking
+        and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
+        and (_rolling or _ui_events)
+    ):
+        _earlier_thoughts = {
+            m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
+        }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
         default = None,
@@ -43038,7 +43034,6 @@ async def produce_openai_chat_completions(
         _sf_features,
         chat_messages,
         system_prompt,
-        # Media is not in the text, and a tool loop grows after the count.
         counts = not (_sf_has_any_image or _video_clips or _sf_audios or _sf_server_tool_intent),
     )
     # The safetensors thinking mode is only known from the template classified above.

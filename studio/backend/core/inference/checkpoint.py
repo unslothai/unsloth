@@ -879,7 +879,6 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
 
 
 def _thought_can_go(message: dict) -> bool:
-    """A thought without an answer or call was cut: it goes last, but still before any message."""
     return bool(
         message.get("role") == "assistant"
         and message.get("reasoning_content")
@@ -895,8 +894,7 @@ def fit_old_thoughts_first(
     cut_ones_too: bool = False,
     **kwargs,
 ):
-    """``fit`` drops turns as if the prompt never held the thoughts of earlier questions, so keeping them
-    costs no turn. Those that have no room left leave, the oldest first, and stay out."""
+    """Fit as if earlier thoughts were absent; the oldest thoughts that still do not fit are left out."""
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
@@ -980,8 +978,7 @@ def fit_old_thoughts_first(
                     else:
                         low = middle + 1
     if best is None:
-        # A thought that has to stay is not in the count above, nor are empty tags, which can fill a
-        # small reply room.
+        # The counts above leave out kept thoughts and the empty tags that can fill a small reply room.
         held = any(
             message.get("reasoning_content") and not isinstance(bare[index], WithoutThought)
             for index, message in enumerate(messages[:asked])
@@ -994,7 +991,6 @@ def fit_old_thoughts_first(
                 return fit_old_thoughts_first(
                     fit, messages, sticky_thoughts = sticky_thoughts, cut_ones_too = True, **kwargs
                 )
-            # Empty tags for the missing ones take less.
             shown, truncation = fit(bare, **kwargs) or (bare, None)
             best = shown, count_tokens(shown)
     shown, tokens = best

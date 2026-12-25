@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A compaction leaves out the thoughts of earlier turns before it drops the turns themselves."""
-
 import json
 from types import SimpleNamespace
 
@@ -37,7 +35,6 @@ def _chat(turns, **sizes):
 
 
 def _render(messages):
-    """A template that keeps every thought."""
     return "".join(
         f"<{m['role']}>{m.get('reasoning_content') or ''}|{m.get('content') or ''}"
         + (json.dumps(m["tool_calls"]) if m.get("tool_calls") else "")
@@ -100,7 +97,6 @@ def test_a_reset_chooses_as_if_the_thoughts_of_earlier_turns_were_gone():
 
 
 def _render_switch(messages, keeps = True):
-    """Qwen3.6: the switch keeps earlier thoughts and writes empty tags where there is none."""
     keeps = keeps and not counted_without_thoughts.get()
     asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
     return "".join(
@@ -120,7 +116,6 @@ def _render_switch(messages, keeps = True):
 @pytest.mark.parametrize("window", range(1500, 9000, 500))
 def test_keeping_thoughts_never_costs_a_message(window, can_reset):
     def run(keeps):
-        """Every request of a chat with tool runs, as the messages it holds."""
         prefix_boundary.clear()
         chat, state, sent = [SYSTEM], {}, []
         for n in range(24):
@@ -191,7 +186,6 @@ def test_a_template_without_earlier_thoughts_and_a_chat_that_fits_change_nothing
 
 
 def _saved(fitted, chat, truncation):
-    """What the page stores with the reply, as the next request reads it."""
     return _sticky({**truncation, **llama_cpp._boundary_metadata(fitted, chat)})
 
 
@@ -213,7 +207,6 @@ def test_between_two_compactions_the_prompt_only_grows_at_its_end():
         assert len(prompt) <= window * 0.75
         if last is not None and not prompt.startswith(last):
             starts += 1
-            # Room again, or no earlier thought left to leave out.
             assert len(prompt) <= window * 0.75 * 0.75 + 1 or not _thoughts(fitted)
         if truncation:
             state = _saved(fitted, chat, truncation)

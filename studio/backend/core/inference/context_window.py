@@ -268,8 +268,6 @@ class Shortened(dict):
 
 
 class WithoutThought(Shortened):
-    """An answer of an earlier turn whose thought a compaction left out."""
-
     def __init__(self, message: dict):
         super().__init__(message)
         self.pop("reasoning_content", None)

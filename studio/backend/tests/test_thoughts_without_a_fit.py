@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The thoughts Studio adds never make a request too long that fits without them."""
-
 import asyncio
 import json
 
@@ -30,7 +28,6 @@ def _size(
     tools = None,
     **kwargs,
 ):
-    """A token a character. The server was launched with the switch on."""
     asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
     keep = (kwargs.get("chat_template_kwargs") or {}).get("preserve_thinking", True)
     return sum(

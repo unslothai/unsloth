@@ -3543,7 +3543,6 @@ class InferenceOrchestrator:
                 recalled_message_ids = recalled_message_ids,
                 turn_record = turn_record,
                 estimate_message = estimate_message_tokens,
-                # The estimate counts thoughts the engine may not render.
                 thoughts_first = not estimated,
                 **_compaction_fit_kwargs(
                     context_policy, compaction_headroom_ratio, compaction_percent
