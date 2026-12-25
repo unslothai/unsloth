@@ -325,6 +325,8 @@ def _isolated_env(monkeypatch):
     monkeypatch.setattr(M.core, "sleep_backoff", lambda *a, **k: None)
     monkeypatch.setattr(M, "_LATEST_TAG_MEMO", {})
     monkeypatch.setattr(M, "_RELEASE_INDEX_MEMO", {})
+    # Slim packages pair with the host's llama.cpp; test_audio_cpp_slim_package.py covers them.
+    monkeypatch.setattr(M._whisper(), "installed_llama_ggml_tree", lambda *a: None)
     # The host's torch decides this for real; tests opt in to the chat-only path explicitly.
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: False)
     monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major, cufft = True: False)

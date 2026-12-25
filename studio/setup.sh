@@ -5589,7 +5589,7 @@ PY
 fi
 
 # ── audio.cpp (speech, music and dictation engine) ──
-# audio.cpp vendors its own ggml, so it does not pair with llama. Fail-open.
+# After llama.cpp: a slim package runs on its ggml; the full one brings its own. Fail-open.
 AUDIO_CPP_DIR="$UNSLOTH_HOME/audio.cpp"
 if [ -n "${AUDIOCPP_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_AUDIO_CPP_PATH:-}" ]; then
     verbose_substep "audio.cpp: using a user-configured binary/dir; skipping managed install"

@@ -10080,7 +10080,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
 
 # ==========================================================================
 # ==========================================================================
-# PHASE 3.4b: audio.cpp prebuilt. Self-contained bundles; failure is never fatal.
+# PHASE 3.4b: audio.cpp prebuilt. After llama.cpp: a slim package runs on its ggml. Failure is never fatal.
 $AudioCppDir = Join-Path $UnslothHome "audio.cpp"
 $AudioCppInstaller = Join-Path $PSScriptRoot "install_audio_cpp_prebuilt.py"
 if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {

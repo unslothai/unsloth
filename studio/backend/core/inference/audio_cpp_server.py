@@ -23,8 +23,9 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
+from core.inference import audio_cpp_full_runtime
 from core.inference.audio_cpp_models import AudioCppModel
-from core.inference.audio_cpp_failures import classify_audio_cpp_failure
+from core.inference.audio_cpp_failures import classify_audio_cpp_failure, failure_of
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
 from utils import binary_scan
@@ -546,6 +547,19 @@ def _abort_connection(connection: http.client.HTTPConnection) -> None:
         pass
 
 
+class _SlimRuntimeFailedError(Exception):
+    """The slim package cannot run this model; the full one takes it. ``failure`` is what the user would have seen."""
+
+    def __init__(
+        self,
+        failure: AudioCppUnavailableError,
+        refused: bool = False,
+    ) -> None:
+        super().__init__(str(failure))
+        self.failure = failure
+        self.refused = refused
+
+
 class AudioCppServer:
     """One running ``audiocpp_server`` bound to one model. Not thread-safe; owners serialise."""
 
@@ -557,6 +571,7 @@ class AudioCppServer:
         model_id: str,
         backend: str,
         config_dir: Path,
+        binary: str = "",
     ) -> None:
         self.process = process
         self.port = port
@@ -564,6 +579,10 @@ class AudioCppServer:
         self.model_id = model_id
         self.backend = backend
         self._config_dir = config_dir
+        self.binary = binary
+        # What the one restart on the full package needs again.
+        self._restart: dict = {}
+        self._stopped = False
 
     @classmethod
     def start(
@@ -580,9 +599,38 @@ class AudioCppServer:
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
+        options = dict(force_cpu = force_cpu, cancel_event = cancel_event, on_process = on_process)
+        if audio_cpp_full_runtime.needs_full(binary, model):
+            binary = audio_cpp_full_runtime.full_binary(binary, cancel_event)
+        try:
+            return cls._start_on(binary, model, model_path, **options)
+        except _SlimRuntimeFailedError as slim:
+            try:
+                full = audio_cpp_full_runtime.full_binary(binary, cancel_event)
+            except AudioCppUnavailableError:
+                # Not refused, only failed: its own error says more than a failed download.
+                if slim.refused:
+                    raise
+                raise slim.failure from None
+            server = cls._start_on(full, model, model_path, **options)
+            audio_cpp_full_runtime.remember(binary, model)
+            return server
+
+    @classmethod
+    def _start_on(
+        cls,
+        binary: str,
+        model: AudioCppModel,
+        model_path: str,
+        *,
+        force_cpu: bool,
+        cancel_event: Optional[threading.Event],
+        on_process: Optional[Any],
+        model_id: Optional[str] = None,
+    ) -> "AudioCppServer":
         # A CPU-only package aborts the server on a GPU backend, whoever starts it.
         backend = select_backend(binary, force_cpu or getattr(model, "cpu_only", False))
-        model_id = f"studio-{uuid.uuid4().hex[:12]}"
+        model_id = model_id or f"studio-{uuid.uuid4().hex[:12]}"
         entry: dict[str, Any] = {
             "id": model_id,
             "family": model.family,
@@ -680,13 +728,15 @@ class AudioCppServer:
         except OSError as exc:
             # A corrupt, quarantined or wrong-architecture binary: report it like any other runtime failure.
             shutil.rmtree(config_dir, ignore_errors = True)
-            raise AudioCppUnavailableError(
-                f"The audio runtime could not be started: {exc}"
-            ) from exc
+            failure = AudioCppUnavailableError(f"The audio runtime could not be started: {exc}")
+            if audio_cpp_full_runtime.is_slim(binary):
+                raise _SlimRuntimeFailedError(failure) from exc
+            raise failure from exc
         adopt_pid(process.pid)
         if on_process is not None:
             on_process(process)
-        server = cls(process, port, model, model_id, backend, config_dir)
+        server = cls(process, port, model, model_id, backend, config_dir, binary)
+        server._restart = dict(model_path = entry["path"], force_cpu = backend == "cpu")
         try:
             if is_process_shutting_down():
                 raise AudioCppStartCancelledError(
@@ -696,9 +746,13 @@ class AudioCppServer:
         except AudioCppUnavailableError as exc:
             # Only an exit that names the collision; read before stop() removes the log.
             lost = not server.alive() and bool(_PORT_TAKEN.search(server.log_tail()))
+            slim_failed = not lost and server._slim_failed(failure = failure_of(exc), starting = True)
+            refused = slim_failed and audio_cpp_full_runtime.refused(server.log_tail())
             server.stop()
             if lost:
                 raise _LostPortError(port, exc) from exc
+            if slim_failed:
+                raise _SlimRuntimeFailedError(exc, refused) from exc
             raise
         except BaseException:
             server.stop()
@@ -719,6 +773,49 @@ class AudioCppServer:
 
     def alive(self) -> bool:
         return self.process.poll() is None
+
+    def _slim_failed(
+        self,
+        text: str = "",
+        failure = None,
+        starting: bool = False,
+    ) -> bool:
+        """Whether the full package should serve this model instead (see audio_cpp_full_runtime)."""
+        if not audio_cpp_full_runtime.is_slim(self.binary):
+            return False
+        if not text:
+            try:
+                # The connection of a crashing server closes a moment before the process is gone.
+                self.process.wait(timeout = 2)
+            except subprocess.TimeoutExpired:
+                return False
+            text = self.log_tail()
+        failure = failure or classify_audio_cpp_failure(
+            text, backend = self.backend, model = self.model
+        )
+        return audio_cpp_full_runtime.slim_failed(
+            self.binary, text, self.process.poll(), failure, starting = starting
+        )
+
+    def _move_to_full_package(self, cancel_event: Optional[threading.Event]) -> None:
+        """Serve the same model from the full package: this object and its model id stay, the process changes."""
+        slim = self.binary
+        self._stop_process()
+        server = self._start_on(
+            audio_cpp_full_runtime.full_binary(slim, cancel_event),
+            self.model,
+            model_id = self.model_id,
+            cancel_event = cancel_event,
+            on_process = None,
+            **self._restart,
+        )
+        if self._stopped:
+            # Unloaded meanwhile: nobody would ever stop the new process.
+            server.stop()
+            raise AudioCppUnavailableError("The audio runtime stopped while serving the request.")
+        self.process, self.port, self.backend = server.process, server.port, server.backend
+        self._config_dir, self.binary = server._config_dir, server.binary
+        audio_cpp_full_runtime.remember(slim, self.model)
 
     def _wait_until_ready(self, cancel_event: Optional[threading.Event]) -> None:
         deadline = time.monotonic() + _SERVER_START_TIMEOUT_SECONDS
@@ -778,13 +875,37 @@ class AudioCppServer:
         method: str,
         path: str,
         *,
+        cancel_event: Optional[threading.Event] = None,
+        sink: Optional[BinaryIO] = None,
+        **kwargs,
+    ) -> tuple[int, str, bytes]:
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB. A model the slim
+        package turns out not to run is moved to the full one, and the request repeated there."""
+        kwargs.update(cancel_event = cancel_event, sink = sink)
+        try:
+            answer = self._request_once(method, path, **kwargs)
+            if answer[0] < 400 or not self._slim_failed(_error_detail(answer[2])):
+                return answer
+        except AudioCppUnavailableError as exc:
+            if not self._slim_failed(failure = failure_of(exc)):
+                raise
+        if sink is not None:
+            sink.seek(0)
+            sink.truncate()
+        self._move_to_full_package(cancel_event)
+        return self._request_once(method, path, **kwargs)
+
+    def _request_once(
+        self,
+        method: str,
+        path: str,
+        *,
         body: bytes = b"",
         content_type: str = "application/json",
         timeout: float = 3600.0,
         cancel_event: Optional[threading.Event] = None,
         sink: Optional[BinaryIO] = None,
     ) -> tuple[int, str, bytes]:
-        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         if cancel_event is not None and cancel_event.is_set():
             raise AudioCppRequestCancelledError("Request cancelled.")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)
@@ -902,6 +1023,10 @@ class AudioCppServer:
         return ctype, data
 
     def stop(self) -> None:
+        self._stopped = True
+        self._stop_process()
+
+    def _stop_process(self) -> None:
         process = self.process
         if process.poll() is None:
             process.terminate()

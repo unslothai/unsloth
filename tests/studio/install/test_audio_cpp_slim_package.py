@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The slim audio.cpp package: the server without ggml, on the ggml libraries of the installed llama.cpp. It may only
+# replace the full package once it ran here, and the full one stays reachable for the models it cannot run.
+
+import json
+import zipfile
+
+import pytest
+
+from test_install_audio_cpp_prebuilt_logic import (  # noqa: F401 - _isolated_env is autouse
+    CPU_ZIP,
+    FORK,
+    FORK_TAG,
+    M,
+    OLDER_TAG,
+    _isolated_env,
+    _release,
+    _sha,
+    _stub_install_io,
+    _tree_digest,
+)
+
+W = M._whisper()
+TREE = "678ce19d17afffbb20abce2c5fe042a8cb8c6987"
+OTHER_TREE = "1111111111111111111111111111111111111111"
+SLIM_TAG = f"{FORK_TAG}-slim-{TREE[:12]}"
+LIBS = ("libggml-base.so.1", "libggml.so.1", "libggml-cpu-x64.so")
+BACKENDS = "audio.cpp test\nbackends: cpu, cuda, vulkan"
+
+
+class Host:
+    """A Linux host with a full package, a managed llama.cpp, and the releases that exist."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.monkeypatch, self.tmp_path = monkeypatch, tmp_path
+        self.root = tmp_path / "audio.cpp"
+        self.releases, self.asked, self.downloads = {}, [], []
+        self.latest = FORK_TAG
+        self.tree = TREE
+        self.version = BACKENDS
+        self.llama = tmp_path / "llama.cpp" / "bin"
+        self.llama.mkdir(parents = True)
+        for name in LIBS:
+            (self.llama / name).write_bytes(name.encode())
+        _stub_install_io(monkeypatch)
+        monkeypatch.setattr(M.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(M.platform, "machine", lambda: "x86_64")
+        monkeypatch.setattr(M, "_NO_SLIM_RELEASE", set())
+        monkeypatch.setattr(M, "_glibc_below", lambda minimum: None)
+        monkeypatch.setattr(M, "_latest_tag_via_download_host", lambda repo: self.latest)
+        monkeypatch.setattr(M, "_download", self._download)
+        monkeypatch.setattr(M, "smoke_test_staged_server", self._self_test)
+        monkeypatch.setattr(M, "_release_index", self._index)
+        monkeypatch.setattr(M.core, "download_bytes", self._manifest)
+        monkeypatch.setattr(M, "resolve", self._resolve)
+        monkeypatch.setattr(W, "installed_llama_ggml_tree", lambda *a: self.tree)
+        monkeypatch.setattr(W, "installed_llama_runtime", lambda *a: (self.llama, "b13656", None))
+        monkeypatch.setattr(W, "installed_llama_tree_repo", lambda *a: "unslothai/llama.cpp")
+        monkeypatch.setattr(
+            W,
+            "detect_host",
+            lambda: W.HostInfo("Linux", "x86_64", "linux", "x64", ".tar.gz", False, False, False),
+        )
+        self.releases[FORK_TAG] = _release(tmp_path, CPU_ZIP)
+
+    def _download(self, url, dest):
+        self.downloads.append(url)
+        dest.write_bytes(open(url, "rb").read())
+
+    def _self_test(self, server, **kw):
+        if isinstance(self.version, Exception):
+            raise self.version
+        return self.version
+
+    def _index(self, repo, tag, **kw):
+        return self.releases.get(tag)
+
+    def _manifest(self, ops, url, **kw):
+        tag = url.split("/")[-2]
+        self.asked.append(tag)
+        if tag not in self.releases:
+            raise OSError("404")
+        return b"{}"
+
+    def _resolve(
+        self,
+        accel,
+        token,
+        tag = None,
+    ):
+        release = self.releases[tag or self.latest]
+        return FORK, release, release["assets"][0]["name"]
+
+    def publish_full(self, tag):
+        self.releases[tag] = _release(
+            self.tmp_path, f"audio-{tag}-bin-windows-x64-cpu-portable.zip", tag = tag
+        )
+        self.latest = tag
+
+    def publish_slim(
+        self,
+        full_tag = FORK_TAG,
+        tree = TREE,
+    ):
+        tag = f"{full_tag}-slim-{tree[:12]}"
+        name = f"audio-{tag}-bin-ubuntu-x64-slim.zip"
+        archive = self.tmp_path / "src" / name
+        archive.parent.mkdir(exist_ok = True)
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr(M.SERVER_NAME, b"slim " + tag.encode())
+        artifact = {
+            "asset": name,
+            "install_kind": "slim",
+            "requires_llama_tag": "b13656",
+            "requires_ggml_tree": tree,
+            "requires_ggml_sonames": list(LIBS[:2]),
+        }
+        self.releases[tag] = {
+            "tag_name": tag,
+            "assets": [
+                {
+                    "name": name,
+                    "browser_download_url": str(archive),
+                    "manifest_sha256": _sha(archive),
+                    "min_os": None,
+                    "artifact": artifact,
+                }
+            ],
+            "checksums": {name: _sha(archive)},
+        }
+        return tag
+
+    def install(
+        self,
+        accelerator = "cpu",
+        **kw,
+    ):
+        # Every run is its own process.
+        self.monkeypatch.setattr(M, "_NO_SLIM_RELEASE", set())
+        self.asked.clear()
+        self.downloads.clear()
+        return M.install(install_dir = self.root, accelerator = accelerator, **kw)
+
+    def record(self, sub = "."):
+        return json.loads((self.root / sub / M.INSTALL_RECORD).read_text())
+
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    return Host(monkeypatch, tmp_path)
+
+
+def test_without_a_slim_release_the_full_package_stays_as_it_is(host):
+    host.install()
+    before = _tree_digest(host.root)
+    assert "install_kind" not in host.record()
+    host.install()
+    assert _tree_digest(host.root) == before
+    assert host.asked == [SLIM_TAG], "one request per run, no more"
+    assert host.downloads == []
+
+
+def test_the_slim_package_replaces_the_full_one_and_keeps_it_beside(host, capsys):
+    full = host.install()
+    full_server = _sha(full)
+    host.publish_slim()
+    server = host.install()
+    record = host.record()
+    assert record["install_kind"] == "slim"
+    # Every version check goes by the full release.
+    assert (record["release_tag"], record["slim_release_tag"]) == (FORK_TAG, SLIM_TAG)
+    assert record["requires_ggml_tree"] == TREE
+    assert record["linked_libraries"] == sorted(LIBS)
+    for name in LIBS:
+        assert (server.parent / name).samefile(host.llama / name)
+    beside = host.record(M.FULL_DIR)
+    assert beside["asset"] == CPU_ZIP
+    assert _sha(host.root / M.FULL_DIR / beside["server_relpath"]) == full_server
+
+    before = _tree_digest(host.root)
+    capsys.readouterr()
+    assert host.install() == server
+    assert "already matches" in capsys.readouterr().out
+    assert _tree_digest(host.root) == before and host.downloads == [] and host.asked == []
+
+
+def test_a_fresh_install_takes_the_slim_package_alone(host):
+    host.publish_slim()
+    host.install()
+    assert host.record()["install_kind"] == "slim"
+    assert not (host.root / M.FULL_DIR).exists()
+    assert len(host.downloads) == 1
+
+
+@pytest.mark.parametrize(
+    "why", ["no llama.cpp", "other ggml", "library missing", "opted out", "pinned release"]
+)
+def test_the_full_package_when_nothing_pairs(host, monkeypatch, why):
+    host.publish_slim()
+    if why == "no llama.cpp":
+        host.tree = None
+    elif why == "other ggml":
+        host.tree = OTHER_TREE
+    elif why == "library missing":
+        (host.llama / LIBS[0]).unlink()
+    elif why == "opted out":
+        monkeypatch.setenv("UNSLOTH_AUDIO_CPP_PACKAGE", "full")
+    else:
+        monkeypatch.setenv("UNSLOTH_AUDIO_CPP_TAG", FORK_TAG)
+    host.install()
+    assert host.record()["asset"] == CPU_ZIP and "install_kind" not in host.record()
+
+
+def test_a_manifest_for_another_ggml_is_refused(host):
+    tag = host.publish_slim()
+    host.releases[tag]["assets"][0]["artifact"]["requires_ggml_tree"] = OTHER_TREE
+    host.install()
+    assert host.record()["asset"] == CPU_ZIP
+
+
+@pytest.mark.parametrize("accelerator", ["cpu", "vulkan"])
+def test_a_failed_self_test_leaves_the_full_package_and_is_not_repeated(host, accelerator):
+    (host.llama / "libggml-vulkan.so").write_bytes(b"vulkan")
+    host.install(accelerator)
+    server = _tree_digest(host.root / "bin")
+    host.publish_slim()
+    # Does not start, or starts without the backend this machine needs.
+    host.version = RuntimeError("does not start") if accelerator == "cpu" else "x\nbackends: cpu"
+    host.install(accelerator)
+    assert _tree_digest(host.root / "bin") == server
+    assert host.record()["slim_refused"] == SLIM_TAG and "install_kind" not in host.record()
+    assert len(host.downloads) == 1
+    host.version = BACKENDS
+    host.install(accelerator)
+    assert host.downloads == [] and host.asked == []
+    # Another llama.cpp brings another slim package, which gets its own chance.
+    host.tree = OTHER_TREE
+    tag = host.publish_slim(tree = OTHER_TREE)
+    host.install(accelerator)
+    assert host.record()["slim_release_tag"] == tag
+
+
+def test_a_running_server_is_never_replaced(host, monkeypatch):
+    host.install()
+    host.publish_slim()
+    monkeypatch.setattr(M, "_server_in_use", lambda server: server is not None)
+    host.install()
+    assert host.record()["asset"] == CPU_ZIP
+    assert host.downloads == []
+
+
+def test_a_new_llama_without_its_slim_release_keeps_the_working_slim_package(host):
+    host.publish_slim()
+    host.install()
+    before = _tree_digest(host.root)
+    host.tree = OTHER_TREE
+    host.install()
+    assert _tree_digest(host.root) == before and host.downloads == []
+    tag = host.publish_slim(tree = OTHER_TREE)
+    host.install()
+    assert host.record()["slim_release_tag"] == tag
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_the_next_release_updates_a_used_full_package_and_drops_an_unused_one(host, used):
+    host.latest = OLDER_TAG
+    host.publish_full(OLDER_TAG)
+    host.install()
+    host.publish_slim(OLDER_TAG)
+    host.install()
+    if used:
+        (host.root / M.FULL_DIR / M.FULL_USED_MARKER).touch()
+    host.latest = FORK_TAG
+    host.publish_slim(FORK_TAG)
+    host.install()
+    assert host.record()["slim_release_tag"] == SLIM_TAG
+    assert (host.root / M.FULL_DIR).is_dir() is used
+    if used:
+        assert host.record(M.FULL_DIR)["release_tag"] == FORK_TAG
+        assert (host.root / M.FULL_DIR / M.FULL_USED_MARKER).is_file()
+
+
+def test_full_beside_downloads_the_full_package_of_the_same_release_once(host):
+    host.publish_slim()
+    host.install()
+    slim = _sha(host.root / M.SERVER_NAME)
+    host.latest = "v9.9.9-unsloth.1"  # newer than the installed one: the pair stays one release
+    host.downloads.clear()
+    assert M.main(["--install-dir", str(host.root), "--full-beside"]) == M.EXIT_OK
+    assert host.record(M.FULL_DIR)["asset"] == CPU_ZIP
+    assert host.record()["install_kind"] == "slim" and _sha(host.root / M.SERVER_NAME) == slim
+    assert len(host.downloads) == 1
+    assert M.main(["--install-dir", str(host.root), "--full-beside"]) == M.EXIT_OK
+    assert len(host.downloads) == 1
+
+
+def test_full_beside_on_a_full_install_changes_nothing(host):
+    host.install()
+    before = _tree_digest(host.root)
+    assert M.main(["--install-dir", str(host.root), "--full-beside"]) == M.EXIT_OK
+    assert _tree_digest(host.root) == before
+
+
+def test_a_damaged_slim_package_is_repaired(host):
+    host.publish_slim()
+    server = host.install()
+    (server.parent / LIBS[2]).unlink()
+    host.install()
+    assert (server.parent / LIBS[2]).is_file() and host.record()["install_kind"] == "slim"
