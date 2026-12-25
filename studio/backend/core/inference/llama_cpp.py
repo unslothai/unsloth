@@ -16788,10 +16788,6 @@ _CKPT_MIN_SPAN_ARCHS = {
 }
 
 
-def _ckpt_min_span_measured_os(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return sys.platform.startswith("linux")
-
-
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured with the whole model on the GPU."""
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
@@ -17668,13 +17664,13 @@ _PIN_OPT_INS = (
         )
         for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
     ),
-    # Inkling-2-Mini: the first word of a new short chat comes after 0.76x the time on an RTX 4060 Ti 16 GB. Measured on Linux only.
+    # First word of a new short chat: 0.76x the time (Inkling-2-Mini, RTX 4060 Ti 16 GB). Not measured on Windows.
     _PinOptIn(
         _CKPT_MIN_SPAN_ENV,
         "UNSLOTH_SERVER_CKPT_MIN_SPAN",
         ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
         _INKLING2_ARCHS,
-        when = _ckpt_min_span_measured_os,
+        host = lambda: sys.platform.startswith("linux"),
         value = "64",
         gpu_only = True,
     ),
