@@ -1786,11 +1786,11 @@ def test_a_file_the_probe_read_whole_is_compressed_once(first_call, monkeypatch,
 
 
 def _many_files(count = 300):
-    # Every tenth file has the same text as another one, and a few do not compress.
+    # Every tenth file has the text of the one before it, and a few do not compress.
     return {
         f"f{i:03}.txt": os.urandom(5000)
         if i % 50 == 7
-        else f"text of {i % 270}\n".encode() * (200 + i)
+        else f"text of {i - (i % 10 == 9)}\n".encode() * 300
         for i in range(count)
     }
 
