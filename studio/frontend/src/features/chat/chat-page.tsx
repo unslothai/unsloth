@@ -407,7 +407,6 @@ import {
   hubAutoLoadStillWanted,
   stepShownDraft,
 } from "./utils/hub-auto-load-chat";
-import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
   createAnnotationsFile,
@@ -2277,30 +2276,6 @@ async function saveProjectChatItemAsSource(
   await saveChatItemAsProjectSource(item, projectId);
 }
 
-function extractMessageText(content: MessageRecord["content"]): string {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .map((part) => {
-      if (part.type === "text") {
-        return part.text;
-      }
-      if (part.type === "image") {
-        return translate("chatPage.imageSnippet");
-      }
-      if (part.type === "audio") {
-        return translate("chatPage.audioSnippet");
-      }
-      return "";
-    })
-    .filter(Boolean)
-    .join(" ");
-}
-
 function ProjectLanding({
   projectId,
   projectName,
@@ -2346,9 +2321,6 @@ function ProjectLanding({
     useChatArtifactsStore((state) => state.pendingFixPrompt),
     overviewActive,
   );
-  const [previews, setPreviews] = useState<
-    Record<string, { snippet: string; date: string }>
-  >({});
   const reloadReadySent = useRef(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -2595,61 +2567,16 @@ function ProjectLanding({
   ]);
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadPreviews(): Promise<void> {
-      const entries = await Promise.all(
-        items.map(async (item) => {
-          if (item.type !== "single") {
-            return [
-              item.id,
-              {
-                snippet: translate("settings.chat.menu.compareChat"),
-                date: formatProjectChatDate(item.createdAt),
-              },
-            ] as const;
-          }
-          const messages = await listStoredChatMessages(item.id).catch(
-            () => [],
-          );
-          const firstUserMessage =
-            messages.find((message) => message.role === "user") ?? messages[0];
-          return [
-            item.id,
-            {
-              snippet: firstUserMessage
-                ? extractMessageText(firstUserMessage.content) ||
-                  attachmentsSample(firstUserMessage.attachments)
-                : "",
-              date: formatProjectChatDate(item.createdAt),
-            },
-          ] as const;
-        }),
-      );
-      if (!cancelled) {
-        setPreviews(Object.fromEntries(entries));
-      }
-    }
-
-    void loadPreviews();
-    return () => {
-      cancelled = true;
-    };
-  }, [items]);
-
-  useEffect(() => {
-    const previewsReady = items.every((item) => previews[item.id] !== undefined);
     if (
       !dataLoaded ||
       !runtimeReady ||
-      !previewsReady ||
       reloadReadySent.current
     ) {
       return;
     }
     reloadReadySent.current = true;
     signalReady();
-  }, [dataLoaded, items, previews, runtimeReady, signalReady]);
+  }, [dataLoaded, runtimeReady, signalReady]);
 
   return (
     <>
@@ -2799,7 +2726,6 @@ function ProjectLanding({
             ) : (
               <div className="mt-8 flex flex-col gap-1">
                 {items.map((item) => {
-                  const preview = previews[item.id];
                   const displayTitle =
                     pendingRename?.id === item.id
                       ? pendingRename.title
@@ -2874,8 +2800,7 @@ function ProjectLanding({
                           </div>
                         </div>
                         <span className="shrink-0 text-ui-14 text-muted-foreground opacity-[var(--row-date-opacity,1)] transition-opacity max-md:opacity-0 pointer-coarse:opacity-0 group-hover:opacity-0">
-                          {preview?.date ??
-                            formatProjectChatDate(item.createdAt)}
+                          {formatProjectChatDate(item.createdAt)}
                         </span>
                       </button>
                       <NonModalDropdownMenu
