@@ -1080,8 +1080,7 @@ class GgufPackedState:
         out = None,
         delta = None,
     ):
-        """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it. `delta` [M, N]: added in the
-        epilogue of the base GEMM, so the sum is rounded once (forward orientation only)."""
+        """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it; `delta` [M, N] is added in the base GEMM's epilogue, so the sum rounds once (forward only)."""
         transposed = W is not None and _is_transposed(W)
         inverse = self.module._inverse_permutation()
         # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
@@ -1127,8 +1126,7 @@ class GgufPackedState:
         alpha,
         out = None,
     ):
-        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels keep short prompts, which take no
-        `delta`: base product first, LoRA after it."""
+        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels take no `delta`, so the LoRA is added after the base product."""
         if not self.module.training:
             return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
@@ -1140,7 +1138,6 @@ class GgufPackedState:
         return out.copy_(result) if out is not None and out.shape == result.shape else result
 
     def _dx_weight(self, dY, W):
-        """The dense weight [N, K] for dX: a replay's kept decode, the dequant cache's, or a fresh one."""
         kept = _pop_kept_weight(self)
         if kept is not None and kept.dtype == dY.dtype:
             return kept
@@ -2074,7 +2071,6 @@ class GgufInt8PackedState(GgufPackedState):
     def _packed_lora_first(self, X, W, XA, Bt, alpha, out):
         if not self.offloaded:
             return GgufPackedState.lora_first(self, X, W, XA, Bt, alpha, out = out)
-        # Blocks in host RAM: one dense device copy of the weight.
         result = X.new_empty((X.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = alpha, beta = 0)
         weight = self.module.dequantize_weight(X.dtype)
         result.addmm_(X, weight if W is not None and _is_transposed(W) else weight.t())

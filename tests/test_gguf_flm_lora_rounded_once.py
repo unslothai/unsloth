@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastLanguageModel's fused LoRA on packed GGUF blocks: the LoRA term is added before the only bf16 rounding, so an
-update smaller than half a rounding step of the base output is kept, in the output and in the input gradient."""
-
 import numpy as np
 import pytest
 import torch
@@ -41,11 +38,10 @@ def test_fused_lora_on_packed_blocks(name):
     x = torch.randn(1, 4096, K, generator = g).to(torch.bfloat16)
     dy = (torch.randn(1, 4096, N, generator = g) * 1e-3).to(torch.bfloat16)
     A, B = torch.randn(8, K, generator = g), torch.randn(N, 8, generator = g)
-    # 0.02% of the weight: less than half a bf16 step of the base output.
+    # LoRA product at 0.02% of the weight's norm: under half a bf16 step of the base output.
     B *= 0.0002 * w.float().norm() / (B @ A).norm()
     A, B = (t.to(torch.bfloat16).requires_grad_(True) for t in (A, B))
     got = _run(base.weight_packed, state, A, B, x, dy)
-    # The same result as on the decoded 16-bit weight, bit for bit.
     for a, b in zip(got, _run(w, None, A, B, x, dy)):
         assert torch.equal(a, b)
     off = _run(base.weight_packed, state, A, torch.zeros_like(B).requires_grad_(True), x, dy)
@@ -70,6 +66,5 @@ def test_the_state_of_a_gguf_base_adds_the_lora_first():
     assert torch.equal(state.dgrad_accum(x, packed, first.clone()), torch.addmm(first, x, w))
     assert torch.equal(state.dgrad(x, packed), x @ w)
     base.eval()
-    # Outside training the packed kernels, which take no LoRA term, keep short prompts.
     plain = state.matmul(x, packed).addmm_(xa, bt, alpha = 0.5)
     assert torch.equal(state.lora_first(x, packed, xa, bt, 0.5), plain)
