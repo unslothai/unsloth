@@ -179,6 +179,38 @@ def test_a_short_prompt_takes_it_too(monkeypatch, taken):
     assert len(seen) == count
 
 
+def test_every_layer_of_a_prompt_takes_it_but_not_forward_ad(monkeypatch, taken):
+    import torch.autograd.forward_ad as fwAD
+
+    from unsloth.kernels import utils as U
+    from unsloth.models import gguf_packed as P
+
+    layers = [
+        P.UnslothGGUFLinear.from_packed(_packed(t, 256, 256), t, 256, 256).eval()
+        for t in (12, 14) * 4
+    ]
+    X, A, B = _tensors(256, 256, 16, 24)
+    X, A, B = X.view(1, 24, 256), A.float(), B.float()  # adapters are fp32: cast once per layer
+    monkeypatch.setattr(U, "_gguf_lora_prompt", L.gguf_lora_prompt)
+    with torch.no_grad():
+        h = X
+        for layer in layers:
+            state = P.GgufPackedState(layer)
+            state.packed = _on_card(state.packed)
+            h = U.matmul_lora(
+                _on_card(h), layer.weight_packed, state, _on_card(A), _on_card(B), 1.0
+            )
+            assert h.shape == (1, 24, 256)
+        assert len(taken) == len(layers) and L.STATS["refused"] == 0
+
+        monkeypatch.setattr(U, "_gguf_lora_prompt", lambda *a: pytest.fail("drops the tangent"))
+        layer = layers[0]
+        with fwAD.dual_level():
+            dual = fwAD.make_dual(X, torch.ones_like(X))
+            out = U.matmul_lora(dual, layer.weight_packed, layer.mxfp4_quant_state(), A, B, 1.0)
+            assert fwAD.unpack_dual(out).tangent.any()
+
+
 def test_decode_graphs_know_these_models(monkeypatch):
     import unsloth.models._decode_graphs as G
     from unsloth.models import gguf_packed as P

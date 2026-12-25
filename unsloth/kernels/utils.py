@@ -3123,6 +3123,7 @@ def matmul_lora(
         and getattr(type(W_quant), "_unsloth_gguf_blocks", False)
         and not torch.is_grad_enabled()
         and not _is_compiling()
+        and not _forward_ad_active()  # the launch drops tangents, no_grad keeps them
         and W.stride(-1) == 1  # the blocks, not their transposed view for a backward
         and (A is None) == (B is None)
     ):

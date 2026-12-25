@@ -21,9 +21,7 @@ from . import nf4_lora_rows_hip as NF4
 
 __all__ = ["gguf_lora_rows", "gguf_lora_linear", "MAX_ROWS", "STATS", "TYPES"]
 
-MAX_ROWS = (
-    128  # one launch too: more workgroups; beyond, unpacking the weight once and rocBLAS wins
-)
+MAX_ROWS = 128  # beyond, unpacking the weight once and rocBLAS wins
 MAX_RANK = 64
 STATS = {
     "calls": 0,
