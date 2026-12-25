@@ -15,6 +15,7 @@ on:
       - 'tests/studio/test_frontend_dep_removal.py'
 
       - 'tests/studio/playwright_strip_ansi_smoke.py'
+      - 'tests/studio/playwright_slide_text.py'
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
@@ -93,6 +94,7 @@ on:
       - 'scripts/check_frontend_dep_removal.py'
       - 'tests/studio/test_frontend_dep_removal.py'
       - 'tests/studio/playwright_strip_ansi_smoke.py'
+      - 'tests/studio/playwright_slide_text.py'
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
@@ -742,6 +744,7 @@ jobs:
             run_check keyboard_shortcuts python3 tests/studio/playwright_keyboard_shortcuts.py
             run_check strip_ansi env PW_BROWSER=chromium \
               python3 tests/studio/playwright_strip_ansi_smoke.py
+            run_check slide_text python3 tests/studio/playwright_slide_text.py
             # --kill-after outlasts the harness's 20 s stop so its Vite server is not orphaned.
             run_check composer_icons timeout --kill-after=30s 180s \
               python3 tests/studio/playwright_composer_icons.py chromium

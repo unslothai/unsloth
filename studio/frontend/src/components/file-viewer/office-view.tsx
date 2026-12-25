@@ -35,6 +35,7 @@ import { queueParse } from "./parse-queue";
 import { decodeFileText } from "./text-bytes";
 import { useWidth } from "./use-width";
 import {
+  DEFAULT_COLUMN_WIDTH,
   type Deck,
   type Sheet,
   type SheetCell,
@@ -216,7 +217,6 @@ function DocxView({
 }
 
 const ROW_HEIGHT = 28;
-const DEFAULT_COLUMN_WIDTH = 100;
 const ROW_HEADER_WIDTH = 48;
 
 const CELL = "h-7 border-r border-b border-border px-2 whitespace-nowrap overflow-hidden text-ellipsis";
@@ -578,6 +578,46 @@ function frameStyle(frame: NonNullable<SlideBox["frame"]>, mirror = false): CSSP
   };
 }
 
+const LONG_LINK = /\S{40}/;
+
+// Text fuller than its box shrinks to 60%, and past that only to stay on the slide.
+const MIN_FIT = 60;
+const MIN_FIT_ON_SLIDE = 25;
+
+function fitText(slide: HTMLDivElement | null) {
+  if (!slide) return;
+  // Measuring starts the load of the fonts this text needs, so ready waits for them.
+  const boxes = ([...slide.children] as HTMLElement[]).filter(
+    (box) => box.firstElementChild instanceof HTMLParagraphElement && box.offsetTop < slide.clientHeight,
+  );
+  const overflows = (box: HTMLElement, percent: number) => {
+    const first = box.firstElementChild as HTMLElement;
+    const last = box.lastElementChild as HTMLElement;
+    // A bottom-aligned title overflows upwards, which scrollHeight leaves out.
+    const top = first.offsetTop;
+    const bottom = last.offsetTop + last.offsetHeight;
+    // Where the end the text grows towards lands once its box is turned.
+    const { c, d } = new DOMMatrix(getComputedStyle(box).transform);
+    const end = (top < 0 ? top : bottom) - box.offsetHeight / 2;
+    const x = box.offsetLeft + box.offsetWidth / 2 + c * end;
+    const y = box.offsetTop + box.offsetHeight / 2 + d * end;
+    const offSlide = y < -1 || y > slide.clientHeight + 1 || (Math.abs(c) > 0.01 && (x < -1 || x > slide.clientWidth + 1));
+    return offSlide || (percent > MIN_FIT && bottom - top > box.clientHeight + 1);
+  };
+  void document.fonts.ready.then(() => {
+    const sizes = new Map(boxes.filter((box) => overflows(box, 100)).map((box) => [box, MIN_FIT_ON_SLIDE]));
+    const draw = (step: number) => {
+      for (const [box, size] of sizes) box.style.setProperty("--fit", `${(size + step) / 100}`);
+    };
+    // Every size is a new layout of the whole slide, so halve the range instead of walking it.
+    for (const step of [40, 20, 10, 5]) {
+      draw(step);
+      for (const [box, size] of sizes) if (!overflows(box, size + step)) sizes.set(box, size + step);
+    }
+    draw(0);
+  });
+}
+
 function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
   const title = TITLES.has(box.placeholder ?? "");
   return (
@@ -585,14 +625,19 @@ function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
       {box.paragraphs?.map((p, index) => (
         <p
           key={index}
-          className={cn("leading-tight whitespace-pre-line", (title || p.bold) && "font-semibold", p.bullet && "pl-[1.1em] -indent-[1.1em]")}
+          className={cn(
+            "leading-tight whitespace-pre-line",
+            LONG_LINK.test(p.text) && "break-words",
+            (title || p.bold) && "font-semibold",
+            p.bullet && "pl-[1.1em] -indent-[1.1em]",
+          )}
           style={{
-            fontSize: `${((p.size ?? (title ? 36 : 18)) / widthPt) * 100}cqw`,
+            fontSize: `calc(${((p.size ?? (title ? 36 : 18)) / widthPt) * 100}cqw * var(--fit, 1))`,
             textAlign: p.align === "ctr" ? "center" : p.align === "r" ? "right" : undefined,
             marginBottom: "0.3em",
           }}
         >
-          {p.bullet && "• "}
+          {p.bullet && `${p.number ?? "•"} `}
           {p.text}
         </p>
       ))}
@@ -700,12 +745,17 @@ const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck:
   return (
     <div className="flex flex-col gap-1.5">
       <div
+        ref={fitText}
         className="relative w-full overflow-hidden bg-white text-neutral-900 shadow-sm ring-1 ring-black/5 select-text"
         style={{ aspectRatio: `1 / ${deck.aspect}`, containerType: "inline-size" }}
       >
         {slide.boxes.map((box, boxIndex) =>
           box.frame ? (
-            <div key={boxIndex} className="absolute overflow-hidden" style={frameStyle(box.frame, Boolean(box.image))}>
+            <div
+              key={boxIndex}
+              className={cn("absolute", !box.paragraphs && "overflow-hidden")}
+              style={frameStyle(box.frame, Boolean(box.image))}
+            >
               {box.image ? (
                 <SlideImage image={box.image} crop={box.crop} />
               ) : box.table ? (
@@ -718,7 +768,7 @@ const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck:
         )}
         {titles.length > 0 && (
           <div
-            className={cn("absolute flex flex-col justify-end overflow-hidden", titleSlide && "text-center")}
+            className={cn("absolute flex flex-col justify-end", titleSlide && "text-center")}
             style={frameStyle(titleSlide ? CENTER_TITLE_FRAME : TITLE_FRAME)}
           >
             {titles.map((box, i) => <SlideText key={i} box={box} widthPt={deck.widthPt} />)}
@@ -726,7 +776,7 @@ const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck:
         )}
         {body.length > 0 && (
           <div
-            className={cn("absolute overflow-hidden", titleSlide && "text-center")}
+            className={cn("absolute", titleSlide && "text-center")}
             style={frameStyle(titleSlide ? SUBTITLE_FRAME : BODY_FRAME)}
           >
             {body.map((box, i) => <SlideText key={i} box={box} widthPt={deck.widthPt} />)}
@@ -742,7 +792,7 @@ const SLIDE_GAP = 24;
 const SLIDE_LABEL = 26;
 
 function slideText({ boxes }: Slide): string {
-  const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `• ${p.text}` : p.text));
+  const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `${p.number ?? "•"} ${p.text}` : p.text));
   const flow = boxes.filter((box) => !box.frame && box.paragraphs);
   const isTitle = (box: SlideBox) => TITLES.has(box.placeholder ?? "");
   return [

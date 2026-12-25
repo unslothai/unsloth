@@ -86,6 +86,7 @@ CHECKS = [
     "slide_tables",
     "keyboard_shortcuts",
     "strip_ansi_smoke",
+    "slide_text",
     "composer_icons",
     "research_review",
 ]
