@@ -21,30 +21,45 @@ _ONLY_ENGLISH_WORDS = frozenset(
     "with would you your".split()
 )
 _ENGLISH_WORDS = frozenset(
-    "a about an and are as at be been best better but by can could did do does for from had has have "
-    "he how i if in into is it its look me more most my no not of on or our please should so than "
-    "that the their then there these they this those to we were what when where which who why "
-    "with would you your".split()
+    "a about after an and any are as at be because been before best better between but by can could "
+    "did do does during each for from had has have he how i if in into is it its look me more most "
+    "my no not of on only or other our please should so some such than that the their then there "
+    "these they this those through to until using versus we were what when where which while who why "
+    "with within without would you your".split()
 )
 # Small words of other languages. Names and acronyms use them too, so it takes two.
 _FOREIGN_WORDS = frozenset(
-    "am auf aus bei beste besten bitte die diese diesen dieser dieses durch ein eine einem einen "
-    "einer erstelle gegen gibt hat ich im ist kann kostet lohnt mit nach nicht oder recherchiere "
-    "sich sind soll und untersuche vergleich vergleiche wann war warum welche welchen welcher "
-    "welches wie wir zu zum zur au aux avec ce ces cette combien comment comparez dans en est et "
-    "fais par peut plus pour pourquoi qu quel quelle quelles quels qui sont sur un une como con "
-    "compara cual cuales cuando cuanto cuesta dame donde entre es este estudiar hay investiga mejor "
-    "mejores para por porque que se sin sobre son tiene una ao com custa dos em mais melhor melhores "
-    "na nos o os pesquise quais qual quanto um uma vale al che chi come confronta conviene "
-    "cosa dal della delle fai gli ha il migliori nel nella per perche piu quali si sono sulla een "
-    "het hoe kost naar niet onderzoek op te vergelijk voor waarom wat werkt zijn czy dlaczego ile "
-    "jaka jakie jest kosztuje porownaj w z av det er hur hva hvad hvorfor koster kostar och og vad "
-    "varfor apa bagaimana bagi bandingkan berapa cara dengan untuk yang icin karsilastir nasil neden "
-    "ve".split()
+    "aan aber aby ada adalah akan al albo ale alla alle als anche anda ao aos apa apakah aqui asi "
+    "atau att au auf aus autre aux av avec bagaimana bagi bandingkan banyak bara bei beim berapa "
+    "beste besten bez bij bir bisa bitte blir bu cada cara ce ces cette chaque che cok combien comme "
+    "compara comparez confronta conviene cosa cual cuales cuando cuanto cuesta custa czy daha dai "
+    "dal dalam dalla dans dapat dari dass dat degil degli dei della delle dello dengan depuis desde "
+    "det deze diese diesem diesen dieser dieses din dit dla dlaczego doch donc donde door dove durch "
+    "een efter egy ein eine einem einen einer eines ela ele ella elle eller elles ellos em entre "
+    "erstelle essa esse esta este esto estos etre ett fai faire fais foi fran fur gdzie geen gegen "
+    "gibi gibt gli haben hangi har hasta heeft het hogy hun hur hva hvad hvordan hvorfor ich ici "
+    "icin ihr ik ikke ile ils inga ini inte investiga isso ist itu jag jak jaka jake jaki jakie jako "
+    "jaky je jeg jego jeho jen jest jsou juga juz kadar kan kann karena karsilastir kde kdyz ke kein "
+    "keine kenapa kiedy kolik konnen konnte kostar koster kostet kosztuje ktera ktere ktery ktora "
+    "ktore ktory kunde lebih leur lohnt lub maar mais mas med meer mehr mein meine mejor mejores "
+    "melhor melhores mellan mellem mellom meme mengapa mennyi mennyibe mezi miert mieux migliori "
+    "milyen moins mozna muito muy naar nach nao nas nasil ne nebo neden nedir nel nella nelle nem "
+    "neni nicht nie niet noch nog nous nur och od oder og ogni ohne olan olarak oleh om onde "
+    "onderzoek ont ook oraz ou pada pela pelo pentru perche pero pesquise peut peux piu po pode "
+    "porownaj porque posso pourquoi pri prima przed przez przy puede pueden puedo puo quais qual "
+    "quale quali quand quando quanto quel quelle quelles quels questa questo qui quien quoi "
+    "recherchiere saat sans sao sebagai sehr sera seu sich sie sind ska skal sobre soll som sono "
+    "sont srovnej stoji sua sudah sul sulla sunt suo tego tej tem tento tidak tiene tienen til till "
+    "todo todos toe toho tous tout toute tres tutti tutto tylko tym uber uit uma und une unos unter "
+    "untersuche untuk vad vagy vara varfor ve vergelijk vergleiche veya viene vilka vilken vilket "
+    "voce vom voor vos votre vous waarom wann wanneer warum welche welchen welcher welches welke "
+    "wenn werden wie wir wird worden wordt wurde ya yang yok za ze zijn zu zum zur zwischen".split()
 )
-# Parts of names: together they count once, for "Rio de la Plata".
-_NAME_WORDS = frozenset(
-    "costa da das de del dem den der des di do du el la las le les los van von".split()
+# Also English words or parts of names: "Rio de la Plata" counts once, three of them twice.
+_SHARED_WORDS = frozenset(
+    "am chi com come comment como con costa da dame dan das de del dem den der des di die dos du el "
+    "en es est et ha hat hay hoe il im la las le les lo los met mit na non nos op os par para pa per "
+    "plus por pour pro que se si sin son su sur te um un vale van von w war wat".split()
 )
 # "English" as Studio's page languages write it.
 _NAMES_ENGLISH = re.compile(
@@ -86,9 +101,10 @@ def _is_foreign(words: list[str], known: set[str]) -> bool:
     known = (known | {_plain(word) for word in known}) - {""}
     new = {word for word in words if word not in known and _plain(word) not in known}
     plain = {_plain(word) for word in new}
+    shared = len(plain & _SHARED_WORDS)
     accents = sum(not word.isascii() for word in new)
-    signs = len(plain & _FOREIGN_WORDS) + bool(plain & _NAME_WORDS) + (accents > 0) + (accents > 2)
-    return signs > 1
+    signs = len(plain & _FOREIGN_WORDS)
+    return signs + (shared > 0) + (shared > 2) + (accents > 0) + (accents > 2) > 1
 
 
 def _is_english(message: str, question: str) -> bool:
