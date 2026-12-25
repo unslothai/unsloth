@@ -51,7 +51,11 @@ import zlib
 from contextvars import ContextVar
 
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
-from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
+from .context_window import (
+    _RESULT_NOTICE_RESERVE,
+    _without_named_lines,
+    compaction_receipt_field,
+)
 from .browser_agent import (
     BROWSER_CONTENT_CLOSE,
     BROWSER_CONTENT_OPEN,
@@ -15156,7 +15160,13 @@ def set_mcp_listing_context_tokens(
     _MCP_LISTING_CONTEXT_TOKENS.set(context_tokens if valid else None)
     _MCP_LISTING_THREAD.set(thread_id if isinstance(thread_id, str) and thread_id else None)
     dicts = [m.model_dump() if hasattr(m, "model_dump") else m for m in messages or []]
-    _MCP_LISTING_QUERY.set(last_user_text(dicts) if valid else "")
+    # Before last_user_text, whose <img ...> removal can take the block's closing tag.
+    typed = [
+        {**m, "content": _without_named_lines(m.get("content"))}
+        for m in dicts
+        if isinstance(m, dict)
+    ]
+    _MCP_LISTING_QUERY.set(last_user_text(typed) if valid else "")
     _MCP_LISTING_FORCED.set(forced_tool_name(tool_choice))
     _MCP_LISTING_REMEMBER.set(bool(remember))
     _MCP_LISTING_MATCHES.set({})
@@ -17717,7 +17727,7 @@ def _last_user_text(conversation: list[dict]) -> str:
     for msg in reversed(conversation):
         if msg.get("role") != "user" or is_synthetic_image_turn(msg):
             continue
-        content = msg.get("content")
+        content = _without_named_lines(msg.get("content"))
         if isinstance(content, str):
             return strip_current_date_update_note(strip_attached_image_note(content)).strip()
         if isinstance(content, list):
