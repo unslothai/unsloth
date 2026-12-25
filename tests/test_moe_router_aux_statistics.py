@@ -161,6 +161,22 @@ def test_bfloat16_router_gradients_of_a_balanced_model_are_right():
     ].norm() < 0.03  # 0.022; 0.041 without the mean taken out
 
 
+@pytest.mark.parametrize("autocast", [False, True])
+def test_only_the_router_logits_wait_for_the_backward(autocast):
+    """They are the layers' own outputs. Autocast would keep float32 probabilities: 320 MB for 40 layers of 8,192 tokens."""
+    E, rows = 16, 64
+    logits = _logits(4, rows, E, torch.bfloat16)
+    kept = []
+    with (
+        torch.autograd.graph.saved_tensors_hooks(lambda t: kept.append(t) or t, lambda t: t),
+        torch.autocast("cpu", dtype = torch.bfloat16, enabled = autocast),
+    ):
+        loss = _statistics_load_balancing_loss(lambda *a: None)(tuple(logits), E, 4, None)
+    assert {t.data_ptr() for t in kept if t.numel() >= rows * E} == {t.data_ptr() for t in logits}
+    loss.backward()
+    assert all(x.grad is not None and x.grad.dtype == x.dtype for x in logits)
+
+
 @pytest.mark.parametrize("masked", [False, True])
 def test_statistics_stay_float32_under_autocast(masked):
     """Training runs the loss under bfloat16 autocast, which would round the sums over all tokens."""

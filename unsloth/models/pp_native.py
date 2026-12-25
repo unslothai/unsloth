@@ -1045,6 +1045,43 @@ def _same_shape_runs(logits):
         yield run
 
 
+class _LayerStatistics(torch.autograd.Function):
+    """Sums of one run of layers: top-k counts per expert, routing probabilities per expert, both weighted by `flat`.
+    Saves the router logits only, which the layers hold anyway: 40 layers of 8,192 tokens and 256 experts would hold
+    320 MB of float32 probabilities (autocast runs softmax in float32) until the backward."""
+
+    @staticmethod
+    def forward(ctx, flat, num_experts, top_k, *gates):
+        ctx.save_for_backward(flat, *gates)
+        # Off: the probabilities stay in the logits' own dtype, the sums in float32.
+        with torch.autocast(gates[0].device.type, enabled = False):
+            weights = torch.softmax(torch.stack(gates), dim = -1)
+            selected = torch.topk(weights, top_k, dim = -1).indices.reshape(-1)
+            per_token = weights.sum(dim = 0, dtype = torch.float32)
+            if flat is None:
+                taken = per_token.new_ones(()).expand(selected.numel())
+            else:
+                taken = flat.repeat_interleave(top_k).repeat(len(gates))
+                per_token *= flat.unsqueeze(-1)
+            # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
+            counts = per_token.new_zeros(num_experts).scatter_add_(0, selected, taken)
+            ctx.mark_non_differentiable(counts)
+            return counts, per_token.sum(dim = 0)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, _, grad):
+        flat, *gates = ctx.saved_tensors
+        with torch.autocast(gates[0].device.type, enabled = False):
+            stacked = torch.stack(gates).requires_grad_()
+            slope = grad if flat is None else grad * flat.unsqueeze(-1)
+            with torch.enable_grad():
+                weights = torch.softmax(stacked, dim = -1)
+            slope = slope.to(stacked.dtype).expand_as(stacked)
+            (out,) = torch.autograd.grad(weights, stacked, slope)
+        return None, None, None, *out.unbind(0)
+
+
 def _router_statistics(
     logits,
     num_experts,
@@ -1076,21 +1113,11 @@ def _router_statistics(
             raise ValueError(
                 f"Unsloth: router logits have {tokens} rows but the attention_mask {flat.numel()} tokens."
             )
-        weights = torch.nn.functional.softmax(torch.stack([g.to(device) for g in gates]), dim = -1)
-        selected = torch.topk(weights.detach(), top_k, dim = -1).indices.reshape(layers, -1)
-        # float32 sums per expert over the layers first: no float32 copy of the probabilities is ever made.
-        per_token = weights.sum(dim = 0, dtype = torch.float32)
-        # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
-        if flat is None:
-            taken = torch.ones((), dtype = torch.float32, device = device).expand(selected.numel())
-            probs = probs + per_token.sum(dim = 0)
-            rows = rows + layers * tokens
-        else:
-            taken = flat.repeat_interleave(top_k).expand(layers, -1).reshape(-1)
-            # Not flat @ per_token: autocast runs a matmul in bfloat16.
-            probs = probs + (per_token * flat.unsqueeze(-1)).sum(dim = 0)
-            rows = rows + layers * flat.sum()
-        counts = counts + torch.zeros_like(counts).scatter_add_(0, selected.reshape(-1), taken)
+        run_counts, run_probs = _LayerStatistics.apply(
+            flat, num_experts, top_k, *(g.to(device) for g in gates)
+        )
+        counts, probs = counts + run_counts, probs + run_probs
+        rows = rows + layers * (tokens if flat is None else flat.sum())
     return torch.cat([counts, probs, rows.reshape(1)])
 
 
