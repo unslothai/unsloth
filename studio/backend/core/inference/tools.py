@@ -20700,12 +20700,10 @@ class _PrimpWithConnectTimeout:
         while True:
             try:
                 return self._module.Client(*args, **{**ours, **kwargs})
-            except (
-                TypeError
-            ):  # primp 1.2 has no dns_resolver, 0.15 (ddgs 9.8.0) no connect_timeout either
+            except TypeError:
                 if not ours:
                     raise
-                ours.popitem()
+                ours.popitem()  # primp 1.2 has no dns_resolver, 0.15 no connect_timeout either
 
 
 def _ddgs_wait_recording(
