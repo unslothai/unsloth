@@ -1637,7 +1637,7 @@ for _kind in ("GRPO", "RLOO"):
 del _kind, _module
 
 
-# The GPU route wraps its generated trainers in models/rl.py.
+# The GPU route checks in the __init__ it generates (models/rl.py).
 from .import_fixes import name_empty_train_dataset
 
 for _kind in ("DPO", "KTO", "GRPO", "RLOO"):

@@ -168,7 +168,13 @@ def test_a_trainer_with_its_own_dataloader_still_trains(tmp_path, count):
 
 def test_resume_keeps_the_smaller_batch_it_found(tmp_path):
     options = dict(dataloader_drop_last = True, auto_find_batch_size = True)
-    first = dict(per_device_train_batch_size = 2, max_steps = 1, save_strategy = "steps", save_steps = 1)
+    first = dict(
+        per_device_train_batch_size = 2,
+        max_steps = 1,
+        save_strategy = "steps",
+        save_steps = 1,
+        save_only_model = True,
+    )
     _trainer(tmp_path, _rows(3), **options, **first).train()
     trainer = _trainer(tmp_path, _rows(3), max_steps = 3, **options)
     trainer.train(resume_from_checkpoint = True)

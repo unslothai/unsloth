@@ -905,7 +905,12 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 unsloth_default_ddp_find_unused_parameters(args, model)
             except Exception:
                 pass
-        super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        try:
+            super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        except Exception:
+            from unsloth.import_fixes import refuse_empty_train_dataset
+            refuse_empty_train_dataset(locals().get("train_dataset"))
+            raise
         if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
             try:
                 from unsloth.utils.nonfinite_debug import install_nonfinite_debug
@@ -4931,9 +4936,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         overwrite = False,
     )
     patched_trainer = getattr(created_module, f"Unsloth{RLTrainer_name}")
-    from ..import_fixes import name_empty_train_dataset
-
-    name_empty_train_dataset(patched_trainer)
     if trainer_file == "grpo_trainer":
         _patch_resume_from_checkpoint_memory(patched_trainer)
 
