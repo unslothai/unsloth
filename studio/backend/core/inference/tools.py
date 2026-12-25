@@ -20693,9 +20693,12 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        connect = _search_connect_timeout(kwargs.get("timeout"))
+        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        if sys.platform == "win32":
+            # primp's own lookup binds a UDP socket on every address, so Windows Firewall asks about python.exe.
+            ours["dns_resolver"] = "system"
         try:
-            return self._module.Client(*args, **{"connect_timeout": connect, **kwargs})
+            return self._module.Client(*args, **{**ours, **kwargs})
         except TypeError:  # primp 0.15 (ddgs 9.8.0) has no connect_timeout
             return self._module.Client(*args, **kwargs)
 

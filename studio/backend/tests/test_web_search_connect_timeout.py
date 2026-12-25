@@ -152,3 +152,24 @@ def test_ddgs_still_moves_on_at_the_first_failure(fresh_install):
         release.set()
 
     assert failed in done and slow in not_done
+
+
+@pytest.mark.parametrize(("platform", "resolver"), [("win32", "system"), ("linux", None)])
+def test_windows_looks_names_up_itself(monkeypatch, platform, resolver):
+    """primp's own lookup opens a socket for the whole network: Windows Firewall then asks the user."""
+    monkeypatch.setattr(tools.sys, "platform", platform)
+    seen = []
+    primp = SimpleNamespace(Client = lambda **kwargs: seen.append(kwargs))
+    tools._PrimpWithConnectTimeout(primp).Client(timeout = 5)
+    tools._PrimpWithConnectTimeout(primp).Client(timeout = 5, dns_resolver = "user")
+    assert [kwargs.get("dns_resolver") for kwargs in seen] == [resolver, "user"]
+    assert [kwargs["connect_timeout"] for kwargs in seen] == [5, 5]
+
+
+def test_the_installed_primp_takes_the_system_lookup():
+    primp = pytest.importorskip("primp")
+    try:
+        primp.Client(connect_timeout = 5)
+    except TypeError:
+        pytest.skip("installed primp has no connect_timeout")
+    primp.Client(connect_timeout = 5, dns_resolver = "system")
