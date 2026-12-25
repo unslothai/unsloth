@@ -322,7 +322,7 @@ def checkpoint(
     _checkpoint("qwen3_moe", path)  # its tokenizer
     os.unlink(os.path.join(path, "model.safetensors"))
     if family in MULTIMODAL:
-        import _tiny_mm
+        from tests import _tiny_mm
 
         model = _tiny_mm.build(family, layers, lora = False)
         model.generation_config = transformers.GenerationConfig(

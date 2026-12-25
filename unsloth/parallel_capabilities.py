@@ -1591,7 +1591,7 @@ def _moe_cells():
                             )
                         ]
                         if precision != "qlora":
-                            four = {**two, "pp": (4,)}
+                            four = {**two, "pp": (4,), "packing": (False,)}  # only padded rows ran
                             rl = {"trainer": ("dpo", "grpo", "other_rl")}
                             one_moe = "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_gloo.py)"
                             rows += [

@@ -6,7 +6,7 @@ losses, logged metrics, every gradient and the weights equal one process. CPU gl
 
 import pytest
 import torch
-from pp_gloo_train import MOE, MULTIMODAL, checkpoint, close, merged, same_training, train
+from tests.pp_gloo_train import MOE, MULTIMODAL, checkpoint, close, merged, same_training, train
 
 
 GRPO = dict(
@@ -102,6 +102,17 @@ def test_pp2_moe_router_loss_of_preference_trainers_matches_one_process(trainer,
         two = train(str(tmp_path), f"two{aux}", path, "pp=2", 2, **kw)
         same_training(two, one)
         _same_logs(two, one)
+
+
+def test_pp2_padding_free_moe_dpo_matches_one_process(tmp_path):
+    pytest.importorskip("trl")
+    checkpoint("qwen3_moe", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = "dpo", args = dict(padding_free = True, router_aux_loss_coef = 0.5))
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    assert one["padding_free"] and all(res["padding_free"] for res in two)
+    same_training(two, one)
 
 
 @pytest.mark.parametrize(
