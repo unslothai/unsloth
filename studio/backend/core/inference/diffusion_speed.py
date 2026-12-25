@@ -1924,6 +1924,12 @@ def is_compile_failure(exc: BaseException) -> bool:
         kinds.append(InductorError)
     except Exception:  # noqa: BLE001
         pass
+    try:
+        # An AssertionError, which dynamo passes on unwrapped: its second trace of a frame took another path.
+        from torch._dynamo.symbolic_convert import SpeculationLogDivergence
+        kinds.append(SpeculationLogDivergence)
+    except Exception:  # noqa: BLE001 - torch before 2.7
+        pass
     return bool(kinds) and isinstance(exc, tuple(kinds))
 
 
