@@ -28,7 +28,8 @@ def radeon(monkeypatch):
     monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
     monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: False)
     target = types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.bfloat16)
-    monkeypatch.setattr(ahead, "_int8_plan", lambda: (types.SimpleNamespace(name = "x"), target))
+    monkeypatch.setattr(ahead, "_int8_card", lambda: (target, {"x"}))
+    monkeypatch.setattr(ahead, "_local_family", lambda rows: types.SimpleNamespace(name = "x"))
     from core.inference import (
         diffusion_attention,
         diffusion_int8_gemm,
@@ -78,6 +79,23 @@ def test_a_load_that_began_keeps_its_own_checks(radeon):
     assert ("compile", 0) not in radeon
 
 
+@pytest.mark.parametrize("when", ["before", "while the models are listed"])
+def test_a_load_in_the_first_moment_still_gets_the_attention_answer_early(
+    radeon, monkeypatch, when
+):
+    begun = [1] if when == "before" else []
+
+    def listing(rows):
+        assert when != "before"  # the load is waiting for this thread
+        begun.append(1)
+        return None
+
+    monkeypatch.setattr(ahead, "_local_family", listing)
+    assert ahead.start_checks(stop = lambda: bool(begun)) is None
+    _settle()
+    assert radeon == [("cuda:0", torch.bfloat16)]
+
+
 @pytest.mark.parametrize("why", ["switch", "no radeon", "busy", "speed off", "no int8 model"])
 def test_skipped(radeon, monkeypatch, why):
     if why == "switch":
@@ -89,7 +107,7 @@ def test_skipped(radeon, monkeypatch, why):
     elif why == "speed off":
         monkeypatch.setattr(page_read_ahead, "last_speed_off", lambda account = None: True)
     else:
-        monkeypatch.setattr(ahead, "_int8_plan", lambda: None)
+        monkeypatch.setattr(ahead, "_int8_card", lambda: None)
     assert ahead.start_checks() is None
     _settle()
     assert radeon == []
@@ -99,7 +117,7 @@ def test_a_failing_check_never_reaches_the_page(radeon, monkeypatch):
     def boom():
         raise RuntimeError("x")
 
-    monkeypatch.setattr(ahead, "_int8_plan", boom)
+    monkeypatch.setattr(ahead, "_int8_card", boom)
     assert ahead.start_checks() is None
 
 

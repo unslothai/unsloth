@@ -5,7 +5,8 @@
 
 A new Studio folder, driver or PyTorch makes the first load check the INT8 kernels, the compiled blocks and the
 attention kernels (10 s on gfx1151) and store the answers. None of it needs a model, so an open page starts it beside its
-own imports. A load that comes meanwhile waits for the running check instead of starting its own, and starts no other here.
+own imports. A load that comes meanwhile waits for the running check instead of starting its own; only the attention check,
+which it would otherwise start last, still begins here.
 Nothing starts while chat answers or a training runs; when one begins meanwhile, what has not started is skipped.
 
 ``UNSLOTH_DIFFUSION_PAGE_CHECKS=0`` leaves the checks to the load. Nothing here raises.
@@ -43,23 +44,26 @@ def _busy() -> bool:
     return bool(page_read_ahead._busy())
 
 
-def _int8_plan() -> Optional[tuple]:
-    """(family or None, device target) when an Auto load runs as INT8 on this Radeon, else None. The family is that of
-    a local image model with such a row; a model whose INT8 files come from another repo is not found by its folder, so
-    any family with a row on this card is enough for the checks: they belong to the card, not to the model."""
-    from utils.torch_warmup import _MEDIA_PREWARM_TASKS
-
+def _int8_card() -> Optional[tuple]:
+    """(device target, families that load as INT8 by Auto on this Radeon), or None without such a family."""
     from .diffusion_device import resolve_diffusion_device_target
     from .diffusion_transformer_quant import _FAMILY_RDNA_AUTO_W8A8, rdna_auto_w8a8_row
-    from .media_locality import detected_image_family
-    from .media_model_index import available_media_model_ids, resolve_local_media_model
 
     target = resolve_diffusion_device_target()
     if getattr(target, "device", None) != "cuda":
         return None
     rows = {name for name in _FAMILY_RDNA_AUTO_W8A8 if rdna_auto_w8a8_row(target, name) is not None}
-    if not rows:
-        return None
+    return (target, rows) if rows else None
+
+
+def _local_family(rows: set) -> Any:
+    """The family of a local image model that loads as INT8, else None. A model whose INT8 files come from another repo is
+    not found by its folder; the checks run all the same, they belong to the card and not to the model."""
+    from utils.torch_warmup import _MEDIA_PREWARM_TASKS
+
+    from .media_locality import detected_image_family
+    from .media_model_index import available_media_model_ids, resolve_local_media_model
+
     task = _MEDIA_PREWARM_TASKS[0]
     for model_id in available_media_model_ids(task):
         pick = resolve_local_media_model(model_id, task = task)
@@ -67,8 +71,8 @@ def _int8_plan() -> Optional[tuple]:
             continue
         fam = detected_image_family(pick)
         if getattr(fam, "name", None) in rows:
-            return fam, target
-    return None, target
+            return fam
+    return None
 
 
 def _make_way(index: int, stop: Callable[[], bool]) -> None:
@@ -100,12 +104,12 @@ def start_checks(
         # Speed off by hand compiles nothing
         if page_read_ahead.last_speed_off() or not _once("checks"):
             return None
-        plan = _int8_plan()
-        if plan is None or stop():
-            if plan is None and logger is not None:
+        card = _int8_card()
+        if card is None:
+            if logger is not None:
                 logger.info("media page: no Radeon start checks: no INT8 image load on this card")
             return None
-        fam, target = plan
+        target, rows = card
         import torch
 
         from . import diffusion_int8_gemm
@@ -116,7 +120,8 @@ def start_checks(
         ordinal = getattr(target, "ordinal", None)
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         started = time.perf_counter()
-        # child processes: they share nothing with the imports of this one
+        # Child processes: they share nothing with the imports of this one. Before the model list and also when a load
+        # has just begun: it asks for this answer last, and would then wait for all of it.
         attention = threading.Thread(
             target = rocm_sdpa_answer_ahead,
             args = (f"cuda:{index}", getattr(target, "dtype", None) or torch.bfloat16),
@@ -124,7 +129,10 @@ def start_checks(
             daemon = True,
         )
         attention.start()
-        if first_start(torch.device("cuda", index)) and not stop():
+        fam = None if stop() else _local_family(rows)
+        if stop():
+            return None
+        if first_start(torch.device("cuda", index)):
             diffusion_int8_gemm.start_early_probe_prewarm(
                 index,
                 rotated = False,
