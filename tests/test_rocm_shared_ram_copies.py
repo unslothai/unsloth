@@ -98,3 +98,4 @@ print(os.environ.get({ENV!r}), "torch" in sys.modules)
     env = {k: v for k, v in os.environ.items() if k not in (ENV, "UNSLOTH_ROCM_PIN_COPIES")}
     out = subprocess.run([sys.executable, "-c", code], env = env, capture_output = True, text = True)
     assert out.stdout.split()[-2:] == ["4194304", "False"], out.stderr[-2000:]
+    assert out.stderr.count(f"{ENV}=4194304") == (entry == "main.py")  # said once, by the server

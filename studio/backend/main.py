@@ -68,7 +68,12 @@ try:
     from utils.rocm_pal_env import (
         apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
     )
-    _apply_linux_shared_ram_copy_default()
+    if _apply_linux_shared_ram_copy_default():
+        print(
+            "Unsloth: GPU_PINNED_MIN_XFER_SIZE=4194304, so that ROCm does not pin ordinary memory for copies on "
+            "this chip, which shares the RAM (UNSLOTH_ROCM_PIN_COPIES=1 keeps ROCm's default).",
+            file = sys.stderr,
+        )
 except Exception:
     pass
 
