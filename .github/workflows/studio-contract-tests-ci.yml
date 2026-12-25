@@ -14,6 +14,8 @@ on:
       - '!tests/studio/install/**'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
+      # tests/conftest.py loads it.
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'install.sh'
       - 'install.ps1'
@@ -39,6 +41,7 @@ on:
       - 'studio/backend/utils/__init__.py'
       - 'studio/backend/utils/auth_safe.py'
       - 'studio/backend/utils/claude_desktop.py'
+      - 'studio/backend/utils/code_integrity.py'
       - 'studio/backend/utils/coding_agents.py'
       - 'studio/backend/utils/docker_data.py'
       - 'studio/backend/utils/personalization_settings.py'

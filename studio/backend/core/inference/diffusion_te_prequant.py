@@ -2924,11 +2924,6 @@ def _has_meta_tensors(module: Any) -> bool:
         return False
 
 
-_DISK_FULL_TEXT = re.compile(
-    r"no space left on device|\[errno 28\]|os error 28|disk quota exceeded|\[errno 122\]|"
-    r"not enough space on the disk|\[winerror 112\]|os error 112",
-    re.I,
-)
 _TE_FALLBACK_NOTES: list = []
 
 
@@ -2951,7 +2946,9 @@ def disk_full_detail(
     local_files_only: Optional[bool] = None,
 ) -> Optional[str]:
     """Note when ``failure`` is a full disk; ``downloading`` also counts short free space (hf_xet: "receiver dropped")."""
-    matched = bool(_DISK_FULL_TEXT.search(str(failure or "")))
+    from hub.utils.disk_full import is_disk_full_text
+
+    matched = is_disk_full_text(failure)
     if not matched and not downloading:
         return None
     if local_files_only is None:

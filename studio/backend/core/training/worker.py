@@ -1262,7 +1262,9 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
         load_subdirs_by_target = consent_load_subdirs,
     )
     if not decision.blocked:
-        return None
+        from core.inference.science_packages import add_what_model_code_imports
+        refusal = add_what_model_code_imports(decision)
+        return {"error": refusal} if refusal else None
     return {
         "error": (
             f"{decision.blocked_message()}\n\n{decision.findings_summary}"
@@ -2645,7 +2647,7 @@ def _mlx_audio_rows(
 
     if not ensure_audio_decoding():
         raise RuntimeError(
-            "No audio decoder is available: install the audio runtime (librosa and soundfile)."
+            "No audio decoder is available: install the audio runtime (soundfile and PyAV)."
         )
     columns = resolve_audio_columns(dataset, custom_format_mapping)
     audio_col, text_col = columns["audio_col"], columns["text_col"]
