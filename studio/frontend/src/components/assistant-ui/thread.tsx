@@ -80,10 +80,7 @@ import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-p
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
 import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
-import {
-  keepDraftForProject,
-  useStartInProject,
-} from "@/features/chat/components/folder-chooser";
+import { useStartInProject } from "@/features/chat/components/folder-chooser";
 import { QueueResumeIcon } from "@/components/assistant-ui/queue-resume-icon";
 import { observeReplyPaint } from "@/components/assistant-ui/reply-paint";
 import { observeDistantRow } from "@/components/assistant-ui/distant-rows";
@@ -7406,11 +7403,6 @@ const ComposerToolsMenu: FC<{
   const { projects } = useChatProjects();
   const recentProjects = sortProjectsByActivity(projects).slice(0, 3);
   const startInProject = useStartInProject();
-  const openProject = (projectId: string) => {
-    keepDraftForProject(projectId);
-    useChatRuntimeStore.getState().setActiveProjectId(projectId);
-    navigate({ to: "/chat", search: { project: projectId } });
-  };
 
   const startCompare = useCallback(() => {
     const store = useChatRuntimeStore.getState();
@@ -7803,7 +7795,7 @@ const ComposerToolsMenu: FC<{
             recentProjects.map((project) => (
               <DropdownMenuItem
                 key={project.id}
-                onSelect={() => openProject(project.id)}
+                onSelect={() => void startInProject(project.id)}
               >
                 <HugeiconsIcon icon={ProjectIcon} strokeWidth={2} />
                 <span className="truncate">{project.name}</span>
