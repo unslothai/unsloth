@@ -2091,10 +2091,42 @@ def _reasoning_under_template_names(conversations, fields):
     return result if changed else conversations
 
 
+def _wrapped_tool(tool):
+    """A flat {"name", "parameters"} definition inside {"type": "function", "function": ...}, which
+    chat templates read. None when it is no function definition."""
+    if not isinstance(tool, dict) or tool.get("type", "function") != "function":
+        return None
+    if "function" not in tool:
+        tool = {"function": {key: value for key, value in tool.items() if key != "type"}}
+    function = tool["function"]
+    if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+        return None
+    return {"type": "function", **tool}
+
+
+def _decode_tool_schemas(tools):
+    """Decodes a dataset's tools that are each their own JSON string. A list with
+    anything unreadable is returned as is, for the error transformers raises."""
+    if not isinstance(tools, (list, tuple)) or not any(isinstance(tool, str) for tool in tools):
+        return tools
+    decoded = []
+    for tool in tools:
+        if isinstance(tool, str):
+            try:
+                tool = _wrapped_tool(json.loads(tool))
+            except (ValueError, RecursionError):
+                return tools
+            if tool is None:
+                return tools
+        decoded.append(tool)
+    return decoded
+
+
 def fix_gemma4_string_tool_arguments():
     # Before any chat template renders: decode JSON-string tool arguments for templates that need
     # a mapping, and copy reasoning to the field names the template reads.
     try:
+        from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
     except Exception as e:
         logger.info(f"Unsloth: Skipping the Gemma 4 tool argument fix ({e})")
@@ -2105,6 +2137,11 @@ def fix_gemma4_string_tool_arguments():
 
     @functools.wraps(original)
     def render_jinja_template(*args, **kwargs):
+        tools = _decode_tool_schemas(args[1] if len(args) > 1 else kwargs.get("tools"))
+        if len(args) > 1:
+            args = (args[0], tools, *args[2:])
+        elif tools is not None:
+            kwargs["tools"] = tools
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(chat_template, str) and conversations is not None:
@@ -2124,6 +2161,19 @@ def fix_gemma4_string_tool_arguments():
                 kwargs["conversations"] = _reasoning_under_template_names(
                     kwargs["conversations"], fields
                 )
+        try:
+            return original(*args, **kwargs)
+        except UndefinedError:
+            # Mistral, Gemma and gpt-oss templates read tool.function, which a flat definition lacks.
+            if not isinstance(tools, (list, tuple)):
+                raise
+            wrapped = [_wrapped_tool(tool) or tool for tool in tools]
+            if wrapped == list(tools):
+                raise
+        if len(args) > 1:
+            args = (args[0], wrapped, *args[2:])
+        else:
+            kwargs["tools"] = wrapped
         return original(*args, **kwargs)
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)

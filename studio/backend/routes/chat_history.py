@@ -113,6 +113,7 @@ from storage.studio_db import (
     upsert_chat_settings_merge,
     upsert_chat_settings_merge_if_current,
     write_chat_thread_settings,
+    upsert_app_settings,
     upsert_chat_thread,
 )
 
@@ -234,6 +235,7 @@ class ChatThread(BaseModel):
     sleepUntil: Optional[SqliteInt] = None
     sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
+    memoryOff: bool = Field(default = False, exclude = True)
 
     @field_serializer("settings")
     def _only_the_keys_the_snapshot_stored(
@@ -1079,6 +1081,8 @@ def save_thread(
 ):
     if payload.projectId and get_chat_project(payload.projectId) is None:
         raise _missing_project_error(payload.projectId)
+    if payload.memoryOff and get_chat_thread(payload.id) is None:
+        upsert_app_settings({"memory_disabled:" + payload.id: True}, read_back = False)
     try:
         write = payload.model_dump()
         with _files_follow(payload.id, write), chat_revision_probe(payload.id) as probe:
