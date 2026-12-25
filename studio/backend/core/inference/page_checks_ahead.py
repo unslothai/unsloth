@@ -105,11 +105,12 @@ def start_checks(
 
         from . import diffusion_int8_gemm
         from .diffusion_attention import rocm_sdpa_answer_ahead
-        from .diffusion_native_w8a8_rdna import first_start
+        from .diffusion_native_w8a8_rdna import first_start, load_card_libraries
 
         ordinal = getattr(target, "ordinal", None)
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         started = time.perf_counter()
+        load_card_libraries()  # not beside the checks: see there
         # Also when a load has just begun: it asks for this answer last. Child processes, so no import is shared.
         attention = threading.Thread(
             target = rocm_sdpa_answer_ahead,

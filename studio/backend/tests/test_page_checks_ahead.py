@@ -38,6 +38,7 @@ def radeon(monkeypatch):
     )
 
     monkeypatch.setattr(diffusion_native_w8a8_rdna, "first_start", lambda device = None: True)
+    monkeypatch.setitem(sys.modules, "bitsandbytes", types.ModuleType("bitsandbytes"))
     monkeypatch.setattr(
         diffusion_int8_gemm,
         "start_early_probe_prewarm",
@@ -70,6 +71,34 @@ def test_all_three_checks_run_once(radeon):
     finish()
     assert radeon[-1] == ("compile", 0)
     assert ahead.start_checks() is None
+
+
+@pytest.mark.parametrize("case", ["shared memory", "own memory", "a load waits"])
+def test_no_check_starts_before_the_bitsandbytes_library_is_loaded(
+    radeon, monkeypatch, tmp_path, case
+):
+    # the real load_card_libraries, against a slow stand-in for the package
+    monkeypatch.setattr(ahead, "_test_order", radeon, raising = False)
+    (tmp_path / "bitsandbytes.py").write_text(
+        "import time\n"
+        "from core.inference import page_checks_ahead as ahead\n"
+        "time.sleep(0.2)\n"
+        "ahead._test_order.append('library')\n",
+        encoding = "utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(ahead, "_shares_the_pc_memory", lambda index: case != "own memory")
+    try:
+        finish = ahead.start_checks(stop = lambda: case == "a load waits")
+        _settle()
+        if finish is not None:
+            finish()
+    finally:
+        sys.modules.pop("bitsandbytes", None)
+    assert radeon[0] == "library" and radeon.count("library") == 1
+    assert len(radeon) == (4 if case == "shared memory" else 2)
 
 
 def test_a_load_that_began_keeps_its_own_checks(radeon):
