@@ -9288,6 +9288,9 @@ if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
         if ($_mxcExit -eq 0) {
             if ($_mxcOutput -match "\[mxc-prebuilt\] skipped:") {
                 step "MXC Preview" "needs Windows 11 24H2 or newer; Unsloth Studio will use software safeguards"
+            } elseif ($_mxcOutput -match "\[mxc-prebuilt\] windows update: ([^\r\n]+)") {
+                step "MXC Preview" "installed, but the sandbox is off until Windows is updated" "Yellow"
+                substep "$($Matches[1]) (Settings > Windows Update)"
             } elseif ($_mxcOutput -match "already matches") {
                 step "MXC Preview" "prebuilt up to date and validated"
             } else {

@@ -64,7 +64,9 @@ def test_the_kernel_matches_float64_in_the_interpreter():
         "CUDA_VISIBLE_DEVICES": "",
         "OMP_NUM_THREADS": "2",
     }
-    env["PYTHONPATH"] = str(Path(rotq75.__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(Path(rotq75.__file__).resolve().parents[2]), *sys.path]
+    )
     run = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(_INTERPRETED)],
         env = env,
