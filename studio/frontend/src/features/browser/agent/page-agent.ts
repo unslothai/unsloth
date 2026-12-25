@@ -312,6 +312,7 @@ export function installPageAgent(): PageAgent {
       if (text.trim()) return clean(text, max);
     }
     const field = el as HTMLInputElement;
+    // field.labels searches the whole page: 8 s on a table of 8,000 buttons.
     const labels = el.id || el.closest("label") ? field.labels : null;
     if (labels?.length) {
       const text = Array.from(labels)
@@ -1944,6 +1945,7 @@ export function installPageAgent(): PageAgent {
     if (target.scrollTop === before) return { ok: true, note: `Already at the ${direction === "up" ? "top" : "bottom"}.` };
     return { ok: true };
   };
+  // A framed page's sandbox drops alert() and answers confirm() no, silently; the model is told. Native views show the real dialog.
   const answering = (command: Record<string, unknown>, act: () => Record<string, unknown>): Record<string, unknown> => {
     if (command.framed !== true) return act();
     const own = { alert: window.alert, confirm: window.confirm };
