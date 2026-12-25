@@ -11109,7 +11109,7 @@ def _unsloth_save_compressed_tensors(
             "(in a separate process)..."
         )
         try:
-            subprocess.check_call(cmd, env = env)
+            _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
         except subprocess.CalledProcessError as e:
             raise RuntimeError(
                 f"Unsloth: {scheme} quantization failed (llm-compressor subprocess exit "
@@ -11166,6 +11166,43 @@ def _unsloth_save_compressed_tensors(
         if work_tmp is not None:
             shutil.rmtree(work_tmp, ignore_errors = True)
         _collect_garbage(after = clean_gpu_cache)
+
+
+def _enough_ram_to_quantize(folder):
+    """True if the 16-bit checkpoint in `folder` can be quantized on the CPU: its weights, the result and some room."""
+    import glob
+    try:
+        # Pickles are there after `safe_serialization = False`.
+        files = glob.glob(os.path.join(folder, "*.safetensors")) or glob.glob(
+            os.path.join(folder, "pytorch_model*.bin")
+        )
+        size = sum(os.path.getsize(path) for path in files)
+        return size > 0 and _host_memory_bytes()[1] > 1.5 * size + 2e9
+    except Exception:
+        return False
+
+
+def _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration):
+    """Run the export process. When the card is too full for it, at the start or later on, it runs once more on the CPU,
+    given enough RAM. Calibration samples would take too long there, so those formats stay on the card."""
+    from unsloth._compressed_quantize import NO_ROOM_ON_THE_CARD
+
+    if needs_calibration or not _enough_ram_to_quantize(local_dir):
+        subprocess.check_call(cmd, env = env)
+        return
+    before = set(os.listdir(out_dir)) if os.path.isdir(out_dir) else None
+    try:
+        subprocess.check_call([*cmd, "--or-cpu"], env = env)
+        return
+    except subprocess.CalledProcessError as e:
+        if e.returncode != NO_ROOM_ON_THE_CARD:
+            raise
+    # Only what this run wrote: the folder can hold an earlier export.
+    if os.path.isdir(out_dir):
+        for name in set(os.listdir(out_dir)) - (before or set()):
+            path = os.path.join(out_dir, name)
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+    subprocess.check_call([*cmd, "--cpu"], env = env)
 
 
 @_model_parallel_refuses_save("save_pretrained_torchao")
