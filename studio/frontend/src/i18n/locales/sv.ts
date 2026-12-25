@@ -2515,6 +2515,7 @@ export const sv = {
       levelHigh: "Hög",
       levelLow: "Låg",
       levelHighShort: "Lägger till OS-isolering för Python och Terminal",
+      levelHighFolderShort: "Av i det här projektets mapp. Slå på det i projektets inställningar",
       editorMcpWarning: "{name} MCP kör kod med appens behörigheter utanför Unsloths sandlåda, även när sandlådenivån Hög är vald. Koden kan komma åt filer utanför ditt projekt.",
       levelLowShort: "Endast programvara. Riskabel kod frågar först",
       levelFullAccessNote:
@@ -4500,6 +4501,7 @@ export const sv = {
       sourceUpdated: "Lade till {count} nya meddelanden från {source}.",
       sourceUpToDate: "{source}-konversationerna är redan uppdaterade.",
       importedSourcePartial: "Vissa {source}-konversationer kunde inte importeras.",
+      documentsNotImported: "Vissa dokument kunde inte importeras.",
       importFromUnsloth: "Importera från en annan Unsloth-installation",
       importFromUnslothDescription:
         "Slå ihop chattar och projekt från en annan Unsloth-installation, till exempel en äldre eller en kopia från en annan dator.",
@@ -10080,7 +10082,7 @@ export const sv = {
       instructionsHint: "Skickas med varje chatt i det här projektet, före konversationen.",
       instructionsPlaceholder: "Hur ska modellen svara i det här projektet?",
       sandboxLabel: "Håll sandlådan på i den här mappen",
-      sandboxHint: "När Sandlåda är Hög kan Python och Terminal bara ändra filer i den här mappen och kan inte läsa dina andra filer. Byggen som behöver mappar utanför den kan misslyckas.",
+      sandboxHint: "När Sandlåda är Hög kan Python och Terminal bara ändra filer i den här mappen och kan inte läsa dina andra filer. Byggen som behöver mappar utanför den kan misslyckas. När detta är av körs de utanför operativsystemets sandlåda, med enbart programvaruskydd.",
       mcpLoadFailed: "Det gick inte att läsa in MCP-servrar.",
       saveFailed: "Det gick inte att spara projektet",
     },

@@ -7,10 +7,10 @@ import "@/i18n/en/surfaces";
 import type { AttachmentSource } from "@/components/assistant-ui/use-attachment-source";
 import { authFetch } from "@/features/auth";
 import {
+  attachmentBodyText,
   fetchChatAttachmentBlob,
   isPastedTextContent,
   isPastedTextFile,
-  parseAttachmentText,
   pastedTextOpening,
   pastedTextTitle,
 } from "@/features/chat";
@@ -115,8 +115,11 @@ const SentOriginalProvider: FC<PropsWithChildren<{ source: AttachmentSource; att
   const open = opener(source, `${messageId}:${attachmentId}`, async () => {
     const original = () => storedOriginal(source, messageId, attachmentId);
     const { kind, name, contentType, text } = source;
+    // Text read out of the file is wrapped; the placeholder of a file without any is not.
     const showsText =
-      kind === "text" && text !== undefined && (parseAttachmentText(text).label || canShowFile(name, contentType ?? ""));
+      kind === "text" &&
+      text !== undefined &&
+      ((isExtracted(source) && attachmentBodyText(text) !== text) || canShowFile(name, contentType ?? ""));
     if (showsText) return { blob: sentText(source), plainText: isExtracted(source), original };
     const file = await original();
     return file ? { blob: file } : { blob: sentText(source), plainText: isExtracted(source) };

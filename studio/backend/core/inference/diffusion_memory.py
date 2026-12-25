@@ -1911,10 +1911,36 @@ def _cuda_memory_reading(
                 return commit[0], commit[1], kind, WINDOWS_COMMIT_CREDIT
             free_mib, total_mib = _unified_reclaimable_memory_mib(free_mib, total_mib)
         if kind == "unified_memory" and apu_pool_is_card():
+            free_mib, total_mib = _windows_apu_share_or_no_room(free_mib, total_mib, ordinal)
             kind = "discrete_vram"
         return free_mib, total_mib, kind, None
     except Exception:
         return None, None, "discrete_vram", None
+
+
+def windows_apu_share_mib(ordinal: Optional[int] = None) -> Optional[tuple[int, int]]:
+    """(free, usable size) in MiB of the memory a Radeon that shares the RAM can really use under Windows. The driver
+    names more: past this limit it hands memory out, and the first use of it ends the process (#24653). None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference.llama_cpp import _windows_hip_shared_cap_share
+        from utils.hardware import rocm_windows_apu_card_bytes
+        card = rocm_windows_apu_card_bytes(_windows_hip_shared_cap_share(), ordinal)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return None
+    return None if card is None else (card[0] >> 20, card[1] >> 20)
+
+
+def _windows_apu_share_or_no_room(
+    free_mib: Optional[int],
+    total_mib: Optional[int],
+    ordinal: Optional[int] = None,
+) -> tuple[Optional[int], Optional[int]]:
+    """``windows_apu_share_mib`` of a load that relies on it: unreadable means no room, not the driver's larger number."""
+    if sys.platform != "win32":
+        return free_mib, total_mib
+    return windows_apu_share_mib(ordinal) or (0, total_mib)
 
 
 WINDOWS_COMMIT_CREDIT = "windows_commit"
@@ -3755,17 +3781,56 @@ def replans_on_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
     return _wrapper
 
 
+def replans_on_linux_apu_pool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """``replans_on_apu_pool`` for loads that were measured under Linux only: elsewhere their refusal stands."""
+    replanned = replans_on_apu_pool(fn)
+
+    @functools.wraps(fn)
+    def _wrapper(*args: Any, **kwargs: Any) -> Any:
+        return (replanned if sys.platform.startswith("linux") else fn)(*args, **kwargs)
+
+    return _wrapper
+
+
 def system_ram_reserve_mib(available_mib: int) -> int:
     """RAM that such a load and its pictures leave to the desktop and other programs."""
     return max(4096, int(available_mib * 0.10))
 
 
-def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
-    """Whether the RAM of a Linux Ryzen AI PC holds a load that its GPU's pool does not.
+# What a PC may lose while a model downloads (the server's growth, a browser).
+_WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB = 2048
 
-    The GPU may use half of the RAM by default (ttm.pages_limit). Ordinary memory does not count against that pool,
-    so weights kept there free room for the GPU, as on a discrete card."""
-    if _env_off(APU_POOL_OFFLOAD_ENV):
+
+def _windows_ram_for_download_mib() -> Optional[int]:
+    """RAM a load can count on after its download: what is free, and everything this server holds now. Not the PC's
+    size as on Linux: Windows itself needs more, and Z-Image-Turbo was refused only after its 20 GB were there."""
+    available = _available_system_memory_mib()
+    if available is None:
+        return None
+    return int(available) + _process_rss_mib() - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
+
+
+def _process_rss_mib() -> int:
+    import psutil
+    return psutil.Process().memory_info().rss // (1024 * 1024)
+
+
+def _server_ram_mib() -> int:
+    """Ordinary RAM this server holds. Windows counts the GPU memory it uses there too."""
+    if sys.platform != "win32":
+        return int(_rss_anon_mib() or 0)
+    import torch
+
+    return max(0, _process_rss_mib() - torch.cuda.memory_reserved() // (1024 * 1024))
+
+
+def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether the RAM of a Ryzen AI PC holds a load that its GPU's pool does not.
+
+    The GPU may use half of the RAM by default (Linux: ttm.pages_limit; Windows: ``windows_apu_share_mib``). Ordinary
+    memory does not count against that pool, so weights kept there free room for the GPU, as on a discrete card."""
+    # MiniMax-H3 has its own offload and RAM checks.
+    if _env_off(APU_POOL_OFFLOAD_ENV) or family == "minimax-h3":
         return False
     try:
         memory = plan.device_memory
@@ -3773,11 +3838,20 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
         if weights is None or memory.total_mib is None:
             return False
         # free unset: the check before a download, which asks what the PC can hold, not what is free now.
-        ram = (
-            _host_ram_capacity_mib() if memory.free_mib is None else _available_system_memory_mib()
-        )
-        if ram is None or not _rocm_linux_apu_os_room_outside_pool(
-            replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory, ram
+        before_download = memory.free_mib is None
+        on_windows = windows_apu_share_mib() is not None
+        if not before_download:
+            ram = _available_system_memory_mib()
+        elif on_windows:
+            ram = _windows_ram_for_download_mib()
+        else:
+            ram = _host_ram_capacity_mib()
+        if ram is None or not (
+            _rocm_linux_apu_os_room_outside_pool(
+                replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory,
+                ram,
+            )
+            or on_windows
         ):
             return False
         # The measured need with a tiled decode where the family has one; the flat estimate starts at 8 GiB.
@@ -3788,11 +3862,28 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
             else plan.estimates.get("runtime_headroom_mib")
         )
         # What the server itself grows by; after a first model it holds that already, and ``ram`` is lower by it.
-        overhead = int(plan.estimates.get("base_overhead_mib") or 0) - int(_rss_anon_mib() or 0)
+        overhead = int(plan.estimates.get("base_overhead_mib") or 0)
+        if not (before_download and on_windows):  # that reading counts it as free
+            overhead -= _server_ram_mib()
         needed = int(weights) + int(working or 0) + max(0, overhead)
+        if (
+            on_windows
+        ):  # a page file too small for the weights fails the load, however much RAM is free
+            commit = _windows_commit_headroom_mib()
+            if commit is None or needed > commit + (_process_rss_mib() if before_download else 0):
+                return False
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
+
+
+def apu_pool_replans(plan: Any, family: Optional[str] = None) -> bool:
+    """Whether a refusal of ``plan`` in the first run would start the second one."""
+    return (
+        _APU_POOL_CARD.get() is False
+        and not _unified_oversize_override()
+        and apu_pool_offload_fits(plan, family)
+    )
 
 
 def apu_pool_takes(
@@ -3828,6 +3919,13 @@ def shared_pool_memory(memory: DeviceMemory) -> DeviceMemory:
 def request_device_memory(memory: DeviceMemory, offload_policy: Optional[str]) -> DeviceMemory:
     """``memory`` as the loaded model was planned: only the second run offloads on unified memory."""
     if memory.memory_kind == "unified_memory" and offload_policy not in (None, OFFLOAD_NONE):
+        torch = sys.modules.get("torch")
+        if sys.platform == "win32" and torch is not None and _torch_is_rocm(torch):
+            free, total = _windows_apu_share_or_no_room(memory.free_mib, memory.total_mib)
+            free += max(0, cuda_reclaimable_bytes() or 0) // (1024 * 1024)
+            memory = replace(
+                memory, free_mib = free if total is None else min(free, total), total_mib = total
+            )
         return replace(memory, memory_kind = "discrete_vram")
     return memory
 

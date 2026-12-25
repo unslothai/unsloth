@@ -16,6 +16,7 @@ __all__ = [
     "diffusion_model_types",
     "response_mask",
     "sample_noise_level",
+    "noise_generator",
     "restore_rotary_buffers",
     "unwrap_diffusion_model",
 ]
@@ -155,6 +156,17 @@ def response_mask(inputs):
     if attention_mask is not None:
         return attention_mask.bool()
     return torch.ones_like(inputs["input_ids"], dtype = torch.bool)
+
+
+def noise_generator(args, device):
+    """This data parallel rank's own noise stream; None (the global one) when there is only one such rank.
+
+    Trainer seeds every rank alike, so the global stream gives all GPUs the same noise levels and masks. The seed
+    still comes from it: samplers need the ranks in step, and a resumed run continues the noise."""
+    rank = getattr(args, "_unsloth_noise_rank", None)
+    if rank is None:
+        return None
+    return torch.Generator(device = device).manual_seed(int(torch.randint(2**62, ())) + rank)
 
 
 def sample_noise_level(

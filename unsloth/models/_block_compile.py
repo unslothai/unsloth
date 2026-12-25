@@ -1388,7 +1388,15 @@ def _graphs_off(reason, message):
     """Every block runs its graphs-off copy from now on; the pool is released at a later call."""
     if _CUDAGRAPH_STATE["off"] is None:
         _CUDAGRAPH_STATE["off"] = reason
+        _CUDAGRAPH_STATE["auto"].pop("pending", None)
         _rank0_note("off", message)
+
+
+def _note_first_graph():
+    """The "graphs on" line, held back from the decision until a graph really was recorded."""
+    message = _CUDAGRAPH_STATE["auto"].pop("pending", None)
+    if message is not None:
+        _rank0_note("auto", message)
 
 
 def _tree_manager(device):
@@ -2406,6 +2414,22 @@ def _graphs_unsafe_moe(layer, note = True):
     return True
 
 
+def _graphs_unsafe_tensor_parallel(layer, note = True):
+    """Their gradients live in graph memory the next replay reuses: the optimizer step raised "accessing gradient
+    tensor output of CUDAGraphs that has been overwritten"."""
+    split = layer.__dict__.get("_unsloth_block_graphs_tp")
+    if split is None:
+        split = any("_unsloth_tp_kind" in m.__dict__ for m in layer.modules())
+        layer.__dict__["_unsloth_block_graphs_tp"] = split
+    if split and note:
+        _rank0_note(
+            "tensor_parallel",
+            "Unsloth: block CUDA graphs do not support tensor parallel layers (UNSLOTH_BLOCK_CUDAGRAPHS=1 is "
+            "ignored); they run compiled without graphs.",
+        )
+    return split
+
+
 def _graphs_unsafe_int8(layer, note = True):
     """bitsandbytes LLM.int8 layers (load_in_8bit = "bnb") run eagerly behind a graph break (unsloth_zoo
     disables dynamo for them) and reassign weight.data every call. That once broke capture ("storage
@@ -2726,7 +2750,10 @@ def _watch_graph_captures():
             def wrapper(*args, **kwargs):
                 t = time.perf_counter()
                 try:
-                    return method(*args, **kwargs)
+                    out = method(*args, **kwargs)
+                    if captured:
+                        _note_first_graph()
+                    return out
                 finally:
                     _GRAPH_COSTS["seconds"] += time.perf_counter() - t
                     _GRAPH_COSTS["graphs"] += captured
@@ -2935,7 +2962,7 @@ def _run_pays_for_graphs():
 
 def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
-    for key in ("detail", "saving", "launch", "careful", "shapes", "note", "late", "collated"):
+    for key in "detail saving launch careful shapes note pending late collated".split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -2960,6 +2987,7 @@ def _auto_off(auto, why):
     auto["phase"] = "off"
     auto["why"] = why
     auto["first"] = None
+    auto.pop("pending", None)
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
@@ -3336,10 +3364,9 @@ def _auto_ddp_agree(auto, session, ddp, live):
             if session.get("keep") is not None:
                 session["kept"] = True
                 session["keep"](True)
-            _rank0_note(
-                "auto",
+            auto["pending"] = (
                 auto.get("note", "Unsloth: block CUDA graphs on.")
-                + f" (every {session.get('kind', 'DDP')} rank agreed)",
+                + f" (every {session.get('kind', 'DDP')} rank agreed)"
             )
         session["next"] = count + session["interval"]
         session["interval"] = min(session["interval"] * 2, max(1, _AUTO_DDP_RECHECK))
@@ -3644,6 +3671,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
+    if _graphs_unsafe_tensor_parallel(layer, note = False):
+        return "tensor parallel"
     if (
         _flex_block_mask_call(args, kwargs, note = False)
         and not _hf_packed_graphable(kwargs)
@@ -3823,7 +3852,7 @@ def _auto_settle(auto):
         "UNSLOTH_BLOCK_CUDAGRAPHS=0 keeps them off."
     )
     if not auto["ddp"]:
-        _rank0_note("auto", auto["note"])  # DDP: noted once every rank agreed
+        auto["pending"] = auto["note"]  # DDP: once every rank agreed
 
 
 def _auto_time(call, device):
@@ -5699,6 +5728,12 @@ _MASK_SPEC = "_unsloth_block_mask_spec"
 _PADDING_KWARG = "conv_mask"
 _PADDING_SPEC = "_unsloth_block_padding_spec"
 _PADDING_REPLAY = "_unsloth_block_padding_replay"
+# How transformers' create_recurrent_attention_mask hands it out: a view of the batch's int64 mask.
+_PADDING_DEFAULT = (2, torch.int64, None, (), True)
+# unsloth_zoo sets it on every layer of a Qwen4 batch without padding; only the indexed attention reads it.
+_DENSE_CAUSAL_KWARG = "unsloth_qsa_dense_causal"
+# Qwen4's n-gram layers read the token ids: the batch's own tensor without padding, a new one with it.
+_NGRAM_IDS_KWARG = "ple_input_ids"
 _MASK_FLAGS = "_unsloth_block_mask_flags"
 _MATERIALISED_ATTR = "_unsloth_block_materialised"
 _MASK_FLAG_ATTRS = ("_unsloth_block_band", _PLAIN_CAUSAL_ATTR, _LONG_BAND_ATTR)
@@ -5820,8 +5855,27 @@ def _seen_by_forward(layer, hidden_states, name):
     return layer.__dict__.get(name, False)
 
 
+def _same_keywords(layer, kwargs):
+    """What Dynamo guards on beyond the values, alike for batches with and without padding: the keywords themselves
+    (linear attention layers do not read the dense causal flag) and whether the token ids are a view."""
+    if (
+        _DENSE_CAUSAL_KWARG in kwargs
+        and getattr(getattr(layer, "self_attn", None), "indexer", None) is None
+    ):
+        kwargs = {k: v for k, v in kwargs.items() if k != _DENSE_CAUSAL_KWARG}
+    ids = kwargs.get(_NGRAM_IDS_KWARG)
+    if (
+        isinstance(ids, torch.Tensor)
+        and ids._base is None
+        and getattr(layer, "ple", None) is not None
+    ):
+        kwargs = {**kwargs, _NGRAM_IDS_KWARG: ids.view(ids.shape)}
+    return kwargs
+
+
 def _normalise_padding(layer, hidden_states, kwargs):
-    """_normalise_mask for a layer's second, 2D padding mask: once a batch had one, all ones stand in for None."""
+    """_normalise_mask for a layer's second, 2D padding mask: all ones stand in for None, from the first batch on
+    where rows can be padded (two or more), so batches with and without padding share their graphs."""
     if _PADDING_KWARG not in kwargs or hidden_states.dim() != 3:
         return kwargs
     mask = kwargs[_PADDING_KWARG]
@@ -5829,7 +5883,8 @@ def _normalise_padding(layer, hidden_states, kwargs):
         if not getattr(mask, _MATERIALISED_ATTR, False):
             layer.__dict__[_PADDING_SPEC] = _mask_layout(mask, hidden_states.shape[1])
         return kwargs
-    layout = layer.__dict__.get(_PADDING_SPEC)
+    default = _PADDING_DEFAULT if hidden_states.shape[0] > 1 else None
+    layout = layer.__dict__.get(_PADDING_SPEC, default)
     # A recompute follows its forward, whatever batch came in between.
     if torch._C._current_graph_task_id() != -1:
         layout = _forward_record(layer, hidden_states).get(_PADDING_REPLAY, (layout,))[0]
@@ -6394,6 +6449,28 @@ def _replays(layer):
         return False
 
 
+_ROCM_MATH_CAUSE = "row too long for one math attention call on this Radeon card"
+
+
+def _rocm_math_stays_eager(layer, hidden_states):
+    """Radeon cards whose fused attention is refused: a graph would hold every attention score at once, eager
+    attention has kernels and row chunks for it. By shape, so a checkpoint recompute decides the same."""
+    if not hidden_states.is_cuda or hidden_states.dim() != 3:
+        return False
+    refused = getattr(sys.modules.get(_DISPATCH_MODULE), "rocm_math_needs_chunks", None)
+    if refused is None:
+        return False
+    attention = getattr(layer, "self_attn", None)
+    config = getattr(attention, "config", None)
+    if getattr(config, "_attn_implementation", None) == "flex_attention":
+        return False
+    heads = getattr(config, "num_attention_heads", None) or getattr(attention, "num_heads", None)
+    if not isinstance(heads, int):
+        return False
+    batch, length = hidden_states.shape[:2]
+    return refused(hidden_states.device.index, batch * heads * length * length)
+
+
 def _wrap(
     cls,
     compile_options,
@@ -6770,6 +6847,7 @@ def _wrap(
                     or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
+                    or _graphs_unsafe_tensor_parallel(self)
                     or flex
                     or side
                     or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
@@ -6881,6 +6959,14 @@ def _wrap(
         ):
             _count_layer(self, "skipped", _RARE_KIND_CAUSE)
             return original(self, hidden_states, *args, **kwargs)
+        if (
+            self.training
+            and mode != _OFF
+            and not tracing
+            and _rocm_math_stays_eager(self, hidden_states)
+        ):
+            _count_layer(self, "skipped", _ROCM_MATH_CAUSE)
+            return original(self, hidden_states, *args, **kwargs)
         # Training only: eval logits stay bit-equal to transformers.
         stock = (
             mode == _OFF
@@ -6961,6 +7047,7 @@ def _wrap(
         trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
+            kwargs = _same_keywords(self, kwargs)
             kwargs = _normalise_padding(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)
@@ -7713,6 +7800,14 @@ def pin_compile_on_one_rank():
         pass  # older torch: no such option
 
 
+def _in_distributed_session(state, layers):
+    """Whether these layers already train under DDP / FSDP2 / DeepSpeed; a re-patch then keeps the earlier vote."""
+    session = state["auto"]["ddp"]
+    off = state["off"] is not None or state["auto"]["phase"] == "off"
+    owner = session["owner"]() if session and not off else None
+    return owner is not None and any(layer in session["members"] for layer in layers)
+
+
 def patch_block_compile(model):
     """Compile every decoder-layer class of `model` as one region. Returns the classes wrapped."""
     # getattr: PeftModel delegates. The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -7881,6 +7976,7 @@ def patch_block_compile(model):
     if _CUDAGRAPH_MODE == "auto":
         # New model decides; launch-bound first must not enable graphs; shape churn stays off.
         state = _CUDAGRAPH_STATE
+        same_run = _in_distributed_session(state, compiled_layers)
         if state["off"] == "ddp":
             # DDP veto (voting 0) ends with its run; once its pool frees, a new model decides.
             _release_graph_pool()
@@ -7890,8 +7986,11 @@ def patch_block_compile(model):
                 state["ours"].clear()
                 state["notes"].difference_update({"off", "auto", "released"})
         moe = any(map(_moe_layer, compiled_layers))
-        state["auto"] = {**_new_auto_state(), "moe": moe, "blocks": len(compiled_layers)}
-        state["plan"] = _new_shape_plan()
+        if same_run:
+            state["auto"].update(moe = moe, blocks = len(compiled_layers))
+        else:
+            state["auto"] = {**_new_auto_state(), "moe": moe, "blocks": len(compiled_layers)}
+            state["plan"] = _new_shape_plan()
         # Blocks of an already wrapped class may reuse compiled code: the earlier model's seconds stay the estimate.
         earlier = max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
         _GRAPH_COSTS.update(compile = 0.0, earlier = 0.0 if wrapped else earlier)

@@ -2570,6 +2570,7 @@ export const tr = {
       levelHigh: "Yüksek",
       levelLow: "Düşük",
       levelHighShort: "Python ve Terminal'e işletim sistemi yalıtımı ekler",
+      levelHighFolderShort: "Bu projenin klasöründe kapalı. Proje ayarlarından açın",
       editorMcpWarning: "{name} MCP, korumalı alan düzeyi yüksek olsa bile kodu uygulamanın izinleriyle Unsloth’un korumalı alanı dışında çalıştırır. Bu kod, projenizin dışındaki dosyalara erişebilir.",
       levelLowShort: "Yalnızca yazılım. Riskli kod önce onay ister",
       levelFullAccessNote:
@@ -4593,6 +4594,7 @@ export const tr = {
       sourceUpdated: "{source} kaynağından {count} yeni mesaj eklendi.",
       sourceUpToDate: "{source} sohbetleri zaten güncel.",
       importedSourcePartial: "Bazı {source} sohbetleri içe aktarılamadı.",
+      documentsNotImported: "Bazı belgeler içe aktarılamadı.",
       importFromUnsloth: "Başka bir Unsloth kurulumundan içe aktar",
       importFromUnslothDescription:
         "Daha eski bir kurulum veya başka bir bilgisayardan alınmış bir kopya gibi başka bir Unsloth kurulumundaki sohbetleri ve projeleri birleştirin.",
@@ -10229,7 +10231,7 @@ export const tr = {
       instructionsHint: "Bu projedeki her sohbetle, konuşmadan önce gönderilir.",
       instructionsPlaceholder: "Model bu projede nasıl yanıt vermeli?",
       sandboxLabel: "Bu klasörde korumalı alanı açık tut",
-      sandboxHint: "Korumalı alan Yüksek olduğunda Python ve Terminal yalnızca bu klasördeki dosyaları değiştirebilir ve diğer dosyalarınızı okuyamaz. Bunun dışındaki klasörlere ihtiyaç duyan derlemeler başarısız olabilir.",
+      sandboxHint: "Korumalı alan Yüksek olduğunda Python ve Terminal yalnızca bu klasördeki dosyaları değiştirebilir ve diğer dosyalarınızı okuyamaz. Bunun dışındaki klasörlere ihtiyaç duyan derlemeler başarısız olabilir. Bu kapalıyken işletim sistemi korumalı alanının dışında, yalnızca yazılım korumalarıyla çalışırlar.",
       mcpLoadFailed: "MCP sunucuları yüklenemedi.",
       saveFailed: "Proje kaydedilemedi",
     },

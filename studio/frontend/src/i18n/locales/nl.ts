@@ -2592,6 +2592,7 @@ export const nl = {
       levelHigh: "Hoog",
       levelLow: "Laag",
       levelHighShort: "Voegt OS-isolatie toe aan Python en Terminal",
+      levelHighFolderShort: "Uit in de map van dit project. Zet het aan in de projectinstellingen",
       editorMcpWarning: "{name} MCP voert code uit met de rechten van de app, buiten de sandbox van Unsloth, ook als het sandboxniveau Hoog is. De code kan bestanden buiten je project openen.",
       levelLowShort: "Alleen software. Riskante code vraagt eerst",
       levelFullAccessNote:
@@ -4634,6 +4635,7 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      documentsNotImported: "Sommige documenten konden niet worden geïmporteerd.",
       importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
       importFromUnslothDescription:
         "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",
@@ -10308,7 +10310,7 @@ export const nl = {
       instructionsHint: "Meegestuurd met elke chat in dit project, vóór het gesprek.",
       instructionsPlaceholder: "Hoe moet het model antwoorden in dit project?",
       sandboxLabel: "Sandbox aan laten in deze map",
-      sandboxHint: "Als Sandbox op Hoog staat, kunnen Python en Terminal alleen bestanden in deze map wijzigen en je andere bestanden niet lezen. Builds die mappen daarbuiten nodig hebben, kunnen mislukken.",
+      sandboxHint: "Als Sandbox op Hoog staat, kunnen Python en Terminal alleen bestanden in deze map wijzigen en je andere bestanden niet lezen. Builds die mappen daarbuiten nodig hebben, kunnen mislukken. Als dit uit staat, draaien ze buiten de OS-sandbox, met alleen softwarebescherming.",
       mcpLoadFailed: "Kan MCP-servers niet laden.",
       saveFailed: "Project opslaan mislukt",
     },

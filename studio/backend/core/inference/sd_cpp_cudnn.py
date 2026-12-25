@@ -239,10 +239,6 @@ def _verified_library(directory: Path, runtime: CudnnRuntime) -> Optional[str]:
     return str(lib)
 
 
-def installed_library(runtime: CudnnRuntime, root: Optional[Path] = None) -> Optional[str]:
-    return _verified_library((root or managed_root()) / runtime.dirname, runtime)
-
-
 def _uv_executable() -> Optional[str]:
     try:
         from utils.mlx_repair import _uv_executable as find_uv
