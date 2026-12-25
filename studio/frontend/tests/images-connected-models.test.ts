@@ -16,6 +16,7 @@ const {
   connectionForRestore,
   connectionOptionsField,
   findConnectedModel,
+  keptWhileChecking,
   lostComputer,
   replacedOnComputer,
 } = await import("../src/features/images/lib/connected-models.ts");
@@ -111,6 +112,13 @@ test("a computer that went away stays picked, and Generate waits instead of runn
   };
   assert.equal(generateGate(gate).disabled, false);
   assert.equal(generateGate({ ...gate, computerProblem: "Office PC cannot make images right now." }).disabled, true);
+});
+
+test("a computer being asked again keeps its model; one that answered does not", () => {
+  const before = { models: [gpt, office], unreachable: [] };
+  const next = { models: [gpt], unreachable: [] };
+  assert.deepEqual(keptWhileChecking(before, next, ["p3"]).models, [gpt, office]);
+  assert.deepEqual(keptWhileChecking(before, next, []).models, [gpt]);
 });
 
 test("a model swapped on the other computer is followed there, never to another connection", () => {

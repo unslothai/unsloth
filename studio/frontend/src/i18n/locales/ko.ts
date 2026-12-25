@@ -1916,7 +1916,6 @@ export const ko = {
       fromAppsSection: "다른 앱에서 가져오기",
       fromAppsDescription: "이 컴퓨터에서 감지한 앱입니다. 가져오기 전에 가져올 항목을 확인하세요.",
       lastImported: "마지막으로 가져온 때: {when}",
-      reviewFirst: "가져오기 전에 사용 가능한 항목 확인",
       recents: "프로젝트에 속하지 않은 채팅",
       chatCount: "채팅 {count}개",
       chatCountOne: "채팅 1개",
@@ -1948,7 +1947,20 @@ export const ko = {
       addedInstructions: "지침을 메모리에 추가했습니다.",
       addedMcpServer: "MCP 서버 1개를 비활성 상태로 추가했습니다.",
       addedMcpServers: "MCP 서버 {count}개를 비활성 상태로 추가했습니다.",
-      notFound: "이 컴퓨터에서 {source}의 채팅을 찾을 수 없습니다.",
+      notFound: "이 컴퓨터에서 채팅이 있는 다른 앱을 찾을 수 없습니다.",
+      unreadable: "{source}이(가) 있지만 채팅을 읽을 수 없습니다. 앱을 닫고 다시 시도하세요.",
+      checkingApps: "이 컴퓨터에서 앱을 찾는 중…",
+      llamaCppDescription: "채팅이 브라우저에 저장되어 있으니 먼저 내보내세요",
+      llamaCppTitle: "llama.cpp에서 가져오기",
+      llamaCppIntro:
+        "llama.cpp는 사용 중인 브라우저 안에 채팅을 보관하므로 다른 앱에서는 읽을 수 없습니다. 내보내기는 금방 끝납니다.",
+      llamaCppOpen: "채팅하는 브라우저에서 llama.cpp를 여세요.",
+      llamaCppExport: "Settings > Data에서 Everything을 선택하고 Export를 클릭하세요.",
+      llamaCppChoose: "다운로드한 파일을 여기에서 선택하세요. 나중에 다시 하면 새로운 내용만 추가됩니다.",
+      chooseFile: "파일 선택…",
+      importAlreadyHere: "이미 Unsloth에 있고 새 내용 없음: {count}개.",
+      importKnown: "이미 Unsloth에 있음: 새 메시지 추가 {updated}개, 변경 없음 {unchanged}개.",
+      skippedChats: "제외됨: 메시지가 없거나 이전에 Unsloth에서 삭제한 채팅 {count}개.",
       fromFileSection: "파일에서 가져오기",
       importFiles: "파일…",
       importFolder: "폴더…",
@@ -2549,6 +2561,16 @@ export const ko = {
         sttLoaded: "로드됨",
         sttUnavailable:
           "이 서버에 설치되어 있지 않습니다. 로컬 받아쓰기를 사용하려면 `unsloth studio update`를 실행하세요.",
+        sttWhisperCppPending:
+          "whisper.cpp가 아직 설치되지 않아 받아쓰기가 Transformers로 실행됩니다. 맞는 버전이 나오는 대로 Studio가 백그라운드에서 설치합니다.",
+        sttWhisperCppMissing:
+          "whisper.cpp가 설치되어 있지 않아 받아쓰기가 Transformers로 실행됩니다.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp 파일이 누락되어 받아쓰기가 Transformers로 실행됩니다.",
+        sttWhisperCppRepair:
+          "복구하려면 `unsloth studio update`를 실행하세요.",
+        sttWhisperCppFailed:
+          "whisper.cpp가 실패하여 Studio를 다시 시작할 때까지 받아쓰기가 Transformers로 실행됩니다.",
         sttRetry: "다시 시도",
         sttDownloadChecking: "다운로드 상태를 확인하는 중…",
         sttNotDownloaded: "다운로드되지 않음",
@@ -7730,6 +7752,14 @@ export const ko = {
       title: "Unsloth에 오신 것을 환영합니다",
       titleName: "환영합니다, {name}님",
       body: "오픈 모델을 내 컴퓨터에서 바로 실행하고 학습하세요.",
+    },
+    import: {
+      title: "채팅 가져오기",
+      body: "이 컴퓨터에서 찾았습니다. 원본은 그대로 유지됩니다.",
+      doneTitle: "가져왔습니다",
+      doneBody: "채팅은 사이드바에 있습니다",
+      failed: "{sources}에서 가져오지 못했습니다. 설정에서 다시 시도할 수 있습니다.",
+      partial: "{sources}의 일부 채팅을 가져오지 못했습니다. 설정에서 다시 시도할 수 있습니다.",
     },
     profile: {
       label: "이름",

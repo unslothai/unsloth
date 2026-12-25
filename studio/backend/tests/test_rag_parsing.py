@@ -503,6 +503,111 @@ def test_pdf_markdown_incomplete_falls_back_to_plain(tmp_path, monkeypatch):
     assert "quick brown fox" in text
 
 
+def _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    if pymupdf4llm.to_markdown.__module__ != "pymupdf4llm.helpers.pymupdf_rag":
+        pytest.skip("the layout analyzer reads the page")
+    import pymupdf
+
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 60), "Depot price list", fontsize = 18)
+    draw(page)
+    for i in range(4):
+        page.draw_line((320, 170 + 24 * i), (530, 170 + 24 * i))
+        page.draw_line((320 + 70 * i, 170), (320 + 70 * i, 242))
+        for c in range(3 if i < 3 else 0):
+            page.insert_text((326 + 70 * c, 186 + 24 * i), f"cell {i}{c}", fontsize = 9)
+    doc.save(str(tmp_path / "prices.pdf"))
+    doc.close()
+    return parsers.parse(str(tmp_path / "prices.pdf"))[0].text
+
+
+def _title_over_the_top_edge(page):
+    page.insert_text((320, 169), "Prices per box, plus VAT")
+
+
+def _heading_over_the_bottom_edge(page):
+    page.insert_text((320, 253), "Part IV")
+    page.insert_text((365, 253), "Your vehicle", fontsize = 8)
+
+
+def _note_over_the_right_edge(page):
+    page.insert_text((490, 187), "Pallets      only", fontsize = 9)
+
+
+_ROW, _RULE = "|cell 00|cell 01|cell 02|", "|---|---|---|"
+_ROWS = ["|cell 10|cell 11|cell 12|", "|cell 20|cell 21|cell 22|"]
+
+
+@pytest.mark.parametrize(
+    "draw, expected",
+    [
+        (_title_over_the_top_edge, ["Prices per box, plus VAT", _ROW, _RULE, *_ROWS]),
+        (_heading_over_the_bottom_edge, [_ROW, _RULE, *_ROWS, "Part IV Your vehicle"]),
+        (
+            _note_over_the_right_edge,
+            ["only", _ROW.replace("02", "02Pallets"), _RULE, *_ROWS],
+        ),
+    ],
+)
+def test_pdf_markdown_keeps_a_line_that_touches_a_table(tmp_path, monkeypatch, draw, expected):
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw).replace("<br>", "")
+    lines = [line.strip() for line in text.splitlines() if line]
+    assert lines == ["# Depot price list", *expected]
+
+
+@pytest.mark.parametrize("x, length", [(60, 32), (240, 12), (500, 9), (460, 12)])
+def test_pdf_markdown_splits_a_word_at_the_edge_of_a_table(tmp_path, monkeypatch, x, length):
+    word = "本合同自双方签字盖章之日起生效并在三年内保持有效除非任何一方提前"[:length]
+
+    def draw(page):
+        page.insert_text((x, 211), word, fontsize = 9, fontname = "china-s")
+
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw)
+    assert sorted(char for char in text if char in word) == sorted(word)
+    assert any(line and line in word for line in text.splitlines())
+
+
+def test_pdf_markdown_keeps_a_paragraph_beside_a_table_whole(tmp_path, monkeypatch):
+    lines = ["The first line of the paragraph runs across the whole width of the page here now"]
+    lines += [f"Paragraph line {i} beside the table" for i in range(1, 14)]
+
+    def draw(page):
+        page.insert_text((60, 120), lines)
+        page.insert_text((324, 169), "Prices, plus VAT")
+
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw)
+    assert [line for line in text.splitlines() if "aragraph" in line] == lines
+    assert text.count("Prices, plus VAT") == 1
+
+
+@pytest.mark.parametrize("version", ["0.3.4", "0.4.0"])
+def test_keeping_lines_beside_tables_leaves_pymupdf4llm_as_it_was(tmp_path, monkeypatch, version):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    from pymupdf4llm.helpers import pymupdf_rag
+
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    monkeypatch.setattr(pymupdf4llm, "VERSION", version)
+    before, during = (pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines), []
+
+    def failing(*args, **kwargs):
+        during.append((pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines))
+        raise RuntimeError("damaged page")
+
+    monkeypatch.setattr(pymupdf4llm, "to_markdown", failing)
+    pdf = tmp_path / "table.pdf"
+    _table_pdf(pdf)
+    assert "Quarter" in parsers.parse(str(pdf))[0].text
+    assert (during == [before]) == (version == "0.4.0")
+    assert (pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines) == before
+
+
 def _docx_with_table(path):
     import docx
 

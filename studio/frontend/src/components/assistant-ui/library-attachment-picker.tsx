@@ -43,7 +43,7 @@ import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { GridViewIcon, LeftToRightListBulletIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
-import { CardSelectionContext } from "@/features/library/components/card-selection";
+import { CardSelectionProvider } from "@/features/library/components/card-selection";
 import { LibraryActionsProvider, type LibraryActions } from "@/features/library/actions-context";
 import { ItemCard, ItemTile } from "@/features/library/components/library-cards";
 import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "@/features/library/audio-playback";
@@ -88,6 +88,8 @@ function attachmentLimit(item: LibraryItem): number {
     ? 20 * 1024 * 1024
     : 50 * 1024 * 1024;
 }
+
+const NO_FOLDERS: LibraryActions["folders"] = [];
 
 export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -230,7 +232,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   };
 
   const pickActions: LibraryActions = {
-    folders: [],
+    folders: NO_FOLDERS,
     openItem: (item) => toggle(item.id),
     openFolder: noop,
     chatAbout: noop,
@@ -304,7 +306,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
             ) : null}
             {view === "grid" ? (
               <LibraryActionsProvider value={pickActions}>
-                <CardSelectionContext.Provider value={cardSelection}>
+                <CardSelectionProvider value={cardSelection}>
                 {/* cmdk cancels Enter at its root; cards are plain buttons, so keep Enter theirs (as the view toggle does). */}
                 <div
                   className="grid grid-cols-2 gap-[calc(15px*var(--ui-space-scale,1))] p-px sm:grid-cols-3"
@@ -316,7 +318,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
                     <ItemCard key={item.id} item={item} menu={false} square />
                   ))}
                 </div>
-                </CardSelectionContext.Provider>
+                </CardSelectionProvider>
               </LibraryActionsProvider>
             ) : (
               results.map((item) => (

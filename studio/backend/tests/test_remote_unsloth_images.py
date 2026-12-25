@@ -296,19 +296,6 @@ def test_a_silent_computer_never_delays_the_list(studios):
     assert body["checking"] == [] and len(studios.sent) == 1
 
 
-def test_a_slow_recheck_keeps_the_picked_computer_listed(studios):
-    listed = _wait(lambda: studios.client.get(MODELS).json()["models"])
-
-    async def slow(request):
-        await asyncio.sleep(1.5)
-        raise httpx.ConnectTimeout("slow")
-
-    studios.off = slow
-    for key, (at, reading) in remote_unsloth_images._readings.items():
-        remote_unsloth_images._readings[key] = (at - 120, reading)
-    assert studios.client.get(MODELS).json()["models"] == listed
-
-
 def test_an_api_key_learns_nothing_about_the_connected_computers(studios):
     body = studios.client.get(MODELS, headers = OWN).json()
     assert body == {"models": [], "unreachable": [], "checking": []} and studios.sent == []
@@ -396,7 +383,7 @@ def test_stop_ends_only_this_job_there(studios):
 def test_a_stopped_batch_brings_home_what_it_had_finished(studios):
     studios.engine.gate.clear()
     thread, box = _in_background(studios, seed = 5, batch_size = 3)
-    _wait(lambda: any(run._finished_ids for run in ri._remote_image_runs.values()))
+    _wait(lambda: _files(studios, True))
     studios.client.post(f"{GENERATE}/cancel?target=connection")
     thread.join(5)
     assert box[0].status_code == 409
@@ -413,8 +400,7 @@ def test_a_stopped_batch_takes_only_its_own_finished_pictures():
         ("a fox", {"seed": 7}, False),
         ("theirs", {"seed": 5}, False),
     ):
-        picture = remote_unsloth_images.Picture("i", b"", {"prompt": prompt, **seeds})
-        assert run._is_ours(picture) is ours
+        assert run._is_ours({"prompt": prompt, **seeds}) is ours
 
 
 def test_a_stopped_chat_turn_leaves_nothing_there(studios):

@@ -46,6 +46,8 @@ dependencies = [
     # CA trust store floor: 2026.10.19 removes the distrusted emSign ECC Root CA - G3, and an
     # existing older certifi is upgraded in place by pip install unsloth.
     "certifi>=2026.10.19",
+    # Smart App Control can refuse files of pyarrow 25 to 27; datasets 5.1 needs 24+. No ARM64 wheel on PyPI.
+    "pyarrow<25 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
 ]
 
 [project.scripts]

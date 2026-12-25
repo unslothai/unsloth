@@ -1984,7 +1984,6 @@ export const th = {
       fromAppsDescription:
         "ตรวจพบแอปเหล่านี้ในคอมพิวเตอร์เครื่องนี้ ตรวจสอบเนื้อหาที่ต้องการก่อนนำเข้า",
       lastImported: "นำเข้าล่าสุด: {when}",
-      reviewFirst: "ตรวจสอบรายการที่มีอยู่ก่อนนำเข้า",
       recents: "แชทนอกโปรเจกต์",
       chatCount: "{count} แชท",
       chatCountOne: "1 แชท",
@@ -2020,7 +2019,23 @@ export const th = {
       addedInstructions: "เพิ่มคำสั่งไปยังหน่วยความจำแล้ว",
       addedMcpServer: "เพิ่มเซิร์ฟเวอร์ MCP 1 ตัวโดยปิดใช้งานไว้",
       addedMcpServers: "เพิ่มเซิร์ฟเวอร์ MCP {count} ตัวโดยปิดใช้งานไว้",
-      notFound: "ไม่พบแชทจาก {source} ในคอมพิวเตอร์เครื่องนี้",
+      notFound: "ไม่พบแอปอื่นที่มีแชทในคอมพิวเตอร์เครื่องนี้",
+      unreadable: "พบ {source} แต่อ่านแชทไม่ได้ ปิดแอปแล้วลองอีกครั้ง",
+      checkingApps: "กำลังค้นหาแอปในคอมพิวเตอร์เครื่องนี้…",
+      llamaCppDescription: "แชทอยู่ในเบราว์เซอร์ของคุณ จึงต้องส่งออกก่อน",
+      llamaCppTitle: "นำเข้าจาก llama.cpp",
+      llamaCppIntro:
+        "llama.cpp เก็บแชทไว้ในเบราว์เซอร์ที่คุณใช้ ซึ่งแอปอื่นอ่านไม่ได้ การส่งออกใช้เวลาเพียงครู่เดียว",
+      llamaCppOpen: "เปิด llama.cpp ในเบราว์เซอร์ที่คุณใช้แชท",
+      llamaCppExport: "ไปที่ Settings > Data เลือก Everything แล้วคลิก Export",
+      llamaCppChoose:
+        "เลือกไฟล์ที่ดาวน์โหลดที่นี่ หากทำซ้ำภายหลัง ระบบจะเพิ่มเฉพาะสิ่งใหม่",
+      chooseFile: "เลือกไฟล์…",
+      importAlreadyHere: "มีอยู่ใน Unsloth แล้วและไม่มีอะไรใหม่: {count}",
+      importKnown:
+        "มีอยู่ใน Unsloth แล้ว: {updated} รายการมีข้อความใหม่ {unchanged} รายการไม่มีอะไรใหม่",
+      skippedChats:
+        "ข้ามไป {count} รายการที่ไม่มีข้อความหรือเคยลบออกจาก Unsloth",
       fromFileSection: "นำเข้าจากไฟล์",
       importFiles: "ไฟล์…",
       importFolder: "โฟลเดอร์…",
@@ -2641,6 +2656,16 @@ export const th = {
         sttLoaded: "โหลดแล้ว",
         sttUnavailable:
           "ไม่ได้ติดตั้งบนเซิร์ฟเวอร์นี้ เรียกใช้ `unsloth studio update` เพื่อเปิดใช้การป้อนตามคำบอกภายในเครื่อง",
+        sttWhisperCppPending:
+          "ยังไม่ได้ติดตั้ง whisper.cpp การป้อนตามคำบอกจึงใช้ Transformers Studio จะติดตั้งให้ในเบื้องหลังทันทีที่มีเวอร์ชันที่เข้ากันได้",
+        sttWhisperCppMissing:
+          "ไม่ได้ติดตั้ง whisper.cpp การป้อนตามคำบอกจึงใช้ Transformers",
+        sttWhisperCppIncomplete:
+          "ไฟล์ของ whisper.cpp ขาดหายไป การป้อนตามคำบอกจึงใช้ Transformers",
+        sttWhisperCppRepair:
+          "เรียกใช้ `unsloth studio update` เพื่อซ่อมแซม",
+        sttWhisperCppFailed:
+          "whisper.cpp ล้มเหลว การป้อนตามคำบอกจึงใช้ Transformers จนกว่าจะเริ่ม Studio ใหม่",
         sttRetry: "ลองอีกครั้ง",
         sttDownloadChecking: "กำลังตรวจสอบสถานะการดาวน์โหลด…",
         sttNotDownloaded: "ยังไม่ได้ดาวน์โหลด",
@@ -7878,6 +7903,15 @@ export const th = {
       title: "ยินดีต้อนรับสู่ Unsloth",
       titleName: "ยินดีต้อนรับ {name}",
       body: "รันและเทรนโมเดลแบบเปิดได้บนคอมพิวเตอร์ของคุณเอง",
+    },
+    import: {
+      title: "นำแชทของคุณมาด้วย",
+      body: "พบในคอมพิวเตอร์เครื่องนี้ ต้นฉบับยังอยู่ที่เดิม",
+      doneTitle: "นำเข้าแล้ว",
+      doneBody: "แชทของคุณอยู่ในแถบด้านข้าง",
+      failed: "นำเข้าจาก {sources} ไม่สำเร็จ คุณลองอีกครั้งได้ในการตั้งค่า",
+      partial:
+        "นำเข้าแชทบางรายการจาก {sources} ไม่ได้ คุณลองอีกครั้งได้ในการตั้งค่า",
     },
     profile: {
       label: "ชื่อของคุณ",

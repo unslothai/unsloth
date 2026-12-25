@@ -1914,7 +1914,6 @@ export const zhCN = {
       fromAppsSection: "从其他应用导入",
       fromAppsDescription: "已在此电脑上检测到这些应用。请在导入前确认要导入的内容。",
       lastImported: "上次导入：{when}",
-      reviewFirst: "导入前查看可用内容",
       recents: "项目之外的对话",
       chatCount: "{count} 个对话",
       chatCountOne: "1 个对话",
@@ -1945,7 +1944,19 @@ export const zhCN = {
       addedInstructions: "指令已添加到记忆。",
       addedMcpServer: "已添加 1 个 MCP 服务器，当前已停用。",
       addedMcpServers: "已添加 {count} 个 MCP 服务器，当前均已停用。",
-      notFound: "在此电脑上未找到来自 {source} 的对话。",
+      notFound: "在此电脑上未找到其他包含对话的应用。",
+      unreadable: "已找到 {source}，但无法读取其中的对话。请关闭该应用后重试。",
+      checkingApps: "正在查找此电脑上的应用…",
+      llamaCppDescription: "对话保存在浏览器中，请先导出",
+      llamaCppTitle: "从 llama.cpp 导入",
+      llamaCppIntro: "llama.cpp 将对话保存在你使用它的浏览器中，其他应用无法读取。导出只需片刻。",
+      llamaCppOpen: "在你聊天所用的浏览器中打开 llama.cpp。",
+      llamaCppExport: "前往 Settings > Data，选择 Everything，然后点击 Export。",
+      llamaCppChoose: "在此选择下载的文件。以后再次导入时只会添加新内容。",
+      chooseFile: "选择文件…",
+      importAlreadyHere: "已在 Unsloth 中且没有新内容：{count} 个。",
+      importKnown: "已在 Unsloth 中：{updated} 个有新消息，{unchanged} 个没有新内容。",
+      skippedChats: "已跳过 {count} 个没有消息或之前已从 Unsloth 删除的对话。",
       fromFileSection: "从文件导入",
       importFiles: "文件…",
       importFolder: "文件夹…",
@@ -2544,6 +2555,16 @@ export const zhCN = {
         sttLoaded: "已加载",
         sttUnavailable:
           "此服务器上未安装。请运行 `unsloth studio update` 以启用本地语音输入。",
+        sttWhisperCppPending:
+          "尚未安装 whisper.cpp，因此语音输入改用 Transformers。一旦有匹配的版本，Studio 会在后台自动安装。",
+        sttWhisperCppMissing:
+          "未安装 whisper.cpp，因此语音输入改用 Transformers。",
+        sttWhisperCppIncomplete:
+          "whisper.cpp 缺少文件，因此语音输入改用 Transformers。",
+        sttWhisperCppRepair:
+          "请运行 `unsloth studio update` 进行修复。",
+        sttWhisperCppFailed:
+          "whisper.cpp 运行失败，在 Studio 重启之前语音输入改用 Transformers。",
         sttRetry: "重试",
         sttDownloadChecking: "正在检查下载状态…",
         sttNotDownloaded: "未下载",
@@ -7640,6 +7661,14 @@ export const zhCN = {
       title: "欢迎使用 Unsloth",
       titleName: "欢迎，{name}",
       body: "在你自己的电脑上运行和训练开放模型。",
+    },
+    import: {
+      title: "带上你的对话",
+      body: "在此电脑上找到。原始对话会保留在原处。",
+      doneTitle: "已导入",
+      doneBody: "你的对话在侧边栏中",
+      failed: "无法从 {sources} 导入。你可以在设置中重试。",
+      partial: "{sources} 中的部分对话无法导入。你可以在设置中重试。",
     },
     profile: {
       label: "你的名字",

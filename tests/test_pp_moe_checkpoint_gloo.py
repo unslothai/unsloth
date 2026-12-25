@@ -7,7 +7,6 @@ process. CPU gloo, fp32, tiny random checkpoints."""
 
 import os
 import subprocess
-import sys
 
 import pytest
 import torch
@@ -166,6 +165,8 @@ def _train(
     aux,
     gpus = "",
 ):
+    from spawned_exit import rank_command
+
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
@@ -205,15 +206,9 @@ def _train(
         logs.append(open(f"{out}.{rank}.log", "w+"))
         procs.append(
             subprocess.Popen(
-                [
-                    sys.executable,
-                    script,
-                    path,
-                    out,
-                    str(case.get("four", 0)),
-                    str(int(aux)),
-                    case["targets"],
-                ],
+                rank_command(
+                    script, path, out, str(case.get("four", 0)), str(int(aux)), case["targets"]
+                ),
                 env = ranked,
                 cwd = tmp,
                 stdout = logs[-1],

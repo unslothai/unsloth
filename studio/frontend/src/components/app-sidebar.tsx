@@ -48,6 +48,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { ProgressiveRows } from "@/components/progressive-rows";
 import {
@@ -6154,9 +6155,11 @@ export function AppSidebar() {
                 <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} className="size-icon! shrink-0" />
               )}
               {item.type !== "compare" && !(isPinned && variant !== "project") ? (
-                <Suspense fallback={null}>
-                  <CharacterChatMark threadId={item.id} />
-                </Suspense>
+                <LazyImportBoundary fallback={null}>
+                  <Suspense fallback={null}>
+                    <CharacterChatMark threadId={item.id} />
+                  </Suspense>
+                </LazyImportBoundary>
               ) : null}
               <span className="truncate">
                 {pendingRename?.id === item.id ? pendingRename.title : item.title}
@@ -7121,13 +7124,15 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
         {holidayOpen !== null && holidayPhase && (
-          <Suspense fallback={null}>
-            <HolidayDialog
-              open={holidayOpen}
-              onOpenChange={setHolidayOpen}
-              phase={holidayPhase}
-            />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <HolidayDialog
+                open={holidayOpen}
+                onOpenChange={setHolidayOpen}
+                phase={holidayPhase}
+              />
+            </Suspense>
+          </LazyImportBoundary>
         )}
 
         {/* Pinned, the user's sections and Projects, in the order they were dragged into.
@@ -7300,28 +7305,32 @@ export function AppSidebar() {
           </Collapsible>
         )}
         {sleepDialogItems !== undefined && (
-          <Suspense fallback={null}>
-            <SleepUntilDialog
-              open={sleepDialogItems !== null}
-              onOpenChange={(open) => {
-                if (!open) setSleepDialogItems(null);
-              }}
-              onConfirm={(until) => {
-                if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
-              }}
-            />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <SleepUntilDialog
+                open={sleepDialogItems !== null}
+                onOpenChange={(open) => {
+                  if (!open) setSleepDialogItems(null);
+                }}
+                onConfirm={(until) => {
+                  if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
+                }}
+              />
+            </Suspense>
+          </LazyImportBoundary>
         )}
 
         {taskChat && (
-          <Suspense fallback={null}>
-            <TaskDialog
-              task={null}
-              initialProjectId={taskChat.projectId ?? null}
-              chat={{ id: taskChat.id, title: taskChat.title }}
-              onClose={() => setTaskChat(null)}
-            />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <TaskDialog
+                task={null}
+                initialProjectId={taskChat.projectId ?? null}
+                chat={{ id: taskChat.id, title: taskChat.title }}
+                onClose={() => setTaskChat(null)}
+              />
+            </Suspense>
+          </LazyImportBoundary>
         )}
 
         {showTrainingRecents && (

@@ -41,7 +41,8 @@ def _load_divisor_helper():
 
 
 def _load_generate_wrapper():
-    return load_rl_wrapper((WRAPPER_NAME,))[WRAPPER_NAME]
+    helpers = ("_park_optimizer_enabled", "_start_rollout_parking", "_end_rollout_parking")
+    return load_rl_wrapper((*helpers, WRAPPER_NAME))[WRAPPER_NAME]
 
 
 class _Model:

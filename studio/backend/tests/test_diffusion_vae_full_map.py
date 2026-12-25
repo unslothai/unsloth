@@ -604,3 +604,176 @@ def test_a_failing_kernel_path_still_decodes_the_whole_map(roomy, monkeypatch):
         out = _decode(vae, z, tiled = True)
         assert torch.allclose(out, ref, atol = 2e-5, rtol = 0), float((out - ref).abs().max())
     assert vae._unsloth_vae_full_map_calls == 2 and len(raised) == 1
+
+
+@pytest.fixture
+def short_card(monkeypatch):
+    """A decoder whose whole decode asks for more than the card has, as MIOpen's conv workspace does at 1024 px."""
+    from core.inference import diffusion_vae_oom as oom
+
+    monkeypatch.setattr(vt, "_free_mib", lambda *_a: (8000.0, 1.0))
+
+    def setup(vae, tiling = True):
+        vt.install(vae)
+        asked = []
+
+        def whole(z, *_a, **_k):
+            asked.append(tuple(z.shape))
+            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 4.50 GiB")
+
+        vae.decoder.register_forward_pre_hook(lambda _m, args: whole(*args))
+        assert oom.install(vae)
+        vae.use_tiling = tiling
+        return asked
+
+    return setup
+
+
+@pytest.mark.parametrize("tiling", [True, False])
+@pytest.mark.parametrize("side", [32, 24])
+def test_a_latent_of_one_tile_that_runs_out_of_memory_decodes_in_strips(short_card, tiling, side):
+    """1024 px on an 8 GB Radeon card: the tiled decode is the whole decode there, so every retry failed the same."""
+    z = _latent(side = side)
+    whole = _decode(_flux2(), z, tiled = False)
+    vae = _flux2()
+    asked = short_card(vae, tiling)
+    with torch.no_grad():
+        got = vae.decode(z, return_dict = False)[0]
+    assert torch.allclose(got, whole, atol = 2e-4)
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "strips"
+    tries = len(asked)
+    with torch.no_grad():
+        again = vae.decode(z).sample
+    assert torch.equal(again, got)
+    assert len(asked) == tries  # the next picture goes there at once
+    assert vae.use_tiling is tiling
+
+
+def test_a_latent_the_tiles_can_cut_keeps_the_ladder(short_card):
+    from core.inference import diffusion_vae_oom as oom
+
+    vae = _flux2()
+    short_card(vae)
+    assert not oom._one_tile(vae, _latent())
+    assert oom._one_tile(vae, _latent(side = 32))
+    assert [s[0] for s in oom._ladder_steps(True, True)] == ["freed", "offload"]
+    assert [s[0] for s in oom._ladder_steps(True, True, one_tile = True)] == [
+        "freed",
+        "offload",
+        "strips",
+    ]
+    assert [s[0] for s in oom._ladder_steps(False, True, one_tile = True)] == [
+        "freed",
+        "tiled",
+        "offload",
+        "strips",
+    ]
+    assert [s[0] for s in oom._ladder_steps(False, True)] == ["freed", "tiled", "offload"]
+
+
+def test_a_whole_decode_that_fits_never_takes_the_strips(monkeypatch):
+    from core.inference import diffusion_vae_oom as oom
+
+    z = _latent(side = 32)
+    want = _decode(_flux2(), z, tiled = False)
+    vae = _flux2()
+    vt.install(vae)
+    assert oom.install(vae)
+    monkeypatch.setattr(oom, "_strip_decode", lambda *_a: pytest.fail("strips"))
+    assert torch.equal(_decode(vae, z, tiled = True), want)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_strips_come_after_the_streamed_weights_and_get_them_back(
+    short_card, monkeypatch, saved
+):
+    """A picture the streamed VAE weights save keeps its pixels; else the strips find the weights on the card."""
+    from core.inference import diffusion_vae_oom as oom
+
+    order, z = [], _latent(side = 32)
+    want = _decode(_flux2(), z, tiled = False)
+    vae = _flux2()
+
+    def offload(self):
+        order.append("offload")
+        self.vae_offloaded = True
+        self.log.append(oom.Change("vae_offload", lambda: order.append("back")))
+        if saved:
+            vae.decoder._forward_pre_hooks.clear()
+        return True
+
+    monkeypatch.setattr(oom.DecodeSession, "offload_vae", offload)
+    strips_decode = oom._strip_decode
+    monkeypatch.setattr(
+        oom, "_strip_decode", lambda *a: order.append("strips") or strips_decode(*a)
+    )
+    short_card(vae)
+    with torch.no_grad():
+        got = vae.decode(z, return_dict = False)[0]
+    assert order == (["offload", "back"] if saved else ["offload", "back", "strips"])
+    assert torch.equal(got, want) if saved else torch.allclose(got, want, atol = 2e-4)
+
+
+def test_known_strips_free_the_card_again_when_the_pipeline_is_back_on_it(short_card, monkeypatch):
+    """The memo skips the ladder, so the strips have to move the rest of the model themselves."""
+    from core.inference import diffusion_vae_oom as oom
+
+    z, free, released = _latent(side = 32), [1.0], []
+    vae = _flux2()
+    asked = short_card(vae)
+    monkeypatch.setattr(vt, "_free_mib", lambda *_a: (free[0], 1.0))
+
+    def free_others(self, _pipe):
+        if self.freed:
+            return 0
+        self.freed = True
+        released.append(True)
+        free[0] = 8000.0
+        self.log.append(oom.Change("moved:unet", lambda: free.__setitem__(0, 1.0)))
+        return 1
+
+    monkeypatch.setattr(oom.DecodeSession, "free_others", free_others)
+    with torch.no_grad():
+        first = vae.decode(z).sample
+        tries = len(asked)
+        for picture in (2, 3):
+            assert torch.equal(vae.decode(z).sample, first)
+            assert len(released) == picture and free == [1.0]
+    assert len(asked) == tries
+
+
+def test_known_strips_that_fail_climb_the_whole_ladder(short_card, monkeypatch):
+    from core.inference import diffusion_vae_oom as oom
+
+    z = _latent(side = 32)
+    vae = _flux2()
+    short_card(vae)
+    with torch.no_grad():
+        first = vae.decode(z).sample
+        strips_decode, calls = oom._strip_decode, []
+
+        def once(*args):
+            calls.append(True)
+            if len(calls) == 1:
+                raise RuntimeError("out of memory: the row strips do not fit either")
+            return strips_decode(*args)
+
+        monkeypatch.setattr(oom, "_strip_decode", once)
+        assert torch.equal(vae.decode(z).sample, first)
+    assert len(calls) == 2
+
+
+def test_strips_run_under_model_offload_and_not_under_streamed_weights():
+    """Model offload hooks the VAE itself and has it whole on the card during a decode."""
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_vae_oom as oom
+
+    vae = _flux2()
+    session = oom.DecodeSession(vae, torch.device("cpu"))
+    vae._hf_hook = SimpleNamespace()
+    assert session.return_vae()
+    vae.decoder.conv_in._diffusers_hook = SimpleNamespace(hooks = {"group_offloading": object()})
+    assert not session.return_vae()
+    del vae.decoder.conv_in._diffusers_hook
+    assert not oom.DecodeSession(vae, torch.device("meta")).return_vae()

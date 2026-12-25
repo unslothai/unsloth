@@ -2065,7 +2065,6 @@ export const nl = {
       fromAppsDescription:
         "Deze apps zijn op deze computer gevonden. Controleer vóór het importeren wat je wilt overnemen.",
       lastImported: "Laatst geïmporteerd: {when}",
-      reviewFirst: "Beschikbare items controleren vóór het importeren",
       recents: "Chats buiten projecten",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -2101,7 +2100,26 @@ export const nl = {
       addedInstructions: "Instructies toegevoegd aan het geheugen.",
       addedMcpServer: "1 MCP-server toegevoegd en uitgeschakeld gelaten.",
       addedMcpServers: "{count} MCP-servers toegevoegd en uitgeschakeld gelaten.",
-      notFound: "Er zijn op deze computer geen chats van {source} gevonden.",
+      notFound: "Er zijn op deze computer geen andere apps met chats gevonden.",
+      unreadable:
+        "{source} staat hier, maar de chats konden niet worden gelezen. Sluit de app en probeer het opnieuw.",
+      checkingApps: "Apps op deze computer zoeken…",
+      llamaCppDescription:
+        "De chats staan in je browser, dus exporteer ze eerst",
+      llamaCppTitle: "Importeren uit llama.cpp",
+      llamaCppIntro:
+        "llama.cpp bewaart chats in de browser waarin je het gebruikt, waar andere apps ze niet kunnen lezen. Exporteren duurt maar even.",
+      llamaCppOpen: "Open llama.cpp in de browser waarin je chat.",
+      llamaCppExport:
+        "Ga naar Settings > Data, kies Everything en klik op Export.",
+      llamaCppChoose:
+        "Kies hier het gedownloade bestand. Als je dit later opnieuw doet, komt alleen het nieuwe erbij.",
+      chooseFile: "Bestand kiezen…",
+      importAlreadyHere: "Al in Unsloth, niets nieuws: {count}.",
+      importKnown:
+        "Al in Unsloth: {updated} met nieuwe berichten, {unchanged} zonder wijzigingen.",
+      skippedChats:
+        "Overgeslagen: {count} zonder berichten of eerder uit Unsloth verwijderd.",
       fromFileSection: "Importeren uit bestanden",
       importFiles: "Bestanden…",
       importFolder: "Map…",
@@ -2753,6 +2771,16 @@ export const nl = {
         sttLoaded: "Geladen",
         sttUnavailable:
           "Niet geïnstalleerd op deze server. Voer `unsloth studio update` uit om lokaal dicteren in te schakelen.",
+        sttWhisperCppPending:
+          "whisper.cpp is nog niet geïnstalleerd, dus dicteren gebruikt Transformers. Studio installeert het op de achtergrond zodra er een passende versie is.",
+        sttWhisperCppMissing:
+          "whisper.cpp is niet geïnstalleerd, dus dicteren gebruikt Transformers.",
+        sttWhisperCppIncomplete:
+          "Er ontbreken bestanden van whisper.cpp, dus dicteren gebruikt Transformers.",
+        sttWhisperCppRepair:
+          "Voer `unsloth studio update` uit om het te herstellen.",
+        sttWhisperCppFailed:
+          "whisper.cpp is mislukt, dus dicteren gebruikt Transformers tot Studio opnieuw start.",
         sttRetry: "Opnieuw proberen",
         sttDownloadChecking: "Downloadstatus controleren…",
         sttNotDownloaded: "Niet gedownload",
@@ -8220,6 +8248,16 @@ export const nl = {
       title: "Welkom bij Unsloth",
       titleName: "Welkom, {name}",
       body: "Draai en train open modellen, gewoon op je eigen computer.",
+    },
+    import: {
+      title: "Neem je chats mee",
+      body: "Gevonden op deze computer. De originelen blijven waar ze zijn.",
+      doneTitle: "Geïmporteerd",
+      doneBody: "Je chats staan in de zijbalk",
+      failed:
+        "Importeren uit {sources} is mislukt. Je kunt het opnieuw proberen in Instellingen.",
+      partial:
+        "Sommige chats uit {sources} konden niet worden geïmporteerd. Je kunt het opnieuw proberen in Instellingen.",
     },
     profile: {
       label: "Je naam",

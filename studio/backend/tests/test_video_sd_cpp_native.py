@@ -387,6 +387,9 @@ def test_status_after_a_native_load_is_truthful(engine):
         assert status["resolved"][name]["status"] == "unsupported"
     with pytest.raises(RuntimeError, match = "could not be used"):
         engine.backend.begin_load(WAN5B[0], gguf_filename = WAN5B[1], transformer_quant = "int8")
+    assert "need PyTorch" in status["lora_refusal"]
+    with pytest.raises(ValueError, match = "need PyTorch"):
+        engine.backend.begin_load(LTX25[0], gguf_filename = LTX25[1], loras = [("style", 1.0)])
     assert {WAN5B[0], native._UMT5_REPO} <= set(engine.backend.loaded_repo_ids())
 
 
