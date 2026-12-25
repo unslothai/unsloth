@@ -1560,8 +1560,8 @@ class ToolLoopController:
 
     @property
     def refused_unasked(self) -> bool:
-        """The latest batch asked for what nobody could allow and the model may still try another way."""
-        return self._refused_batch and not self._force_final_answer
+        """The latest batch asked for what nobody could allow while it still had tools."""
+        return self._refused_batch
 
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = self._refused_batch = False
@@ -2008,11 +2008,11 @@ class ToolLoopController:
         """Nobody was there to ask, so the next such call ends the same way, whatever it says."""
         from state.tool_approvals import DECISION_UNATTENDED
 
-        if reason != DECISION_UNATTENDED or self._refused_batch:
+        if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
             return
         self._refused_batch = True
         self._failed_again += 1
-        self._force_final_answer = self._force_final_answer or self._failed_again >= _SAME_FAILURES
+        self._force_final_answer = self._failed_again >= _SAME_FAILURES
 
     def picture_not_shown(self, decision: ToolCallDecision, shown_tool: str) -> None:
         """Lets the call run again; only once if another tool's picture, which can repeat, took its place."""
