@@ -131,6 +131,35 @@ def test_fp16_keeps_the_old_order(layer):
     assert not U._decode_lora_first_ok(_inputs(1, 1)[0].half(), W.half(), A, B, None)
 
 
+@pytest.mark.parametrize("dropout", [0.0, 0.05])
+@pytest.mark.parametrize("rows", [1, 4])
+def test_every_layer_of_a_chain(monkeypatch, layer, rows, dropout):
+    """All layers of a chain of MLPs take the new order; with a lora_dropout none does, as in prefill and training."""
+    from unsloth.models.llama import fast_swiglu_inference
+
+    def proj(n_in, n_out):
+        p = torch.nn.Linear(1, 1)
+        W = (torch.randn(n_out, n_in) * 0.02).to(DEVICE, torch.bfloat16)
+        A, B = torch.randn(16, n_in).to(DEVICE), (torch.randn(n_out, 16) * 1e-6).to(DEVICE)
+        p.weights = (W, None, A, B, 2.0, None)
+        p.active_adapters = ["default"]
+        kind = torch.nn.Dropout(dropout) if dropout else torch.nn.Identity()
+        p.lora_dropout = torch.nn.ModuleDict({"default": kind})
+        return p.eval()
+
+    monkeypatch.setattr(U, "get_lora_parameters_bias", lambda p: p.weights)
+    taken, add = [], U._add_product
+    monkeypatch.setattr(U, "_add_product", lambda *a: (taken.append(1), add(*a))[1])
+    X = _inputs(rows, 1)[0]
+    with torch.no_grad():
+        for _ in range(4):
+            mlp = torch.nn.Module()
+            mlp.gate_proj, mlp.up_proj = proj(512, 1024), proj(512, 1024)
+            mlp.down_proj = proj(1024, 512)
+            X = X + fast_swiglu_inference(mlp, X)
+    assert len(taken) == (0 if dropout else 12) and X.isfinite().all()
+
+
 def test_partial_sums_in_bf16_are_off_for_the_product_only(monkeypatch):
     flags = torch.backends.cuda.matmul
     monkeypatch.setattr(torch.version, "cuda", "13.0")

@@ -2647,6 +2647,8 @@ def fast_linear_forward(
             lora_A is not None
             and lora_B is not None
             and _decode_lora_first_ok(X, W, lora_A, lora_B, out)
+            # Training and prefill keep the old order for these adapters: decode must sample from the same model.
+            and not _has_lora_dropout_module(proj)
         ):
             # The LoRA first, the base GEMM adds onto it: one rounding. Added to a rounded base product, most of a young
             # adapter is lost, and GRPO samples from nearly the base model.
