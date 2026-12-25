@@ -139,7 +139,10 @@ _MEDIA_INPUT_KEYS = (
     "audio_values",
     "mm_encoder_outputs",
 )
-_STEP_KWARGS = ("attention_mask", "position_ids")
+# [micro-batch rows, seq] 0 / 1: tokens the router auxiliary loss counts when no attention_mask says so (a packed
+# row's padding tail is 0). Read by the stage, never passed to the model.
+_REAL_TOKENS = "_unsloth_pp_real_tokens"
+_STEP_KWARGS = ("attention_mask", "position_ids", _REAL_TOKENS)
 _STAGE_IDS = "_unsloth_pp_input_ids"  # the batch's token ids, for stages after the first
 _MULTI_STAGE_DP = (
     "Unsloth: native FSDP2 data parallel over a pipeline with several stages per rank is not supported "
@@ -2506,6 +2509,7 @@ class _PPStageModule(nn.Module):
         moe = ctx.moe
         # Later stages get real input_ids (stub ignores them), so model code matches one GPU.
         ids = kwargs.pop(_STAGE_IDS, None)
+        real_tokens = kwargs.pop(_REAL_TOKENS, None)
         if ctx.is_first:
             input_ids = x
         else:
@@ -2548,7 +2552,10 @@ class _PPStageModule(nn.Module):
                 if moe is None:
                     return outs
                 stats = self._router_statistics(
-                    ctx.router_logits, carry, kwargs.get("attention_mask"), outs[0].device
+                    ctx.router_logits,
+                    carry,
+                    kwargs.get("attention_mask") if real_tokens is None else real_tokens,
+                    outs[0].device,
                 )
                 if stats is None:
                     stats = (
@@ -2586,7 +2593,10 @@ class _PPStageModule(nn.Module):
             sent = hidden if isinstance(hidden, tuple) else (hidden,)
             device = sent[0].device
             stats = self._router_statistics(
-                ctx.router_logits, carry, kwargs.get("attention_mask"), device
+                ctx.router_logits,
+                carry,
+                kwargs.get("attention_mask") if real_tokens is None else real_tokens,
+                device,
             )
             if stats is None:  # auxiliary loss off: nothing to carry (a zero placeholder)
                 if carry:
@@ -2611,7 +2621,10 @@ class _PPStageModule(nn.Module):
             raise RuntimeError("Unsloth: the last pipeline stage needs labels to return a loss.")
         if moe is not None:
             stats = self._router_statistics(
-                captured, carry, kwargs.get("attention_mask"), loss.device
+                captured,
+                carry,
+                kwargs.get("attention_mask") if real_tokens is None else real_tokens,
+                loss.device,
             )
             if stats is not None and ctx.carried_aux is not None:
                 loss = self._carried_router_aux(loss, stats, kwargs)
@@ -3158,8 +3171,8 @@ class PipelineParallel:
         unknown = sorted(set(kwargs) - set(_STEP_KWARGS))
         if unknown:
             raise ValueError(
-                f"Unsloth: PipelineParallel.step takes input_ids, labels, {', '.join(_STEP_KWARGS)}; got "
-                f"{unknown} (packed sequences / extra inputs are v2)."
+                f"Unsloth: PipelineParallel.step takes input_ids, labels, attention_mask, position_ids; got "
+                f"{unknown}. A row of packed sequences: position_ids that restart at 0 per document, no attention_mask."
             )
         if labels is None:
             raise ValueError(

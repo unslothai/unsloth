@@ -222,6 +222,7 @@ import {
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { AppsPageShortcut } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
+import { ChatProjectScopeContext } from "./chat-project-scope";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
   ResearchActivitySheet,
@@ -340,6 +341,7 @@ import {
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
+  THREAD_SETTINGS_REVISION_KEY,
   forgetNewChatModel,
   isOnNewChatModel,
   loadOptionalBool,
@@ -361,6 +363,14 @@ import {
   refreshContextBreakdown,
 } from "./api/context-breakdown-refresh";
 import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
+import {
+  adoptCompareSettings,
+  closeCompareSettings,
+  openCompareSettings,
+  refreshCompareSettings,
+  settleCompareSettings,
+  useRunSettingsStore,
+} from "./stores/compare-settings-store";
 import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
@@ -383,6 +393,7 @@ import {
 import { isChatThreadDeleted } from "./utils/chat-thread-tombstones";
 import {
   getStoredChatThread,
+  getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   listStoredChatMessages,
   listStoredChatThreads,
@@ -1278,9 +1289,16 @@ function useCompareVariant(pairId: string): {
       setRead({ pairId, state });
     };
     listStoredChatThreads({ pairId })
-      .then((threads) =>
-        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount)),
-      )
+      .then(async (threads) => {
+        // The listing leaves the settings out.
+        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
+        if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
+        adoptCompareSettings(
+          pairId,
+          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
+        );
+        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
+      })
       .catch((error) => {
         if (!isExpectedBackgroundChatStorageError(error)) {
           console.error("Could not read a comparison's stored threads", error);
@@ -1323,6 +1341,27 @@ function CompareUnreadable({
   );
 }
 
+function useCompareSettings(pairId: string, ready: boolean): void {
+  const loaded = useChatRuntimeStore((s) => s.settingsHydrated) && ready;
+  const active = useChatActive();
+  useEffect(() => {
+    if (!active) return;
+    openCompareSettings(pairId);
+    return closeCompareSettings;
+  }, [active, pairId]);
+  useEffect(() => {
+    if (!loaded || !active) return;
+    settleCompareSettings(pairId);
+    const refresh = () => void refreshCompareSettings(pairId).catch(() => undefined);
+    const follow = (event: StorageEvent) => {
+      if (event.key === THREAD_SETTINGS_REVISION_KEY) refresh();
+    };
+    refresh();
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, [active, pairId, loaded]);
+}
+
 const CompareContent = memo(function CompareContent({
   pairId,
   projectId,
@@ -1352,6 +1391,7 @@ const CompareContent = memo(function CompareContent({
 }): ReactElement {
   const { state: compareRead, retry: retryCompareRead } =
     useCompareVariant(pairId);
+  useCompareSettings(pairId, compareRead.status === "ready");
 
   if (compareRead.status === "unreadable") {
     return <CompareUnreadable onRetry={retryCompareRead} />;
@@ -1476,10 +1516,12 @@ function useCompareReloadReadiness(pairId: string): (pane: string) => void {
 /** Flex, not grid: grid 1fr rows caused autoscroll resize thrash on breakpoint crossings. */
 function CompareShell({
   handlesRef,
+  projectId,
   children,
   composer,
 }: {
   handlesRef: CompareHandles;
+  projectId?: string | null;
   children: ReactElement;
   composer: ReactElement;
 }): ReactElement {
@@ -1498,7 +1540,10 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">{composer}</div>
+          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">
+            {/* The panes have their own provider; the shared composer sits outside them. */}
+            <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
+          </div>
         </div>
       </div>
     </CompareHandlesProvider>
@@ -1616,6 +1661,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -2053,6 +2099,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
   return (
     <CompareShell
       handlesRef={handlesRef}
+      projectId={projectId}
       composer={
         active ? (
           <SharedComposer
@@ -3536,7 +3583,7 @@ export function ChatPage({
   const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
     modelAutoCompactPercent(s, s.params.checkpoint),
   );
-  const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
+  const chatMaxTokens = useRunSettingsStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
@@ -5822,13 +5869,13 @@ export function ChatPage({
           <div
             aria-hidden
             data-side-panel-inset=""
-            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))] z-20 h-6 bg-gradient-to-b from-background to-transparent"
+            className="chat-header-fade pointer-events-none absolute left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] top-[var(--studio-content-top-inset,0px)] z-20 h-[calc(var(--studio-chat-header-height,48px)+var(--chat-header-fade-tail))]"
           />
         )}
         <div
           data-side-panel-inset=""
           className={cn(
-            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
+            "pointer-events-none absolute top-[var(--studio-content-top-inset,0px)] left-[var(--studio-side-panel-left,0px)] right-[calc(var(--thread-scrollbar-gutter,10px)+var(--studio-side-panel-width,0px))] z-40 flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(max(0px,var(--studio-top-bar-end)-var(--thread-scrollbar-gutter,10px))+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
             isMobile
               ? "pl-12"
               : pinned
@@ -5836,9 +5883,8 @@ export function ChatPage({
                 : isTauri
                   ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",
-            activityDocked && "bg-transparent",
             view.mode === "compare" &&
-              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0",
+              "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto pl-0",
           )}
         >
           <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>
@@ -6199,6 +6245,7 @@ export function ChatPage({
         ) : null}
       </div>
 
+      <ChatProjectScopeContext.Provider value={view.projectId ?? null}>
       <ChatSettingsPanel
         open={runSettingsOpen}
         chatKey={nativeAttachmentTargetKey}
@@ -6255,6 +6302,7 @@ export function ChatPage({
         }}
         externalProviderType={activeExternalProviderType}
       />
+      </ChatProjectScopeContext.Provider>
       {panelToggle ? (
         <div
           data-wallpaper-chrome-controls=""

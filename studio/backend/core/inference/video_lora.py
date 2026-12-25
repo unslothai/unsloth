@@ -1080,6 +1080,17 @@ def side_branch_enabled(fam: Any = None) -> bool:
     )
 
 
+def side_branch_bytes(module: Any) -> int:
+    if not getattr(module, SIDE_BRANCH_ATTR, 0):
+        return 0
+    return sum(
+        layer[SIDE_BRANCH_ADAPTER].weight.numel() * layer[SIDE_BRANCH_ADAPTER].weight.element_size()
+        for m in module.modules()
+        for layer in (getattr(m, "lora_A", ()), getattr(m, "lora_B", ()))
+        if SIDE_BRANCH_ADAPTER in layer
+    )
+
+
 def _side_branch_factors(
     module: Any,
     files: Iterable[tuple[str, float]],
