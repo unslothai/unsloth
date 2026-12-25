@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two forward passes before one backward (pipelines, contrastive losses) with non-reentrant checkpointing: a compiled
-block's recompute must follow its own forward, whatever batch ran in between."""
-
 import copy
 import importlib.util
 import os
@@ -93,7 +90,6 @@ def test_gradients_match_the_uncompiled_model(kind, warm, pair, monkeypatch):
     model, layer_class = _model(kind)
     reference = copy.deepcopy(model)
     original, compile_ = layer_class.forward, torch.compile
-    # The partitioner of real training decides what is saved, without building kernels.
     monkeypatch.setattr(
         torch,
         "compile",
@@ -111,7 +107,6 @@ def test_gradients_match_the_uncompiled_model(kind, warm, pair, monkeypatch):
         return [x.detach() for x in losses], {n: p.grad for n, p in net.named_parameters()}
 
     steps = [*warm, pair]
-    # Unsloth compiles small functions of its own inside some layers: not in the reference.
     with torch.compiler.set_stance("force_eager"):
         want_loss, want = run(reference, steps)
     torch._dynamo.reset()
@@ -142,7 +137,7 @@ def test_only_a_second_forward_runs_uncompiled(forwards, monkeypatch, capsys):
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     try:
         M._wrap(layer_class, {})
-        for step in range(3):  # `outputs` of the last step is still alive in the next forward
+        for step in range(3):
             outputs = [model(**_batch(FULL, step + i)) for i in range(forwards)]
             sum(out.logits.sum() for out in outputs).backward()
     finally:
@@ -189,7 +184,6 @@ def plain_hook_classes():
 def test_the_running_checkpoint_is_known_without_the_torch_function(
     zoo, monkeypatch, plain_hook_classes
 ):
-    # torch < 2.8. unsloth_zoo wraps the two checkpoint classes there, before or after this module is imported.
     from torch.utils import checkpoint
 
     def wrap_like_the_zoo():

@@ -2498,7 +2498,7 @@ def test_gemma4_long_band_past_int32_keeps_the_plain_route(monkeypatch):
 
     try:
         lh = importlib.import_module(M._LH_MODULE)
-    except RuntimeError as error:  # the Triton of torch < 2.8 cannot declare a kernel without a GPU
+    except RuntimeError as error:
         pytest.skip(str(error))
     q = torch.randn(1, 4, 48, 32, dtype = torch.bfloat16)
     kv = torch.randn(1, 2, 48, 32, dtype = torch.bfloat16)
@@ -3664,9 +3664,7 @@ def test_disable_unless_decode_keeps_original_traceable_on_old_torch(monkeypatch
 
     monkeypatch.setattr(torch.compiler, "disable", old_disable)
     current = zoo_utils.torch_compiler_disable_unless_decode
-    if getattr(
-        current, "_unsloth_disable_copy", False
-    ):  # importing unsloth fixed it already on torch < 2.8
+    if getattr(current, "_unsloth_disable_copy", False):
         current = current.__wrapped__
     monkeypatch.setattr(zoo_utils, "torch_compiler_disable_unless_decode", current)
     F.fix_torch_compiler_disable_unless_decode()

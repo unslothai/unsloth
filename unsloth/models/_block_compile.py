@@ -181,7 +181,6 @@ _RAN_STOCK = "_unsloth_ran_stock"
 
 
 def _track_saved_tensor_hooks():
-    """torch < 2.8 cannot tell which saved tensor hooks are on: keep each thread's own list of them."""
     from torch.utils import checkpoint
 
     base, running = torch.autograd.graph.saved_tensors_hooks, threading.local()
@@ -193,7 +192,7 @@ def _track_saved_tensor_hooks():
         def __enter__(self):
             out = enter(self)
             entered = running.__dict__.setdefault("entered", [])
-            # The wrapper of the class below may have noted it already.
+            # The base class's wrapper may have noted it already.
             if not entered or entered[-1] is not self:
                 entered.append(self)
                 self.__dict__["_unsloth_entered_on"] = entered
@@ -216,7 +215,6 @@ def _track_saved_tensor_hooks():
         return (entered[-1].pack_hook, entered[-1].unpack_hook) if entered else None
 
     track(base)
-    # unsloth_zoo gives these two an __enter__ of their own, which calls the one saved_tensors_hooks had before.
     for name in ("_checkpoint_hook", "_recomputation_hook"):
         cls = getattr(checkpoint, name, None)
         if cls is not None and "__enter__" in cls.__dict__:
@@ -347,20 +345,17 @@ def _recompute_runs_stock(layer, forward):
     return piece in call.__dict__.get(_RAN_STOCK, ())
 
 
-# Layer: its last forward. Not on the layer, whose pickle a weak reference would break.
+# Layer -> weak reference to its last forward. Not an attribute: a weak reference on the layer breaks pickling.
 _PENDING_FORWARD = weakref.WeakKeyDictionary()
 _SECOND_FORWARD = "_unsloth_second_forward"
 
 
 def _second_forward_runs_stock(layer):
-    """torch < 2.10 always tries the last used graph first (see _oldest_graph_first). With two forwards of a layer
-    before the first one's backward, the first recompute could take the graph the second forward compiled and save
-    other tensors (CheckpointError): from the second one on they run stock, forward and recompute."""
+    """Stock from a second forward before backward: torch < 2.10 tries the last graph first (_oldest_graph_first)."""
     call, recompute = _checkpoint_call()
     if call is None:
         return False
     if not recompute and _SECOND_FORWARD not in call.__dict__:
-        # torch drops its record of a checkpoint call once its backward ran.
         pending = _PENDING_FORWARD.get(layer)
         pending = pending() if pending is not None else None
         call.__dict__[_SECOND_FORWARD] = pending is not None and pending is not call
@@ -6852,7 +6847,7 @@ def _wrap(
                 if cls.__name__ in _FULL_BLOCKS and _recompute_runs_stock(self, original):
                     return original(self, hidden_states, *args, **kwargs)
                 if _set_lru_cache is None and _second_forward_runs_stock(self):
-                    # The small compiled functions inside the layer have the same fault with a third forward.
+                    # Its small compiled functions have the same fault: run them eager too.
                     with torch.compiler.set_stance("force_eager"):
                         return original(self, hidden_states, *args, **kwargs)
                 use_graphs = graphs
