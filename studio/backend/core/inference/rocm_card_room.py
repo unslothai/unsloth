@@ -262,10 +262,10 @@ def shared_ram_room(state: Any) -> Iterator[None]:
                         share = windows_apu_share_mib(index) or share
                     available -= _weights_still_on_disk_mib(state)
                 room = available - system_ram_reserve_mib(available)
-                if (
-                    share is not None
-                ):  # and what Windows lets the GPU use, for all programs together
-                    room = min(room, share[0])
+                if share is not None:
+                    room = min(
+                        room, share[0]
+                    )  # what Windows lets the GPU use, for all programs together
                 room = max(0, room) << 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
                 old = float(read(index)) if callable(read) else 1.0
