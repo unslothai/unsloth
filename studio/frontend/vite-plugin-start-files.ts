@@ -5,7 +5,7 @@
 // under 2 KB. All of them load on every start (main.tsx fetches the Chat page on any route), so
 // they ship as a few large files: what the entry imports, and what the Chat page imports on top.
 
-import { type Plugin, normalizePath } from "vite";
+import { type Plugin, minifySync, normalizePath } from "vite";
 
 const CHAT_PAGE_MODULE = "/src/features/chat/chat-page.tsx";
 
@@ -112,8 +112,25 @@ export function startParts(graph: ModuleGraph, smallest?: number): StartParts {
   };
 }
 
+/** Escapes non-ASCII: one character above U+00FF makes a browser keep the whole file at two bytes per character. */
+export function asciiOnly(fileName: string, code: string): string {
+  const { code: ascii, errors } = minifySync(fileName, code, {
+    module: true,
+    compress: false,
+    mangle: false,
+    codegen: { asciiOnly: true, legalComments: "inline" },
+  });
+  if (errors.length > 0) {
+    throw new Error(`${fileName}: ${errors[0].message}`);
+  }
+  return ascii;
+}
+
+const START_FILE = /^(startup|chat-start)-\d+$/;
+
 export function joinStartFiles(smallest?: number): Plugin {
   let parts: StartParts = { entry: new Map(), chat: new Map() };
+  let minified = true;
   const numbers = Array.from({ length: PARTS }, (_, index) => index);
   return {
     name: "join-start-files",
@@ -142,9 +159,27 @@ export function joinStartFiles(smallest?: number): Plugin {
         },
       },
     }),
+    configResolved(config) {
+      minified = Boolean(config.build.minify);
+    },
     buildEnd(error) {
       if (!error) {
         parts = startParts(this, smallest);
+      }
+    },
+    // Not for every file: the catalogs of non-Latin scripts are smaller at two bytes.
+    generateBundle(_options, bundle) {
+      if (!minified || parts.entry.size === 0) {
+        return;
+      }
+      for (const chunk of Object.values(bundle)) {
+        if (
+          chunk.type === "chunk" &&
+          !chunk.map &&
+          (chunk.isEntry || START_FILE.test(chunk.name))
+        ) {
+          chunk.code = asciiOnly(chunk.fileName, chunk.code);
+        }
       }
     },
     // import() of a module in these files (a cycle breaker, say) splits nothing off them.
