@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps the text of media sidecars, so a gallery listing reads a file again only once it changed."""
-
 from __future__ import annotations
 
 import os
@@ -25,7 +23,6 @@ class SidecarCache:
         self._lock = threading.Lock()
 
     def read(self, sidecar: Path) -> Optional[str]:
-        """The sidecar's text, or None when it cannot be read."""
         name = str(sidecar)
         try:
             info = os.stat(sidecar)

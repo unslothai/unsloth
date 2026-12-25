@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A hosted editor's tools run only for the owner signed in to the UI, on a set up host, with tools on."""
-
 from __future__ import annotations
 
 import importlib

@@ -293,7 +293,6 @@ _FOLDER_BROWSER = ["hub", "services", "models", "folder_browser.py"]
 
 
 def _extract_is_inside(rel_parts, *, os_module = os):
-    """Extract a standalone _is_path_inside_allowlist (os/Path only) without importing its heavy module."""
     src = _BACKEND_ROOT.joinpath(*rel_parts).read_text(encoding = "utf-8")
     tree = ast.parse(src)
     funcs = [
@@ -320,7 +319,7 @@ _WIN_OS = SimpleNamespace(
     ),
 )
 
-# The same for "/", which a Windows host resolves to a drive.
+# Not os.path: on a Windows host "/" resolves to a drive.
 _POSIX_OS = SimpleNamespace(
     sep = "/",
     path = SimpleNamespace(

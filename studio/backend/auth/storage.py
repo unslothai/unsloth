@@ -1229,7 +1229,7 @@ def delete_account(account_id: str, retire) -> None:
 
 
 def _read_or_create_app_secret(key: str) -> bytes:
-    """The hex 32-byte ``app_secrets`` row, made once: every caller reads the first one written."""
+    """Concurrent callers all return the row that won the INSERT, not their own token."""
     conn = get_connection()
     try:
         row = conn.execute("SELECT value FROM app_secrets WHERE key = ?", (key,)).fetchone()
@@ -1246,8 +1246,6 @@ def _read_or_create_app_secret(key: str) -> bytes:
 
 
 def _get_or_create_api_key_pbkdf2_salt() -> bytes:
-    """Return the persistent API-key PBKDF2 salt, generating it once if missing. Hex-encoded 32-byte
-    random value in ``app_secrets``, regenerated only when the row is missing."""
     global _api_key_pbkdf2_salt_cache
     if _api_key_pbkdf2_salt_cache is not None:
         return _api_key_pbkdf2_salt_cache

@@ -1860,7 +1860,6 @@ def _stamp_server_tool_marker(payload: dict[str, Any]) -> None:
 
 
 def _tool_event_line(chunk_id: str, payload: dict[str, Any]) -> str:
-    """The SSE line that shows a provider-side tool call: an empty delta carrying ``_toolEvent``."""
     _stamp_server_tool_marker(payload)
     chunk = {
         "id": chunk_id,

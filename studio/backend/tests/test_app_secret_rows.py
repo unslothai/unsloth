@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The four secrets kept as ``app_secrets`` rows: made once, read again after that, one value for
-every process, and a damaged row is an error, never a fresh secret."""
-
 from __future__ import annotations
 
 import os
