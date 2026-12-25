@@ -4220,6 +4220,14 @@ export const ja = {
         visibility: "ツール呼び出し",
         visibilityDescription:
           "ツールの動作の開き方。個々の呼び出しは手動で展開・折りたたみできます。",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "確認の質問",
         followUpQuestionsDescription:
           "依頼があいまいなとき、モデルが選択式の短い質問をできるようにします。",

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ThreadMessage } from "@assistant-ui/react";
+import type { GenerativeUiMode } from "../../generative-ui/types.ts";
 import type { MessageRecord } from "../types";
 import { codexLocalToolRoundId } from "../codex-reasoning.ts";
 import { isExternalModelId } from "../external-providers.ts";
@@ -18,6 +19,7 @@ export type BranchContextUsage = {
   cacheWriteTokens?: number;
   modelId?: string;
   reasoningKey?: string;
+  generativeUi?: GenerativeUiMode;
   messageCount?: number;
   estimatedTokens?: number;
   revision?: number;
@@ -126,6 +128,7 @@ export function branchContextUsage(
   localWindow: number | null | undefined,
   ggufWindow: number | null | undefined,
   reasoningKey?: string,
+  generativeUi: GenerativeUiMode = "off",
 ): BranchContextUsage | null {
   let revisions = 0;
   let anchor = -1;
@@ -143,6 +146,7 @@ export function branchContextUsage(
       : localWindow != null && localWindow > 0;
     if (!modelMatches || isSummedToolLoopUsage(usage, message.content)) return;
     const current =
+      (isExternalModelId(checkpoint) || (usage.generativeUi ?? "off") === generativeUi) &&
       (reasoningKey === undefined || usage.reasoningKey === undefined || isExternalModelId(checkpoint) || usage.reasoningKey === reasoningKey) &&
       (usage.revision ?? 0) === revisions &&
       (usage.messageCount === undefined || usage.messageCount === index + 1);
@@ -185,6 +189,7 @@ export function sameContextUsage(
     shown.cachedTokens === usage.cachedTokens &&
     shown.cacheWriteTokens === usage.cacheWriteTokens &&
     shown.reasoningKey === usage.reasoningKey &&
+    shown.generativeUi === usage.generativeUi &&
     shown.modelId === (usage.modelId ?? checkpoint)
   );
 }

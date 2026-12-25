@@ -4542,6 +4542,14 @@ export const uk = {
         visibility: "Виклики інструментів",
         visibilityDescription:
           "Як відкривається активність інструментів. Ви однаково можете самостійно розгорнути або згорнути будь-який виклик.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Уточнювальні запитання",
         followUpQuestionsDescription:
           "Дозволити моделі поставити коротке запитання з варіантами відповіді, коли запит незрозумілий.",

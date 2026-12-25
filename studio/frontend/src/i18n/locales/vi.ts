@@ -4508,6 +4508,14 @@ export const vi = {
         visibility: "Lệnh gọi công cụ",
         visibilityDescription:
           "Cách mở hoạt động của công cụ. Bạn vẫn có thể tự mở rộng hoặc thu gọn bất kỳ lệnh gọi nào.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Câu hỏi làm rõ",
         followUpQuestionsDescription:
           "Cho phép mô hình hỏi nhanh một câu trắc nghiệm khi yêu cầu chưa rõ ràng.",

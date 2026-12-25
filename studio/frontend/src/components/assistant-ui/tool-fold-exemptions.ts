@@ -37,6 +37,7 @@ export function holdsOwnOutput(part: ToolPartLike): boolean {
   return (
     part.type === "tool-call" &&
     (part.toolName === "render_html" ||
+      part.toolName === "render_openui" ||
       part.toolName === "ask_user" ||
       part.toolName === "connect_app" ||
       part.toolName === "python" ||

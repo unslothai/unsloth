@@ -1,0 +1,18 @@
+root = Stack([header, metrics, controls, note], "column", "s")
+header = CardHeader("Mortgage calculator", "Fixed-rate principal and interest")
+$loan = [300000]
+$rate = [6]
+$years = [30]
+principal = $loan[0]
+rate = $rate[0] / 1200
+payments = $years[0] * 12
+factor = @Pow(1 + rate, payments)
+payment = rate == 0 ? @Divide(principal, payments) : @Divide(principal * rate * factor, factor - 1)
+metrics = Stack([paymentCard, interestCard], "row", "s")
+paymentCard = Card([MetricIndicatorInline("$" + @Fixed(payment, 2), "Monthly payment")], "sunk")
+interestCard = Card([MetricIndicatorInline("$" + @Fixed(payment * payments - principal, 2), "Total interest")], "sunk")
+controls = Stack([loanField, rateField, yearsField], "row", "s")
+loanField = FormControl("Loan amount", Slider("loan", "continuous", 0, 1000000, 1000, [300000], "", null, $loan))
+rateField = FormControl("Annual interest rate", Slider("rate", "continuous", 0, 15, 0.25, [6], "", null, $rate))
+yearsField = FormControl("Loan term", Slider("years", "discrete", 1, 40, 1, [30], "", null, $years))
+note = Callout("info", "Estimate only", "Principal in USD, rate in percent per year and term in years. Taxes, fees and insurance are excluded.")

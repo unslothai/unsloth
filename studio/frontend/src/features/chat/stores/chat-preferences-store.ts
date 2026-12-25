@@ -26,6 +26,11 @@ import {
   type GenerationStatsUpdates,
   normaliseGenerationStatsUpdates,
 } from "../lib/live-generation-stats.ts";
+import {
+  DEFAULT_GENERATIVE_UI_MODE,
+  type GenerativeUiMode,
+  normaliseGenerativeUiMode,
+} from "../../generative-ui/types.ts";
 
 export interface ChatPreferencesState {
   shareComposerDraft: boolean;
@@ -77,6 +82,9 @@ export interface ChatPreferencesState {
   setShowTurnNavigation: (value: boolean) => void;
   richTextPaste: boolean;
   setRichTextPaste: (value: boolean) => void;
+  /** Experimental: let the model render interactive components with render_openui. */
+  generativeUi: GenerativeUiMode;
+  setGenerativeUi: (value: GenerativeUiMode) => void;
   temporaryChatByDefault: boolean;
   setTemporaryChatByDefault: (value: boolean) => void;
 }
@@ -165,6 +173,8 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       setShowTurnNavigation: (showTurnNavigation) => set({ showTurnNavigation }),
       richTextPaste: true,
       setRichTextPaste: (richTextPaste) => set({ richTextPaste }),
+      generativeUi: DEFAULT_GENERATIVE_UI_MODE,
+      setGenerativeUi: (generativeUi) => set({ generativeUi }),
       temporaryChatByDefault: false,
       setTemporaryChatByDefault: (temporaryChatByDefault) =>
         set({ temporaryChatByDefault }),
@@ -221,6 +231,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
+          generativeUi: normaliseGenerativeUiMode(saved?.generativeUi),
           temporaryChatByDefault: saved?.temporaryChatByDefault === true,
           newChatComposerPosition: normaliseComposerPosition(
             saved?.newChatComposerPosition,

@@ -4554,6 +4554,14 @@ export const nl = {
         visibility: "Toolaanroepen",
         visibilityDescription:
           "Hoe toolactiviteit wordt geopend. Je kunt elke aanroep nog steeds zelf uit- of samenvouwen.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Vervolgvragen",
         followUpQuestionsDescription:
           "Laat het model een korte meerkeuzevraag stellen als een verzoek onduidelijk is.",

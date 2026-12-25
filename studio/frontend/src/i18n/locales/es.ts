@@ -4294,6 +4294,14 @@ export const es = {
         visibility: "Llamadas de herramientas",
         visibilityDescription:
           "Cómo se abre la actividad de herramientas. Puedes expandir o contraer cualquier llamada por tu cuenta.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Preguntas de seguimiento",
         followUpQuestionsDescription:
           "Permite que el modelo haga una pregunta rápida de opción múltiple cuando una solicitud no es clara.",

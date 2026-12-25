@@ -16,6 +16,7 @@ const { tryAdoptServerActiveModel } = await import(
   "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
 const { buildResearchInferenceRequest } = await import("../src/features/chat/research-inference-request.ts");
+const { buildLocalTokenCountReasoning: tokenCountReasoning } = await import("../src/features/chat/utils/token-count-reasoning.ts");
 const caps = await import("../src/features/chat/provider-capabilities.ts");
 
 const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
@@ -34,7 +35,7 @@ function between(start: string, end: string): string {
 
 function countFields(state: unknown): unknown {
   const body = between("export function buildLocalTokenCountReasoning", "// Never for a temporary chat").replace("export ", "");
-  return run(`${body}; return buildLocalTokenCountReasoning(state);`, { state, useChatRuntimeStore, ...caps });
+  return run(`${body}; return buildLocalTokenCountReasoning(state);`, { state, useChatRuntimeStore, tokenCountReasoning, ...caps });
 }
 
 function requestFields(runtime: ReturnType<typeof useChatRuntimeStore.getState>): unknown {

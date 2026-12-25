@@ -4266,6 +4266,14 @@ export const hi = {
         visibility: "टूल कॉल",
         visibilityDescription:
           "टूल गतिविधि कैसे खुलती है। आप किसी भी कॉल को खुद विस्तृत या संक्षिप्त कर सकते हैं।",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "अनुवर्ती प्रश्न",
         followUpQuestionsDescription:
           "अनुरोध अस्पष्ट होने पर मॉडल को एक छोटा बहुविकल्पीय प्रश्न पूछने दें।",

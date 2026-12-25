@@ -4303,6 +4303,14 @@ export const fr = {
         visibility: "Appels d’outils",
         visibilityDescription:
           "Comment l’activité des outils s’ouvre. Vous pouvez toujours déplier ou replier un appel vous-même.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Questions de suivi",
         followUpQuestionsDescription:
           "Autoriser le modèle à poser une courte question à choix multiples lorsqu'une demande n'est pas claire.",

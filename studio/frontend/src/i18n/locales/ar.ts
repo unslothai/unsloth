@@ -4253,6 +4253,14 @@ export const ar = {
         visibility: "استدعاءات الأدوات",
         visibilityDescription:
           "كيفية فتح نشاط الأدوات. لا يزال بإمكانك توسيع أو طي أي استدعاء بنفسك.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "أسئلة المتابعة",
         followUpQuestionsDescription:
           "اسمح للنموذج بطرح سؤال سريع متعدد الخيارات عندما يكون الطلب غير واضح.",

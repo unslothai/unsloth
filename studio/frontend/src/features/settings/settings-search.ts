@@ -193,6 +193,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.thinking.visibility",
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
+    "settings.chat.tools.generativeUi",
     "settings.chat.tools.followUpQuestions",
     "settings.chat.webSearch.images",
     "settings.chat.showLinkPreviews",
@@ -611,6 +612,7 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.thinking.visibility": "settings.chat.visibilityKeywords",
   "settings.chat.tools.visibility": "settings.chat.visibilityKeywords",
   "settings.chat.tools.foldIntoThinking": "settings.chat.visibilityKeywords",
+  "settings.chat.tools.generativeUi": "settings.chat.tools.generativeUiKeywords",
   "settings.chat.tools.followUpQuestions":
     "settings.chat.tools.followUpQuestionsDescription",
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",

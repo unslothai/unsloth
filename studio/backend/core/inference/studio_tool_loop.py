@@ -92,6 +92,7 @@ def _append_mcp_images_owned(
 
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
+    OPENUI_SKIPPED_RESULT,
     UNPARSED_ARGUMENTS_KEY,
     ToolLoopController,
     _reject_json_constant,
@@ -1707,6 +1708,8 @@ async def _stream_with_studio_tools(
         thread_id = thread_id,
         loaded_mcp_tools = run.loaded_mcp_tools,
     )
+    # Not every transport has before_send, so the chart check gets the user's turns here.
+    controller.note_user_turns(conversation)
     if hasattr(transport, "before_send"):
         transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))
@@ -2193,18 +2196,24 @@ async def _stream_with_studio_tools(
                 # Close the provider-streamed card for enabled tools or it spins; an unknown tool gets no card, since that would advertise a tool the user switched off.
                 if decision.action == "disabled":
                     continue
+                if decision.tool_name == "render_openui":
+                    skipped_result = OPENUI_SKIPPED_RESULT
+                elif (
+                    decision.tool_name == ASK_USER_TOOL_NAME
+                    and decision.action == "render_html_repeat"
+                ):
+                    skipped_result = _ASK_USER_SKIPPED
+                else:
+                    skipped_result = _TOOL_SKIPPED.get(
+                        decision.action, "Unsloth did not run this call."
+                    )
                 for card_line in _unrun_call_card(
                     tool_name = decision.tool_name,
                     tool_call_id = (
                         call.get("card_id") or call.get("stream_id") or decision.tool_call_id
                     ),
                     arguments = decision.arguments,
-                    result = (
-                        _ASK_USER_SKIPPED
-                        if decision.tool_name == ASK_USER_TOOL_NAME
-                        and decision.action == "render_html_repeat"
-                        else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
-                    ),
+                    result = skipped_result,
                     provenance = decision.provenance,
                 ):
                     yield card_line

@@ -4305,6 +4305,14 @@ export const de = {
         visibility: "Tool-Aufrufe",
         visibilityDescription:
           "Wie die Tool-Aktivität geöffnet wird. Einzelne Aufrufe lassen sich weiterhin selbst aus- und einklappen.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Rückfragen",
         followUpQuestionsDescription:
           "Das Modell darf eine kurze Multiple-Choice-Frage stellen, wenn eine Anfrage unklar ist.",

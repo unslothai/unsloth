@@ -129,6 +129,7 @@ const TOOL_CALL_LABELS: Record<string, string> = {
   generate_video: "Video",
   search_knowledge_base: "Docs",
   render_html: "Canvas",
+  render_openui: "Interface",
   ask_user: "Question",
   connect_app: "Connect an app",
 };

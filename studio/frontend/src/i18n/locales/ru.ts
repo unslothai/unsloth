@@ -4271,6 +4271,14 @@ export const ru = {
         visibility: "Вызовы инструментов",
         visibilityDescription:
           "Как открываются действия инструментов. Любой вызов по-прежнему можно развернуть или свернуть вручную.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Уточняющие вопросы",
         followUpQuestionsDescription:
           "Разрешить модели задать короткий вопрос с вариантами ответа, когда запрос неясен.",

@@ -4510,6 +4510,14 @@ export const tr = {
         visibility: "Araç çağrıları",
         visibilityDescription:
           "Araç etkinliğinin nasıl açılacağı. Herhangi bir çağrıyı yine kendiniz genişletebilir veya daraltabilirsiniz.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Takip soruları",
         followUpQuestionsDescription:
           "İstek belirsiz olduğunda modelin kısa bir çoktan seçmeli soru sormasına izin ver.",

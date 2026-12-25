@@ -61,6 +61,18 @@ test("a setting from another window is still checked before use", () => {
   assert.equal(useChatPreferencesStore.getState().pastedTextMinChars, 4000);
 });
 
+test("Generative UI mode follows local settings, remote updates and resets", () => {
+  useChatPreferencesStore.getState().setGenerativeUi("on_demand");
+  assert.equal(stored().generativeUi, "on_demand");
+  otherWindowWrites({ generativeUi: "auto" });
+  assert.equal(useChatPreferencesStore.getState().generativeUi, "auto");
+  otherWindowWrites({ generativeUi: "invalid" });
+  assert.equal(useChatPreferencesStore.getState().generativeUi, "off");
+  otherWindowWrites({ generativeUi: "on_demand" });
+  otherWindowWrites(null);
+  assert.equal(useChatPreferencesStore.getState().generativeUi, "off");
+});
+
 test("chat settings reset in another window reset here too", () => {
   otherWindowWrites(null);
   assert.equal(useChatPreferencesStore.getState().sendShortcut, "enter");

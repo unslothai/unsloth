@@ -6762,6 +6762,19 @@ _TOOL_ARTIFACT_TIP = (
     "canvases may call render_html once."
 )
 
+_TOOL_OPENUI_TIP = (
+    "For a comparison, chart, trend, dashboard, calculator, form, questionnaire, adjustable "
+    "parameter, data exploration or visual explanation, call render_openui once when it is "
+    "available and the current Generative UI mode allows it, with one complete OpenUI Lang "
+    "program in the ui argument. Follow the mode instruction for intent-based selection; "
+    "when the user asks for an interface, never substitute ASCII art, box drawing or a "
+    "fenced code block for a chart. Keep definitions and ordinary explanations in Markdown. "
+    "Prefer it over python, terminal or render_html for an interactive calculator, dashboard "
+    "or form. Keep normal prose in the assistant message and never print OpenUI Lang as text. "
+    "Rewrite the program once if the server rejects it and asks for repair. After acceptance, "
+    "keep any accompanying prose brief and avoid claims about rendering or calculations."
+)
+
 
 _AGENT_SKILLS_CACHE_TTL_S = 1.0
 _AGENT_SKILLS_CACHE_LOCK = threading.Lock()
@@ -6901,6 +6914,7 @@ def _build_tool_action_nudge(
     code_tools = [name for name in _LOCAL_CODE_TOOLS if name in tool_names]
     has_code = bool(code_tools)
     has_artifact = "render_html" in tool_names
+    has_genui = "render_openui" in tool_names
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names and not brief else ""
@@ -6920,7 +6934,7 @@ def _build_tool_action_nudge(
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
-    if not (has_web or has_code or has_artifact or has_research or has_skills):
+    if not (has_web or has_code or has_artifact or has_genui or has_research or has_skills):
         return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
@@ -6941,11 +6955,13 @@ def _build_tool_action_nudge(
             tips.append(folder_tip)
         if has_skills:
             tips.append(skill_tip)
+        if has_genui:
+            tips.append(_TOOL_OPENUI_TIP)
         tips.append(app_notes)
         if brief and has_web:
             tips.append(_TOOL_ADDRESS_TIP)
         return " ".join(tip for tip in tips if tip)
-    if not (has_web or has_code or has_artifact):
+    if not (has_web or has_code or has_artifact or has_genui):
         tips = [memory_tip]
         if has_research:
             tips.append(_TOOL_RESEARCH_TIP)
@@ -6968,6 +6984,8 @@ def _build_tool_action_nudge(
             tool_tip_parts.append(folder_tip)
     if has_artifact:
         tool_tip_parts.append(_TOOL_ARTIFACT_TIP)
+    if has_genui:
+        tool_tip_parts.append(_TOOL_OPENUI_TIP)
     if has_research:
         tool_tip_parts.append(_TOOL_RESEARCH_TIP)
     if has_skills:
@@ -7389,6 +7407,9 @@ async def _select_request_tools(
         tools = []
     elif payload.enabled_tools is not None:
         tools = [t for t in ALL_TOOLS if t["function"]["name"] in payload.enabled_tools]
+    elif getattr(payload, "enable_tools", None) is False:
+        # --enable-tools can force the built-ins on, but Studio still has Generative UI off.
+        tools = [t for t in ALL_TOOLS if t["function"]["name"] != "render_openui"]
     else:
         # Copy so the shared module-global tool list can't be mutated by callers.
         tools = list(ALL_TOOLS)

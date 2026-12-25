@@ -4494,6 +4494,14 @@ export const fa = {
         visibility: "فراخوانی‌های ابزار",
         visibilityDescription:
           "نحوهٔ باز شدن فعالیت ابزار. همچنان می‌توانید هر فراخوانی را خودتان باز یا جمع کنید.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "پرسش‌های تکمیلی",
         followUpQuestionsDescription:
           "به مدل اجازه دهید وقتی درخواست روشن نیست یک پرسش چندگزینه‌ای کوتاه بپرسد.",

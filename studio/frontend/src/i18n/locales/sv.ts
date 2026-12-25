@@ -4420,6 +4420,14 @@ export const sv = {
         visibility: "Verktygsanrop",
         visibilityDescription:
           "Hur verktygsaktivitet öppnas. Du kan fortfarande fälla ut eller ihop valfritt anrop själv.",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "Följdfrågor",
         followUpQuestionsDescription:
           "Låt modellen ställa en kort flervalsfråga när en förfrågan är otydlig.",

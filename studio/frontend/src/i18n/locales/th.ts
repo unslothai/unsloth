@@ -4363,6 +4363,14 @@ export const th = {
         visibility: "การเรียกใช้เครื่องมือ",
         visibilityDescription:
           "วิธีแสดงกิจกรรมของเครื่องมือ คุณยังขยายหรือยุบการเรียกใช้ใดก็ได้ด้วยตนเอง",
+        generativeUi: "Generative UI",
+        generativeUiDescription:
+          "Experimental: let the model render interactive charts, tables, calculators and forms inside its reply.",
+        generativeUiOff: "Off",
+        generativeUiOnDemand: "On demand",
+        generativeUiAuto: "Automatic",
+        generativeUiKeywords:
+          "generative ui genui openui chart table calculator dashboard interactive component form",
         followUpQuestions: "คำถามติดตาม",
         followUpQuestionsDescription:
           "ให้โมเดลถามคำถามแบบหลายตัวเลือกสั้น ๆ เมื่อคำขอไม่ชัดเจน",

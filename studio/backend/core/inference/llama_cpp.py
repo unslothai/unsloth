@@ -731,6 +731,7 @@ from core.inference.turn_record import (
     request_text,
 )
 from core.inference.tool_loop_controller import (
+    OPENUI_SKIPPED_RESULT,
     POLL_TOOLS,
     TRUNCATED_TOOL_TURN_MESSAGE,
     RagSearchProgress,
@@ -73141,7 +73142,11 @@ class LlamaCppBackend:
                                 "type": "tool_end",
                                 "tool_name": decision.tool_name,
                                 "tool_call_id": decision.tool_call_id,
-                                "result": "",
+                                "result": (
+                                    OPENUI_SKIPPED_RESULT
+                                    if decision.tool_name == "render_openui"
+                                    else ""
+                                ),
                                 "provenance": decision.provenance,
                             }
                         completion = tool_controller.record_noop(decision)
