@@ -203,6 +203,8 @@ def test_the_base_is_built_from_its_config_and_the_adapter_saves_unchanged(
         # Unsloth calls this for a Hub base, and a snapshot without weights is an error to it.
         downloads.snapshot_download_with_xet_fallback("org/base", ignore_patterns = ["*.onnx"])
         model = AutoModelForCausalLM.from_pretrained(base, dtype = hf_stack.float16)
+        # Loaders cast the base (float32 on a CPU without bfloat16): that must not write it out in full.
+        model = model.float()
         model = PeftModel.from_pretrained(model, str(adapter), is_trainable = True)
     assert not calls
     # Nothing stays replaced, and a failure restores both too.
@@ -218,7 +220,7 @@ def test_the_base_is_built_from_its_config_and_the_adapter_saves_unchanged(
     for name, param in model.named_parameters():
         if "lora_" not in name:
             assert param.untyped_storage().nbytes() == param.element_size(), name
-            assert param.dtype == hf_stack.float16 and param.device.type == "cpu", name
+            assert param.dtype == hf_stack.float32 and param.device.type == "cpu", name
 
     model.save_pretrained(tmp_path / "export")
     for name in ("adapter_model.safetensors", "adapter_config.json"):

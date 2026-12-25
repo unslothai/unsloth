@@ -9,6 +9,7 @@ import json
 import os
 
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 _ADAPTER_TENSORS = (".lora_A.weight", ".lora_B.weight")
 
@@ -46,10 +47,29 @@ def base_weights_unused(checkpoint_path) -> bool:
         return False
 
 
+class _KeepExpanded(TorchDispatchMode):
+    """A cast, move or copy of an expanded zero stays one, where torch would write it out in full."""
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        kwargs = kwargs or {}
+        if func in (torch.ops.aten._to_copy.default, torch.ops.aten.clone.default):
+            source = args[0]
+            if source.device.type != "meta" and source.numel() > 1 and not any(source.stride()):
+                kwargs = {key: value for key, value in kwargs.items() if key != "memory_format"}
+                return func(source[(slice(1),) * source.ndim], **kwargs).expand(source.shape)
+        return func(*args, **kwargs)
+
+
 @contextlib.contextmanager
 def base_without_weights():
     """Inside, transformers builds a model from its config and no weights are downloaded or read. Every parameter is
-    one zero expanded to its shape: it takes no memory, and a write to it raises.
+    one zero expanded to its shape: it takes no memory, whatever dtype or device it moves to, and a write to it raises.
     Only for the export worker's own process: it replaces transformers' loader."""
     from accelerate import init_empty_weights
     from transformers import PreTrainedModel
@@ -93,7 +113,8 @@ def base_without_weights():
     PreTrainedModel.from_pretrained = classmethod(build)
     hf_xet_fallback.snapshot_download_with_xet_fallback = lambda *args, **kwargs: None
     try:
-        yield
+        with _KeepExpanded():
+            yield
     finally:
         PreTrainedModel.from_pretrained = load
         hf_xet_fallback.snapshot_download_with_xet_fallback = download
