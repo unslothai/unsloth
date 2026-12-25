@@ -99,7 +99,56 @@ def _case_refuse_schedule(rank, world, tmp, ckpt):
     return {"error": None}
 
 
-CASES = {"load": _case_load, "refuse_schedule": _case_refuse_schedule}
+def _case_load_nemochonk(rank, world, tmp, ckpt):
+    """A stage reads only its own layers (4-bit MXFP4 experts too) and trains like a stage of the whole model."""
+    os.environ["UNSLOTH_FORCE_CPU"] = "1"  # this rank's process only
+    from peft import LoraConfig, get_peft_model
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth.models import pp_load, pp_native
+    from unsloth.models.nemochonk import register_nemochonk
+    from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
+
+    register_nemochonk()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
+    ids = torch.randint(4, 128, (4, 24), generator = torch.Generator().manual_seed(1))
+    out, models = {}, {}
+    for name in ("full", "sharded"):
+        if name == "full":
+            model = NemoChonkForCausalLM.from_pretrained(ckpt, torch_dtype = torch.bfloat16)
+        else:
+            with pp_load.pipeline_sharded_loading(mesh, schedule = "1f1b"):
+                model = NemoChonkForCausalLM.from_pretrained(ckpt, torch_dtype = torch.bfloat16)
+        experts = {k: p for k, p in model.named_parameters() if ".experts." in k}
+        elsewhere = [k for k, p in experts.items() if pp_load.is_placeholder(p)]
+        torch.manual_seed(3)
+        model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj", "o_proj"]))
+        with torch.no_grad():
+            for key, p in sorted(model.named_parameters()):
+                if "lora_B" in key:
+                    p.normal_(0, 0.02, generator = torch.Generator().manual_seed(len(key)))
+        before = dict(pp_native.PP_FUSED_CE_STATS)
+        pp = pp_native.apply_pipeline_parallel(model, mesh, n_microbatches = 2, schedule = "1f1b")
+        loss = float(pp.step(ids, ids.clone()))
+        grads = {k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None}
+        fused = {k: v - before[k] for k, v in pp_native.PP_FUSED_CE_STATS.items()}
+        out[name] = dict(
+            loss = loss, grads = grads, experts = list(experts), elsewhere = elsewhere, fused = fused
+        )
+        models[name] = pp
+    packed = torch.arange(12).repeat(4, 2)  # two texts per row
+    try:
+        models["full"].step(ids, ids.clone(), position_ids = packed)
+        out["packed"] = None
+    except Exception as exc:
+        out["packed"] = f"{exc} {exc.__cause__}"
+    return out
+
+
+CASES = {
+    "load": _case_load,
+    "load_nemochonk": _case_load_nemochonk,
+    "refuse_schedule": _case_refuse_schedule,
+}
 
 
 def _worker(rank, world, port, case, tmp, kwargs):
@@ -204,3 +253,29 @@ def test_sharded_moe_load_refuses_a_schedule_without_the_aux_carry_before_readin
         results = _spawn("refuse_schedule", 2, ckpt = ckpt)
     for res in results:
         assert "'gpipe' / '1f1b'" in (res["error"] or ""), res["error"]
+
+
+def test_nemochonk_stages_load_their_own_layers(tmp_path):
+    pytest.importorskip("transformers.models.nemotron_h")
+    import _nemochonk_reference
+    from unsloth.models.nemochonk.convert import convert_checkpoint
+
+    params = _nemochonk_reference.params(idx_topk = 6)
+    params["vocab_size"] = 128
+    released, ckpt = str(tmp_path / "released"), str(tmp_path / "model")
+    _nemochonk_reference.make(released, params)
+    convert_checkpoint(released, ckpt)
+    first, last = _spawn("load_nemochonk", 2, ckpt = ckpt)
+    everything = set(first["full"]["experts"])
+    assert len(everything) == 6  # 3 layers with experts, two stacks each
+    assert set(first["sharded"]["elsewhere"]) | set(last["sharded"]["elsewhere"]) == everything
+    assert not set(first["sharded"]["elsewhere"]) & set(last["sharded"]["elsewhere"])
+    for res in (first, last):
+        assert not res["full"]["elsewhere"]
+        assert res["sharded"]["loss"] == res["full"]["loss"]
+        want, got = res["full"]["grads"], res["sharded"]["grads"]
+        assert set(got) == set(want) and want
+        assert all(torch.equal(got[k], want[k]) for k in want)
+        assert "one right-padded sequence per row" in (res["packed"] or ""), res["packed"]
+    # The last stage scores its two micro-batches without the logits of the whole vocabulary.
+    assert last["full"]["fused"] == {"fused": 2, "logits": 0}, last["full"]["fused"]

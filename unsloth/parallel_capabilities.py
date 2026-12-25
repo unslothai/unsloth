@@ -1047,6 +1047,7 @@ MOE_FAMILIES = (
     "lfm2_moe",
     "qwen4_exp",
     "qwen4_moe",
+    "nemochonk",
 )
 _MOE_PRECISION = {
     "lora": {"mode": ("lora",), "expert_lora": (False,)},
@@ -1187,7 +1188,16 @@ _MOE_PP2_COMPILED = (
     "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_block_compiled_trainer_matches_one_process"
 )
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
-_MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+_MOE_PP2_MORE = "tests/test_pp_moe_families_gloo.py::test_pp2_moe_family_matches_one_process"
+_MOE_PP2_MORE_FAMILIES = (
+    "qwen3_5_moe",
+    "qwen4_exp",
+    "qwen4_moe",
+    "gemma4",
+    "nemochonk",
+)
+_MOE_CP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+_MOE_PP2_FAMILIES = (*_MOE_CP2_FAMILIES, *_MOE_PP2_MORE_FAMILIES)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1534,7 +1544,7 @@ def _moe_note(family, precision, aux, mode):
         if precision == "full":
             return "refused by the pp x mode rule (pipeline parallel trains LoRA adapters)"
     if mode == "pp" and family in _MOE_PP2_FAMILIES:
-        return f"proven over two stages only ({_MOE_PP2}); more stages have not run"
+        return f"proven over two stages only ({_MOE_PP2_MORE if family in _MOE_PP2_MORE_FAMILIES else _MOE_PP2}); more stages have not run"
     if precision == "qlora":
         # Measured on one G4 (2 NCCL ranks sharing the card): qwen3_moe QLoRA under DDP equals one process over the
         # same micro-batches (bitsandbytes 4-bit expert path engaged); cp / FSDP2 x QLoRA have not run.
@@ -1560,7 +1570,15 @@ def _moe_cells():
                         "compile": ("eager",),
                     }
                     name = f"MoE {family} x {precision} x aux {'on' if aux else 'off'} x {mode}"
-                    if mode == "pp" and precision != "full" and family in _MOE_PP2_FAMILIES:
+                    more = family in _MOE_PP2_MORE_FAMILIES
+                    # Gemma 4 and NemoChonk have no router loss to turn on.
+                    no_aux = more and aux and not family.startswith("qwen")
+                    if (
+                        mode == "pp"
+                        and precision != "full"
+                        and family in _MOE_PP2_FAMILIES
+                        and not no_aux
+                    ):
                         # First match wins: before the row of any stage count, which ran without checkpointing.
                         two = {
                             **match,
@@ -1569,7 +1587,12 @@ def _moe_cells():
                             "block_swap": (False,),
                             "packing": (False, True),
                         }
-                        proof = f"{_MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
+                        note = (
+                            ""
+                            if more
+                            else "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py"
+                        )
+                        proof = f"{_MOE_PP2_MORE if more else _MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
                         cells.append(
                             Cell(
                                 name + ", two stages, checkpointing",
@@ -1577,25 +1600,27 @@ def _moe_cells():
                                 proof,
                                 proof,
                                 "eager: no compiled region",
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                note = note,
                             )
                         )
-                        proof = f"{_MOE_PP2_COMPILED}[{family}-{_MOE_PP2_CASES[precision]}]"
+                        if not more:
+                            proof = f"{_MOE_PP2_COMPILED}[{family}-{_MOE_PP2_CASES[precision]}]"
+                        on_gpus = _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
                         cells.append(
                             Cell(
                                 name + ", two stages, checkpointing, block compile",
                                 {**two, "compile": ("block",), "packing": (False,)},
                                 proof,
                                 proof,
-                                proof,
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                "; ".join(filter(None, (on_gpus, proof))),
+                                note = note,
                                 min_torch = BLOCK_COMPILE_TORCH,
                             )
                         )
                     if (
                         mode == "cp"
                         and precision != "full"
-                        and family in _MOE_PP2_FAMILIES
+                        and family in _MOE_CP2_FAMILIES
                         and not (aux and family not in CP_ROUTER_AUX_FAMILIES)
                     ):
                         two = {
@@ -1678,23 +1703,7 @@ def _moe_cells():
                                     "use_gradient_checkpointing = True (not 'unsloth') runs the measured cell",
                                 )
                             )
-                        block_compile = (
-                            _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
-                            if mode == "pp"
-                            else None
-                        )
-                        if block_compile:
-                            cells.append(
-                                Cell(
-                                    name + ", block compile",
-                                    {**match, "compile": ("block",), "pp": (2,)},
-                                    evidence[0],
-                                    evidence[1],
-                                    block_compile,
-                                    min_torch = BLOCK_COMPILE_TORCH,
-                                )
-                            )
-                        elif not evidence[2].startswith("eager:"):
+                        if not evidence[2].startswith("eager:"):
                             cells.append(
                                 Cell(
                                     name + ", block compile",
