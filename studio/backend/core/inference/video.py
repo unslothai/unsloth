@@ -439,6 +439,7 @@ from .stop_pacing import record_device_event as _record_device_event
 from .stop_pacing import StopRequested, stop_before_calls, stop_between_blocks, stoppable_export
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
+from .windows_free_pages import make_room_for_load
 from .video_stream_encode import (
     claim_stream,
     h3_decode_streams_to_host,
@@ -1730,8 +1731,8 @@ def _h3_refuse_unreleased_load(
     from .diffusion_memory import cuda_reusable_cache_bytes
     from .video_minimax_h3 import (
         H3_RELEASED_CARD_OTHER_GB,
-        h3_diffusers_min_host_ram_gb,
         h3_predicted_released_gb,
+        h3_released_host_ram_gb,
     )
 
     free_gb = (free + cuda_reusable_cache_bytes(target.device)) / 1e9
@@ -1745,7 +1746,7 @@ def _h3_refuse_unreleased_load(
     if _h3_preload_host_shortfall(target, released_gb = released_gb) is None:
         return
     message = (
-        f"MiniMax-H3 needs about {h3_diffusers_min_host_ram_gb() - released_gb:.0f} GB of free system RAM with the "
+        f"MiniMax-H3 needs about {h3_released_host_ram_gb(released_gb):.0f} GB of free system RAM with the "
         f"{free_gb:.0f} GB free on this GPU, more than this machine has. Close other programs that use the GPU or "
         "system RAM and load it again."
     )
@@ -5188,7 +5189,10 @@ def _h3_place_whole_set(
 
     components = getattr(pipe, "components", None)
     modules = list(components.values()) if isinstance(components, dict) else []
-    with mapped_upload(modules, device, logger = log if log is not None else logger):
+    # Tensor by tensor, reading the files uses up the pages make_room_for_load freed before the last weights are placed.
+    with mapped_upload(
+        modules, device, logger = log if log is not None else logger, shared_radeon = True
+    ):
         pipe.to(device)
 
 
@@ -5424,6 +5428,18 @@ def _h3_residency_budget_bytes(
         return 0
 
 
+def _h3_initial_fit_canvas(fam: Any) -> tuple[int, int]:
+    """The clip size the load keeps blocks on the card for; every request fits them again. The largest preset, except
+    where the load was admitted for the RAM copies the default clip gives back: more blocks on the card, fewer in RAM."""
+    try:
+        from .video_minimax_h3 import h3_small_host
+        if _h3_released_floor_applies() and h3_small_host():
+            return fam.ui_default_resolution
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the largest preset
+        pass
+    return max(fam.resolution_presets, key = lambda wh: wh[0] * wh[1])
+
+
 def _h3_resident_pin_deferral(
     fam: Any,
     denoiser: Any,
@@ -5461,7 +5477,7 @@ def _h3_resident_pin_deferral(
             )
 
         total = payload(denoiser)
-        big_w, big_h = max(fam.resolution_presets, key = lambda wh: wh[0] * wh[1])
+        big_w, big_h = _h3_initial_fit_canvas(fam)
         budget = _h3_residency_budget_bytes(
             types.SimpleNamespace(resident_bytes = lambda: 0),
             device,
@@ -17486,12 +17502,13 @@ class VideoBackend:
         device_memory: Optional[DeviceMemory] = None,
         pipe: Any = None,
         te_in_memory: bool = False,
+        before_weights: Optional[Callable[[Any], Any]] = None,
     ) -> bool:
         """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device.
 
         True when the whole set does not fit but everything except the conditioner does, so the conditioner has to
         be read from its file for each prompt; False keeps the normal placement. ``te_in_memory``: it is already
-        loaded, so that way out is gone."""
+        loaded, so that way out is gone. ``before_weights``: called with the plan of an admitted load."""
         components = getattr(fam, "bf16_components_gb", None)
         if not components:
             return False
@@ -17548,6 +17565,8 @@ class VideoBackend:
             # The least this load can hold, so also the number a refusal names.
             plan = _plan(transformer_gb + H3_TE_FILE_STREAM_GB + min(vae_gb, H3_VAE_BUILT_GB))
         raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
+        if before_weights is not None:
+            before_weights(plan)
         return bool(from_file)
 
     def _keeps_loras(self, loras: Any) -> bool:
@@ -17804,6 +17823,24 @@ class VideoBackend:
                 te_index_declined = True
         # Keep the pre-seed free pool: re-reading after seeding double-counts hosted components.
         preseed_memory = settled_snapshot_device_memory(umem_target)
+        admitted: list[Any] = []
+
+        def make_room(plan: Any = None) -> None:
+            """Ryzen AI Max, Windows: free pages for the weights, and again for the clip once the files are read, which
+            uses up the rest. LTX-2.5 wins only 6 s per clip and pays 26 s for this: not there."""
+            part = "model_dense_mib" if plan is not None else "runtime_headroom_mib"
+            admitted.extend([plan] if plan is not None else [])
+            try:
+                make_room_for_load(
+                    (getattr(admitted[0], "estimates", None) or {}).get(part) if admitted else None,
+                    umem_target,
+                    (repo_id, base, fetch_base),
+                    logger,
+                    check = lambda: self._raise_if_video_load_superseded(_load_token),
+                )
+            finally:
+                stop_check()  # a stopped load also lets go of the placed weights
+
         te_from_file = self._raise_on_modular_unified_shortfall(
             fam,
             target = umem_target,
@@ -17814,6 +17851,7 @@ class VideoBackend:
             te_scheme = te_scheme,
             device_memory = preseed_memory,
             pipe = pipe,
+            before_weights = make_room,
         )
         if comfy_scan is not None:
             from .video_minimax_h3_comfy import load_h3_comfy_transformer
@@ -18306,6 +18344,7 @@ class VideoBackend:
                     te_streamed = "file"
                 # If it fits, skip enable_auto_cpu_offload (host RAM); pipe.to is safe at load, not mid-block.
                 _h3_place_whole_set(pipe, device, logger)
+                make_room()
                 offload_policy = "none"
                 # Resident and hookless, which is the condition the regional compile needs.
                 denoiser_pinned = denoiser is not None
@@ -18427,7 +18466,7 @@ class VideoBackend:
                             sum(pinned_sizes) / 1e9,
                             transformer_quant_engaged,
                         )
-                        # Residency sized for the largest preset at the default length; re-fitted per request.
+                        # Residency sized for _h3_initial_fit_canvas at the default length; re-fitted per request.
                         from .video_minimax_h3_residency import (
                             H3Residency,
                             h3_dit_resident_enabled,
@@ -18453,9 +18492,7 @@ class VideoBackend:
                                 from .video_minimax_h3_residency import defer_resident_block_pins
                                 try:
                                     residency = H3Residency(denoiser, device, logger = logger)
-                                    big_w, big_h = max(
-                                        fam.resolution_presets, key = lambda wh: wh[0] * wh[1]
-                                    )
+                                    big_w, big_h = _h3_initial_fit_canvas(fam)
                                     pin_deferred_budget = _h3_residency_budget_bytes(
                                         residency,
                                         device,
@@ -18554,9 +18591,7 @@ class VideoBackend:
                                     residency.te_share = h3_te_device_share(
                                         _te_for_yield, device, te_streamed, logger = logger
                                     )
-                                    big_w, big_h = max(
-                                        fam.resolution_presets, key = lambda wh: wh[0] * wh[1]
-                                    )
+                                    big_w, big_h = _h3_initial_fit_canvas(fam)
                                     residency.fit(
                                         h3_initial_fit_budget(
                                             pin_deferred_budget if pin_deferred else None,
@@ -21011,7 +21046,10 @@ class VideoBackend:
                         )
 
                         def check_host_ram(released_bytes: int) -> None:
-                            from .video_minimax_h3 import h3_host_ram_shortfall
+                            from .video_minimax_h3 import (
+                                h3_clip_beyond_default_gb,
+                                h3_host_ram_shortfall,
+                            )
 
                             # A conditioner read from its file has no host copy, and the floor above priced the one pool.
                             if state.te_from_file:
@@ -21038,6 +21076,9 @@ class VideoBackend:
                                 released_gb = released_bytes / 1e9
                                 if _h3_released_floor_applies()
                                 else 0.0,
+                                clip_gb = h3_clip_beyond_default_gb(
+                                    width, height, frames * batch_rows
+                                ),
                             )
                             if shortfall is not None:
                                 raise RuntimeError(shortfall)

@@ -319,7 +319,7 @@ test("closing before pairing keeps the saved Think mode and its sampling togethe
     before.think(true);
     await before.drain();
     assert.equal(threadRows.rows.get(threadId)?.reasoningEnabled, true);
-    assert.equal(threadRows.rows.get(threadId)?.temperature, 0.6);
+    assert.equal(threadRows.rows.get(threadId)?.temperature, 1.0);
     assert.equal(threadRows.rows.get(threadId)?.topP, 0.95);
   });
 
@@ -373,7 +373,7 @@ test("choosing Default in a chat ends its earlier slider edits", async (t) => {
   await w.drain();
   w.think(true);
   await w.drain();
-  assert.equal(w.state().params.temperature, 0.6);
+  assert.equal(w.state().params.temperature, 1.0);
   assert.equal(w.state().params.topK, 30);
 });
 
@@ -478,4 +478,34 @@ test("the Qwen thinking switch keeps a chat's edit while that chat's settings ar
   await w.drain();
   assert.equal(w.state().params.temperature, 0.2);
   assert.equal(threadRows.rows.get("A")?.temperature, 0.2);
+});
+
+test("the Qwen thinking switch moves an older chat's previous default temperature", async (t) => {
+  const row = { temperature: 0.6, topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5 };
+  await t.test("saved without a marker", async (st) => {
+    const w = await world(st);
+    threadRows.rows.set("A", { ...row });
+    w.open("A");
+    w.load(QWEN);
+    await w.drain();
+    w.state().setActivePresetSource("modified" as never);
+    w.think(false);
+    await w.drain();
+    assert.equal(w.state().params.temperature, 0.7);
+    w.think(true);
+    await w.drain();
+    assert.equal(w.state().params.temperature, 1.0);
+  });
+
+  await t.test("marked as the user's own", async (st) => {
+    const w = await world(st);
+    threadRows.rows.set("A", { ...row, temperatureEdited: true });
+    w.open("A");
+    w.load(QWEN);
+    await w.drain();
+    w.state().setActivePresetSource("modified" as never);
+    w.think(false);
+    await w.drain();
+    assert.equal(w.state().params.temperature, 0.6);
+  });
 });
