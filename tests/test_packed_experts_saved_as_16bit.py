@@ -130,3 +130,13 @@ def test_gguf_converter_gets_a_16bit_checkpoint(tmp_path, fmt):
 
     packed._write_checkpoint(str(tmp_path), fmt)
     assert _gguf_reused_checkpoint_dir(_merged(str(tmp_path), [])) is None
+
+
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
+def test_a_lora_checkpoint_is_the_adapter_alone(tmp_path, fmt):
+    packed._write_checkpoint(str(tmp_path), fmt)
+    model = _merged(str(tmp_path), [])
+    config = peft.LoraConfig(r = 4, target_modules = ["q_proj"], target_parameters = BOTH)
+    peft.get_peft_model(model, config).save_pretrained(str(tmp_path / "out"))
+    files = set(os.listdir(tmp_path / "out")) - {"README.md"}
+    assert files == {"adapter_config.json", "adapter_model.safetensors"}
