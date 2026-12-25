@@ -243,7 +243,6 @@ def test_windows_build_markers(tmp_path):
 
 
 def test_golden_cells_carry_the_pins():
-    """The published release has both pins; only launches that draft with DFlash2 on NVIDIA carry them."""
     rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
         got = [r for r in rows if f"{key}=1" in r]

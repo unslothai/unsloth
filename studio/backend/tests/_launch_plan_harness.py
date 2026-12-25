@@ -82,7 +82,6 @@ AMD_CARDS = {
     48: "AMD Radeon PRO W7900",
 }
 
-# What the driver calls the cards above that a published package has code for.
 AMD_GFX = {
     "RX 6700": "gfx1031",
     "RX 7600": "gfx1102",
@@ -1323,8 +1322,6 @@ _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
 def load_release():
-    """release.json (fixtures/launch_plan/make_release.py): what Studio can read from the published llama.cpp release.
-    LAUNCH_PLAN_RELEASE names the file of another release; 1 is the stored one."""
     path = os.environ.get("LAUNCH_PLAN_RELEASE")
     path = RELEASE if path in (None, "", "0", "1") else path
     if path not in _RELEASES:
@@ -1334,15 +1331,13 @@ def load_release():
 
 
 _RELEASES = {}
-# A profile with one of these fakes a build of its own and keeps the stub libraries. "lib_names" does not: it adds
-# names a later release will have to those of the published one.
+# Keys that fake a build keep the stub libraries. "lib_names" does not: it only adds names that a later release must have too.
 _BUILD_PROFILE = re.compile(
     r"\w+_lib|pin_oi_\w+|prebuilt|release_tag|help_extra|qsa_rows|no_lazy_mode"
 )
 
 
 def plans_release(cell):
-    """Whether this cell is planned as an install of the published release: the stored table's PCs are, other tests' are not."""
     return (
         os.environ.get("LAUNCH_PLAN_RELEASE", "0") not in ("", "0")
         and cell["group"] in load_release()["systems"]
@@ -1351,8 +1346,6 @@ def plans_release(cell):
 
 
 def _write_server(path, fake, needed):
-    # The fake server names its libraries the way the release's llama-server does (NUL-ended strings),
-    # so Studio scans exactly the library set that server would load.
     with open(path + ".py", "w") as f:
         f.write(fake)
     with open(path, "wb") as f:
@@ -1367,7 +1360,6 @@ def _write_server(path, fake, needed):
 
 
 def make_release_tools(bindir, system):
-    """An install of the published release: its files, each with the names Studio can read from it, and its server."""
     release = load_release()
     files = release["systems"][system]["files"]
     names = {f: [] for f in files}
@@ -1397,7 +1389,6 @@ def _amd_gfx(name):
 
 
 def release_marker(cell):
-    """What Studio's installer writes beside the package it picks for this cell's card."""
     release = load_release()
     vendor, spec, *_ = fake_gpu(cell)
     name, _, _, cc = spec.split("|")[:4]
@@ -1452,7 +1443,6 @@ def make_tools(
     )
     real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
     if real:
-        # A release's own libllama / common / server-impl / ggml files.
         for name in sorted(os.listdir(real)):
             if name.startswith(("libllama", "libggml", "libmtmd")) and ".so" in name:
                 dst = os.path.join(bindir, name)

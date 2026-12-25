@@ -137,7 +137,6 @@ def test_other_models_backends_and_multi_gpu_get_nothing(pinned):
 
 
 def test_golden_cells_carry_the_pins():
-    """The published release has both pins; only Qwen4 launches on NVIDIA carry them."""
     rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
         got = [r for r in rows if f"{key}=1" in r]

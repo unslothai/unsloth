@@ -685,7 +685,6 @@ def test_stored_launches_with_the_kept_cache_carry_it():
         r.split(" env=") for r in golden.read_text(encoding = "utf-8").splitlines() if f"{ENV}=" in r
     ]
     kept = [cell for cell, env in rows if f"{ENV}_KEEP=" in env]
-    # The published release of the table repairs the crash itself; only the cells that plan with a stub library do not.
     stub = [cell for cell in kept if cell.split("  ")[0].endswith("|pin_oi_lib")]
     assert len(kept) > len(stub) > 0
     assert [cell for cell, env in rows if f"{PRESERVE}=0" in env] == stub

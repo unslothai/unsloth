@@ -32,7 +32,6 @@ def _capped_mtp_cache(row):
 
 
 def _targets(rows, reserve):
-    # Lending (published since b13656-mix-4a00bd3) has its own, larger target on both systems.
     lend = str(lc._QWEN4_ROCM_LEND_FIT_TARGET)
     return {
         cid: lend if "LLAMA_KV_LEND=" in r.get("env", "") else reserve for cid, r in rows.items()
@@ -77,7 +76,6 @@ def test_linux_rocm_and_cuda_do_not_take_the_windows_reserve():
     assert "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r48|avail36" in capped
     assert {cid: r["ft"] for cid, r in capped.items()} == _targets(capped, "512")
     assert "512" in {r["ft"] for r in capped.values()}
-    # CUDA's capped cache plan on a 16 GB card has its own context cap, and keeps 512 beside its prompt group reserve.
     cuda = rows["cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto"]
     assert cuda["spec"] == "mtp:2" and cuda["moe"] == "auto"
     assert "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB=" in cuda["env"] and cuda["ft"] == "512"

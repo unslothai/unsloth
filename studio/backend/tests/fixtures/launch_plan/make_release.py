@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refresh release.json: what Studio can read from the published llama.cpp release the launch table is planned with.
-
-python make_release.py [TAG]    the latest release, or TAG. Downloads about 1.3 GB, needs Linux on x86-64.
-Then renew golden.txt: python studio/backend/tests/_launch_plan_harness.py --regen
-"""
+"""Refresh release.json from the latest llama.cpp release, or TAG (Linux x86-64 only). Then renew golden.txt: _launch_plan_harness.py --regen."""
 
 from __future__ import annotations
 
@@ -27,7 +23,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 OUT = os.path.join(HERE, "release.json")
 REPO = "unslothai/llama.cpp"
-# Studio reads names and messages in these files, not kernels, so one card family stands for all of a vendor.
 SYSTEMS = {
     "cuda-linux": "linux-x64-cuda13-older.tar.gz",
     "cuda-win": "windows-x64-cuda13-older.zip",
@@ -68,7 +63,6 @@ def published(tag = None):
 
 
 def markers():
-    """The byte strings Studio looks for in native libraries, except variable names, which are all kept."""
     found = set()
     for path in glob.glob(os.path.join(BACKEND, "**", "*.py"), recursive = True):
         if os.sep + "tests" + os.sep in path:
@@ -96,18 +90,16 @@ def _patterns(texts):
 
 
 def names_in(data, wanted):
-    """The strings of a library that Studio can ask for."""
     kept = {
         s
         for s in set(_STRING.findall(data))
-        # Shorter ones are kernel code that happens to look like a name.
         if (len(s) >= 8 and _VARIABLE.fullmatch(s)) or _NEEDED.fullmatch(s) or _STAMP in s
     }
     for pattern in wanted:
         seen = set()
         for m in pattern.finditer(data):
             if m.group() in seen or len(seen) > 40:
-                continue  # one string per marker answers the question
+                continue
             seen.add(m.group())
             lo, hi = m.span()
             while lo and 32 <= data[lo - 1] < 127:
@@ -120,7 +112,6 @@ def names_in(data, wanted):
 
 
 def members(name, blob):
-    """(file name, link target or None, reader) of every file of a package."""
     if name.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
             for info in z.infolist():
@@ -135,7 +126,6 @@ def members(name, blob):
 
 
 def server_help(blob):
-    """``llama-server --help`` and the version line of a Linux x86-64 package."""
     with tempfile.TemporaryDirectory() as d:
         with tarfile.open(fileobj = io.BytesIO(blob)) as t:
             t.extractall(d, filter = "data")

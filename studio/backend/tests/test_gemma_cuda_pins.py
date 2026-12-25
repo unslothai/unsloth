@@ -282,7 +282,6 @@ def test_windows_build_markers(tmp_path):
 
 
 def test_golden_cells_carry_the_pins():
-    """The published release has both pins; only Gemma-4 launches carry them."""
     rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
         got = [r for r in rows if r.startswith("cuda-") and f"{key}=1" in r]
