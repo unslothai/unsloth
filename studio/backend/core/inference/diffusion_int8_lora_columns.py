@@ -293,8 +293,9 @@ def quantize(
     ws: Any,
     strength: float,
     copies: Optional[int] = None,
+    keep: bool = False,
 ) -> Optional[tuple]:
-    """``(aq, beta, q, copies)`` of one adapter: ``a`` [r, K] in the codes' basis, ``b`` [N, r], ``ws`` [N]; ``copies`` columns share p per rank (None: fewest that hold it). None when ``MAX_COPIES`` cannot hold it."""
+    """``(aq, beta, q, copies)`` of one adapter: ``a`` [r, K] in the codes' basis, ``b`` [N, r], ``ws`` [N]; ``copies`` columns share p per rank (None: fewest that hold it). None when ``MAX_COPIES`` cannot hold it. ``keep``: exactly ``copies``, a rank they cannot hold keeps its whole B and gives up room for p."""
     import torch
 
     a, bs = a.double(), b.double() / ws.double()[:, None]
@@ -307,10 +308,10 @@ def quantize(
     hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
     need = float((lo / hi).max())
-    if not need <= MAX_COPIES:  # also NaN / inf in an adapter or a zero scale
-        return None
-    least = max(1, math.ceil(need - 1e-9))
-    copies = max(least, copies or 1)
+    if not keep:
+        if not need <= MAX_COPIES:  # also NaN / inf in an adapter or a zero scale
+            return None
+        copies = max(1, math.ceil(need - 1e-9), copies or 1)
     want = (bs.pow(2).mean(0).sqrt() / (_CODES_RMS * norm)).sqrt()
     alpha = torch.maximum(torch.minimum(want, hi * copies), lo).clamp_min(1e-30)
     q = (bs / alpha[None]).round().clamp(-127, 127)
@@ -359,6 +360,13 @@ def _plain(layer: Any) -> Optional[tuple]:
     return base, rec
 
 
+def _room(layer: Any, name: str, scale: float) -> float:
+    """The scale an adapter's columns are made for: strength 1, or the one in use when that is higher."""
+    r = layer.r[name]
+    rslora = getattr(layer, "use_rslora", {}).get(name)
+    return max(abs(layer.lora_alpha[name] / (math.sqrt(r) if rslora else r)), abs(scale))
+
+
 def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
     """Columns for LoRA layers of one input (no adapter: zeros) and their widened weights; each ``qdata``, a fused Linear's too, becomes a view of them. None: nothing changed."""
     import torch
@@ -388,12 +396,8 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
             a, b, scale = layer.lora_A[name].weight, layer.lora_B[name].weight, layer.scaling[name]
             if a.device != wq.device or a.shape[1] != wq.shape[1] or b.shape[0] != wq.shape[0]:
                 return None
-            full = layer.lora_alpha[name] / (
-                math.sqrt(layer.r[name])
-                if getattr(layer, "use_rslora", {}).get(name)
-                else layer.r[name]
-            )
-            args = (_rotated(a.detach(), rec[1]), b.detach(), ws, max(abs(full), abs(float(scale))))
+            full = _room(layer, name, float(scale))
+            args = (_rotated(a.detach(), rec[1]), b.detach(), ws, full)
             got = quantize(*args)
             if got is None:
                 return None
@@ -410,9 +414,10 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
     beta, part = (torch.zeros(width, device = dev) for _ in range(2))
     index = torch.zeros(width, dtype = torch.int32, device = dev)
     scales = torch.stack([p[1].scaling[p[2]] for p in parts]).clone()
-    spans, at = [], 0
+    spans, at, fits = [], 0, []
     for i, p in enumerate(parts):
         r = p[3].shape[0]
+        fits.append([p[0], p[1], p[2], at, _room(p[1], p[2], float(scales[i]))])
         for c in range(copies):
             aq[at : at + r], beta[at : at + r] = p[3], p[4]
             part[at : at + r], index[at : at + r] = float(c), i
@@ -450,10 +455,45 @@ def make_group(layers: tuple, fused: Any = None) -> Optional[Group]:
         copies = copies,
         k = k,
         width = width,
+        fits = fits,
     )
     for f in found:
         f[0].__dict__[REC] = group
     return group
+
+
+def refit(transformer: Any) -> int:
+    """After a strength was written in place: the columns of every adapter whose ``_room`` changed are made again, into the same memory, so the picture is the one a load at that strength gives. No shape, tensor or graph changes. Returns the adapters written."""
+    import torch
+
+    from . import diffusion_int8_gemm as gemm
+
+    if transformer is None or not hasattr(transformer, "modules"):
+        return 0
+    groups = list({id(g): g for m in transformer.modules() if (g := m.__dict__.get(REC))}.values())
+    if not groups:
+        return 0
+    with torch.inference_mode(False), torch.no_grad():
+        now = iter(torch.cat([g.scales for g in groups]).tolist())
+        done = 0
+        for g in groups:
+            _aq, beta, _part, _index = g.args
+            for fit in g.fits:
+                li, layer, name, at, made = fit
+                room = _room(layer, name, next(now))
+                if room == made:
+                    continue
+                rec = gemm._swapped_rec(gemm.lora_base(layer))
+                a = _rotated(layer.lora_A[name].weight.detach(), rec[1])
+                b, ws = layer.lora_B[name].weight.detach(), gemm._payload("v2", rec[3])[1]
+                _a, new, q, _c = quantize(a, b, ws, room, g.copies, keep = True)
+                for c in range(g.copies):
+                    i = at + c * a.shape[0]
+                    beta[i : i + a.shape[0]] = new
+                    g.wide[li][:, g.k + i : g.k + i + a.shape[0]] = q
+                fit[4] = room
+                done += 1
+    return done
 
 
 def _fused_linears(transformer: Any) -> dict:

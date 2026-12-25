@@ -220,6 +220,69 @@ def test_a_new_strength_is_read_at_run_time_and_zero_is_the_plain_layer():
     )
 
 
+def _close_rows(m, cos):
+    """Rows at ``cos`` to one of the adapter's directions (Q, K, V in turn)."""
+    x = _x()[0].float()
+    x /= x.norm(dim = 1, keepdim = True)
+    for i in range(len(x)):
+        a = getattr(m, QKV[i % 3]).lora_A["style"].weight[i % 16].float()
+        x[i] = cos * a / a.norm() + (1 - cos * cos) ** 0.5 * x[i]
+    return (x[None] * K**0.5).to(BF)
+
+
+def _pinned(m, monkeypatch):
+    """A pipe whose LoRA scales were pinned at load, for the engine's own in-place strength change."""
+    from core.inference import diffusion
+
+    m.modules_ = [getattr(m, t) for t in QKV]
+    pipe = types.SimpleNamespace(transformer = m)
+    monkeypatch.setattr(diffusion, "denoiser_modules", lambda _pipe: (("transformer", m),))
+    setattr(
+        pipe,
+        diffusion._PINNED_LORA_SCALES_ATTR,
+        tuple((layer, "style", 1.0) for layer in m.modules_),
+    )
+    return lambda strength: diffusion._set_pinned_lora_scales(pipe, {"style": strength})
+
+
+@pytest.mark.parametrize("raised", [1.5, 2.0])
+@pytest.mark.parametrize("cos", [0.35, 0.45])
+def test_a_strength_raised_in_place_is_not_cut_off(monkeypatch, cos, raised):
+    m = _attn()
+    linears, x = tuple(getattr(m, t) for t in QKV), _close_rows(m, cos)
+    set_strength = _pinned(m, monkeypatch)
+    with torch.no_grad():
+        assert cols.install(m) == 3
+        group = cols.group_of(linears)
+        held = [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+        first = [y.clone() for y in gemm.shared_rotq_linears(x, linears)]
+        assert set_strength(raised)
+        up = gemm.shared_rotq_linears(x, linears)
+        assert _err(up, _exact(m, x, ("style",), raised)) < 0.003
+        fresh = _attn()
+        for t in QKV:
+            getattr(fresh, t).scaling["style"].fill_(raised)
+        cols.install(fresh)
+        assert cols.group_of(tuple(getattr(fresh, t) for t in QKV)).copies == group.copies
+        loaded = gemm.shared_rotq_linears(x, tuple(getattr(fresh, t) for t in QKV))
+        assert all(map(torch.equal, up, loaded))  # the picture of a load at that strength
+        assert set_strength(STRENGTH)
+        assert all(map(torch.equal, first, gemm.shared_rotq_linears(x, linears)))
+    assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+
+
+def test_a_strength_up_to_the_loads_own_writes_no_column(monkeypatch):
+    m = _attn()
+    set_strength = _pinned(m, monkeypatch)
+    with torch.no_grad():
+        cols.install(m)
+        group = cols.group_of(tuple(getattr(m, t) for t in QKV))
+        before = [w._version for w in group.wide]
+        for strength in (0.3, 1.0, 0.0):
+            assert set_strength(strength)
+        assert before == [w._version for w in group.wide]
+
+
 def test_every_weight_stays_readable_at_its_own_width():
     m = _attn()
     before = [
