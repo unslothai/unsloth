@@ -2639,6 +2639,56 @@ def test_checkpoint_recompute_keeps_the_no_grad_mode(monkeypatch):
     assert calls == [("split", True)]
 
 
+@pytest.mark.parametrize("world", [1, 2])
+def test_a_recompute_gets_inputs_of_the_layout_its_forward_had(world, monkeypatch):
+    """Offloaded checkpointing over several GPUs hands a slice back dense. Dynamo guards on strides, so the recompute
+    ran another graph than the forward (Gemma 4 E2B: CheckpointError, saved [128, 32], recomputed [2, 64, 4, 8])."""
+    from torch.utils.checkpoint import checkpoint
+
+    M = _load()
+    strides = []
+
+    def fake_compile(fn, **kwargs):
+        def compiled(self, hidden_states, per_layer, *args, **kw):
+            if not M._IN_TRIAL[0]:
+                strides.append((torch._C._current_graph_task_id() != -1, per_layer.stride()))
+            return fn(self, hidden_states, per_layer, *args, **kw)
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(M, "_auto_world", lambda: world)
+
+    class SlicedDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states, per_layer):
+            return torch.sigmoid(self.proj(hidden_states) * per_layer)
+
+    M._wrap(SlicedDecoderLayer, {})
+    with torch.random.fork_rng():
+        torch.manual_seed(0)
+        layer = SlicedDecoderLayer()
+        x, table = (
+            torch.randn(2, 4, 8, requires_grad = True),
+            torch.randn(2, 4, 3, 8, requires_grad = True),
+        )
+
+    def dense(t):
+        return t.detach().clone(memory_format = torch.contiguous_format)
+
+    with torch.autograd.graph.saved_tensors_hooks(dense, lambda t: t):
+        out = checkpoint(layer, x, table[:, :, 1], use_reentrant = False)
+    kept = layer(x, table[:, :, 1])  # a layer whose activations are kept
+    out.square().sum().backward()
+    forward = (32, 8, 1) if world > 1 else (96, 24, 1)  # one GPU: the caller's own tensor, no copy
+    assert strides == [(False, forward)] * 2 + [(True, (32, 8, 1))]
+    torch.testing.assert_close(out, kept)
+    assert table.grad[:, :, 1].abs().sum() > 0 and not table.grad[:, :, 0].any()
+
+
 def test_failed_attempt_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
     """A SPLIT attempt that ran part of the block, then failed, packed its tensors into the checkpoint:
     CheckpointError "saved during forward: 94, during recomputation: 70" (tiny Gemma3, head_dim 8)."""

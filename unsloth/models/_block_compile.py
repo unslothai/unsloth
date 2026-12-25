@@ -4436,6 +4436,28 @@ def _rebind_class(cls):
             setattr(cls, key, new)
 
 
+def _without_gaps(obj):
+    """The slices among a checkpointed block's inputs as dense copies. Offloaded checkpointing can hand a recompute the
+    inputs that require grad back dense, and dynamo guards on strides: the recompute then ran another graph than the
+    forward (CheckpointError with Gemma 4 E2B / E4B over pipeline stages: every layer gets a slice of one per-layer
+    input)."""
+    if isinstance(obj, torch.Tensor):
+        gaps = (
+            obj.requires_grad
+            and obj.layout == torch.strided
+            and not obj.is_contiguous()
+            and 0 not in obj.stride()
+        )
+        return obj.contiguous() if gaps else obj
+    if type(obj) in (tuple, list):
+        new = [_without_gaps(o) for o in obj]
+        return obj if all(a is b for a, b in zip(new, obj)) else type(obj)(new)
+    if type(obj) is dict:
+        new = {k: _without_gaps(v) for k, v in obj.items()}
+        return obj if all(new[k] is obj[k] for k in obj) else new
+    return obj
+
+
 def _relax_strict_dynamic(obj):
     """Views drop the strict mark, so a block's specialized length cannot raise ConstraintViolationError."""
     if isinstance(obj, torch.Tensor):
@@ -6999,6 +7021,9 @@ def _wrap(
             elif _GDN_OP[0]:
                 _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
+        # Layers whose activations are kept (no checkpoint around them) take the same graph.
+        if (keep_order[0] or _in_nonreentrant_checkpoint()) and _auto_world() > 1:
+            hidden_states, args, kwargs = _without_gaps((hidden_states, args, kwargs))
         if hidden_states.requires_grad and not torch.is_grad_enabled():
             # Dynamo guards on the flag, which the embedding hook sets for the first layer only (DPO / KTO reference pass).
             hidden_states = hidden_states.detach()
