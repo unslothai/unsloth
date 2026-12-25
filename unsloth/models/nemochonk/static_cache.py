@@ -89,15 +89,16 @@ class StaticStep:
         slots = _slots(self.cache, self.tokens)
         layer = _linear(self.cache)
         start = layer.cumulative_length_linear if layer is not None else self.cache.get_seq_length()
-        new = torch.arange(self.tokens, device = self.device) + start
-        seen = torch.arange(slots, device = self.device) <= new[:, None]
+        device = start.device if isinstance(start, torch.Tensor) else self.device
+        new = torch.arange(self.tokens, device = device) + start
+        seen = torch.arange(slots, device = device) <= new[:, None]
         self.visible = seen.expand(self.rows, -1, -1)
         if mask is None:
             return None
-        mask = _pad(mask, max(slots, mask.shape[1]))[:, :slots]
+        mask = _pad(mask.to(device), max(slots, mask.shape[1]))[:, :slots]
         self.visible = seen & (mask != 0)[:, None]
         # A padding token sees itself, so no row is all masked (NaN).
-        self.visible = self.visible | (torch.arange(slots, device = self.device) == new[:, None])
+        self.visible = self.visible | (torch.arange(slots, device = device) == new[:, None])
         return mask.index_select(1, new)
 
     def __getitem__(self, index):

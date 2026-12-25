@@ -783,6 +783,20 @@ def test_generate_over_a_fixed_cache_with_padded_rows(checkpoint):
             seen.clear()
 
 
+def test_generate_over_a_fixed_cache_from_embeddings(checkpoint):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
+    embeds = model.get_input_embeddings()(ids)
+    kwargs = dict(max_new_tokens = 8, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    with torch.no_grad():
+        want = model.generate(ids, **kwargs)[:, 20:]
+        for extra in ({}, {"cache_implementation": "static"}):
+            assert torch.equal(model.generate(inputs_embeds = embeds, **extra, **kwargs), want)
+
+
 @pytest.mark.parametrize("padded", [False, True])
 def test_decode_steps_are_recorded_once_and_replayed(checkpoint, monkeypatch, padded):
     from unsloth.models.nemochonk.static_cache import static_supported
@@ -821,6 +835,53 @@ def test_decode_steps_are_recorded_once_and_replayed(checkpoint, monkeypatch, pa
     assert not stats["refusals"] and stats["captures"] == 1 and stats["replays"] == 28
 
 
+def _routed_experts(self, x, top_k_index, weights):
+    """The CPU path splits rows by counts read on the host."""
+    from unsloth.models.nemochonk.modeling import clamped_relu2
+
+    up, down = self.gate_up_proj[top_k_index], self.down_proj[top_k_index]
+    hidden = clamped_relu2((up @ x[:, None, :, None]).squeeze(-1), self.clamp_scale)
+    return ((down @ hidden.unsqueeze(-1)).squeeze(-1) * weights.unsqueeze(-1)).sum(1)
+
+
+@pytest.mark.parametrize("slots", [8, 64])
+@pytest.mark.parametrize("split", [0, 0.5])
+def test_a_model_split_over_devices_decodes_over_a_fixed_cache(
+    checkpoint, monkeypatch, slots, split
+):
+    """The meta device stands in for the second card: torch refuses to mix its tensors with the CPU's."""
+    import contextlib
+
+    from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+
+    from unsloth.models.deepseek_v41 import indexer_score as indexer
+    from unsloth.models.nemochonk import modeling
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    config = modeling.NemoChonkConfig.from_pretrained(checkpoint[1])
+    config.unsloth_experts_format = None
+    monkeypatch.setattr(modeling.NemoChonkExperts, "forward", _routed_experts)
+    monkeypatch.setattr(modeling, "indexer_score", indexer.indexer_score_reference)
+    monkeypatch.setattr(torch, "autocast", lambda **_: contextlib.nullcontext())  # none for meta
+    model = modeling.NemoChonkForCausalLM(config).float().eval()
+    layers, core = model.model.layers, model.model
+    parts = [(core.embed_tokens, "cpu")]
+    parts += [(l, "cpu" if i < len(layers) * split else "meta") for i, l in enumerate(layers)]
+    parts += [(m, "meta") for m in (core.streams_read, core.norm, model.lm_head)]
+    for module, device in parts:
+        skip = model._skip_keys_device_placement
+        add_hook_to_module(module.to(device), AlignDevicesHook(device, skip_keys = skip))
+    cache = _static(model, slots)
+    ids, mask = torch.zeros(2, 5, dtype = torch.long), torch.ones(2, slots, dtype = torch.long)
+    with torch.no_grad():
+        model(ids, past_key_values = cache, use_cache = True)
+        for hides in (None, mask):
+            out = model(ids[:, :1], attention_mask = hides, past_key_values = cache, use_cache = True)
+            assert out.logits.device.type == "meta"
+
+
 @pytest.mark.parametrize("padded", [False, True])
 def test_a_decode_step_reads_no_value_on_the_host(checkpoint, monkeypatch, padded):
     """The step's tensor operations are traced once and run again without Python, as a CUDA graph would: a length or a
@@ -839,14 +900,7 @@ def test_a_decode_step_reads_no_value_on_the_host(checkpoint, monkeypatch, padde
     torch.manual_seed(0)
     model = modeling.NemoChonkForCausalLM(config).float().eval()
 
-    def experts(
-        self, x, top_k_index, weights
-    ):  # the CPU path splits rows by counts read on the host
-        up, down = self.gate_up_proj[top_k_index], self.down_proj[top_k_index]
-        hidden = modeling.clamped_relu2((up @ x[:, None, :, None]).squeeze(-1), self.clamp_scale)
-        return ((down @ hidden.unsqueeze(-1)).squeeze(-1) * weights.unsqueeze(-1)).sum(1)
-
-    monkeypatch.setattr(modeling.NemoChonkExperts, "forward", experts)
+    monkeypatch.setattr(modeling.NemoChonkExperts, "forward", _routed_experts)
     monkeypatch.setattr(modeling, "indexer_score", indexer.indexer_score_reference)
     rows = torch.cat([ids[:, :20], ids[:, 5:25]])
     mask = torch.ones_like(rows)

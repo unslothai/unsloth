@@ -377,6 +377,7 @@ class NemoChonkSparseAttention(nn.Module):
     def _slots(self, x, q, cache, k, v, index_keys):
         """New tokens over a cache of fixed size. No value is read on the host, so a CUDA graph can hold the step."""
         k, v, index_keys = cache.append(self.layer_idx, k, v, index_keys)
+        cache.visible = cache.visible.to(q.device)  # moves only where a split model changes cards
         b, t, h, d = q.shape
         n, count, out = k.shape[1], self.indexer.topk, []
         if n <= count:
@@ -968,6 +969,7 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
                 count = kwargs.get("next_sequence_length")
                 seen = int(cache.get_seq_length()) if count is None else input_ids.shape[1] - count
                 attention_mask = full_width(cache, attention_mask)
+                inputs_embeds = None  # the prompt is in the cache, also when seen is 0
         else:
             seen = cache.get_seq_length() if cache is not None else 0
         # After an inputs_embeds prompt, input_ids holds only the generated tokens.
