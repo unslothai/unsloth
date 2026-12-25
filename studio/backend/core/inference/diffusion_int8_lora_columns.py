@@ -9,8 +9,8 @@ sum: ``xs ws (codes . w + p . q)``. The kernels that read those codes stay as th
 Q / K / V / MLP of FLUX.3 with rank 32), and the output is written once and rounded once. Beside the GEMM only
 ``codes -> p`` runs, one small int8 product that reads the codes the GEMM reads next.
 
-``alpha`` (per rank row) splits the 14 bits of a product between p and q: p keeps room for a row that is parallel to
-its ``A`` row (it cannot saturate at the baked strength), the rest goes to q. The error stays far under the int8
+``alpha`` (per rank row) splits the 14 bits of a product between p and q: p keeps room for a row at 60 degrees to its
+``A`` row at full strength (real ones are nearly orthogonal), the rest goes to q. The error stays far under the int8
 error of the layer itself. The strength is read from a tensor, so a new strength changes no graph.
 
 UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS=0 disables."""
@@ -297,17 +297,15 @@ def quantize(
     aq = (a * (127.0 / top)[:, None]).round()
     s = max(abs(float(strength)), 1e-6)
     norm = a.norm(dim = 1).clamp_min(1e-30) * s
-    hi = 127.0 / (
-        _CODES_RMS * math.sqrt(a.shape[1]) * norm
-    )  # p = 127 for a row of codes parallel to a
+    # p = 127 for a row of codes at 60 degrees to a. FLUX.3 klein's closest was at 74 (p 27 where parallel gave 127).
+    hi = 2 * 127.0 / (_CODES_RMS * math.sqrt(a.shape[1]) * norm)
     lo = bs.abs().amax(0) / 127.0
-    # a strong adapter needs more columns once a row at 60 degrees to a would pass 127
-    least = max(1, math.ceil(float((lo / hi).max()) / 2 - 1e-9))
+    least = max(1, math.ceil(float((lo / hi).max()) - 1e-9))
     if least > MAX_COPIES:
         return None
     copies = max(least, copies or 1)
-    # p and q take the same error: rms(q) = rms(p), with rows four times as parallel to a as random ones
-    want = (bs.pow(2).mean(0).sqrt() / (4.0 * _CODES_RMS * norm)).sqrt()
+    # p and q cost the same error where rms(p) = rms(q); rows of codes lie about as random ones do
+    want = (bs.pow(2).mean(0).sqrt() / (_CODES_RMS * norm)).sqrt()
     alpha = torch.maximum(torch.minimum(want, hi * copies), lo).clamp_min(1e-30)
     q = (bs / alpha[None]).round().clamp(-127, 127)
     # p = (codes . a) * strength * alpha
