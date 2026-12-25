@@ -73,6 +73,7 @@ def test_a_radeon_r9700_names_only_the_ltx_videos(monkeypatch):
 @pytest.mark.parametrize("mib, rows", [(16304, {"unsloth/ltx-2.5-gguf": False}), (8176, {})])
 def test_an_rx_9060_xt_names_only_ltx_25_and_only_with_16_gb(monkeypatch, mib, rows):
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1200")
+    monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
     card = types.SimpleNamespace(total_memory = mib << 20)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_a: card)
     assert speed.slow_media_rows(_target("rocm")) == rows
