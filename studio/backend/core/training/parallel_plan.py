@@ -666,13 +666,26 @@ def gguf_required_gb(
 @functools.lru_cache(maxsize = 1)
 def _zoo_training_reserve():
     """unsloth_zoo's reserve estimate, as offload_layers = "auto" plans with, so the GGUF price matches the planner."""
+    alone = (
+        getattr(_core_module("block_swap", "unsloth_zoo"), "estimate_training_reserve_bytes", None),
+        getattr(_core_module("device_map_planner", "unsloth_zoo"), "_lora_training_bytes", None),
+    )
+    if all(alone):
+        return alone
+    # A zoo whose files do not load on their own: import it.
+    previous = os.environ.get("UNSLOTH_IS_PRESENT")
+    os.environ["UNSLOTH_IS_PRESENT"] = "1"
     try:
-        return (
-            _core_module("block_swap", "unsloth_zoo").estimate_training_reserve_bytes,
-            _core_module("device_map_planner", "unsloth_zoo")._lora_training_bytes,
-        )
-    except AttributeError:  # a zoo without them, or none at all
+        from unsloth_zoo.block_swap import estimate_training_reserve_bytes
+        from unsloth_zoo.device_map_planner import _lora_training_bytes
+    except Exception:  # noqa: BLE001
         return None
+    finally:
+        if previous is None:
+            os.environ.pop("UNSLOTH_IS_PRESENT", None)
+        else:
+            os.environ["UNSLOTH_IS_PRESENT"] = previous
+    return estimate_training_reserve_bytes, _lora_training_bytes
 
 
 def _gguf_reserve_bytes(

@@ -334,6 +334,8 @@ jobs:
 
       - name: Studio prices a training run as Core does, without importing it (HARD GATE)
         # Studio backend CI has no TRL, so Core does not import there and the comparison skips.
+        env:
+          UNSLOTH_REQUIRE_CORE: '1'
         run: |
           python -m pytest -v --tb=short \
             studio/backend/tests/test_gpu_estimate_without_core.py
