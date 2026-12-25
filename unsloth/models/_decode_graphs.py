@@ -108,8 +108,8 @@ def enabled():
 
 
 def _default_ok():
-    # RL default is NVIDIA CUDA and gfx1151 ROCm with skinny linear on (measured token-equal and
-    # faster); other HIP archs unverified (=1 still forces); XPU, MPS, CPU never use graphs.
+    # RL default is NVIDIA CUDA and the ROCm cards where a one-launch decode linear is on (measured
+    # token-equal and faster); others unverified (=1 still forces); XPU, MPS, CPU never use graphs.
     try:
         if not torch.cuda.is_available():
             return False
@@ -121,16 +121,26 @@ def _default_ok():
 
 
 def _rocm_default_ok():
+    # One card is enough: a Ryzen's own graphics is often visible too. default_covers() checks the model's cards.
+    return any(_rocm_16bit_ok(i) or _rocm_nf4_ok(i) for i in range(torch.cuda.device_count()))
+
+
+def _rocm_nf4_ok(index):
+    try:
+        from ..kernels import nf4_lora_rows_hip
+        return nf4_lora_rows_hip.runs_on(index)
+    except Exception:
+        return False
+
+
+def _rocm_16bit_ok(index):
     if os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") == "0":
         return False
-    from ..kernels import rocm_skinny_linear
-
-    if rocm_skinny_linear.triton is None:
+    try:
+        from ..kernels import rocm_skinny_linear
+        return rocm_skinny_linear.skinny_linear_supported(torch.device("cuda", index))
+    except Exception:
         return False
-    # Every visible GPU must be a measured arch (decode may use any), else the eager default.
-    count = torch.cuda.device_count()
-    archs = [torch.cuda.get_device_properties(i).gcnArchName.split(":")[0] for i in range(count)]
-    return count > 0 and all(arch in rocm_skinny_linear._ARCHS for arch in archs)
 
 
 _DEFAULT_OK = _default_ok()
@@ -173,10 +183,10 @@ def _fma_gguf_experts(model):
 
 
 def default_covers(model):
-    """Whether graph decode chosen by the unset default was measured for this model. On ROCm (gfx1151) it was
-    measured with 16-bit projection weights only, the ones the skinny decode linear takes: a 4-bit / 8-bit /
-    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. On NVIDIA CUDA a packed GGUF MoE below
-    sm80 decodes eagerly too (_fma_gguf_experts)."""
+    """Whether graph decode chosen by the unset default was measured for this model. On ROCm that is a model whose
+    projections run as one launch each: 16-bit weights (rocm_skinny_linear), or NF4 weights with LoRA, where a few
+    layers may be 16-bit (nf4_lora_rows_hip). The rest decodes eagerly there unless UNSLOTH_DECODE_CUDA_GRAPHS=1.
+    On NVIDIA CUDA a packed GGUF MoE below sm80 decodes eagerly too (_fma_gguf_experts)."""
     if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
@@ -186,32 +196,53 @@ def default_covers(model):
     d = getattr(model, "__dict__", None)
     if d is None:
         return True
-    ok = d.get(_MEASURED_WEIGHTS)
-    if ok is None:
-        ok = d[_MEASURED_WEIGHTS] = _plain_16bit_projections(model)
-    return ok
+    first = next(_projections(model), None)
+    kind, cards = d.get(_MEASURED_WEIGHTS) or (None, ())
+    if kind is None or (first is not None and _card(first) not in (None, *cards)):
+        kind, cards = d[_MEASURED_WEIGHTS] = (
+            _projection_kind(model),
+            {_card(m) for m in _projections(model)} - {None},
+        )
+    ok = {"16bit": _rocm_16bit_ok, "nf4": _rocm_nf4_ok}.get(kind)
+    if ok is None or (kind == "nf4" and not hasattr(first, "base_layer")):
+        return False
+    return bool(cards) and all(ok(index) for index in cards)
 
 
-def _plain_16bit_projections(model):
-    for name, module in model.named_modules():
-        if name.rsplit(".", 1)[-1] not in _PROJ_NAMES:
-            continue
-        base = module
+def _card(proj):
+    """Index of the card a projection's weight is on, None for a weight in RAM (it runs on one of the other's cards)."""
+    while hasattr(proj, "base_layer"):
+        proj = proj.base_layer
+    weight = next(proj.parameters(recurse = False), None)  # not .weight: packed layers compute that
+    return weight.device.index if weight is not None and weight.device.type == "cuda" else None
+
+
+def _projections(model):
+    return (m for name, m in model.named_modules() if name.rsplit(".", 1)[-1] in _PROJ_NAMES)
+
+
+def _projection_kind(model):
+    """ "16bit": all projections hold plain 16-bit weights, "nf4": bitsandbytes NF4 ones too, "other": anything else."""
+    kind = "16bit"
+    for base in _projections(model):
         while hasattr(base, "base_layer"):
             base = base.base_layer
         # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
         if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
             getattr(type(base), "weight", None), property
         ):
-            return False
+            return "other"
         weight = getattr(base, "weight", None)
-        if (
+        state = getattr(weight, "quant_state", None)
+        if state is not None and getattr(state, "quant_type", None) == "nf4":
+            kind = "nf4"
+        elif (
             type(weight) not in (torch.Tensor, torch.nn.Parameter)
             or weight.dtype not in (torch.float16, torch.bfloat16)
-            or getattr(weight, "quant_state", None) is not None
+            or state is not None
         ):
-            return False
-    return True
+            return "other"
+    return kind
 
 
 class rl_generation:
@@ -357,7 +388,7 @@ class eager_scope:
 class plan_scope:
     """Per-thread: the decode plan ("graph" / "eager") Unsloth's generate() chose for the call it runs."""
 
-    __slots__ = ("plan", "_saved", "stage_prefill")
+    __slots__ = ("plan", "_saved", "stage_prefill", "_call")
 
     def __init__(
         self,
@@ -370,11 +401,78 @@ class plan_scope:
     def __enter__(self):
         self._saved = getattr(_TLS, "plan", None), getattr(_TLS, "stage_prefill", False)
         _TLS.plan, _TLS.stage_prefill = self.plan, self.stage_prefill
+        # What the host has read of this generate() call's inputs: position_bound(), full_mask().
+        self._call, _TLS.call = getattr(_TLS, "call", None), {}
         return self
 
     def __exit__(self, *exc):
         _TLS.plan, _TLS.stage_prefill = self._saved
+        _TLS.call = self._call
         return False
+
+
+def _known(name, model, tensor, single, step, read):
+    """What a generate() call read of its inputs, carried forward while rows grow one token per step: a read per token
+    makes Python wait for the GPU. None (reads again) on any other step, and outside generate()."""
+    call = getattr(_TLS, "call", None)
+    if call is None:
+        return None
+    # Per model: an assistant model can run inside this call.
+    key, rows, width = (name, id(model)), tensor.shape[0], tensor.shape[-1]
+    seen = call.get(key)
+    if single and seen is not None and seen[0] == rows and 0 <= width - seen[1] <= 1:
+        value = seen[2] + step * (width - seen[1])
+        call[key] = rows, width, value
+        return value
+    call[key] = rows, width, read()
+    return None
+
+
+def position_bound(model, position_ids, single):
+    """One past the largest last position of a generate() step (single: of one token)."""
+    return _known(
+        "positions", model, position_ids, single, 1, lambda: int(position_ids[..., -1].max()) + 1
+    )
+
+
+def full_mask(model, attention_mask, single):
+    """Whether a generate() step's 2D mask has no padding: new tokens only add ones."""
+    full = _known(
+        "full", model, attention_mask, single, 0, lambda: int((attention_mask == 1).all())
+    )
+    return None if full is None else bool(full)
+
+
+def step_positions(position_ids):
+    """One past the largest position of a decode step, read on the host unless generate() knows it."""
+    end = getattr(position_ids, "_unsloth_position_end", None)
+    return int(position_ids.max()) + 1 if end is None else end
+
+
+def step_sdpa_mask(
+    attention_mask,
+    input_shape,
+    inputs_embeds,
+    past_length,
+    sliding_window = None,
+):
+    """_prepare_4d_causal_attention_mask_for_sdpa of a decode step, without its host read where full_mask() knows."""
+    from . import _attn_mask_compat as compat
+
+    full = getattr(attention_mask, "_unsloth_full", None)
+    length = input_shape[-1] + past_length
+    if full is None or input_shape[-1] != 1:
+        return compat._prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask, input_shape, inputs_embeds, past_length, sliding_window = sliding_window
+        )
+    if full and (sliding_window is None or length < sliding_window):
+        return None
+    dtype = inputs_embeds.dtype
+    converter = compat.AttentionMaskConverter(is_causal = True, sliding_window = sliding_window)
+    mask = converter.to_4d(attention_mask, 1, dtype = dtype, key_value_length = length)
+    if mask.device.type in ("cuda", "xpu"):
+        mask = converter._unmask_unattended(mask, min_dtype = torch.finfo(dtype).min)
+    return mask
 
 
 def call_plan():
@@ -441,14 +539,31 @@ _CLAIM_LOCK = threading.Lock()
 _STREAM_POOL_TRIES = 64
 
 
+# Per device, the streams captured on so far, as torch.cuda.Stream arguments (not objects: a stream may hold its claim).
+_CAPTURED_ON = {}
+
+
 def capture_stream(claim, device = None):
-    """A stream no other live claim holds; high priority first (torch.cuda.graph() uses the default pool)."""
+    """A stream no other live claim holds, if possible one whose graph is gone: torch keeps the BLAS workspaces of
+    every stream used once (8 MB on NVIDIA, 32 MB and more on ROCm), so a new stream per capture adds up.
+    New ones: high priority first (torch.cuda.graph() uses the default pool)."""
+    index = torch.cuda._utils._get_device_index(device, optional = True)
     with _CLAIM_LOCK:
         used = {i for other in list(_CLAIMS) for i in other.ids}
+        known = _CAPTURED_ON.setdefault(index, {})
+        for pointer, arguments in known.items():
+            if pointer not in used:
+                claim.ids.append(pointer)
+                _CLAIMS.add(claim)
+                return torch.cuda.Stream(**arguments)
         for priority in (-1, 0):
             for _ in range(_STREAM_POOL_TRIES):
-                stream = torch.cuda.Stream(device = device, priority = priority)
+                stream = torch.cuda.Stream(device = index, priority = priority)
                 if stream.cuda_stream not in used:
+                    known[stream.cuda_stream] = {
+                        name: getattr(stream, name)
+                        for name in ("stream_id", "device_index", "device_type")
+                    }
                     claim.ids.append(stream.cuda_stream)
                     _CLAIMS.add(claim)
                     return stream
@@ -1683,8 +1798,8 @@ def decode_step(
     )
     bound = getattr(position_ids, "_unsloth_position_bound", None)
     if bound is None:
-        # Caller-supplied positions can exceed the KV length: one host read, as the eager step does.
-        bound = int(position_ids.max()) + 1
+        # Caller-supplied positions can exceed the KV length.
+        bound = step_positions(position_ids)
     if bound > rope_len:
         state.eager_steps += 1
         state.generation_epoch = -1
@@ -1903,7 +2018,8 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                stream = capture_stream(StreamClaim())
+                claim = StreamClaim()  # held while the graph below lives
+                stream = capture_stream(claim)
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()
                 with torch.inference_mode(inference), torch.cuda.stream(stream):

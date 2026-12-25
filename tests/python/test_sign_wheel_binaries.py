@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import io
 import struct
 import sys
 import zipfile
@@ -370,7 +371,27 @@ class TestTheWorkflowUsesTheProcedureTheDesktopReleaseUses:
     def test_the_published_set_is_checked_before_signing(self, text):
         """A short matrix leg would otherwise publish a wheelhouse missing an interpreter,
         which reads downstream as 'no wheel for this Python' rather than as a failed build."""
-        assert "expected 5 wheels" in text
+        assert "expected 9 wheels" in text
+
+
+def test_the_pandas_copy_changes_only_its_version():
+    path = SIGNER_PY.with_name("pandas_for_woa.py")
+    spec = importlib.util.spec_from_file_location("_pandas_for_woa", path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    info, data = "pandas-3.1.2.dist-info", io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("pandas/_libs/indexing.pyd", b"MZ library")
+        z.writestr(f"{info}/METADATA", "Name: pandas\nVersion: 3.1.2\nRequires-Dist: numpy\n")
+        z.writestr(f"{info}/RECORD", "old\n")
+    with zipfile.ZipFile(io.BytesIO(tool.as_post1(data.getvalue(), "3.1.2"))) as z:
+        files = {name: z.read(name) for name in z.namelist()}
+    info = "pandas-3.1.2.post1.dist-info"
+    assert set(files) == {"pandas/_libs/indexing.pyd", f"{info}/METADATA", f"{info}/RECORD"}
+    assert files["pandas/_libs/indexing.pyd"] == b"MZ library"
+    assert b"\nVersion: 3.1.2.post1\nRequires-Dist: numpy\n" in files[f"{info}/METADATA"]
+    rows = files[f"{info}/RECORD"].decode().splitlines()
+    assert len(rows) == 3 and rows[-1] == f"{info}/RECORD,," and "indexing.pyd,sha256=" in rows[0]
 
 
 def test_check_names_what_is_still_unsigned(mod, tmp_path, capsys):
