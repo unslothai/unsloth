@@ -735,26 +735,61 @@ def test_torch_compile_does_not_keep_the_decoded_weights(route):
     assert out == [True, 0, True, True, decoded]
 
 
-def test_a_compiled_gpu_model_keeps_its_decoded_weights_while_there_is_room():
+def test_a_compiled_gpu_model_keeps_its_decoded_weights_unless_the_gpu_gets_full():
+    """GB: the card, free after the load, the packed 4-bit layers. The first is a 7B model on a 32 GB card."""
+    cases = {
+        (32, 28, 3.5): "keep",
+        (24, 20, 3.5): "keep",
+        (8, 5.7, 1.0): "keep",
+        (100, 55, 10): "keep",
+        (100, 54, 10): "twice",
+        (16, 12, 3.5): "twice",
+    }
     out = run(
         """
         assert shim.install()
-        import torch
+        import os, torch
         from bitsandbytes.autograd import _functions as M
-        free, held = [0], [0]
-        torch.cuda.mem_get_info = lambda index: (free[0], 100)
-        torch.cuda.memory_reserved = torch.cuda.memory_allocated = lambda index: held[0]
+        class Layer:
+            is_cuda, device = True, torch.device("cuda", 0)
+            def __init__(self, gb): self.weight, self.bytes = self, int(gb * 2**30)
+            numel, element_size = lambda self: self.bytes, lambda self: 1
+        class Other(Layer): device = torch.device("cuda", 1)
+        now = {}
+        torch.cuda.mem_get_info = lambda index: (int((now["free"] - 2) * 2**30), int(now["total"] * 2**30))
+        torch.cuda.memory_reserved, torch.cuda.memory_allocated = lambda index: 5 * 2**30, lambda index: 3 * 2**30
         got = []
-        for free[0], held[0] in ((95, 5), (71, 5), (69, 5), (60, 20)):
+        for now["total"], now["free"], packed in json.loads(os.environ["CASES"]):
+            M._ROUTES.clear()
+            layers = [Layer(packed / 2), Layer(packed / 2), Other(50)]
+            M.LAYERS.clear(); M.LAYERS.update(layers)
             got.append(M._compiled_route(0))
+            now["free"] = 0  # a later trace: part of the weights are decoded by now
+            got[-1] = [got[-1], M._compiled_route(0)]
         class Kernel:
             most_rows = staticmethod(lambda index: 512)
         torch.version.hip, M._radeon_kernels = "7.2", lambda: Kernel
         got.append(M._compiled_route(0))
         print("OUT " + json.dumps(got))
+        """,
+        extra_env = {"CASES": json.dumps(list(cases))},
+    )
+    assert out == [[way, way] for way in cases.values()] + ["one step"]
+
+
+def test_the_layers_of_a_model_are_counted_while_it_lives():
+    out = run(
+        """
+        assert shim.install()
+        import gc, bitsandbytes as bnb
+        from bitsandbytes.autograd import _functions as M
+        layers = [bnb.nn.Linear4bit(64, 64), bnb.nn.LinearNF4(64, 64)]
+        got = [len(M.LAYERS)]
+        del layers; gc.collect()
+        print("OUT " + json.dumps(got + [len(M.LAYERS)]))
         """
     )
-    assert out == ["keep", "keep", "twice", "twice", "one step"]
+    assert out == [2, 0]
 
 
 @pytest.mark.parametrize("route", ["room", "no room", "kernel"])
@@ -787,20 +822,20 @@ def test_the_compiled_4bit_step_returns_the_layout_it_announces(route):
     assert out == [[True, True], 64 * 128 * 4 if route == "room" else 0, True, True]
 
 
-def test_decoded_weights_stay_only_while_half_of_the_gpu_is_free():
+def test_decoded_weights_stay_until_the_gpu_gets_full():
     out = run(
         """
         assert shim.install()
         import torch
         from bitsandbytes.autograd import _functions as M
-        W, clock, free, asked = torch.zeros(5, 2, dtype = torch.float16), [100.0], [75], []  # 20 bytes
+        W, clock, free, asked = torch.zeros(5, 2, dtype = torch.float16), [100.0], [40], []  # 20 bytes
         M.time = type("T", (), {"monotonic": staticmethod(lambda: clock[0])})
         torch.cuda.mem_get_info = lambda device: (asked.append(1), (free[0], 100))[1]
         torch.cuda.memory_reserved, torch.cuda.memory_allocated = lambda device: 30, lambda device: 10
-        got = [M._room_to_keep(W) for _ in range(4)]  # 95 of 100 free: 45 above the half, two weights
-        clock[0], free[0] = 101.0, 40
+        got = [M._room_to_keep(W) for _ in range(4)]  # 60 of 100 free: 45 above the 15 that stay free, two weights
+        clock[0], free[0] = 101.0, 14
         got.append(M._room_to_keep(W))
-        clock[0], free[0] = 102.0, 50
+        clock[0], free[0] = 102.0, 15
         got.append(M._room_to_keep(W))
         print("OUT " + json.dumps([got, len(asked)]))
         """
