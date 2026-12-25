@@ -84,7 +84,7 @@ export function MainThreadBridge() {
 }
 
 const useSideChatRunningStore = create<{
-  running: Record<string, { chat: string; running: boolean }>;
+  running: Record<string, { chat: string; running: boolean; stop: () => void }>;
 }>(() => ({ running: {} }));
 
 export function useSideChatRunning(chat: string): boolean {
@@ -93,13 +93,22 @@ export function useSideChatRunning(chat: string): boolean {
   );
 }
 
+export function stopSideChats(chat: string): void {
+  for (const entry of Object.values(useSideChatRunningStore.getState().running))
+    if (entry.chat === chat && entry.running) entry.stop();
+}
+
 function SideChatLink({ tabId, chat }: { tabId: string; chat: string }) {
+  const aui = useAui();
   const running = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
     useSideChatRunningStore.setState((state) => ({
-      running: { ...state.running, [tabId]: { chat, running } },
+      running: {
+        ...state.running,
+        [tabId]: { chat, running, stop: () => aui.thread().cancelRun() },
+      },
     }));
-  }, [tabId, chat, running]);
+  }, [aui, tabId, chat, running]);
   useEffect(
     () => () =>
       useSideChatRunningStore.setState((state) => {

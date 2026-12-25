@@ -1460,7 +1460,9 @@ def format_and_template_dataset(
             warnings.append("Dataset already in standard VLM messages format")
 
         try:
-            require_own_message_images(dataset)
+            require_own_message_images(
+                dataset, videos_checked = vlm_structure["format"] in ("vlm_messages", "video_text")
+            )
         except Exception as e:
             errors.append(f"Failed to read the images of VLM messages rows: {e}")
             return {

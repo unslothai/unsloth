@@ -609,6 +609,9 @@ class _Stripper(HTMLParser):
 
 
 def _html(raw: str) -> list[Page]:
+    from ..inference._html_to_md import _place_streamed_parts
+
+    raw = _place_streamed_parts(raw)
     parser = _Stripper(len(raw))
     parser.feed(raw)
     parser.close()
@@ -1479,7 +1482,7 @@ def _docx_blocks(element, parent):
 
 
 def _docx_math_text(element) -> str:
-    # Mirrored by docxMathText in the frontend's attachment-content.ts.
+    # Mirrored by docxMathText in the frontend's office-math.ts; PowerPoint slides pass ElementTree nodes.
     tag = element.tag
     if tag in _DOCX_SKIP_RUNS_UNDER or _docx_placeholder(element):
         return ""
@@ -1538,13 +1541,13 @@ def _docx_math_text(element) -> str:
     if name == "d":
         return (
             prop("begChr", "(")
-            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.iterchildren(_M + "e"))
+            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.findall(_M + "e"))
             + prop("endChr", ")")
         )
     if name in _DOCX_MATH_ROWS:
         child, sep = _DOCX_MATH_ROWS[name]
-        return sep.join(_docx_math_text(c) for c in element.iterchildren(_M + child))
-    return "".join(_docx_math_text(child) for child in element.iterchildren("*"))
+        return sep.join(_docx_math_text(c) for c in element.findall(_M + child))
+    return "".join(_docx_math_text(child) for child in element.findall("*"))
 
 
 def _docx_checkbox(field) -> str:

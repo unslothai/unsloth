@@ -1150,6 +1150,9 @@ def _is_file_entry(entry: object) -> bool:
     )
 
 
+_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:\d+(?=\n__IMAGES__:|\Z)")
+
+
 def _strip_images_sentinel(result: str) -> str:
     """Validated envelopes only; every one is stripped, and cut once so long MCP output stays linear."""
     marker = "\n__IMAGES__:"
@@ -1254,7 +1257,7 @@ def strip_result_for_model(
     if tool_name is None or tool_name.startswith(_MCP_TOOL_PREFIX):
         result = _strip_mcp_ui_suffix(result)
     if tool_name is None or tool_name in _FILE_SENTINEL_TOOLS:
-        result = _strip_files_sentinel(result)
+        result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
         result = _strip_images_sentinel(result)
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
@@ -1531,6 +1534,7 @@ class ToolLoopController:
         # Replies in a row that only asked for tools that do not exist, and the last one counted.
         self._wrong_name_replies = 0
         self._wrong_name_batch: int | None = -1
+        self._refused_batch = self._ended_by_refusal = False
         self._batch_names_a_tool = False
         self._force_final_answer = False
         # What each call has brought so far, and how many calls in a row only failed as before.
@@ -1557,8 +1561,13 @@ class ToolLoopController:
         """The latest batch asked for a missing tool and the model may still call the right one."""
         return self._wrong_name_batch == self._batch_start and not self._force_final_answer
 
+    @property
+    def refused_unasked(self) -> bool:
+        """The latest batch asked for what nobody could allow while it still had tools."""
+        return self._refused_batch
+
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
-        self._awaiting_user = False
+        self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
         self._batch_start = len(self._history)
         self._batch_names_a_tool = any(
             self.resolved_tool_name((call.get("function") or {}).get("name"))
@@ -1908,6 +1917,9 @@ class ToolLoopController:
         if not stale_search and outcome not in self._outcomes:
             self._outcomes.add(outcome)
             self._failed_again = self._nothing_new = 0
+            if self._ended_by_refusal:
+                # New in the same reply as the last refusal.
+                self._force_final_answer = self._ended_by_refusal = False
         else:
             self._nothing_new += 1
             self._failed_again += stale_search or (failed and not decision.waited)
@@ -1998,6 +2010,17 @@ class ToolLoopController:
                 self._asked_user = True
         return completion
 
+    def record_refusal(self, reason: str | None) -> None:
+        """With nobody to approve, each unattended refusal counts as a failure; enough end the run."""
+        from state.tool_approvals import DECISION_UNATTENDED
+
+        if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
+            return
+        self._refused_batch = True
+        self._failed_again += 1
+        self._ended_by_refusal = self._failed_again >= _SAME_FAILURES
+        self._force_final_answer = self._ended_by_refusal
+
     def picture_not_shown(self, decision: ToolCallDecision, shown_tool: str) -> None:
         """Lets the call run again; only once if another tool's picture, which can repeat, took its place."""
         if shown_tool != "view_image":
@@ -2051,6 +2074,9 @@ class ToolLoopController:
 
     def record_noop(self, decision: ToolCallDecision) -> ToolCallCompletion:
         """Record a controller no-op without creating visible tool output."""
+        together = self._batch_start is not None and any(
+            call.key == decision.key for call in self._history[self._batch_start :]
+        )
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -2061,7 +2087,8 @@ class ToolLoopController:
         )
         result = decision.noop_result
         if decision.action == "duplicate":
-            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + 1
+            # Twice in one reply: the model has not seen the first one's result, so it ignored nothing.
+            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + (not together)
             self._duplicate_noop_counts[decision.key] = duplicate_count
             if duplicate_count >= self._duplicate_noop_limit:
                 self._force_final_answer = True

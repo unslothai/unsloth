@@ -275,7 +275,9 @@ def _sdpa_child_store() -> Any:
     if not _SDPA_CHILD_STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _SDPA_CHILD_STORE.append(Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES))
+            _SDPA_CHILD_STORE.append(
+                Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES, quant_sources = False)
+            )
         except Exception:  # noqa: BLE001
             _SDPA_CHILD_STORE.append(None)
     return _SDPA_CHILD_STORE[0]

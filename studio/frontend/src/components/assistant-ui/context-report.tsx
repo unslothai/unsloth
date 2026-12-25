@@ -79,11 +79,9 @@ export function ContextPanel({
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const incognito = useChatRuntimeStore((s) => s.incognito);
   const temporary = incognito || (remoteId && isThreadIncognito(remoteId));
-  const [memoryRevision, setMemoryRevision] = useState(0);
   return (
     <>
       <PanelUsage
-        key={memoryRevision}
         cloud={cloud}
         renderUsage={renderUsage}
         compactAt={compactAt}
@@ -99,10 +97,6 @@ export function ContextPanel({
           threadId={remoteId}
           contextLength={memoryContextLength}
           connection={memoryConnection}
-          onChange={() => {
-            useContextReportStore.getState().setBreakdown(null, null);
-            setMemoryRevision((revision) => revision + 1);
-          }}
         />
       ) : (
         <p className="border-t border-border/60 pt-2.5 text-xs text-muted-foreground">

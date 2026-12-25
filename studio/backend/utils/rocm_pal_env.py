@@ -119,6 +119,28 @@ def apply_windows_rocm_copy_serialize_default(
         return None
 
 
+def apply_linux_shared_ram_copy_default() -> bool:
+    """The default of ``unsloth/_rocm_shared_ram_copies.py`` (Ryzen AI under Linux) for this process and its children.
+    Loaded by path: importing unsloth loads torch. Never raises."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("unsloth")
+        for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
+            path = os.path.join(folder, "_rocm_shared_ram_copies.py")
+            if os.path.isfile(path):
+                file_spec = importlib.util.spec_from_file_location(
+                    "_unsloth_rocm_shared_ram_copies", path
+                )
+                module = importlib.util.module_from_spec(file_spec)
+                file_spec.loader.exec_module(module)
+                return module.install()
+    except Exception:  # noqa: BLE001 - a startup default must never stop the server
+        pass
+    return False
+
+
 def apply_windows_rocm_runtime_defaults(
     environ: Optional[MutableMapping[str, str]] = None,
     *,

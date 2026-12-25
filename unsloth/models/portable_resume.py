@@ -1074,12 +1074,12 @@ def as_named_state(
     named = _named_from_positional(model, inner, state_dict)
     shapes = {n: tuple(p.shape) for n, p in _named_parameters(model)}
     eps = {n: g.get("eps", 1e-8) for g in named["param_groups"] for n in g["params"]}
-    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer
+    from .fsdp2_bnb_optim import ONE_STATE_NAMES, is_local_shard_bnb_optimizer
 
-    # bitsandbytes Lion (state1 only) and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
+    # One-state bitsandbytes optimizers and AdEMAMix (state1 holds both EMAs) keep their own keys, not Adam's.
     adam = not (
         is_local_shard_bnb_optimizer(inner)
-        and getattr(inner, "optimizer_name", None) in ("lion", "ademamix")
+        and getattr(inner, "optimizer_name", None) in (*ONE_STATE_NAMES, "ademamix")
     )
     stepped_on = _recorded_ademamix_layout(state_dict) or next(
         (getattr(p, "_local_tensor", p).device for g in inner.param_groups for p in g["params"]),
