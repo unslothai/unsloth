@@ -1148,7 +1148,7 @@ _H3_GATE_CODES = (
 
 @probe
 def probe_h3_video_attention(p: GpuProfile) -> dict:
-    """H3 video's default load (Auto attention, speed on, hosted INT8 denoiser, no adapters): does Auto race INT8
+    """H3 video's default load (Auto attention, speed on, hosted INT8 denoiser): does Auto race INT8
     attention (and with which exact start), and which SDPA backend the strided processor runs."""
     keys = (
         "minimax-h3.int8_attn_auto",
@@ -1180,7 +1180,6 @@ def probe_h3_video_attention(p: GpuProfile) -> dict:
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = False,
         capability = cuda_capability("cuda:0"),
     )
     on = gate.auto or gate.forced
@@ -2826,7 +2825,6 @@ def _h3_video_default_gate(p: GpuProfile):
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = bool(fields["loras"].default),
         capability = capability,
     )
     return gate, capability
