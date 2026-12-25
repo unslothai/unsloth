@@ -61,13 +61,21 @@ class SandwichDecoderLayer(torch.nn.Module):
         self.up = torch.nn.ParameterList([bf16(n, hidden) for n in (inner, inner, per_layer)])
         self.down = torch.nn.ParameterList([bf16(hidden, n) for n in (inner, per_layer)])
         self.scalar = bf16(1)
+        # One LoRA pair behind the attention and one behind the MLP: their sums join the norm kernels.
+        self.lora_a = torch.nn.ParameterList([bf16(16, n) for n in (hidden, inner)])
+        self.lora_b = torch.nn.ParameterList([bf16(hidden, 16) for _ in range(2)])
 
-    def forward(self, x, attention, per_layer):
+    def forward(self, x, attention, per_layer, adapter):
         linear, gelu = torch.nn.functional.linear, torch.nn.functional.gelu
+        if adapter:
+            attention = attention + linear(linear(x, self.lora_a[0]), self.lora_b[0])
         x = x + _norm(attention, self.norms[0])
         h = _norm(x, self.norms[1])
         h = gelu(linear(h, self.up[0]), approximate = "tanh") * linear(h, self.up[1])
-        x = x + _norm(linear(h, self.down[0]), self.norms[2])
+        down = linear(h, self.down[0])
+        if adapter:
+            down = down + linear(linear(h, self.lora_a[1]), self.lora_b[1])
+        x = x + _norm(down, self.norms[2])
         h = gelu(linear(x, self.up[2]), approximate = "tanh") * per_layer
         return (x + _norm(linear(h, self.down[1]), self.norms[3])) * self.scalar
 
@@ -75,6 +83,7 @@ class SandwichDecoderLayer(torch.nn.Module):
 def _sum_blocks(
     monkeypatch,
     M,
+    adapter,
     grad,
     rows = 8,
     tokens = 160,
@@ -87,8 +96,10 @@ def _sum_blocks(
     from torch._inductor.runtime import triton_heuristics
     from torch._inductor.runtime.hints import DeviceProperties, ReductionHint
 
-    if not hasattr(inductor_config, "cpu_backend"):
-        pytest.skip("this torch writes no Triton code for CPU tensors")
+    # A torch that renames any of this must fail here, not skip: the fix hangs on the same code.
+    assert hasattr(inductor_config, "cpu_backend") and hasattr(
+        inductor_config, "dynamic_scale_rblock"
+    )
     written = []
 
     def stop(self):
@@ -110,7 +121,7 @@ def _sum_blocks(
         torch.zeros(rows, tokens, width, dtype = torch.bfloat16) for width in (1536, 1536, 256)
     )
     with torch.set_grad_enabled(grad), pytest.raises(_Generated):
-        compiled(layer, x.requires_grad_(grad), attention.requires_grad_(grad), per_layer)
+        compiled(layer, x.requires_grad_(grad), attention.requires_grad_(grad), per_layer, adapter)
     torch._dynamo.reset()
     device = dict(
         type = "cuda",
@@ -173,26 +184,32 @@ def _sizes(kernels):
     return {config[0]["R0_BLOCK"] for kernel in kernels for config in kernel[:-1]}
 
 
-def test_policy_and_reference_graphs_sum_norms_in_the_same_blocks(monkeypatch):
+def test_every_pass_of_a_layer_sums_its_norms_in_the_same_blocks(monkeypatch):
+    """adapter + gradients: the training pass. adapter, no gradients: the first pass of a checkpointed layer and GRPO's
+    old log-probabilities. No adapter, no gradients: the reference of DPO, KTO and GRPO's KL term."""
     monkeypatch.delenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", raising = False)
     M = _installed(monkeypatch, "_ublock_sum_blocks_on")
-    policy = _sum_blocks(monkeypatch, M, grad = True)
-    reference = _sum_blocks(monkeypatch, M, grad = False)
-    assert len(policy) == len(reference) >= 2
-    assert policy == reference
+    passes = {
+        (adapter, grad): _sum_blocks(monkeypatch, M, adapter, grad)
+        for adapter in (True, False)
+        for grad in (True, False)
+    }
+    training = passes[True, True]
+    assert len(training) >= 2
+    assert all(kernels == training for kernels in passes.values()), passes
     # One size per kernel and none added by a timing run: two runs of one script round alike.
-    assert all(len(kernel) == 2 and kernel[-1] is False for kernel in policy + reference)
+    assert all(len(kernel) == 2 and kernel[-1] is False for kernel in training)
 
 
 def test_opt_out_leaves_the_block_size_to_inductor(monkeypatch):
     monkeypatch.setenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "0")
     M = _installed(monkeypatch, "_ublock_sum_blocks_off")
     assert "dynamic_scale_rblock" not in M._COMPILE_OPTIONS
-    assert _sizes(_sum_blocks(monkeypatch, M, grad = True)) == {1024, 2048}
+    assert _sizes(_sum_blocks(monkeypatch, M, adapter = True, grad = True)) == {1024, 2048}
 
 
 def test_kernels_outside_our_regions_keep_inductors_choice(monkeypatch):
     monkeypatch.delenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", raising = False)
     M = _installed(monkeypatch, "_ublock_sum_blocks_other")
     M._COMPILE_OPTIONS.pop("dynamic_scale_rblock", None)
-    assert _sizes(_sum_blocks(monkeypatch, M, grad = True)) == {1024, 2048}
+    assert _sizes(_sum_blocks(monkeypatch, M, adapter = True, grad = True)) == {1024, 2048}
