@@ -8,7 +8,6 @@ from .family_profile import profile_table as _profile_table  # noqa: E402
 
 FAMILY_FACTORS = _profile_table("preview_factors")
 
-# One matrix row per line: without this marker the formatter gives every number its own line.
 # fmt: off
 FACTORS: dict = {
     "flux1": {
