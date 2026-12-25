@@ -357,7 +357,7 @@ class eager_scope:
 class plan_scope:
     """Per-thread: the decode plan ("graph" / "eager") Unsloth's generate() chose for the call it runs."""
 
-    __slots__ = ("plan", "_saved", "stage_prefill")
+    __slots__ = ("plan", "_saved", "stage_prefill", "_call")
 
     def __init__(
         self,
@@ -370,11 +370,78 @@ class plan_scope:
     def __enter__(self):
         self._saved = getattr(_TLS, "plan", None), getattr(_TLS, "stage_prefill", False)
         _TLS.plan, _TLS.stage_prefill = self.plan, self.stage_prefill
+        # What the host has read of this generate() call's inputs: position_bound(), full_mask().
+        self._call, _TLS.call = getattr(_TLS, "call", None), {}
         return self
 
     def __exit__(self, *exc):
         _TLS.plan, _TLS.stage_prefill = self._saved
+        _TLS.call = self._call
         return False
+
+
+def _known(name, model, tensor, single, step, read):
+    """What a generate() call read of its inputs, carried forward while rows grow one token per step: a read per token
+    makes Python wait for the GPU. None (reads again) on any other step, and outside generate()."""
+    call = getattr(_TLS, "call", None)
+    if call is None:
+        return None
+    # Per model: an assistant model can run inside this call.
+    key, rows, width = (name, id(model)), tensor.shape[0], tensor.shape[-1]
+    seen = call.get(key)
+    if single and seen is not None and seen[0] == rows and 0 <= width - seen[1] <= 1:
+        value = seen[2] + step * (width - seen[1])
+        call[key] = rows, width, value
+        return value
+    call[key] = rows, width, read()
+    return None
+
+
+def position_bound(model, position_ids, single):
+    """One past the largest last position of a generate() step (single: of one token)."""
+    return _known(
+        "positions", model, position_ids, single, 1, lambda: int(position_ids[..., -1].max()) + 1
+    )
+
+
+def full_mask(model, attention_mask, single):
+    """Whether a generate() step's 2D mask has no padding: new tokens only add ones."""
+    full = _known(
+        "full", model, attention_mask, single, 0, lambda: int((attention_mask == 1).all())
+    )
+    return None if full is None else bool(full)
+
+
+def step_positions(position_ids):
+    """One past the largest position of a decode step, read on the host unless generate() knows it."""
+    end = getattr(position_ids, "_unsloth_position_end", None)
+    return int(position_ids.max()) + 1 if end is None else end
+
+
+def step_sdpa_mask(
+    attention_mask,
+    input_shape,
+    inputs_embeds,
+    past_length,
+    sliding_window = None,
+):
+    """_prepare_4d_causal_attention_mask_for_sdpa of a decode step, without its host read where full_mask() knows."""
+    from . import _attn_mask_compat as compat
+
+    full = getattr(attention_mask, "_unsloth_full", None)
+    length = input_shape[-1] + past_length
+    if full is None or input_shape[-1] != 1:
+        return compat._prepare_4d_causal_attention_mask_for_sdpa(
+            attention_mask, input_shape, inputs_embeds, past_length, sliding_window = sliding_window
+        )
+    if full and (sliding_window is None or length < sliding_window):
+        return None
+    dtype = inputs_embeds.dtype
+    converter = compat.AttentionMaskConverter(is_causal = True, sliding_window = sliding_window)
+    mask = converter.to_4d(attention_mask, 1, dtype = dtype, key_value_length = length)
+    if mask.device.type in ("cuda", "xpu"):
+        mask = converter._unmask_unattended(mask, min_dtype = torch.finfo(dtype).min)
+    return mask
 
 
 def call_plan():
@@ -1700,8 +1767,8 @@ def decode_step(
     )
     bound = getattr(position_ids, "_unsloth_position_bound", None)
     if bound is None:
-        # Caller-supplied positions can exceed the KV length: one host read, as the eager step does.
-        bound = int(position_ids.max()) + 1
+        # Caller-supplied positions can exceed the KV length.
+        bound = step_positions(position_ids)
     if bound > rope_len:
         state.eager_steps += 1
         state.generation_epoch = -1

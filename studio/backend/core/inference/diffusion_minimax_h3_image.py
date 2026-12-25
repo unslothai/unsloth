@@ -43,6 +43,7 @@ from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_fast_load import mapped_upload
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
@@ -7833,7 +7834,8 @@ def _place_text_encoder(
     if stager is not None and plan.placement in (PLACE_RESIDENT, PLACE_SEQUENTIAL):
         stager.move(encoder)
     if plan.placement == PLACE_RESIDENT:
-        encoder.to(device)
+        with mapped_upload([encoder], device, logger = logger):
+            encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
         layers = encoder.model.language_model.layers
         # the parked pieces make room on the first card only
@@ -8786,7 +8788,8 @@ def load_minimax_h3_image_pipeline(
         )
     _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     if plan.placement != PLACE_SEQUENTIAL:
-        vae.to(device)
+        with mapped_upload([vae], device, logger = logger):
+            vae.to(device)
     if plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
         transformer.to(device)
     elif plan.placement == PLACE_SEQUENTIAL:
