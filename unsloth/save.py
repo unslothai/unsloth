@@ -8121,10 +8121,13 @@ def _unsloth_save_lora_gguf(
     try:
         save_lora_to_custom_dir(model, tokenizer, lora_dir)
 
-        # Written without llama.cpp's converter, which needs the base's packed experts (lora_gguf.py).
+        # Written without llama.cpp's converter: DeepSeek-V4.1's needs the base's packed experts (lora_gguf.py),
+        # NemoChonk's the release's Mistral format base (gguf_adapter.py).
         config = getattr(model, "config", None)
+        is_nemochonk = getattr(config, "model_type", None) == "nemochonk"
         config = getattr(config, "text_config", None) or config
-        direct = str(getattr(config, "model_type", "")).startswith("deepseek_v41")
+        is_deepseek = str(getattr(config, "model_type", "")).startswith("deepseek_v41")
+        direct = is_deepseek or is_nemochonk
         converter = None
         if not direct or importlib.util.find_spec("gguf") is None:
             # Ensure a full llama.cpp checkout, which ships convert_lora_to_gguf.py: a prebuilt install or a reused CWD copy carries binaries but not the script.
@@ -8147,7 +8150,6 @@ def _unsloth_save_lora_gguf(
         partial_gguf = _partial_gguf_path(out_gguf)
         scratch_dir = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-adapter-")
         inkling2 = is_inkling2_config(getattr(model, "config", None))
-        is_nemochonk = getattr(getattr(model, "config", None), "model_type", None) == "nemochonk"
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
@@ -8182,21 +8184,19 @@ def _unsloth_save_lora_gguf(
                 if converter is None
                 else use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py"))
             )
-            from .models.deepseek_v41.lora_gguf import write_deepseek_v41_lora_gguf
-
-            with local_gguf:
-                pairs = write_deepseek_v41_lora_gguf(
-                    converter_input, model.config, partial_gguf, outtype, name = model_name
-                )
-            print(f"Unsloth: {pairs} LoRA pairs written.")
-        elif is_nemochonk:
-            # llama.cpp's LoRA converter needs the release's Mistral format base; the mapping is written directly.
-            print(f"Unsloth: Converting LoRA adapter at '{lora_dir}' to GGUF -> '{out_gguf}'")
-            from .models.nemochonk.gguf_adapter import adapter_to_gguf
-            with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
-                adapter_to_gguf(
-                    converter_input, partial_gguf, model.config, model = model, outtype = outtype
-                )
+            if is_nemochonk:
+                from .models.nemochonk.gguf_adapter import adapter_to_gguf
+                with local_gguf:
+                    adapter_to_gguf(
+                        converter_input, partial_gguf, model.config, model = model, outtype = outtype
+                    )
+            else:
+                from .models.deepseek_v41.lora_gguf import write_deepseek_v41_lora_gguf
+                with local_gguf:
+                    pairs = write_deepseek_v41_lora_gguf(
+                        converter_input, model.config, partial_gguf, outtype, name = model_name
+                    )
+                print(f"Unsloth: {pairs} LoRA pairs written.")
         else:
             cmd = [
                 sys.executable,

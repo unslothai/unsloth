@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
 import { backgroundTaskLabel } from "../background-task-text.ts";
 import { formatMcpToolName } from "../utils/mcp-tool-name.ts";
 import { lineCounts } from "./chat-edits.ts";
 import { TASK_LIST_TOOL } from "./task-list.ts";
 
-export type ActivityState = "running" | "done" | "failed" | "stopped";
+export type ActivityState =
+  | "running"
+  | "done"
+  | "failed"
+  | "denied"
+  | "stopped";
 
 export type ActivityKind =
   | "search"
@@ -304,7 +310,13 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       part: index,
       tool: part.toolName,
       ...describeCall(part.toolName, part.args, part.result),
-      state: pending ? waiting : failed(part) ? "failed" : "done",
+      state: approvalOutcomeOf(part)
+        ? "denied"
+        : pending
+          ? waiting
+          : failed(part)
+            ? "failed"
+            : "done",
     };
     known.set(part, item);
     items.push(item);
@@ -440,6 +452,12 @@ function failure(item: Line, tr: ActivityTranslate): string {
 function sentence(item: Line, tr: ActivityTranslate): string {
   const { kind, subject, action, state } = item;
   if (state === "failed") return failure(item, tr);
+  if (state === "denied")
+    return tr("denied", {
+      subject:
+        subject ||
+        (kind === "python" ? "Python" : humanToolName(item.tool ?? kind)),
+    });
   if (!subject && item.tool && NEEDS_SUBJECT.has(kind))
     return tr(state === "running" ? "tool.running" : "tool.done", {
       subject: humanToolName(item.tool),

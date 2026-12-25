@@ -8544,8 +8544,8 @@ def _refuse_bnb_optimizer_instance(optimizer):
     if _is_bnb_optimizer_class(type(inner)):
         raise ValueError(
             f"Unsloth: native FSDP2 shards parameters as DTensors, which bitsandbytes' optimizers cannot "
-            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion and AdEMAMix step "
-            "local shards). "
+            f"step (got a {type(inner).__name__}; only bitsandbytes Adam / AdamW, Lion, AdEMAMix, "
+            "SGD, RMSprop and Adagrad step local shards). "
             "Build a torch optimizer (torch.optim.AdamW over "
             "`unsloth.models.fsdp2_native.split_param_groups(...)`), or let the Trainer build it with "
             "optim = 'adamw_8bit'."
