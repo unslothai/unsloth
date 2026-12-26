@@ -949,7 +949,7 @@ def seed_chat(token: str) -> str:
 def check_chat_input_is_clear(page, label: str, chat: str) -> None:
     boot(page, f"/chat?thread={chat}")
     page.wait_for_selector("text=The capital of France is Paris.", timeout = SETTLED_MS)
-    editor = page.locator(".aui-thread-composer-dock .unsloth-composer-editor").first
+    editor = page.locator(".aui-thread-composer-dock").get_by_role("textbox").first
     for text in ("one line", "\n".join(f"line {i}" for i in range(9))):
         editor.fill(text)
         settle_stack(page)
@@ -1469,6 +1469,25 @@ def main() -> int:
             page.screenshot(path = str(ART / f"{width}x{height}-indicator.png"))
             context.close()
 
+        chat = seed_chat(session["access_token"])
+        for width, height in CHAT_INPUT_VIEWPORTS[3:4] if SPOT else CHAT_INPUT_VIEWPORTS:
+            phase(f"chat input under the update cards at {width}x{height}")
+            context = browser.new_context(
+                viewport = {"width": width, "height": height}, reduced_motion = "reduce"
+            )
+            context.add_init_script(seed_js)
+            for pattern, payload in (
+                ("**/api/studio/update-status*", UPDATE_STATUS),
+                ("**/api/studio/release-notes*", RELEASE_NOTES),
+                ("**/api/llama/update-status*", LLAMA_STATUS),
+                ("**/api/llama/update-changelog*", LLAMA_CHANGELOG),
+            ):
+                context.route(pattern, stub(payload))
+            page = context.new_page()
+            check_chat_input_is_clear(page, f"{width}x{height}", chat)
+            page.screenshot(path = str(ART / f"{width}x{height}-chat-input.png"))
+            context.close()
+
         if SPOT:
             info(f"{checks[0]} checks, {len(failures)} failed")
             for failure in failures:
@@ -1534,25 +1553,6 @@ def main() -> int:
                 )
             fresh_context.close()
         context.close()
-
-        chat = seed_chat(session["access_token"])
-        for width, height in CHAT_INPUT_VIEWPORTS[3:4] if SPOT else CHAT_INPUT_VIEWPORTS:
-            phase(f"chat input under the update cards at {width}x{height}")
-            context = browser.new_context(
-                viewport = {"width": width, "height": height}, reduced_motion = "reduce"
-            )
-            context.add_init_script(seed_js)
-            for pattern, payload in (
-                ("**/api/studio/update-status*", UPDATE_STATUS),
-                ("**/api/studio/release-notes*", RELEASE_NOTES),
-                ("**/api/llama/update-status*", LLAMA_STATUS),
-                ("**/api/llama/update-changelog*", LLAMA_CHANGELOG),
-            ):
-                context.route(pattern, stub(payload))
-            page = context.new_page()
-            check_chat_input_is_clear(page, f"{width}x{height}", chat)
-            page.screenshot(path = str(ART / f"{width}x{height}-chat-input.png"))
-            context.close()
 
         # The store syncs to the server, so finally restores the previous value, not the default.
         was = read_ui_font_size(session["access_token"])
