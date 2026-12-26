@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""install.ps1 keeps a resident cu130 torch below $Cu130TorchCeiling (exclusive) and studio/setup.ps1
-keeps one inside its inclusive cu130 minor range. Both must name the same top release, and install.sh
-and the Pester copy of the ceiling must match install.ps1, so one bump cannot leave the others behind."""
+"""Bump the cu130 torch ceiling in install.ps1, setup.ps1, install.sh and the Pester copy together."""
 
 import re
 from pathlib import Path

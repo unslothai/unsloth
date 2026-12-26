@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it directly.
+// No app imports, for the node test runner.
 
-// Source resolution; the player pools it down to as many bars as fit.
 export const WAVEFORM_BARS = 240;
 
 export function computePeaks(
@@ -31,12 +30,11 @@ export function computePeaks(
     peaks[bar] = Number.isFinite(peak) ? peak : 0;
   }
   const loudest = Math.max(...peaks);
-  // Below about -60 dBFS everywhere: treat it as silence.
+  // Below about -60 dBFS everywhere is treated as silence.
   if (loudest < 0.001) return peaks.map(() => 0);
   return peaks.map((peak) => Math.min(1, peak / loudest));
 }
 
-/** Max-pools (or repeats) peaks to `count` bars, so a short spike survives the narrowing. */
 export function resamplePeaks(
   peaks: readonly number[],
   count: number,

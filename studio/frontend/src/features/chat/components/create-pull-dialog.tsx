@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import "@/i18n/en/surfaces";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
+import { type TranslationKey, useT } from "@/i18n";
+import { openExternalLink } from "@/lib/open-link";
+import { toast } from "@/lib/toast";
+import { useAuiState } from "@assistant-ui/react";
+import { type ReactNode, useEffect, useState } from "react";
+import {
+  type GitState,
+  createPullRequest,
+  getGitState,
+  getPullTarget,
+  gitCommit,
+  gitPush,
+  gitSwitch,
+} from "../api/project-git-api";
+import { branchNameFor, githubRepository, newPullUrl } from "../lib/git-actions";
+import { type PullKind, usePullStore } from "../stores/pull-request-store";
+import { useFilesProjectTurns } from "./chat-files-menu";
+import { useGitAction, useGitState } from "./git-common";
+import { IdentityForm } from "./git-dock";
+
+export const PULL_KIND_LABEL: Record<PullKind, TranslationKey> = {
+  create: "chatExtras.git.createPr",
+  draft: "chatExtras.git.createDraftPr",
+  manual: "chatExtras.git.manualPr",
+};
+
+type Draft = { title: string; body: string; branch: string; commit: boolean };
+
+async function latest(projectId: string): Promise<GitState> {
+  const { state, refused } = await getGitState(projectId);
+  if (!state) throw refused ?? new Error();
+  return state;
+}
+
+async function send(projectId: string, kind: PullKind, draft: Draft): Promise<{ url: string; made: boolean }> {
+  let state = await latest(projectId);
+  const { defaultBranch } = await getPullTarget(projectId);
+  if (state.mainBranch || state.branch === defaultBranch) await gitSwitch(projectId, { name: draft.branch, create: true });
+  if (draft.commit && state.changed > state.leftOut)
+    await gitCommit(projectId, { message: draft.title, paths: null, head: state.head });
+  state = await latest(projectId);
+  const { branch, head } = state;
+  if (!branch || !head) throw new Error();
+  if (!state.published || state.ahead)
+    await gitPush(projectId, { branch, head, url: state.remoteUrl ?? "" });
+  const page = newPullUrl(state) ?? "";
+  if (kind === "manual") return { url: page, made: false };
+  try {
+    const { title, body } = draft;
+    const { url } = await createPullRequest(projectId, { title, body, draft: kind === "draft", branch, head });
+    return { url, made: true };
+  } catch (error) {
+    if ((error as { code?: string }).code === "gh") return { url: page, made: false };
+    throw error;
+  }
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the field is the child
+    <label className="flex flex-col gap-1.5 text-sm font-medium">
+      {label}
+      {children}
+    </label>
+  );
+}
+
+function PullForm({ projectId, kind, onClose }: { projectId: string; kind: PullKind; onClose: () => void }) {
+  const t = useT();
+  const { state } = useGitState(projectId, String(useFilesProjectTurns()));
+  const chat = useAuiState(({ threadListItem }) => threadListItem.title);
+  const { busy, act } = useGitAction();
+  const [typedTitle, setTitle] = useState<string | null>(null);
+  const [typedBranch, setBranch] = useState<string | null>(null);
+  const [body, setBody] = useState("");
+  const [commit, setCommit] = useState(true);
+  const [target, setTarget] = useState<Awaited<ReturnType<typeof getPullTarget>> | null>(null);
+  useEffect(() => {
+    let live = true;
+    getPullTarget(projectId).then((found) => live && setTarget(found), () => {});
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  const newBranch = state !== null && (state.mainBranch || state.branch === target?.defaultBranch);
+  const remote = (state && githubRepository(state)) ?? "GitHub";
+  const into = target?.repository ?? remote;
+  const count = state ? state.changed - state.leftOut : 0;
+  const title = typedTitle ?? (count > 0 || !state?.last ? (chat ?? "") : state.last.subject);
+  const branch = typedBranch ?? branchNameFor(title);
+  const committing = commit && count > 0;
+  const asksTitle = kind !== "manual" || committing;
+  const ready =
+    state !== null &&
+    !busy &&
+    (!asksTitle || title.trim() !== "") &&
+    (!newBranch || branch.trim() !== "") &&
+    (!committing || state.identity);
+  const submit = () =>
+    act(async () => {
+      const { url, made } = await send(projectId, kind, { title: title.trim(), body, branch: branch.trim(), commit });
+      onClose();
+      if (!made) openExternalLink(url);
+      toast.success(t(made ? "chatExtras.git.pullCreated" : "chatExtras.git.pullPushed"), {
+        action: { label: t("chatExtras.git.openOnGitHub"), onClick: () => openExternalLink(url) },
+      });
+    });
+  return (
+    <div data-create-pull={kind} className="flex min-w-0 flex-col gap-4">
+      <DialogHeader>
+        <DialogTitle className="text-ui-21">{t(PULL_KIND_LABEL[kind])}</DialogTitle>
+        <DialogDescription>
+          {kind === "manual"
+            ? t("chatExtras.git.pullHintManual", { remote })
+            : into.toLowerCase() === remote.toLowerCase()
+              ? t("chatExtras.git.pullHint", { remote })
+              : t("chatExtras.git.pullHintInto", { remote, into })}
+        </DialogDescription>
+      </DialogHeader>
+      {asksTitle ? (
+        <Field label={t("chatExtras.git.pullTitle")}>
+          <Input autoFocus={true} dir="auto" maxLength={256} value={title} onChange={(event) => setTitle(event.target.value)} />
+        </Field>
+      ) : null}
+      {kind === "manual" ? null : (
+        <Field label={t("chatExtras.git.pullBody")}>
+          <Textarea dir="auto" maxLength={65536} value={body} onChange={(event) => setBody(event.target.value)} className="scroll-rounded max-h-60 min-h-24" />
+        </Field>
+      )}
+      {newBranch ? (
+        <Field label={t("chatExtras.git.pullBranch")}>
+          <Input dir="ltr" maxLength={200} value={branch} onChange={(event) => setBranch(event.target.value.replace(/\s+/g, "-"))} />
+        </Field>
+      ) : null}
+      {count > 0 ? (
+        // biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is the child
+        <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+          <Checkbox checked={commit} onCheckedChange={(checked) => setCommit(checked === true)} />
+          {t("chatExtras.git.pullCommit", { count })}
+        </label>
+      ) : null}
+      {committing && state && !state.identity ? <IdentityForm projectId={projectId} /> : null}
+      <DialogFooter className="gap-2 sm:justify-end">
+        <Button type="button" variant="ghost" onClick={onClose}>
+          {t("common.cancel")}
+        </Button>
+        <Button type="button" variant="dark" disabled={!ready} onClick={() => void submit()}>
+          {busy ? <Spinner className="size-3.5" /> : null}
+          {t(PULL_KIND_LABEL[kind])}
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+export function CreatePullDialog() {
+  const projectId = usePullStore((state) => state.writing);
+  const kind = usePullStore((state) => state.kind);
+  const [shown, setShown] = useState(projectId);
+  if (projectId && projectId !== shown) setShown(projectId);
+  const close = () => usePullStore.setState({ writing: null });
+  return (
+    <Dialog open={projectId !== null} onOpenChange={(open) => !open && close()}>
+      <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-md">
+        {shown ? <PullForm projectId={shown} kind={kind} onClose={close} /> : null}
+      </DialogContent>
+    </Dialog>
+  );
+}

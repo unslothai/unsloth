@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused-CE label smoothing must keep the stock path when the fused CE cannot reproduce the output head.
-
-The fused CE projects with lm_head.weight (as llama.py and the compiled forwards do) and passes no head bias, so a live
-adapter on lm_head (LoRA, DoRA) would get no gradient and a head bias would drop out of the loss: the stock path runs,
-with unsloth_zoo's live-adapter check or, on an older zoo, the module walk.
-"""
-
 import importlib.util
 import pathlib
 
@@ -39,7 +32,7 @@ class _Config:
 
 
 class LlamaForCausalLM(torch.nn.Module):
-    """With labels: fused CE on lm_head.weight and no bias, as unsloth/models/llama.py does."""
+    """Mirrors unsloth/models/llama.py: fused CE on lm_head.weight with no bias."""
 
     def __init__(self, head):
         super().__init__()
@@ -139,7 +132,7 @@ def _run(cls, head, tmp_path):
 @pytest.mark.parametrize("head", ["lora", "lora_older_zoo", "dora", "bias"])
 def test_head_adapter_and_bias_keep_stock_loss_and_grads(head, tmp_path, monkeypatch):
     if head == "lora_older_zoo":
-        # A zoo without lm_head_needs_module_forward: the module walk must catch the LoRA head.
+        # Without lm_head_needs_module_forward, the module walk must catch the LoRA head.
         monkeypatch.setattr(fls, "_zoo_head_needs_module_forward", None)
         head = "lora"
     ref_loss, ref_grads = _run(Trainer, head, tmp_path)

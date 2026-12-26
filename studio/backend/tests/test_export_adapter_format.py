@@ -864,3 +864,55 @@ def test_safe_extract_without_data_filter_drops_links(monkeypatch, tmp_path):
     llama_cpp_source.safe_extract_tar(archive, out)
     assert (out / "root" / "convert_lora_to_gguf.py").is_file()
     assert not (out / "root" / "a").exists() and not (out / "root" / "a").is_symlink()
+
+
+def _new_model_harness(monkeypatch, tmp_path, answer):
+    """An installed converter, a base model it may not know, and unsloth_zoo's _newer_converter_for."""
+    import sys
+
+    backend, adapter, calls = _converter_harness(monkeypatch, tmp_path, True)
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    (snap / "config.json").write_text('{"architectures": ["BrandNewForCausalLM"]}')
+    backend.current_model._config_src_path = None
+    backend.current_model._src_path = str(snap)
+    zoo, asked = sys.modules["unsloth_zoo.llama_cpp"], []
+
+    def newer(architecture, converter_location):
+        asked.append((architecture, converter_location))
+        return answer
+
+    zoo._newer_converter_for = newer
+    return backend, adapter, calls, zoo, asked
+
+
+def test_gguf_converter_newer_than_the_install_for_a_new_base_model(monkeypatch, tmp_path):
+    stage = tmp_path / "cache" / "b9999"
+    (stage / "gguf-py").mkdir(parents = True)
+    (stage / "convert_lora_to_gguf.py").write_text("")
+    answer = (str(stage / "unsloth_convert_hf_to_gguf.py"), {"BrandNewForCausalLM"}, set())
+    backend, adapter, calls, zoo, asked = _new_model_harness(monkeypatch, tmp_path, answer)
+    patched = []
+    zoo._patch_granite_layer_types = patched.append
+    backend._convert_peft_dir_to_gguf(adapter, "q8_0", None)
+    llama = tmp_path / "home" / "llama.cpp"
+    assert asked == [("BrandNewForCausalLM", str(llama / "convert_hf_to_gguf.py"))]
+    assert [c[0][1] for c in calls] == [str(stage / "convert_lora_to_gguf.py")]
+    assert patched == [str(stage)]
+    assert sorted(os.listdir(llama)) == ["convert_lora_to_gguf.py", "gguf-py"]
+
+
+@pytest.mark.parametrize(
+    "case", ["pinned-or-offline-or-known", "older-unsloth_zoo", "no-auto-install"]
+)
+def test_gguf_converter_keeps_the_installed_one(monkeypatch, tmp_path, case):
+    backend, adapter, calls, zoo, asked = _new_model_harness(monkeypatch, tmp_path, None)
+    if case == "older-unsloth_zoo":
+        del zoo._newer_converter_for
+    if case == "no-auto-install":
+        zoo._auto_install_enabled = lambda: False
+    backend._convert_peft_dir_to_gguf(adapter, "q8_0", None)
+    assert [c[0][1] for c in calls] == [
+        str(tmp_path / "home" / "llama.cpp" / "convert_lora_to_gguf.py")
+    ]
+    assert len(asked) == (case == "pinned-or-offline-or-known")

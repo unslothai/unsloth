@@ -28,7 +28,7 @@ import { Download04Icon, Globe02Icon, LaptopIcon, SecurityCheckIcon, Upload01Ico
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { filledHeaders, githubLink, isSearch, listedApp, looksLikeSkill, matchesWords, suggestedConfig, tokenHeader } from "./add-box-model";
+import { addsItself, filledHeaders, githubLink, isSearch, listedApp, looksLikeSkill, matchesWords, suggestedConfig, tokenHeader } from "./add-box-model";
 import { ConnectSteps } from "./connect-steps";
 import { SecretInput } from "./connector-connect";
 import { ConnectorGallery, type GalleryTile, TileSection } from "./connector-gallery";
@@ -135,7 +135,7 @@ export function DraftCard({ draft, only, suggested, pick, app, onAdded, onSignIn
     started.current = false;
   }, []);
   useEffect(() => {
-    if (started.current || suggested || !only || app || draft.local || draft.use_oauth || draft.missing.length || draft.exists || draft.turned_off) return;
+    if (started.current || suggested || !only || app || !addsItself(draft)) return;
     started.current = true;
     void add();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the card appears

@@ -38,8 +38,7 @@ def _worker(rank, world, port, mode, out):
         for m in (ref, model):
             for n, p in m.named_parameters():
                 p.requires_grad_(not ("vision_tower" in n or "multi_modal_projector" in n))
-        # half / auto: a float32 encoder replicated would skip the bfloat16 param_dtype cast (explicit, or
-        # resolved from the model config), so it stays sharded
+        # Replicated, a float32 encoder skips the bf16 cast.
         dtype = {"half": torch.bfloat16, "auto": None}.get(mode, torch.float32)
         if mode == "auto":
             model.config.torch_dtype = model.config.dtype = torch.bfloat16

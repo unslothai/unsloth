@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-platform subprocess helpers for the Unsloth Studio backend."""
-
 import contextlib
 import subprocess
 import sys
@@ -14,7 +12,7 @@ _SEM_FAILCRITICALERRORS = 0x0001
 
 
 def _process_error_mode_state() -> types.ModuleType:
-    """One per process: the installer imports this file as backend.utils.subprocess_compat, the backend as utils.subprocess_compat."""
+    """Per-process state: this file is imported under two module names."""
     name = "_unsloth_windows_error_mode"
     state = sys.modules.get(name)
     if state is None:
@@ -30,7 +28,6 @@ _ERROR_MODE = _process_error_mode_state()
 
 
 def windows_hidden_subprocess_kwargs() -> dict[str, object]:
-    """Empty off Windows, so callers can always unpack it without a platform check."""
     if sys.platform != "win32":
         return {}
 
@@ -51,7 +48,7 @@ def windows_hidden_subprocess_kwargs() -> dict[str, object]:
     return kwargs
 
 
-_PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
+_PROCESS_POWER_THROTTLING = 4
 _POWER_THROTTLING_EXECUTION_SPEED = 0x1
 _POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = (
     0x4  # Windows 11; Windows 10 refuses the call with it set
@@ -59,9 +56,7 @@ _POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = (
 
 
 def windows_disable_power_throttling(process) -> int:
-    """Opt a started child (a subprocess.Popen) out of Windows power throttling (EcoQoS): full execution speed, and timer
-    resolution requests honoured while it has no visible window. Returns the ControlMask Windows accepted (0x5 on
-    Windows 11, 0x1 on Windows 10), 0 off Windows or when refused. The opt-out lasts for the life of the process."""
+    """Returns the accepted ControlMask, 0 off Windows or when refused."""
     if sys.platform != "win32":
         return 0
     handle = getattr(process, "_handle", None)
@@ -105,8 +100,7 @@ def _apply_held_error_mode(kernel32) -> None:
 
 @contextlib.contextmanager
 def windows_loader_error_boxes_suppressed(flags: int = _SEM_FAILCRITICALERRORS) -> Iterator[None]:
-    """The child inherits SEM_FAILCRITICALERRORS, so a missing DLL exits 0xC0000135 instead of a modal box.
-    Process-wide: mode = the one before the first holder | every holder's flags; the last out restores it."""
+    """SetErrorMode is process-wide; the last holder out restores it."""
     if sys.platform != "win32":
         yield
         return
@@ -128,3 +122,53 @@ def windows_loader_error_boxes_suppressed(flags: int = _SEM_FAILCRITICALERRORS) 
         with _ERROR_MODE.lock:
             del _ERROR_MODE.held[token]
             _apply_held_error_mode(kernel32)
+
+
+def turn_windows_loader_error_boxes_off() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+    except Exception:  # noqa: BLE001 -- best effort; the backend still starts
+        return
+    with _ERROR_MODE.lock:
+        # What the last holder restores.
+        _ERROR_MODE.before |= _SEM_FAILCRITICALERRORS
+        kernel32.SetErrorMode(kernel32.GetErrorMode() | _SEM_FAILCRITICALERRORS)
+
+
+def survive_refused_windows_libraries(
+    names = (
+        "_windows_refused_libraries",
+        "_windows_without_scipy",
+        "_onednn_amx_env",
+        "_windows_clean_exit",
+        "_windows_hub_refs",
+    ),
+) -> None:
+    """Call before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
+    if sys.platform != "win32":
+        return
+    try:
+        import importlib.util
+        import os
+        from utils.code_integrity import smart_app_control_is_on
+
+        spec = importlib.util.find_spec("unsloth")
+        for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
+            found = False
+            for name in names:
+                path = os.path.join(folder, f"{name}.py")
+                if os.path.isfile(path):
+                    found = True
+                    file_spec = importlib.util.spec_from_file_location(f"_unsloth{name}", path)
+                    module = importlib.util.module_from_spec(file_spec)
+                    file_spec.loader.exec_module(module)
+                    module.install()
+                    if name == "_windows_without_scipy" and smart_app_control_is_on():
+                        module.leave_installed_ones_out()
+            if found:
+                return
+    except Exception:  # noqa: BLE001 -- best effort; the process still starts
+        return

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A fetched page must fit the real window: a flat 16,000-char cap can exceed a small model's budget."""
-
 from __future__ import annotations
 
 import random
@@ -24,9 +22,8 @@ def _shared_setup_1():
 
 @pytest.fixture(autouse = True)
 def _unknown_window(monkeypatch):
-    """Default to "no model loaded" so each test states the window it means."""
     monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
-    # The request-scoped window is module state; restore it so tests stay independent.
+    # The request-scoped window is module state; restore it.
     token = tools._REQUEST_CONTEXT_TOKENS.set(tools._UNSET_CONTEXT_TOKENS)
     tools._PROBE_COUNT_CACHE.clear()
     yield
@@ -39,8 +36,6 @@ def _window(monkeypatch, ctx):
 
 
 def test_a_small_window_gets_a_page_it_can_hold(monkeypatch):
-    """The failing case: a 4,864-token window leaves 3,648 for the prompt, and a 12,295-character
-    page (about 3,073 tokens) took 84% of it."""
     _window(monkeypatch, 4864)
 
     budget = tools._page_char_budget()
@@ -50,37 +45,30 @@ def test_a_small_window_gets_a_page_it_can_hold(monkeypatch):
 
 
 def test_a_large_window_is_left_exactly_as_it_was(monkeypatch):
-    """The blast radius. Above roughly an 11k window the old constant is returned
-    unchanged, so no model that could already afford a whole page sees any difference."""
     for ctx in (16_384, 32_768, 131_072):
         _window(monkeypatch, ctx)
         assert tools._page_char_budget() == tools._MAX_PAGE_CHARS
 
 
 def test_an_unknown_window_keeps_the_old_constant():
-    """An unknown window keeps _MAX_PAGE_CHARS: shrinking would degrade non-local providers."""
+    """Shrinking on an unknown window would degrade non-local providers."""
     assert tools._page_char_budget() == tools._MAX_PAGE_CHARS
 
 
 def test_a_tiny_window_still_returns_a_readable_page(monkeypatch):
-    """A floor, not a proportion all the way down: below it the fetch returns a fragment too clipped
-    to answer from, worse than a truncated page with its notice."""
     _window(monkeypatch, 512)
 
     assert tools._page_char_budget() == tools._MIN_PAGE_CHARS
 
 
 def test_the_budget_never_exceeds_the_absolute_cap(monkeypatch):
-    """The window only ever LOWERS the cap. A 1M-token model does not get a 1.4MB page."""
     _window(monkeypatch, 1_000_000)
 
     assert tools._page_char_budget() == tools._MAX_PAGE_CHARS
 
 
 def test_an_unreadable_backend_is_unknown_rather_than_an_error(monkeypatch):
-    """Every failure reading the window is "unknown", so a fetch is never blocked by the
-    orchestrator being unavailable. Exercises the REAL reader, not a stub of it: stubbing
-    `_loaded_context_tokens` would step over the very try/except under test."""
+    """Exercises the real reader: stubbing it would skip the try/except under test."""
     import routes.inference as routes_inference
 
     def _boom():
@@ -94,7 +82,6 @@ def test_an_unreadable_backend_is_unknown_rather_than_an_error(monkeypatch):
 
 
 def test_the_caller_can_still_pin_a_size(monkeypatch):
-    """An explicit max_chars beats the window: callers pinning a size keep exact output."""
     _window(monkeypatch, 4864)
     captured = {}
 
@@ -108,8 +95,6 @@ def test_the_caller_can_still_pin_a_size(monkeypatch):
 
 
 class TestTheWindowIsReadPerRequest:
-    """Read the window per request: no-GGUF native chats got the full cap; externals got the GGUF window"""
-
     def test_a_native_model_window_is_read_when_no_gguf_is_loaded(self, monkeypatch):
         monkeypatch.undo()
         monkeypatch.setattr(
@@ -165,8 +150,6 @@ class TestTheWindowIsReadPerRequest:
 
 
 class TestToolResultsAlsoFitTheWindow:
-    """Code tool results need a window-sized cap too; the newest turn is protected from compaction."""
-
     def test_a_small_window_shrinks_the_tool_result_cap(self, monkeypatch):
         _window(monkeypatch, 5120)
 
@@ -192,7 +175,7 @@ class TestToolResultsAlsoFitTheWindow:
             tools._REQUEST_CONTEXT_TOKENS.reset(token)
 
     def test_truncate_resolves_its_limit_per_call(self, monkeypatch):
-        """Bound at import, the default would freeze before any model is loaded."""
+        """A limit bound at import would freeze before any model is loaded."""
         _window(monkeypatch, 5120)
         text = "x" * 20_000
 
@@ -214,7 +197,7 @@ class TestToolResultsAlsoFitTheWindow:
 
 
 class TestADenseResultIsSizedByWhatItCosts:
-    """A character cap only fits English: CJK and percent-escaped text runs 1.3-1.6 chars per token."""
+    """CJK and percent-escaped text runs 1.3-1.6 chars per token."""
 
     _CJK_PAGE = (
         "人工智能是一门研究如何使机器具备智能行为的学科，"
@@ -242,15 +225,13 @@ class TestADenseResultIsSizedByWhatItCosts:
         assert tools._dense_prefix_chars(flat, 4864 * tools._PAGE_CONTEXT_SHARE) < len(flat)
 
     def test_an_english_page_is_left_exactly_as_it_was(self, monkeypatch):
-        """Real English at four characters per token keeps every character the budget gave it."""
         _window(monkeypatch, 4864)
         budget = tools._page_char_budget()
 
         assert tools._dense_char_limit(self._EN_PAGE, budget) == budget
 
     def test_percent_escaped_links_are_charged_like_the_bytes_they_encode(self):
-        """`%E7%9F%A5` is three non-ASCII bytes spelled in ASCII and tokenises like them,
-        so charging it four characters per token undercounts it three-fold."""
+        """`%E7%9F%A5` is three non-ASCII bytes spelled in ASCII and tokenises like them."""
         escaped = "%E7%9F%A5" * 100
 
         assert tools._dense_prefix_chars(escaped, 900) == len(escaped)
@@ -262,16 +243,15 @@ class TestADenseResultIsSizedByWhatItCosts:
 
         out = tools._truncate_page_text(self._CJK_PAGE, tools._page_char_budget())
 
-        assert len(out) >= tools._MIN_PAGE_CHARS
+        # Less at most the line or sentence that did not fit whole.
+        assert len(out) >= tools._MIN_PAGE_CHARS * 7 // 8
 
     def test_an_unknown_window_leaves_a_dense_page_alone(self):
-        """Same rule as the char budget: not knowing must never shrink a fetch."""
         assert (
             tools._dense_char_limit(self._CJK_PAGE, tools._MAX_PAGE_CHARS) == tools._MAX_PAGE_CHARS
         )
 
     def test_a_dense_terminal_result_is_sized_too(self, monkeypatch):
-        """The code tools print CJK and escaped URLs as readily as a page carries them."""
         _window(monkeypatch, 5120)
 
         out = tools._truncate(self._CJK_PAGE)
@@ -280,16 +260,15 @@ class TestADenseResultIsSizedByWhatItCosts:
         assert "truncated to" in out
 
     def test_an_explicit_limit_is_still_a_ceiling_not_a_floor(self, monkeypatch):
-        """A caller that pins a size smaller than the floor keeps it."""
         _window(monkeypatch, 4864)
 
         assert tools._dense_char_limit(self._CJK_PAGE, 200) == 200
 
 
 class TestDenseAsciiIsMeasuredNotEstimated:
-    """Dense ASCII like base64 is undercharged ~4x by the flat 0.25 tokens/char estimate; measure it."""
+    """The flat 0.25 tokens/char estimate undercharges dense ASCII like base64."""
 
-    # 1.33 characters per token: the Qwen3-4B rate measured on `base64` output above.
+    # Qwen3-4B chars per token on base64.
     _RATE = 1.33
 
     def _serving(
@@ -298,7 +277,6 @@ class TestDenseAsciiIsMeasuredNotEstimated:
         ctx,
         rate = None,
     ):
-        """A loaded llama.cpp backend that prices text at a real dense-ASCII rate."""
         rate = self._RATE if rate is None else rate
         backend = SimpleNamespace(
             is_loaded = True,
@@ -321,7 +299,6 @@ class TestDenseAsciiIsMeasuredNotEstimated:
         assert tools._dense_prefix_chars(text, 5120 * tools._PAGE_CONTEXT_SHARE) > kept
 
     def test_a_dense_result_no_longer_outweighs_the_window(self, monkeypatch):
-        """7,168 chars of base64 is 105% of a 5,120-token window: no trimming can fit it."""
         _window(monkeypatch, 5120)
         self._serving(monkeypatch, 5120)
         text = "0123456789abcdef" * 2000
@@ -331,7 +308,6 @@ class TestDenseAsciiIsMeasuredNotEstimated:
         assert len(out) / self._RATE < 5120
 
     def test_english_keeps_every_character_the_cap_gave_it(self, monkeypatch):
-        """At real English rates exact counts match the estimate; nothing that fits is shrunk."""
         _window(monkeypatch, 5120)
         self._serving(monkeypatch, 5120, rate = 4.2)
         text = (
@@ -343,7 +319,6 @@ class TestDenseAsciiIsMeasuredNotEstimated:
         assert tools._dense_char_limit(text, budget) == budget
 
     def test_a_resident_gguf_does_not_price_another_model_s_request(self, monkeypatch):
-        """A resident GGUF's different tokenizer must not price another model's request."""
         _window(monkeypatch, 5120)
         self._serving(monkeypatch, 262_144)
 
@@ -373,7 +348,7 @@ class TestDenseAsciiIsMeasuredNotEstimated:
         assert tools._dense_char_limit("0123456789abcdef" * 2000, 7168) == 7168
 
     def test_a_dense_prefix_with_a_prose_tail_is_measured_not_assumed(self, monkeypatch):
-        """A proportional shrink overshoots base64 plus prose; measure the returned prefix."""
+        """A proportional shrink overshoots base64 plus prose."""
         _window(monkeypatch, 5120)
         dense_chars = 2500
 
@@ -403,7 +378,7 @@ class TestDenseAsciiIsMeasuredNotEstimated:
         assert kept > tools._MIN_PAGE_CHARS
 
     def test_a_template_that_drops_tool_messages_is_still_measured(self, monkeypatch):
-        """The probe prompt must contain the chunk: Gemma-4 templates skip tool-role messages."""
+        """Gemma-4 templates skip tool-role messages, yet the probe must contain the chunk."""
         _window(monkeypatch, 5120)
         seen = []
 
@@ -428,7 +403,6 @@ class TestDenseAsciiIsMeasuredNotEstimated:
         assert seen and all(roles == ["user"] for roles in seen)
 
     def test_a_template_that_renders_no_content_falls_back_to_the_estimate(self, monkeypatch):
-        """A count that does not grow with the chunk is not a measurement; fall back to the estimate."""
         _window(monkeypatch, 5120)
         monkeypatch.setattr(
             "routes.inference.get_llama_cpp_backend",
@@ -452,7 +426,7 @@ class TestDenseAsciiIsMeasuredNotEstimated:
 
 
 class TestAConfiguredCapIsNeverRaised:
-    """UNSLOTH_TOOL_RESULT_MAX_CHARS is a ceiling; the readability floor must never raise it."""
+    """UNSLOTH_TOOL_RESULT_MAX_CHARS is a ceiling the readability floor must never raise."""
 
     def test_a_configured_cap_below_the_floor_survives_a_known_window(self, monkeypatch):
         monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", 500)
@@ -461,7 +435,7 @@ class TestAConfiguredCapIsNeverRaised:
         assert tools._tool_result_char_budget() == 500
 
     def test_it_survives_a_tiny_window_too(self, monkeypatch):
-        """Window-derived share is 1,433 chars here, so only the floor could have raised 500."""
+        """The window share is 1,433 chars, so only the floor could raise 500."""
         monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", 500)
         _window(monkeypatch, 1024)
 
@@ -479,7 +453,6 @@ class TestAConfiguredCapIsNeverRaised:
         assert studio_tool_loop._truncate_for_model(text).startswith(text[:500])
 
     def test_an_unconfigured_install_still_gets_the_floor(self, monkeypatch):
-        """The floor is untouched wherever the cap is above it, which is the default."""
         _window(monkeypatch, 512)
 
         assert tools._tool_result_char_budget() == tools._MIN_PAGE_CHARS
@@ -487,7 +460,7 @@ class TestAConfiguredCapIsNeverRaised:
 
 
 class TestTheProbeIsNotPaidForTwice:
-    """Reuse the framing baseline and skip counts at the floor; output must match the merge base exactly."""
+    """Output must match the merge base exactly."""
 
     _RATE = 1.33
 
@@ -501,7 +474,6 @@ class TestTheProbeIsNotPaidForTwice:
         extra_args = None,
         gguf = "/models/qwen3-4b.gguf",
     ):
-        """Loaded llama.cpp stand-in counting token calls; is_loaded mirrors the real backend's check."""
         rate = self._RATE if rate is None else rate
         calls = []
 
@@ -523,7 +495,6 @@ class TestTheProbeIsNotPaidForTwice:
         return calls, backend
 
     def test_an_estimate_at_the_floor_is_not_measured_at_all(self, monkeypatch):
-        """An estimate under the 2,000-char floor is clamped up, so it is never measured."""
         _window(monkeypatch, 1024)
         calls, _ = self._serving(monkeypatch, 1024)
 
@@ -533,8 +504,7 @@ class TestTheProbeIsNotPaidForTwice:
         assert calls == []
 
     def test_a_result_that_fits_does_not_price_the_framing_baseline(self, monkeypatch):
-        """English fits on its first count; the baseline only vets over-budget counts, so for a
-        fitting result it is bought and never read: 2 counter calls where 1 answers."""
+        """The framing baseline only vets over-budget counts."""
         _window(monkeypatch, 5120)
         calls, _ = self._serving(monkeypatch, 5120, rate = 4.2)
         text = ("The build finished and the archive was uploaded to the release bucket. ") * 400
@@ -547,7 +517,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert calls == [budget], "the one call is the measurement, not the baseline"
 
     def test_the_baseline_is_priced_once_per_model_not_once_per_result(self, monkeypatch):
-        """A dense result does need the baseline. It is the same number for the next one."""
         _window(monkeypatch, 5120)
         calls, _ = self._serving(monkeypatch, 5120)
         first = "0123456789abcdef" * 2000
@@ -565,7 +534,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert cold / self._RATE <= 5120 * tools._PAGE_CONTEXT_SHARE
 
     def test_the_same_result_twice_costs_nothing_the_second_time(self, monkeypatch):
-        """Retries, regenerations and a model that runs the same command again."""
         _window(monkeypatch, 5120)
         calls, _ = self._serving(monkeypatch, 5120)
         budget, first, text = _shared_setup_1()
@@ -577,7 +545,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert calls == []
 
     def test_a_different_model_never_reads_the_previous_one_s_counts(self, monkeypatch):
-        """Cache key holds model identity: a reload must not read the replaced model's counts."""
         _window(monkeypatch, 5120)
         text = "0123456789abcdef" * 2000
         budget = tools._tool_result_char_budget()
@@ -597,8 +564,7 @@ class TestTheProbeIsNotPaidForTwice:
         assert sparse == budget and dense_calls
 
     def test_a_backend_with_no_resident_process_is_not_cached(self, monkeypatch):
-        """Nothing to tie a count to means no key guaranteed to change when the rendering
-        does, so the safe answer is to keep paying. Every lightweight double lands here."""
+        """With no resident process, no key is sure to change with the rendering."""
         _window(monkeypatch, 5120)
         calls, _ = self._serving(monkeypatch, 5120, identified = False)
         budget, first, text = _shared_setup_1()
@@ -611,8 +577,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert not tools._PROBE_COUNT_CACHE
 
     def test_a_count_that_failed_is_never_remembered_as_an_answer(self, monkeypatch):
-        """A busy server is a property of the moment, not of the text. Caching the failure
-        would turn one timeout into a permanent estimate for that result."""
         _window(monkeypatch, 5120)
         state = {"fail": True}
 
@@ -654,7 +618,7 @@ class TestTheProbeIsNotPaidForTwice:
         assert held <= tools._PROBE_COUNT_CACHE_ENTRIES
 
     def test_the_cache_is_bounded_by_characters_and_not_only_by_entries(self, monkeypatch):
-        """Entry count is no bound: one tool result cached 733,971 characters under a 1,000,000-char cap."""
+        """Entry count alone does not bound the cache's size."""
         monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", 1_000_000)
         _window(monkeypatch, 262_144)
         calls, _ = self._serving(monkeypatch, 262_144, rate = 4.0)
@@ -682,8 +646,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert held <= 5000
 
     def test_the_guard_still_rejects_a_template_that_renders_no_content(self, monkeypatch):
-        """The baseline is deferred, not dropped. A count that does not move off it is
-        still not a measurement, and the caller still keeps its estimate."""
         _window(monkeypatch, 5120)
         monkeypatch.setattr(
             "routes.inference.get_llama_cpp_backend",
@@ -703,7 +665,7 @@ class TestTheProbeIsNotPaidForTwice:
         assert tools._dense_char_limit("0123456789abcdef" * 2000, 7168) == 7168
 
     def test_a_pass_through_chat_template_is_not_answered_from_the_managed_one(self, monkeypatch):
-        """Cached counts are stale when extra args pass --chat-template, since llama.cpp is last-wins."""
+        """Extra args may pass --chat-template, and llama.cpp takes the last one."""
         _window(monkeypatch, 5120)
         text = "0123456789abcdef" * 2000
         budget = tools._tool_result_char_budget()
@@ -726,7 +688,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert sparse > dense, "and priced by the template actually rendering"
 
     def test_the_extra_args_alone_are_enough_to_miss(self, monkeypatch):
-        """Even with the pid fixed, counts are not shared across a different command line."""
         _window(monkeypatch, 5120)
         text = "0123456789abcdef" * 2000
         budget = tools._tool_result_char_budget()
@@ -742,8 +703,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert calls, "a different command line is a different rendering"
 
     def test_a_reload_of_the_very_same_configuration_still_misses(self, monkeypatch):
-        """A restart is a new process whatever its arguments, so nothing survives it. This
-        is what makes the key safe against flags nobody has thought of yet."""
         _window(monkeypatch, 5120)
         text = "0123456789abcdef" * 2000
         budget = tools._tool_result_char_budget()
@@ -776,7 +735,7 @@ class TestTheProbeIsNotPaidForTwice:
         rate = None,
         fallback_rate = None,
     ):
-        """/apply-template down: count_chat_tokens(strict = False) counts plain text, no roles."""
+        """/apply-template down: count_chat_tokens(strict=False) counts plain text."""
         rate = self._RATE if rate is None else rate
         calls = []
 
@@ -801,7 +760,7 @@ class TestTheProbeIsNotPaidForTwice:
         return calls
 
     def test_a_plain_text_fallback_count_is_used_but_never_retained(self, monkeypatch):
-        """Plain-text fallback count is used once, never cached: it prices a prompt never sent."""
+        """A plain-text fallback count prices a prompt never sent, so never cache it."""
         _window(monkeypatch, 5120)
         calls = self._template_down(monkeypatch, 5120)
         text = "0123456789abcdef" * 2000
@@ -816,8 +775,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert calls
 
     def test_the_strict_attempt_is_made_once_per_result_not_once_per_probe(self, monkeypatch):
-        """A template that will not render will not start mid-result, so asking again wastes round
-        trips: one strict attempt per result, not per probe."""
         _window(monkeypatch, 5120)
         calls = self._template_down(monkeypatch, 5120)
 
@@ -827,7 +784,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert len(calls) > 2, "and the result really did take several passes"
 
     def test_a_healthy_template_pays_nothing_for_the_strict_check(self, monkeypatch):
-        """With a healthy template, strict costs two calls, same as non-strict, so it is free."""
         _window(monkeypatch, 5120)
         calls, _ = self._serving(monkeypatch, 5120, rate = 4.2)
         text = ("The build finished and the archive was uploaded to the release bucket. ") * 400
@@ -837,8 +793,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert len(calls) == 1
 
     def test_a_full_cache_evicts_rather_than_refusing_every_later_result(self, monkeypatch):
-        """Refusing new entries once full was worse than no cache: most tool results are one-offs,
-        so the first 64 distinct prefixes froze the cache."""
         _window(monkeypatch, 5120)
         calls, _ = self._serving(monkeypatch, 5120)
         budget = tools._tool_result_char_budget()
@@ -853,7 +807,6 @@ class TestTheProbeIsNotPaidForTwice:
         assert calls == [], "a recently measured result is still answered from the cache"
 
     def test_the_baseline_survives_a_cache_full_of_one_off_results(self, monkeypatch):
-        """Framing baseline is priced even when earlier results fit, or dense results repay it."""
         _window(monkeypatch, 5120)
         budget = tools._tool_result_char_budget()
 
@@ -877,12 +830,12 @@ class TestTheProbeIsNotPaidForTwice:
         assert tools._PROBE_BASELINE in held, "and pinned against eviction"
 
     def test_concurrent_chats_do_not_corrupt_or_crash_on_the_shared_cache(self, monkeypatch):
-        """LRU touch and eviction are read-then-mutate, so the cache needs a lock, not the GIL."""
+        """LRU touch and eviction are read-then-mutate, so the GIL is not enough."""
         import threading
 
         _window(monkeypatch, 5120)
         self._serving(monkeypatch, 5120)
-        # Small cache plus aggressive preemption so eviction and races actually interleave.
+        # Small cache and fast thread switching make races interleave.
         monkeypatch.setattr(tools, "_PROBE_COUNT_CACHE_ENTRIES", 3)
         monkeypatch.setattr(tools, "_PROBE_COUNT_CACHE_CHARS", 12_000)
         previous_interval = sys.getswitchinterval()

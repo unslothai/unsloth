@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Windows safetensors ``pread`` backport (transformers 5.0 - 5.16): gating, the backend each shard open gets, weight
-identity, the keep-mmap escape, and on Windows the real process commit of a converting load."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -106,7 +103,7 @@ def test_idempotent_and_found_under_another_wrapper(monkeypatch):
     assert ws.patch_windows_safetensors_pread() and modeling_utils.safe_open is patched
 
     @functools.wraps(patched)
-    def outer(*args, **kwargs):  # e.g. the UMA clone wrapper installed on top
+    def outer(*args, **kwargs):
         return patched(*args, **kwargs)
 
     modeling_utils.safe_open = outer
@@ -211,7 +208,7 @@ print("PEAK_MIB", (counters().PeakPagefileUsage - base) >> 20)
 )
 @requires_backend
 def test_windows_converting_load_commits_about_one_copy(tmp_path):
-    """bf16 -> fp16 load on Windows: mmap also commits the stored bytes, pread does not."""
+    """On Windows, mmap also commits the stored bytes, pread does not."""
     from transformers import LlamaConfig, LlamaForCausalLM
 
     config = LlamaConfig(
@@ -251,7 +248,7 @@ def test_windows_converting_load_commits_about_one_copy(tmp_path):
 
 @requires_backend
 def test_the_mtp_loaders_own_reference_is_wrapped(monkeypatch):
-    # transformers 5.16's MtpModel loader imports safe_open into modeling_layers and opens its files through it
+    # transformers 5.16's MtpModel loader opens files via modeling_layers' own safe_open.
     import transformers.modeling_layers as modeling_layers
 
     received = []
@@ -343,7 +340,6 @@ _OldSafeOpen = types.SimpleNamespace(__text_signature__ = "(filename, framework,
 
 
 def test_safetensors_without_backend_keeps_mmap(monkeypatch):
-    """safetensors < 0.8.0: no backend keyword, so nothing is wrapped and the helper adds nothing."""
     import safetensors._safetensors_rust as rust
 
     monkeypatch.setattr(rust, "safe_open", _OldSafeOpen)
@@ -360,7 +356,6 @@ def test_safetensors_without_backend_keeps_mmap(monkeypatch):
 
 
 def test_backend_detection_sees_through_a_wrapped_safe_open(monkeypatch, tmp_path):
-    """Another library wrapping safetensors.safe_open as (*args, **kwargs) must not hide the keyword."""
     import safetensors
     from safetensors.torch import save_file
 
@@ -397,9 +392,7 @@ def test_unified_memory_from_pretrained_reads_with_pread_and_weights_match(monke
     model_cls = _save_llama(tmp_path, torch.bfloat16)
     expected = model_cls.from_pretrained(tmp_path, dtype = torch.bfloat16).state_dict()
     seen = _spy(monkeypatch)
-    monkeypatch.setattr(
-        sys, "platform", "linux"
-    )  # an ARM Linux box (GB10), also on macOS / Windows runners
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(ws.platform, "machine", lambda: "aarch64")
     assert ws.patch_windows_safetensors_pread()
     monkeypatch.setenv("UNSLOTH_FORCE_UMA", "1")

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 per-layer inputs under pipeline parallel: the stage lookup and the later-stage projection each build one
-full-size slab, with values and gradients equal to the model's own functions. CPU only, no process group."""
-
 import os
 import sys
 import types
@@ -24,7 +21,7 @@ WIDTH = 8
 
 
 class _SlabCount(TorchDispatchMode):
-    """Counts op outputs holding at least `numel` elements in fresh storage (views and in-place ops excluded)."""
+    """Counts op outputs of at least numel elements in fresh storage, excluding views and in-place ops."""
 
     def __init__(self, numel):
         super().__init__()

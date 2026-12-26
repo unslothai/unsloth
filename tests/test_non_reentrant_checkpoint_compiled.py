@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth's process-wide non-reentrant checkpoint inside a compiled region (CPU, no unsloth import).
-
-Dynamo splits a traced checkpoint call's keyword arguments by inspect.signature(torch.utils.checkpoint.checkpoint);
-DeepSeek-V4.1's chunked sparse attention (the torch backend: T4, CPU) checkpoints each query chunk with
-use_reentrant = False inside its compiled attention, under the wrapper vision.py installs."""
+"""Dynamo splits traced checkpoint kwargs by inspect.signature(torch.utils.checkpoint.checkpoint)."""
 
 import ast
 import importlib.util
@@ -23,7 +19,6 @@ PRISTINE = getattr(torch_checkpoint.checkpoint, "_unsloth_original", torch_check
 
 
 def _vision_wrapper(offload, hooks):
-    """vision.py's `_nonre_checkpoint = non_reentrant_checkpoint(...)`, executed as written."""
     spec = importlib.util.spec_from_file_location(
         "_unsloth_non_reentrant_checkpoint",
         os.path.join(HERE, "unsloth", "models", "non_reentrant_checkpoint.py"),
@@ -113,7 +108,7 @@ def test_checkpoint_with_use_reentrant_inside_a_compiled_region(installed, offlo
 
 
 def _naive(q, kv, sink, idxs, scale):
-    """Row-by-row fp64 transcription of deepseek-ai's sparse_attn (K = V = kv, sink only in the denominator)."""
+    """Follows deepseek-ai's sparse_attn: K = V = kv, sink only in the denominator."""
     b, s, h, d = q.shape
     out = torch.zeros(b, s, h, d, dtype = torch.float64)
     for bi in range(b):
@@ -134,7 +129,6 @@ def _naive(q, kv, sink, idxs, scale):
 def test_chunked_sparse_attention_compiles_under_the_wrapper_and_matches_fp64(
     installed, monkeypatch, dtype
 ):
-    """The T4 / CPU sparse attention path: chunked reference with a checkpoint per query chunk, compiled."""
     sa = pytest.importorskip("unsloth_zoo.sparse_attention")
     install, hooks = installed
     b, s, h, d, n, k = 1, 12, 2, 8, 10, 4

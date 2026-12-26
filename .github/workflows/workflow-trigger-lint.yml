@@ -72,10 +72,12 @@ jobs:
       # (tests/studio/test_workflow_guards_run_unfiltered.py).
       - name: Workflow guard suites
         run: |
-          python3 -m pytest -q -n 4 \
+          PYTHONPATH=tests/_shared python3 -m pytest -q -n 4 -p libyaml_safe_load \
             tests/studio/test_absorbed_lanes_still_run.py \
             tests/studio/test_webkit_leg_ci.py \
             tests/studio/test_firefox_leg_ci.py \
+            tests/studio/test_browser_gates_have_one_owner.py \
+            tests/studio/test_matrix_labels_are_distinct_images.py \
             tests/studio/test_appimage_toolchain_contract.py \
             tests/studio/test_lint_ci_scans_committed_files.py \
             tests/studio/test_agent_guides_verdicts.py \
@@ -148,6 +150,9 @@ jobs:
             tests/studio/test_windows_ui_lanes_are_isolated.py \
             tests/studio/test_workflow_guards_run_unfiltered.py \
             tests/studio/test_wsl_shortcut_script_is_valid_powershell.py \
+            tests/studio/test_ci_path_gates.py \
+            tests/test_ci_backend_pytest_shards.py \
+            tests/test_ci_repo_cpu_shards.py \
             tests/test_wheel_smoke_publish_guard.py \
             tests/security \
             --ignore=tests/security/test_custom_dtype_no_eval.py \

@@ -16,6 +16,8 @@ import core.inference.diffusion_compat as diffusion_compat
 import core.inference.llama_cpp as llama_cpp
 from .test_mmproj_placement_policy import GIB, _backend, _launch
 
+from ._sparse_file import extend_sparse
+
 REPO = "org/Muse-GGUF"
 MODEL, F16, Q8, Q4 = "Muse-Q4_K_S.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-Q4_K_M.gguf"
 MTP = "mtp-Muse.gguf"
@@ -65,8 +67,9 @@ def _hub(
     model.write_bytes(plain.read_bytes())
     head = _projector(tmp_path / "head.gguf", declares)
     if cached:
-        (snapshot / F16).write_bytes(head)
-        os.truncate(snapshot / F16, GIB)
+        with open(snapshot / F16, "wb") as handle:
+            handle.write(head)
+            extend_sparse(handle, GIB)
     transferred, probed = [], []
 
     def transfer(_repo, name, _token, **_kw):

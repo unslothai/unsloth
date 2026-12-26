@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Chat only (--no-torch) install on Apple Silicon still gets the MLX stack: MLX needs no torch,
-and without it the Mac cannot run MLX models."""
-
 from __future__ import annotations
 
 import ast
@@ -20,7 +17,6 @@ def _source() -> str:
 
 
 def _guard_chains_of_calls_mentioning(source: str, needle: str) -> list[list[str]]:
-    """Enclosing if-test chains for each call mentioning needle, outermost first."""
     tree = ast.parse(source)
     chains: list[list[str]] = []
 
@@ -41,7 +37,6 @@ def _guard_chains_of_calls_mentioning(source: str, needle: str) -> list[list[str
 
 
 def _guards_of_calls_mentioning(source: str, needle: str) -> list[str]:
-    """The outermost `if` test guarding every call whose arguments mention ``needle``."""
     return [chain[0] for chain in _guard_chains_of_calls_mentioning(source, needle) if chain]
 
 
@@ -56,7 +51,6 @@ def test_the_mlx_install_step_runs_on_no_torch_installs():
 
 
 def test_the_re_resolve_and_health_report_share_the_step_gate():
-    """A narrower gate leaves a --no-torch Mac with a stale MLX range or an unexplained chat-only."""
     source = _source()
     for needle in ("_report_mlx_stack_health(", "_mlx_specs_now = "):
         guards = [
@@ -68,7 +62,6 @@ def test_the_re_resolve_and_health_report_share_the_step_gate():
 
 
 def test_the_progress_total_uses_the_same_gate_as_the_step():
-    """_TOTAL copies the gate; drift makes the bar count a step that never runs."""
     source = _source()
     step_guards = set(_guards_of_calls_mentioning(source, MLX_STEP_LABEL))
     tree = ast.parse(source)
