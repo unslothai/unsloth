@@ -9,13 +9,11 @@ interface SeededImage {
 }
 
 const seedOf = (image: SeededImage): number | null => {
-  // Connection runs never sent a seed, so theirs reproduces nothing.
   if (image.model_kind === "connection") return null;
   const seed = image.batch_seed ?? image.seed;
   return Number.isSafeInteger(seed) && seed >= 0 ? seed : null;
 };
 
-/** The base seed one run used: its batch's shared seed, so replaying the batch gives the same images. */
 export function lastSeedOf(run: readonly SeededImage[]): number | null {
   for (const image of run) {
     const seed = seedOf(image);
@@ -24,8 +22,7 @@ export function lastSeedOf(run: readonly SeededImage[]): number | null {
   return null;
 }
 
-/** `hasMore`: the gallery is only partly loaded, or may hold records it does not show (archived ones). Pages follow the pin and manual order, not creation
- *  time, so the newest record may be unseen and no gallery seed is offered. */
+/** With hasMore, the newest image may be unseen. */
 export function reusableSeed(
   sessionSeed: number | null,
   gallery: readonly SeededImage[],

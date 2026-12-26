@@ -63,6 +63,7 @@ def _install(
     monkeypatch.setitem(sys.modules, "torch", torch_stub)
     hardware_stub = types.ModuleType("utils.hardware")
     hardware_stub.trusted_mem_get_info = lambda: (free_b, total_b)
+    hardware_stub.rocm_windows_apu_own_memory = lambda *_device: None
     monkeypatch.setitem(sys.modules, "utils.hardware", hardware_stub)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: OS_AVAILABLE_MIB)
     monkeypatch.setattr(diffusion_memory, "_cgroup_available_memory_mib", lambda: None)

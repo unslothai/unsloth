@@ -24,6 +24,7 @@ NAMES = (
     "_text_prepended_position_ids",
     "_CompiledBlockCheck",
     "_LayerCheck",
+    "_same_on_every_rank",
     "_packing_honored",
     "_unsloth_async_grpo_lm_head",
     "_async_grpo_unsloth_loaded",
