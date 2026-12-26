@@ -158,8 +158,9 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         4,
     ),
     _distill_lora(
-        "lightx2v/Wan2.1-T2V-14B-StepDistill-CfgDistill-Lightx2v",
-        "loras/Wan21_T2V_14B_lightx2v_cfg_step_distill_lora_rank64.safetensors",
+        # lightx2v's own file also replaces two whole weights, which video_lora_diffs refuses.
+        "Kijai/WanVideo_comfy",
+        "Lightx2v/lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors",
         "Wan2.1 T2V 14B 4-step distill (lightx2v)",
         "wan2.1-t2v-14b",
         4,

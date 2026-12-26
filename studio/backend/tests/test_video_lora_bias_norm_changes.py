@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speed LoRAs for Wan change biases (.diff_b) and norms (.diff) beside their LoRA layers: base + strength * change."""
-
 from __future__ import annotations
 
 import sys
@@ -45,7 +43,6 @@ NORM = [
         "norm3",
     )
 ]
-# Every bias, norm and modulation entry of the published files, for two blocks.
 CHANGED = {f"{m}.bias": f"{m}.diff_b" for m in LINEAR}
 CHANGED |= {f"{m}.weight": f"{m}.diff" for m in NORM}
 CHANGED |= {f"blocks.{i}.norm3.bias": f"blocks.{i}.norm3.diff_b" for i in range(2)}
@@ -55,7 +52,6 @@ CHANGED |= {"head.modulation": "head.modulation.diff"}
 
 
 def _diffusers_names():
-    """Wan's own parameter names -> diffusers', by diffusers' own checkpoint converter."""
     from diffusers.loaders.single_file_utils import convert_wan_transformer_to_diffusers
 
     names = list(CHANGED)
@@ -95,7 +91,6 @@ def _base(seed = 0, dtype = torch.float32):
 
 
 def _values(dit):
-    """The changed parameters, also where a LoRA layer now stands in front."""
     out = {}
     for name in _diffusers_names().values():
         out[name] = video_lora_diffs._parameter(dit, name)
@@ -232,7 +227,6 @@ def test_a_new_strength_is_the_fresh_load_and_0_is_the_model_bit_for_bit(
     _same(change(0.0, 0.5), _values(_held([(two, 0.5)], dtype, monkeypatch)[1]))
     _same(change(0.0, 0.0), plain)
     _same(change(1.0, 0.7), first)
-    # Taken out of the list instead of set to 0.
     assert packed._change(monkeypatch, backend, [])
     _same(_values(dit), plain)
 
@@ -293,7 +287,6 @@ def test_a_clip_without_the_lora_is_the_clip_at_strength_0(monkeypatch, saved, t
     first, plain = clip(backend, "first"), clip(loaded(0.0), "plain")
     assert not np.array_equal(first, plain)
     if kind == "pipeline":
-        # Merged: another strength loads the model again.
         assert not video_lora.strength_in_place(backend._state.pipe)
         return
     assert packed._change(monkeypatch, backend, [(path, 0.4)])

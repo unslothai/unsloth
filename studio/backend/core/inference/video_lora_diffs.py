@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speed LoRAs for Wan also change biases (``.diff_b``) and norms (``.diff``): base + strength * change, no alpha or rank."""
+"""Speed LoRAs for Wan also change biases (``.diff_b``), norms and modulations (``.diff``): base + strength * change, no alpha or rank."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# {parameter name: its value without the LoRAs}, on a denoiser whose LoRA strengths can change in place.
 ORIGINALS_ATTR = "_unsloth_lora_original_params"
 
 _NORM = re.compile(
@@ -54,7 +53,6 @@ def _has_bias(module: str) -> bool:
 
 
 def parameter_name(key: str) -> Optional[str]:
-    """The parameter that a bias, norm or modulation entry changes; None for any other key."""
     from .video_lora import _PREFIXES, _diffusers_module_name
 
     for prefix in _PREFIXES:
@@ -96,7 +94,6 @@ def refusal(
 
 
 def read(files: Iterable[tuple[str, float]]) -> dict:
-    """``{parameter name: [(change, strength), ...]}`` of ``[(path, strength), ...]``."""
     from safetensors import safe_open
 
     out: dict = {}
@@ -157,7 +154,6 @@ def _changed(name: str, original: Any, terms: Iterable[tuple]) -> Any:
 
 
 def apply_(module: Any, changes: dict, *, keep: bool) -> None:
-    """Applies checked ``changes``; ``keep`` holds the originals for ``rewrites``."""
     originals = {}
     for name, terms in changes.items():
         param = _parameter(module, name)
@@ -173,7 +169,6 @@ def apply_(module: Any, changes: dict, *, keep: bool) -> None:
 
 
 def rewrites(module: Any, files: Iterable[tuple[str, float]]) -> list[tuple]:
-    """``[(parameter, its value at the new strengths)]``; raises when the build is not the one ``apply_`` left."""
     originals = getattr(module, "__dict__", {}).get(ORIGINALS_ATTR) or {}
     if not originals:
         return []
