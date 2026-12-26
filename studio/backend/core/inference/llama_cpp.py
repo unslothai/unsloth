@@ -16122,22 +16122,28 @@ _HIP_FA_128_BANDED_ENV = "GGML_HIP_FA_128_BANDED"
 _HIP_MOE_FFN_SITU_ENV = "GGML_HIP_MOE_FFN_SITU"
 _HIP_MM_F32_ENV = "GGML_HIP_MM_F32_WMMA"
 _HIP_INKLING_ARCHS = _HIP_PROMPT_GFX11_ARCHS | _HIP_PROMPT_KERNELS_ARCHS
+# Under Windows only Strix Halo was measured: 1.8x to 1.9x.
+_HIP_INKLING_SYSTEMS = {"linux": _HIP_INKLING_ARCHS, "win32": _HIP_PROMPT_GFX11_ARCHS}
 # libllama asks the ROCm library under this name whether prompts have the banded kernel.
 _LLAMA_ROCM_BANDED_MARKER = b"ggml_backend_banded_prompts\0"
 # llama.cpp switches that take prompts off the banded graph.
 _INKLING2_BANDED_GRAPH_ENVS = ("LLAMA_INKLING_BANDED_POS", "LLAMA_INKLING_DENSE_NMAX")
 
 
-def _hip_inkling_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _hip_prompt_kernels_f16_kv(cmd, env) and _lib_has_bytes(
-        _llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LLAMA_ROCM_BANDED_MARKER
+def _hip_inkling_prompts_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        sys.platform.startswith(system)
+        and _moe_switch(_HIP_PROMPT_KERNELS_SWITCH) != "off"
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+        and _lib_has_bytes(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LLAMA_ROCM_BANDED_MARKER)
     )
 
 
-def _hip_inkling_seqs_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _hip_inkling_seqs_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Several slots in one K/V stream; one slot needs no switch."""
     return (
-        _hip_inkling_prompts_ok(cmd, env)
+        _hip_inkling_prompts_ok(system, cmd, env)
         and _extra_args_n_parallel(cmd, env) != 1
         and _kv_unified_from_args(cmd, env = env)
         and _inkling2_causal_on(cmd[0], env)
@@ -17097,10 +17103,11 @@ _PIN_OPT_INS = (
             _INKLING2_ARCHS,
             backends = _HIP_PROMPT_GFX11_BACKENDS,
             requires = requires,
-            when = when,
+            when = functools.partial(when, system),
             gpu_only = True,
-            hip_archs = archs,
+            hip_archs = archs & chips,
         )
+        for system, chips in _HIP_INKLING_SYSTEMS.items()
         for name, requires, when, archs in (
             (_HIP_FA_128_BANDED_ENV, (), _hip_inkling_prompts_ok, _HIP_INKLING_ARCHS),
             (_HIP_MOE_FFN_SITU_ENV, (), _hip_inkling_prompts_ok, _HIP_INKLING_ARCHS),
