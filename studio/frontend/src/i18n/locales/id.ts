@@ -8567,6 +8567,10 @@ export const id = {
         "Sidecar DFlash yang cocok tidak ditemukan. Letakkan dflash-*.gguf miliknya di samping model, lalu muat ulang model.",
       dflashNotFoundRemote:
         "Sidecar DFlash tidak dapat diunduh, sehingga model ini berjalan tanpa decoding spekulatif. Periksa jaringan atau akses Hugging Face, lalu muat ulang model.",
+      drafterNotPublished:
+        "Repositori model ini tidak memiliki drafter {drafter}, jadi model berjalan tanpa decoding spekulatif. Pilih Otomatis atau metode decoding spekulatif lain.",
+      mtpNotInModel:
+        "Model ini tidak memiliki head MTP maupun drafter MTP, jadi MTP tidak digunakan. Pilih Otomatis atau metode decoding spekulatif lain.",
       mtpNotFoundLocal:
         "Model lokal ini mendukung MTP, tetapi file drafter yang cocok tidak ditemukan. Letakkan mtp-*.gguf miliknya di samping model atau di folder MTP-nya, lalu muat ulang model.",
       mtpNotFoundRemote:
@@ -9124,6 +9128,7 @@ export const id = {
       fastVerifyHint: "Mempercepat dekode spekulatif dengan pemeriksaan token drafter yang lebih cepat. Jawaban dapat sedikit berbeda dari dekode biasa, dengan cara yang sama di setiap proses. Hanya berlaku saat drafter dimuat; mengubahnya akan memuat ulang.",
       ggufHint: "Pembuatan teks lebih cepat. Otomatis memilih strategi terbaik untuk model dan platform, atau pilih salah satu untuk memaksakannya. DSpark dan DFlash mengunduh sidecar drafter (sekitar 11 GB dan 1,5 GB) dan menukar VRAM dengan kecepatan; MTP dan ngram tidak mengubah output.",
       ggufDraftTokensHint: "Token draf maksimum per langkah. Biarkan kosong untuk default (2 atau 3, tergantung strategi dan perangkat).",
+      noDrafter: "Model ini tidak memiliki drafter {drafter}.",
     },
     npu: {
       powerSaver: "Hemat daya",
@@ -10141,6 +10146,20 @@ export const id = {
     newFolder: "Folder baru",
     folderName: "Nama folder",
     confirm: "Gunakan folder ini",
+  },
+  recipePackages: {
+    title: "Menyiapkan Data Recipes",
+    body: "Data Recipes memerlukan beberapa paket lagi. Ini hanya terjadi sekali dan memakan waktu sekitar setengah menit; setelah itu resep Anda dilanjutkan.",
+    preparing: "Menyiapkan...",
+    waiting: "Menunggu instalasi lain selesai...",
+    downloading: "Mengunduh {packages}...",
+    installing: "Menginstal...",
+    failedTitle: "Data Recipes tidak dapat disiapkan",
+    offline: "Unsloth tidak dapat menghubungi server paket. Periksa koneksi internet Anda.",
+    diskFull: "Ruang kosong di disk tidak cukup.",
+    failed: "Instalasi tidak selesai. Detailnya ada di log server.",
+    retry: "Coba lagi",
+    notInstalled: "Paket Data Recipes belum terinstal.",
   },
   projectDialog: {
     removeItem: "Hapus {name}",

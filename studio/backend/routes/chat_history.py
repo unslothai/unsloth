@@ -44,7 +44,7 @@ from core.inference.llama_server_args import (
 from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
-from utils.account_context import is_owner_context, via_api_key_context
+from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
@@ -773,6 +773,10 @@ class ChatSettingsPayload(BaseModel):
     artifactsEnabled: Optional[bool] = None
     showCanvasMenuItem: Optional[bool] = None
     mcpEnabledForChat: Optional[bool] = None
+    # The apps new chats start with; [] means every enabled one.
+    mcpChatServerIds: Optional[list[Annotated[str, Field(max_length = 256)]]] = Field(
+        default = None, max_length = 64
+    )
     confirmToolCalls: Optional[bool] = None
     # "full" (Full access) is session-only by design and never persisted.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
@@ -1267,6 +1271,27 @@ async def delete_threads(
     await run_in_threadpool(chat_originals.sweep)
     await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
+
+
+class TemporaryChatsEnded(BaseModel):
+    ids: list[str] = Field(max_length = 1000)
+
+
+@router.post("/temporary/ended")
+def end_temporary_chats(
+    payload: TemporaryChatsEnded, current_subject: str = Depends(get_current_subject)
+) -> dict[str, list[str]]:
+    from core.inference.tools import remove_tool_outputs
+    from state.active_generations import active_thread_ids
+
+    busy = set(active_thread_ids(current_account_id()))
+    kept = []
+    for thread_id in dict.fromkeys(payload.ids):
+        if get_chat_thread(thread_id) is not None:
+            continue
+        if thread_id in busy or not remove_tool_outputs(thread_id):
+            kept.append(thread_id)
+    return {"kept": kept}
 
 
 def _forget_claude_agent_sessions(thread_ids) -> None:

@@ -699,6 +699,14 @@
       "reason": "Loads installed files of our own package by constant names (unsloth/_windows_refused_libraries.py, _windows_without_scipy.py, _onednn_amx_env.py and _windows_hub_refs.py, located via find_spec), without importing unsloth."
     },
     {
+      "file": "studio/backend/utils/subprocess_compat.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "88298552da3009d6",
+      "count": 1,
+      "reason": "Loads the installed file unsloth/_windows_without_scipy.py by a constant name (located via find_spec), without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/third_party_source.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -889,6 +897,14 @@
       "digest": "445f54e7d77abe6c",
       "count": 1,
       "reason": "Loads cuda_utils / hip_utils from the installed unsloth_triton_helper package (our signed wheel); the file name is a hash of Triton's own source."
+    },
+    {
+      "file": "unsloth/_windows_without_scipy.py",
+      "rule": "dynamic-import",
+      "sink": "pkgutil.resolve_name",
+      "digest": "6763e0f12d6f8416",
+      "count": 1,
+      "reason": "Names of SciPy, scikit-learn, Numba and librosa that a library asked the stand-ins for (_USERS); no user input."
     },
     {
       "file": "unsloth/dataset_num_proc.py",

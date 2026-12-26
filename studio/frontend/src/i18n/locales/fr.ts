@@ -8267,6 +8267,10 @@ export const fr = {
         "Aucun sidecar DFlash correspondant n'a été trouvé. Placez son dflash-*.gguf à côté du modèle, puis rechargez le modèle.",
       dflashNotFoundRemote:
         "Le sidecar DFlash n'a pas pu être téléchargé, ce modèle s'exécute donc sans décodage spéculatif. Vérifiez le réseau ou l'accès à Hugging Face, puis rechargez-le.",
+      drafterNotPublished:
+        "Le dépôt de ce modèle ne contient pas de drafter {drafter}, il s'exécute donc sans décodage spéculatif. Choisissez Auto ou une autre méthode de décodage spéculatif.",
+      mtpNotInModel:
+        "Ce modèle n'a ni tête MTP ni drafter MTP, MTP n'est donc pas utilisé. Choisissez Auto ou une autre méthode de décodage spéculatif.",
       mtpNotFoundLocal:
         "Ce modèle local prend en charge MTP, mais aucun fichier de drafter correspondant n'a été trouvé. Placez son mtp-*.gguf à côté du modèle ou dans son dossier MTP, puis rechargez le modèle.",
       mtpNotFoundRemote:
@@ -8827,6 +8831,7 @@ export const fr = {
       fastVerifyHint: "Accélère le décodage spéculatif grâce à des vérifications plus rapides des tokens du drafter. Les réponses peuvent légèrement différer du décodage simple, de la même façon à chaque exécution. S'applique uniquement lorsqu'un drafter est chargé ; le modifier recharge le modèle.",
       ggufHint: "Génération plus rapide. Auto choisit la meilleure stratégie pour le modèle et la plateforme, ou choisissez-en une pour la forcer. DSpark et DFlash téléchargent un sidecar de drafter (environ 11 GB et 1,5 GB) et échangent de la VRAM contre de la vitesse ; MTP et ngram ne modifient pas la sortie.",
       ggufDraftTokensHint: "Nombre maximal de tokens de brouillon par étape. Laissez vide pour la valeur par défaut (2 ou 3, selon la stratégie et l'appareil).",
+      noDrafter: "Ce modèle n'a pas de drafter {drafter}.",
     },
     npu: {
       powerSaver: "Économie d'énergie",
@@ -9844,6 +9849,20 @@ export const fr = {
     newFolder: "Nouveau dossier",
     folderName: "Nom du dossier",
     confirm: "Utiliser ce dossier",
+  },
+  recipePackages: {
+    title: "Préparation de Data Recipes",
+    body: "Data Recipes a besoin de quelques paquets supplémentaires. Cela n’arrive qu’une fois et prend environ une demi-minute ; votre recette continue ensuite.",
+    preparing: "Préparation...",
+    waiting: "En attente de la fin d’une autre installation...",
+    downloading: "Téléchargement de {packages}...",
+    installing: "Installation...",
+    failedTitle: "Data Recipes n’a pas pu être préparé",
+    offline: "Unsloth n’a pas pu joindre le serveur de paquets. Vérifiez votre connexion Internet.",
+    diskFull: "L’espace disque libre est insuffisant.",
+    failed: "L’installation ne s’est pas terminée. Les détails se trouvent dans le journal du serveur.",
+    retry: "Réessayer",
+    notInstalled: "Les paquets de Data Recipes ne sont pas encore installés.",
   },
   projectDialog: {
     removeItem: "Retirer {name}",
