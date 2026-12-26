@@ -5058,6 +5058,7 @@ function sideContextTokens(
     external && !reported?.displayOnly
       ? reported?.window || resolveModelCatalogEntry(external.provider.providerType, external.modelId)?.contextLength
       : null;
+  const loaded = runtime.loadedContextLength ?? maxSeqLength;
   let trigger = external
     ? cloudCompactionTrigger({
         contextLength: window,
@@ -5070,7 +5071,7 @@ function sideContextTokens(
         ),
       })
     : localCompactionTrigger({
-        contextLength: runtime.loadedContextLength ?? maxSeqLength,
+        contextLength: loaded,
         maxTokens,
         percent: localAutoCompactPercent(runtime, threadId),
       });
@@ -5080,12 +5081,19 @@ function sideContextTokens(
   let taken = SIDE_CONTEXT_RESERVE + sentTokens(run.systemPrompt) + sentTokens(run.messages);
   // Tool results come in behind the main chat.
   if (run.usesTools) taken += trigger / 3;
-  if (!external) {
+  // With one slot this reply waits for the others anyway, and then has the context to itself.
+  if (!external && runtime.loadedParallelSlots !== 1) {
     // Local replies running at once share the context, and one that does not fit waits for the other.
     const running = Object.keys(useChatRuntimeStore.getState().localRunByThreadId);
     if (running.some((id) => id !== mainChat.threadId)) return 0;
-    if (running.length > 0)
-      taken += sentTokens(mainChat.messages.map(({ content, attachments = [] }) => [content, attachments.map((file) => (file as { content?: unknown }).content)]));
+    if (running.length > 0) {
+      // As _openai_llama_admission_tokens: each run keeps its reply limit, 1,024 without one, and with tools at least its share.
+      const reply = maxTokens > 0 && maxTokens < loaded ? maxTokens : 1_024;
+      const sent = mainChat.messages.map(({ content, attachments = [] }) => [content, attachments.map((file) => (file as { content?: unknown }).content)]);
+      const share = run.usesTools && runtime.loadedParallelSlots ? loaded / runtime.loadedParallelSlots : 0;
+      trigger = Math.min(trigger, loaded - reply);
+      taken += Math.max(share, sentTokens(run.systemPrompt) + sentTokens(sent) + reply);
+    }
   }
   return trigger - Math.max(trigger / 3, taken);
 }

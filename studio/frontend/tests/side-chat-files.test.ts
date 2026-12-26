@@ -68,7 +68,7 @@ const lease = pages("flat one", 28_000);
 
 const defaults = {
   settingsHydrated: true, supportsTools: true, toolsEnabled: false, codeToolsEnabled: false, autoCompactPercent: 0,
-  externalContextWindows: {}, runningByThreadId: {}, localRunByThreadId: {}, loadedContextLength: 32_768,
+  externalContextWindows: {}, runningByThreadId: {}, localRunByThreadId: {}, loadedContextLength: 32_768, loadedParallelSlots: null,
 };
 const running = (id: string, local = true) => ({ runningByThreadId: { [id]: true }, localRunByThreadId: local ? { [id]: true } : {} });
 type Question = { chat?: object[]; state?: object; checkpoint?: string; systemPrompt?: string; earlier?: object[]; question?: object; carried?: object };
@@ -123,13 +123,29 @@ test("a side chat sends what it always did when the context is small, unknown or
     { earlier: talk },
   ])
     assert.ok((await ask(question)).asUsual, JSON.stringify(question).slice(0, 200));
-  assert.ok((await ask({ state: running("main") })).text.includes(lease));
+  assert.ok((await ask({ state: { loadedContextLength: 65_536, ...running("main") } })).text.includes(lease));
 });
 
 test("a connected model's reply takes no room from a local side chat", async () => {
   const log = [say("user", "word ".repeat(20_000)), ...withFile("lease.pdf", lease)];
   assert.ok((await ask({ state: running("another", false) })).text.includes(lease));
   assert.ok((await ask({ chat: log, state: running("main", false) })).text.includes(lease));
+});
+
+test("a side chat beside an answer still coming leaves room for both replies, as the server does", async () => {
+  const { params } = useChatRuntimeStore.getState();
+  const chat = [say("user", "word ".repeat(2_200)), say("assistant", "Noted."), ...withFile("lease.pdf", lease)];
+  const beside = (maxTokens: number, state = {}) => {
+    useChatRuntimeStore.setState({ params: { ...params, maxTokens } });
+    return ask({ chat, state: { ...running("main"), ...state } });
+  };
+  assert.ok((await beside(8_192)).asUsual);
+  for (const maxTokens of [1_000, 0, 32_768]) assert.ok((await beside(maxTokens)).text.includes(lease), String(maxTokens));
+  assert.ok((await beside(8_192, { loadedParallelSlots: 1 })).text.includes(lease));
+  const tools = (loadedParallelSlots: number) => beside(1_000, { toolsEnabled: true, loadedContextLength: 65_536, loadedParallelSlots });
+  assert.ok(!(await tools(2)).text.includes(lease));
+  assert.ok((await tools(4)).text.includes(lease));
+  useChatRuntimeStore.setState({ params });
 });
 
 test("everything else that is sent takes its room from the files", async () => {

@@ -125,6 +125,9 @@ test("a file whose message the history only just reaches is lengthened too", () 
   assert.ok(asked.content.endsWith("What is the late fee?"));
   assert.deepEqual(rest, usual.slice(1));
   assert.deepEqual(withLongerFiles(usual, messages, 20_000), usual);
+  const room = tokensAtMost(usual.map(({ content }) => content).join("")) + 1_000;
+  const [some] = withLongerFiles(usual, messages, room);
+  assert.ok(some.content.length > 1_500 && some.content.length < 6_000, String(some.content.length));
 });
 
 test("a longer file does not bring back typed text that was cut", () => {

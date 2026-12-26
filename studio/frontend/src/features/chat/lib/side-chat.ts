@@ -107,10 +107,10 @@ export function withLongerFiles(
 ): ChatMessage[] {
   if (tokens <= 0) return context;
   let best = context;
-  let low = MAX_ATTACHMENT_CHARS;
+  let low = 0;
   const longest = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
   // No real text has over eight characters a token, and counting a huge file freezes the page.
-  let high = Math.max(low, Math.min(longest, tokens * 8));
+  let high = Math.min(longest, tokens * 8);
   let chars = high;
   do {
     const history = sideChatHistory(messages, undefined, chars);
@@ -129,7 +129,8 @@ export function sideChatHistory(
 ): ChatMessage[] {
   const kept: ChatMessage[] = [];
   const lengthened = (message: MessageLike, usual: string) =>
-    fileChars && message.attachments?.some((file) => !usual.includes(fileText(file)))
+    // Shorter than that, a cut could lose text that is there now.
+    fileChars && fileChars >= Math.min(usual.length, MAX_ATTACHMENT_CHARS) && message.attachments?.some((file) => !usual.includes(fileText(file)))
       ? joined([filesText(message, fileChars), typedLeft(message, usual)])
       : usual;
   const most = Math.floor(budget / 2);
