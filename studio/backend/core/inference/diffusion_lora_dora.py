@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DoRA on quantized image weights. Its norm |W + s B A| needs W itself, not the rotated or packed form a layer stores.
-
-Per row, |W + s B A|^2 = |W|^2 + 2 s <W, B A> + s^2 |B A|^2: three vectors made once at the load, for any strength.
-"""
+"""DoRA on quantized image weights: the norm needs the plain W, so its parts are made once at load, for any strength."""
 
 from __future__ import annotations
 
@@ -17,13 +14,12 @@ _PATCHED = "_unsloth_image_dora"
 
 
 def plain_weight(module: Any, original: Any) -> Any:
-    """The weight in the basis the adapter was trained in; ``original`` is PEFT's reader."""
     # By class: bitsandbytes weights have a quant_type too.
     if type(module.weight).__name__ == "GGUFParameter":
         from diffusers.quantizers.gguf.utils import dequantize_gguf_tensor
         return dequantize_gguf_tensor(module.weight)
     weight = original(module)
-    group = getattr(module, "convrot_groupsize", None)  # also through a padding wrapper
+    group = getattr(module, "convrot_groupsize", None)
     if not group:
         return weight
     return _rotated(weight, group, back = True)
@@ -44,9 +40,7 @@ def _rotated(
 
 
 def _stored_plainly(module: Any) -> bool:
-    """PEFT's own code is right there, and its pictures stay as they are."""
     import torch
-
     weight = module._parameters.get("weight") if isinstance(module, torch.nn.Linear) else None
     return (
         type(weight) is torch.nn.Parameter
@@ -96,7 +90,7 @@ def _forward(original: Any) -> Any:
         parts = parts.view(torch.float32)
         square = parts[0] + scaling * (2 * parts[1] + scaling * parts[2])
         ratio = self.weight.to(torch.float32) / square.clamp_min(1e-12).sqrt()
-        gain = (ratio - 1) * (scaling != 0)  # strength 0 is off, magnitudes included
+        gain = (ratio - 1) * (scaling != 0)  # strength 0 turns the magnitude rescale off too
         added = lora_B(lora_A(x)) * scaling
         bias = base_layer.bias
         base = base_result if bias is None else base_result - bias
