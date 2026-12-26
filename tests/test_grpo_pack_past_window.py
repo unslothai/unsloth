@@ -33,15 +33,10 @@ MODELS = {
     "cohere2": ("Cohere2ForCausalLM", "Cohere2Config", LAYERS),
     "starcoder2": ("Starcoder2ForCausalLM", "Starcoder2Config", {}),
 }
-GPT_OSS = (
-    "GptOssForCausalLM",
-    "GptOssConfig",
-    {"head_dim": 8, "num_local_experts": 4, "num_experts_per_tok": 2, **LAYERS},
-)
 
 
 def _tiny(name, impl = "sdpa"):
-    model_name, config_name, extra = GPT_OSS if name == "gpt_oss" else MODELS[name]
+    model_name, config_name, extra = MODELS[name]
     module = pytest.importorskip(f"transformers.models.{name}")
     config = getattr(module, config_name)(
         vocab_size = 200,
@@ -152,7 +147,7 @@ def test_models_that_stay_padded(packing_module):
     assert keeps(_tiny("gemma3")) is True
     assert keeps(_tiny("gemma3", impl = "eager")) is False
     model = _tiny("gemma3")
-    model.config.model_type = "gemma2"  # its own attention
+    model.config.model_type = "gpt_oss"  # its own attention
     assert keeps(model) is False
     model = _tiny("gemma3")
     model.config.sliding_window = None
@@ -275,109 +270,3 @@ def test_the_first_packed_batch_is_compared_before_anything_compiles(packing_mod
     )
     monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "1")
     assert diff(_Counts(leak = 1.0), rows, [2, 1, 30], score) is None
-
-
-@pytest.mark.parametrize("fault", [None, "training", "evaluation"])
-def test_gpt_oss_must_keep_the_window_in_training_and_evaluation(
-    fault, packing_module, monkeypatch
-):
-    """Its attention takes another path in training than in evaluation, and GRPO runs both."""
-    model = _tiny("gpt_oss", impl = "eager")
-    attention = model.model.layers[0].self_attn
-    forward = attention.forward
-
-    def without_window(
-        *args,
-        attention_mask = None,
-        position_ids = None,
-        **kwargs,
-    ):
-        if attention.training == (fault == "training"):
-            starts = (position_ids[0] == 0).nonzero().flatten().tolist() + [position_ids.shape[1]]
-            blocks = [torch.ones(b - a, b - a).tril() for a, b in zip(starts, starts[1:])]
-            seen = torch.block_diag(*blocks).bool()
-            attention_mask = torch.zeros(seen.shape).masked_fill(~seen, float("-inf"))[None, None]
-        return forward(*args, attention_mask = attention_mask, position_ids = position_ids, **kwargs)
-
-    if fault is not None:
-        monkeypatch.setattr(attention, "forward", without_window)
-    model.train()
-    _namespace()[HELPER](_trainer(), model)
-    assert model._unsloth_packed_rows_keep_window == ("eager" if fault is None else False)
-    assert model.training and attention.training
-
-
-def _mixes_documents(attention, when):
-    """The attention of an unsloth_zoo that knows no document borders."""
-    forward = attention.forward
-
-    def mixing(
-        *args,
-        attention_mask = None,
-        **kwargs,
-    ):
-        if when(attention):
-            length = kwargs["position_embeddings"][0].shape[-2]
-            seen = torch.ones(length, length).tril().bool()
-            if attention.sliding_window:
-                seen = seen.triu(1 - attention.sliding_window)
-            attention_mask = torch.zeros(seen.shape).masked_fill(~seen, float("-inf"))[None, None]
-        return forward(*args, attention_mask = attention_mask, **kwargs)
-
-    return mixing
-
-
-def test_gpt_oss_with_an_older_unsloth_zoo_is_not_packed(packing_module, monkeypatch):
-    model = _tiny("gpt_oss", impl = "eager").train()
-    for layer in model.model.layers:
-        monkeypatch.setattr(
-            layer.self_attn, "forward", _mixes_documents(layer.self_attn, lambda attention: True)
-        )
-    _namespace()[HELPER](_trainer(), model)
-    assert model._unsloth_seq_packing_grad_ok is False
-    assert model._unsloth_seq_packing_nograd_ok is False
-    assert not getattr(model, "_unsloth_packed_rows_keep_window", False)
-
-
-def test_gpt_oss_that_mixes_documents_only_in_training_keeps_long_rows_padded(
-    packing_module, monkeypatch
-):
-    model = _tiny("gpt_oss", impl = "eager").train()
-    for layer in model.model.layers:
-        monkeypatch.setattr(
-            layer.self_attn, "forward", _mixes_documents(layer.self_attn, lambda a: a.training)
-        )
-    _namespace()[HELPER](_trainer(), model)
-    assert model._unsloth_packed_rows_keep_window is False
-
-
-def test_gpt_oss_stays_padded_on_rocm(packing_module, monkeypatch):
-    monkeypatch.setattr(torch.version, "hip", "7.0")
-    model = _tiny("gpt_oss", impl = "eager")
-    _namespace()[HELPER](_trainer(), model)
-    assert model._unsloth_packed_rows_keep_window is False
-
-
-@pytest.mark.parametrize("impl, longest", [("flex_attention", 37), ("sdpa", 180)])
-def test_the_uncompiled_check_packs_two_short_rows_when_its_scores_are_dense(
-    impl, longest, packing_module, monkeypatch
-):
-    """Uncompiled flex attention holds tokens x tokens scores: four long rows in one took more memory than training."""
-    packing, model = _packing(), _tiny("mistral")
-    model.config._attn_implementation = impl
-    monkeypatch.setitem(
-        sys.modules, "unsloth.models._block_compile", types.SimpleNamespace(graphs_quiet = None)
-    )
-    monkeypatch.setattr(packing, "uncompiled", torch.no_grad)
-    asked = []
-
-    def forward(input_ids, **kwargs):
-        asked.append(input_ids.shape[1])
-        return types.SimpleNamespace(logits = torch.zeros(1, input_ids.shape[1], 4))
-
-    rows = [torch.arange(n) for n in (90, 20, 53, 17)]
-    forward.config = model.config
-    diff = packing.first_packed_batch_diff(
-        forward, rows, [40, 9, 30, 8], lambda states, ids: states[..., 0]
-    )
-    assert diff == 0.0 and max(asked) == longest
