@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installation-wide switch for agent access to Unsloth Studio over MCP (``/mcp``), and the tools the owner turned off. Off by default; the owner turns it on from Settings, and ``UNSLOTH_STUDIO_ENABLE_MCP=1`` forces it on. Both values are read as the owner, so a managed account's API key sees the owner's choices and not its own settings database. An unreadable switch counts as off and an unreadable tool list as every tool off."""
-
 from __future__ import annotations
 
 import os
@@ -19,17 +17,16 @@ MCP_ENABLED_SETTING_KEY = "studio_mcp_enabled"
 MCP_DISABLED_TOOLS_SETTING_KEY = "studio_mcp_disabled_tools"
 ENV_FORCE = "UNSLOTH_STUDIO_ENABLE_MCP"
 
-# (enabled, disabled tool names); None for the names means the stored value is unreadable.
+# (enabled, disabled tool names); None names means the stored value is unreadable.
 _Record = tuple[bool, Optional[frozenset[str]]]
 
-# The gate asks on every /mcp request; each read opens its own sqlite connection.
 _CACHE_TTL_S = 1.0
 _RACE_RETRIES = 3
 _cached: Optional[tuple[float, _Record]] = None
 # Bumped by every write, so a read that started before it is never published.
 _generation = 0
 _cache_lock = threading.Lock()
-# Serialises read-modify-write of the tool list, so two windows toggling different tools both land.
+# Serialises tool-list read-modify-write so concurrent toggles both land.
 _write_lock = threading.Lock()
 
 
@@ -38,7 +35,6 @@ class UnknownMcpToolError(ValueError):
 
 
 def _reset_cache() -> None:
-    """Test hook: forget a value cached before the DB was written directly."""
     global _cached
     with _cache_lock:
         _cached = None
@@ -69,9 +65,9 @@ def _read_from_db() -> _Record:
 
 
 def owner_record() -> Optional[_Record]:
-    """One cached snapshot of (stored switch, turned-off tools), or None when the read failed or kept racing writes."""
+    """None when the read failed or kept racing writes."""
     global _cached
-    # Retry a read that overlaps a write: one save must not briefly hide every tool from agents.
+    # Retry reads that overlap a write, so a save does not briefly hide every tool.
     for _ in range(_RACE_RETRIES):
         with _cache_lock:
             cached = _cached
@@ -90,7 +86,6 @@ def owner_record() -> Optional[_Record]:
 
 
 def get_mcp_enabled() -> bool:
-    """The owner's stored switch, ignoring the environment. Fails closed."""
     record = owner_record()
     return record is not None and record[0]
 
@@ -100,7 +95,7 @@ def is_mcp_enabled() -> bool:
 
 
 def disabled_tools() -> Optional[frozenset[str]]:
-    """Names the owner turned off, or None when every tool counts as off."""
+    """None means every tool counts as off."""
     record = owner_record()
     return None if record is None else record[1]
 
@@ -124,7 +119,6 @@ def set_mcp_settings(
     disabled_tools: Optional[Iterable[str]] = None,
     tool_states: Optional[dict[str, bool]] = None,
 ) -> None:
-    """Write the switch, the turned-off tools (whole list, or ``tool_states`` merged into the stored one), or both."""
     if not is_owner_context():
         raise ValueError("Only the installation owner can change agent access over MCP.")
     if disabled_tools is not None and tool_states is not None:
@@ -138,7 +132,7 @@ def set_mcp_settings(
 
             known = set(tool_names())
             stored = _read_from_db()[1]
-            # Unreadable counts as all off, as the GET shows it; names this build no longer serves are dropped.
+            # Unreadable counts as all off; names this build no longer serves are dropped.
             stored = known if stored is None else stored & known
             disabled_tools = (stored - {n for n, on in tool_states.items() if on}) | {
                 n for n, on in tool_states.items() if not on

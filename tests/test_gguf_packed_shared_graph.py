@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import contextlib
 
@@ -83,8 +73,7 @@ def _dense(block, x):
 @pytest.mark.parametrize("cache", ("auto", "forced", "off"))
 @pytest.mark.parametrize("recompute", (False, True))
 def test_one_compiled_graph_for_every_ggml_type_mix(recompute, cache, monkeypatch):
-    # auto: the dequant cache serves the Linears only on the reference decode (torch < 2.14, ROCm); forced: on any
-    # decode (UNSLOTH_NF4_DEQUANT_CACHE=1); off: never (UNSLOTH_NF4_DEQUANT_CACHE=0). One graph in every case.
+    # auto uses the dequant cache only on the reference decode (torch < 2.14, ROCm).
     monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
     if cache == "forced":
         monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)
@@ -115,14 +104,12 @@ def _check_one_graph(cache = "auto"):
         ("Q4_K", "Q4_K"),
     ]
     blocks = [_block(mix, seed) for seed, mix in enumerate(mixes)]
-    # The census is only real if each cache mode takes its own route.
     routed = gp._shared_graph_args(blocks[0].up)[-1]
     if cache == "off":
         assert not routed
     elif cache == "forced":
         assert routed
-    # Eager on the reference decode (torch < 2.14, ROCm) multiplies a torch-decoded weight; off the cache route the
-    # compiled zoo op fuses decode and GEMM, so the two agree only to bf16 rounding.
+    # On the reference decode, off the cache route, eager and compiled agree only to bf16 rounding.
     exact = routed or gp.gguf_ops().name != "reference"
     counter = CompileCounterWithBackend("aot_eager")
     run = torch.compile(lambda block, x: block(x), backend = counter, dynamic = None)
@@ -132,7 +119,6 @@ def _check_one_graph(cache = "auto"):
         x = torch.randn(2, 7, 256, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
         with scope():
             y = run(block, x)
-        # The custom ops pick the eager kernels: compiled matches eager bit for bit, forward and dX.
         x_eager = x.detach().clone().requires_grad_(True)
         y_eager = block(x_eager)
         grad = torch.randn_like(y)
@@ -230,7 +216,6 @@ def test_type_tag_follows_the_module(monkeypatch):
         tuple(tag.shape) == (ref.GGML_TYPE_IDS["Q4_K"], 0)
         and tag.device == block.up.weight_packed.device
     )
-    # Not saved: checkpoints and adapter saves are unchanged.
     assert "_ggml_tag" not in "".join(block.state_dict())
     block.to(torch.float16)
     assert (
@@ -262,9 +247,9 @@ class _Layer(nn.Module):
 @pytest.mark.parametrize(
     "mode, n_mixes, budget, shared",
     (
-        ("auto", 4, 32, False),  # Qwen3 UD: per-type graphs are faster in steady state
+        ("auto", 4, 32, False),
         ("auto", 5, 999, True),  # more mixes than UNSLOTH_GGUF_SHARED_GRAPH_MIXES (4)
-        ("auto", 7, 999, True),  # Qwen3.5 UD: one graph instead of a compile per mix
+        ("auto", 7, 999, True),
         ("auto", 4, 8, True),  # per-type graphs would pass the recompile limit (torch < 2.13)
         ("on", 1, 32, True),
         ("off", 20, 32, False),
@@ -289,7 +274,6 @@ def test_shared_graph_only_where_per_type_graphs_do_not_fit(
         assert (gp._shared_graph_args(layer.mlp.up) is not None) == shared
         scoped = not isinstance(bc._gguf_dynamic_params(layer), contextlib.nullcontext)
         assert scoped == (shared and torch._dynamo.config.force_parameter_static_shapes)
-    # A dense round trip (merge / export) keeps the choice.
     gp._densify_in_place(layers[0].mlp.up)
     gp._restore_packed_in_place(layers[0].mlp.up)
     assert layers[0].mlp.up.__dict__["_unsloth_gguf_shared"] == shared

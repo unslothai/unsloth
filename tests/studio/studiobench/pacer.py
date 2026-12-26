@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Serves SSE over real HTTP; sends the shortfall in bursts so a slow client cannot slow the server."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
-# Field arrival rate (327 chars/s, 24-char chunks every 73ms); a faster cadence saturates the renderer.
+# Field arrival rate; a faster cadence saturates the renderer.
 CAD_FIELD = (24, 73)
 CAD_FAST = (64, 8)
 
@@ -25,23 +23,19 @@ KEEPALIVE_S = 5.0
 
 @dataclass
 class Script:
-    """One reply for the pacer to serve. Set by the driver before it presses send."""
-
     reasoning: str = ""
     content: str = ""
     chunk_chars: int = CAD_FIELD[0]
     gap_ms: int = CAD_FIELD[1]
     model: str = "studiobench-pacer"
-    # Emitted first so a driver can tell this stream from a leftover of the previous cell.
+    # Sent first so a driver can tell this stream from a previous cell's leftover.
     tag: str = ""
-    # Holds mid-reply for stop-generation; the socket stays open since close and cancel differ in the app.
+    # Holds mid-reply for stop-generation; the socket stays open since close and cancel differ.
     hold_after_chars: Optional[int] = None
 
 
 @dataclass
 class StreamStats:
-    """The pacer's own record of what it sent; the page only sees bytes after relay and browser."""
-
     request_id: str = ""
     tag: str = ""
     started_at: float = 0.0
@@ -80,8 +74,6 @@ class StreamStats:
 
 
 class PacerState:
-    """The single-slot script plus the log of what each request did. Guarded by one lock."""
-
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.script = Script()
@@ -139,7 +131,6 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "studiobench-pacer"
 
-    # Quiet: per-request logging would print thousands of lines per reply.
     def log_message(self, fmt, *args) -> None:  # noqa: A003
         pass
 
@@ -260,12 +251,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache, no-transform")
         self.send_header("Connection", "keep-alive")
-        # Explicit chunked framing: without it HTTP/1.1 readers block forever; Uvicorn also sends chunked.
+        # Without explicit chunked framing, HTTP/1.1 readers block forever.
         self.send_header("Transfer-Encoding", "chunked")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
-        # Role chunk first so the first delta takes the append path like every later chunk.
         chunks: list[tuple[str, str]] = []
         for piece in _split(script.reasoning, script.chunk_chars):
             chunks.append(("reasoning", piece))
@@ -280,7 +270,7 @@ class _Handler(BaseHTTPRequestHandler):
             last_activity = time.monotonic()
             while sent < len(chunks):
                 now = time.monotonic()
-                # Deficit scheduling: send the wall-clock shortfall in one burst, never sleep(gap) per chunk.
+                # Send the wall-clock shortfall in one burst, never sleep(gap) per chunk.
                 should_have_sent = int((now - t0) / gap_s)
                 deficit = min(should_have_sent, len(chunks)) - sent
                 if deficit <= 0:
@@ -298,7 +288,7 @@ class _Handler(BaseHTTPRequestHandler):
                 for _ in range(deficit):
                     kind, piece = chunks[sent]
                     if kind == "reasoning":
-                        # Empty content as _chat_reasoning_chunk emits; without it the app takes another branch.
+                        # Empty content mirrors _chat_reasoning_chunk; without it the app takes another branch.
                         delta = {"reasoning_content": piece, "content": ""}
                         stats.reasoning_chars_sent += len(piece)
                     else:
@@ -322,14 +312,13 @@ class _Handler(BaseHTTPRequestHandler):
                     script.hold_after_chars is not None
                     and stats.chars_sent >= script.hold_after_chars
                 ):
-                    # Hold, do not close: stop-generation needs the app visibly mid-stream.
                     stats.held = True
                     while not self.state.release.wait(KEEPALIVE_S):
                         self._write(b": keep-alive\n\n", stats)
                         stats.keepalives += 1
                     break
 
-            # Send both finish_reason and [DONE]; streamChatCompletions throws at EOF without one of them.
+            # streamChatCompletions throws at EOF without finish_reason or [DONE].
             self._write(_sse(_chunk_frame(request_id, model, {}, finish_reason = "stop")), stats)
             prompt_tokens = max(1, len(script.reasoning) // 4)
             completion_tokens = max(1, stats.chars_sent // 4)
@@ -366,7 +355,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.state.record(stats)
 
     def _write(self, raw: bytes, stats: StreamStats) -> None:
-        """Blocked write time is charged to stats as backpressure, the same jam the frame recorder sees."""
         frame = b"%x\r\n" % len(raw) + raw + b"\r\n"
         started = time.monotonic()
         self.wfile.write(frame)
@@ -382,8 +370,6 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class Pacer:
-    """The server, its thread, and the driver-side handle on both."""
-
     def __init__(
         self,
         host: str = "127.0.0.1",
@@ -398,8 +384,7 @@ class Pacer:
 
     @property
     def base_url(self) -> str:
-        """What Unsloth's provider config points at. The `/v1` is load-bearing: the backend appends
-        `/chat/completions` to it verbatim."""
+        """The `/v1` is required: the backend appends `/chat/completions` verbatim."""
         return f"http://{self.host}:{self.port}/v1"
 
     def start(self) -> "Pacer":
@@ -462,7 +447,6 @@ class Pacer:
         return last.as_dict() if last else None
 
     def all_stats(self) -> list[dict]:
-        """All streams since the last reset, in order; last_stats only describes the final one."""
         return [s.as_dict() for s in self.state.snapshot()]
 
     def expected_duration_ms(
@@ -473,8 +457,6 @@ class Pacer:
         chunk_chars: Optional[int] = None,
         gap_ms: Optional[int] = None,
     ) -> float:
-        """What the cadence COMMITS to, before anything runs. The tier budget is built from this,
-        and the deficit scheduler is what makes it true on a slow machine as well as a fast one."""
         default_chunk, default_gap = CADENCES[cadence]
         chunk_chars = default_chunk if chunk_chars is None else chunk_chars
         gap_ms = default_gap if gap_ms is None else gap_ms
@@ -483,7 +465,7 @@ class Pacer:
 
 
 def check_planned_streams(streams: list[dict], planned: list[dict]) -> dict:
-    """By tag, first unmatched wins; cancelled throwaway streams count as extra, not failures."""
+    """Cancelled throwaway streams count as extra, not failures."""
     remaining = list(streams)
     turns: list[dict] = []
     ok = True
@@ -535,9 +517,7 @@ def check_planned_streams(streams: list[dict], planned: list[dict]) -> dict:
 
 
 def _selftest() -> int:
-    """No browser or Unsloth needed: the pacer's contract is with the wire, which can be checked alone."""
     import urllib.request
-
     pacer = Pacer().start()
     try:
         reasoning = "R" * 480
@@ -610,12 +590,12 @@ def _selftest() -> int:
         )
 
         pacer.reset()
-        # Large enough to exhaust the loopback send buffer (wmem_max autotune) so writes actually block.
+        # Large enough to exhaust the loopback send buffer so writes actually block.
         body = "D" * 12_000_000
         cad = {"chunk_chars": 12_000, "gap_ms": 1}
         pacer.load("", body, tag = "backpressure", **cad)
         conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        # A small receive buffer is needed so the pipe fills and the pacer's writes block.
+        # A small receive buffer makes the pacer's writes block.
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
         conn.settimeout(60)
         conn.connect((pacer.host, pacer.port))
@@ -652,7 +632,7 @@ def _selftest() -> int:
             "a 400ms reader stall produced no deficit burst, so the pacer is sleeping per chunk "
             f"rather than scheduling against wall clock: {s2}"
         )
-        # Duration cannot beat a slow reader; check that every ms of overrun is time blocked in a write.
+        # Duration cannot beat a slow reader, so bound only the time not blocked in a write.
         unblocked_ms = stalled_ms - s2["write_block_ms"]
         assert unblocked_ms <= expected2 * 2.5 + 1000, (
             f"the stream spent {unblocked_ms:.0f}ms not blocked on a write, against a "

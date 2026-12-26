@@ -19203,11 +19203,17 @@ class VideoBackend:
         if te_streamed == "stream_lazy":
             stop_check()
             # Last host copy, so available RAM is final.
-            from .video_minimax_h3_te import h3_te_resident_enabled, keep_h3_te_resident
+            from .video_minimax_h3_te import (
+                h3_te_resident_enabled,
+                install_h3_te_read_ahead,
+                keep_h3_te_resident,
+            )
+
             if h3_te_resident_enabled():
                 if block_pinner is not None:
                     block_pinner.join()
                 keep_h3_te_resident(getattr(pipe, "text_encoder", None), logger = logger)
+            install_h3_te_read_ahead(getattr(pipe, "text_encoder", None), logger = logger)
         resolved = build_resolved_record(
             {
                 "family_override": _family_override_resolved(family_override, fam),
@@ -23492,6 +23498,9 @@ class VideoBackend:
             if getattr(getattr(state, "family", None), "name", None) == "ltx-2.5":
                 from .video_ltx25 import close_encoder
                 close_encoder(getattr(state, "pipe", None))
+            from .video_minimax_h3_te import close_h3_te_read_ahead
+
+            close_h3_te_read_ahead(getattr(state, "pipe", None))
             # A pinner still copying would hold its chunks past release_pinned_host_memory().
             stop_background_pins(getattr(state, "pipe", None))
             # Cast writes still read the components the teardown frees.

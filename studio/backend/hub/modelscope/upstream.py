@@ -641,8 +641,7 @@ async def _file_entries(kind: str, repo: str, sha: str) -> list[dict]:
 
 @_cached(300)
 async def files(kind: str, repo: str, sha: str) -> dict[str, dict]:
-    """Every file at ``sha`` by path. The one place existence is decided: ModelScope
-    answers a missing file with a 500, not a 404."""
+    """The one place file existence is decided: ModelScope answers a missing file with 500, not 404."""
     found = {}
     for entry in await _file_entries(kind, repo, sha):
         path = entry.get("Path")

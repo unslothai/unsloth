@@ -24,12 +24,11 @@ interface CharactersState {
   status: LoadState;
   personas: Persona[];
   personasStatus: LoadState;
-  /** threadId -> cast ids for every character chat; drives sidebar portraits. */
   chatIndex: Record<string, string[]>;
   indexLoaded: boolean;
-  /** threadId -> the chat's scene; null = the thread is an ordinary chat. */
+  /** null = an ordinary chat. */
   scenes: Record<string, ChatScene | null>;
-  /** Unsaved character chats and the chat settings they opened with; their scenes live only here. */
+  /** Unsaved chats' opening settings; their scenes live only here. */
   temporaryChats: Record<string, ThreadScopedSettings>;
   refresh: () => Promise<void>;
   refreshPersonas: () => Promise<void>;
@@ -46,14 +45,14 @@ interface CharactersState {
 
 const inflightScenes = new Map<string, Promise<ChatScene | null>>();
 const sceneWrites = new Map<string, Promise<unknown>>();
-// Bumped by every saved scene write, so a read that started before one never replaces its result.
+// Bumped per scene write so an older read never replaces it.
 const sceneWriteGen = new Map<string, number>();
 let refreshPromise: Promise<void> | null = null;
-// The map the last listing left and its tag. Any edit here replaces the map, and the next refresh reads it all again.
+// Any edit replaces the map, so the next refresh reads everything.
 let listed: { characters: Record<string, Character>; etag: string | null } | null = null;
 let personasPromise: Promise<void> | null = null;
 let indexPromise: Promise<void> | null = null;
-// Bumped on sign-out: an answer to a request made before it belongs to the previous account.
+// Bumped on sign-out to drop the old account's answers.
 let epoch = 0;
 
 function sortIds(characters: Record<string, Character>): string[] {
@@ -90,7 +89,7 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
         const known = get().characters;
         const characters = mergeCharacters(known, result.characters);
         listed = { characters, etag: result.etag };
-        // Deleted in another tab: a temporary chat still holding one could never be saved.
+        // Drop deleted ones, or temporary chats holding them can't save.
         for (const id of Object.keys(known)) if (!(id in characters)) get().remove(id);
         if (characters === known) set({ status: "ready" });
         else set({ characters, order: sortIds(characters), status: "ready" });
@@ -105,14 +104,12 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
     return refreshPromise;
   },
   refreshPersonas: () => {
-    // Shared while in flight, as refresh() does, so every component opening at once makes one request.
     if (personasPromise) return personasPromise;
     if (get().personasStatus === "idle") set({ personasStatus: "loading" });
     const started = epoch;
     personasPromise = listPersonas()
       .then((personas) => {
         if (started !== epoch) return;
-        // Kept as is when nothing changed, so a re-read before each send re-renders nothing.
         const same = JSON.stringify(personas) === JSON.stringify(get().personas);
         set(same ? { personasStatus: "ready" } : { personas, personasStatus: "ready" });
       })
@@ -168,7 +165,7 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
   removePersona: (id) => set((state) => ({ personas: state.personas.filter((p) => p.id !== id) })),
   loadScene: (threadId, force = false) => {
     if ((!force || threadId in get().temporaryChats) && threadId in get().scenes) return Promise.resolve(get().scenes[threadId] ?? null);
-    // A queued write answers with the newest scene, so a re-read waits for it instead.
+    // A queued write answers with the newest scene, so wait for it.
     const write = sceneWrites.get(threadId);
     if (force && write) {
       const current = () => get().scenes[threadId] ?? null;
@@ -181,7 +178,6 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
     const request = getChatScene(threadId)
       .then((scene) => {
         if (started !== epoch) return scene;
-        // A write queued or saved during this read answers with a newer scene.
         if (sceneWrites.has(threadId) || (sceneWriteGen.get(threadId) ?? 0) !== gen) {
           return get().scenes[threadId] ?? scene;
         }
@@ -217,7 +213,7 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
         return scene;
       });
     }
-    // One write at a time per chat, so the scene kept here answers the latest edit.
+    // One write at a time per chat, so the kept scene matches the latest edit.
     const previous = sceneWrites.get(threadId) ?? Promise.resolve();
     const write = previous
       .catch(() => undefined)
@@ -238,7 +234,6 @@ export const useCharactersStore = create<CharactersState>((set, get) => ({
 }));
 
 if (typeof window !== "undefined") {
-  // Coming back to this tab picks up characters and personas edited in another one before the next send.
   document.addEventListener("visibilitychange", () => {
     const state = useCharactersStore.getState();
     if (document.visibilityState !== "visible") return;
