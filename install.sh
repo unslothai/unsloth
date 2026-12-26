@@ -624,6 +624,7 @@ _tauri_torch_index_family() {
                 *) echo "auto" ;;
             esac ;;
         *repo.amd.com/rocm/whl/gfx*|*rocm/whl/gfx*) echo "rocm7.13" ;;
+        */rocm/whl-multi-arch) echo "rocm7.14" ;;
         "") echo "none" ;;
         *) echo "auto" ;;
     esac
@@ -6145,6 +6146,11 @@ _torch_flavor_tag() {
 }
 
 _torch_index_url_leaf() {
+    # The RX 9000 route: AMD's multi-arch index in place of the gfx120X-all family.
+    if [ -n "${_RX9000_INDEX_URL:-}" ] && [ "$1" = "$_RX9000_INDEX_URL" ]; then
+        printf 'gfx120x-all'
+        return
+    fi
     _tl_u="${1%%\?*}"
     _tl_u="${_tl_u%%#*}"
     while [ -n "$_tl_u" ] && [ "${_tl_u%/}" != "$_tl_u" ]; do
@@ -6384,6 +6390,8 @@ _install_torch_default_index() {
                 # torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
                 [ "$_itdi_minor" -lt 15 ] || _itdi_tv="torchvision>=0.29.2,<0.30.0"
                 _itdi_ta=$(_torchaudio_for_torch_minor "$_itdi_minor")
+                # RX 9000: 2.11.0.2 is built for another ROCm than its torch and does not load.
+                [ -z "${_RX9000_INDEX_URL:-}" ] || _itdi_ta="$TORCHAUDIO_CONSTRAINT"
                 ;;
         esac
         if ! run_install_cmd_retry "install PyTorch (kept release)" uv pip install --python "$_VENV_PY" "$(_torch_spec_with_extra "$TORCH_CONSTRAINT")" "$(_torch_spec_with_extra "$_itdi_tv")" "$_itdi_ta" \
@@ -6793,8 +6801,8 @@ _ROCM_TAG_MEMO_DIR=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-rocm.XXXXXX" 2>/dev/null
 _LSPCI_MEMO=""
 [ -z "$_ROCM_TAG_MEMO_DIR" ] || _LSPCI_MEMO="$_ROCM_TAG_MEMO_DIR/lspci"
 # UNSLOTH_TORCH_EXTRA selects a build on indexes that discriminate by package extra
-# (TheRock's whl-multi-arch). Gated on a pinned index: no index this script picks by itself
-# publishes extras, so an unpinned extra could only break a working resolve.
+# (TheRock's whl-multi-arch). Gated on a pinned index: the RX 9000 route below, the one index with extras
+# this script picks by itself, sets its own, so an unpinned extra could only break a working resolve.
 _TORCH_EXTRA=""
 _te_trim="${UNSLOTH_TORCH_EXTRA:-}"
 _te_trim="${_te_trim#"${_te_trim%%[![:space:]]*}"}"; _te_trim="${_te_trim%"${_te_trim##*[![:space:]]}"}"
@@ -7271,7 +7279,7 @@ case "$_torch_index_leaf" in
         if [ -n "$_rdna4_gfx" ] && _rocm_leaf_below "$_torch_index_leaf" 7 13; then
             echo "" >&2
             echo "  [WARN] $_rdna4_gfx (RDNA 4) detected -- routing to the AMD arch-specific index" >&2
-            echo "  [WARN] torch 2.11+rocm7.13 fixes the RDNA 4 _grouped_mm kernel that the" >&2
+            echo "  [WARN] torch 2.11 for ROCm 7.13 or newer fixes the RDNA 4 _grouped_mm kernel that the" >&2
             echo "  [WARN] $_torch_index_leaf wheels lack, so training does not fall back to a slow path." >&2
             echo "" >&2
             _amd_rdna4_base="${UNSLOTH_AMD_ROCM_MIRROR:-https://repo.amd.com/rocm/whl}"
@@ -7344,6 +7352,18 @@ case "$_torch_index_leaf" in
         ;;
 esac
 fi  # _torch_index_pinned guard (Radeon + Strix reroute)
+# RX 9000: some bf16 matmuls of ROCm 7.13 returned wrong numbers on gfx1201, none of ROCm 7.14.1 did. AMD's family index
+# stops at 7.13, so take the same torch 2.11 from its multi-arch index, with the kernels of both chips, as the family
+# has them. A mirror of the family index stays in charge.
+_RX9000_INDEX_URL=""
+if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ] && [ -z "${UNSLOTH_AMD_ROCM_MIRROR:-}" ] && \
+   [ "$TORCH_INDEX_URL" = "https://repo.amd.com/rocm/whl/gfx120X-all/" ]; then
+    _RX9000_INDEX_URL="https://repo.amd.com/rocm/whl-multi-arch/"
+    TORCH_INDEX_URL="$_RX9000_INDEX_URL"
+    _TORCH_EXTRA="device-gfx1200,device-gfx1201"
+    # 2.11.0.2 is there for ROCm 7.14.0 only and does not load beside the torch for 7.14.1.
+    TORCHAUDIO_CONSTRAINT="torchaudio>=2.11.0,<2.11.0.1"
+fi
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
 _MACOS_NEW_INSTALL_ROUTE=false
@@ -8290,7 +8310,7 @@ if [ "$_MIGRATED" = true ]; then
             substep "reinstalling torch from $_torch_index_leaf (the migrated wheels have no kernels for this GPU)..."
             _install_torch_default_index --force-reinstall
         elif [ "${_amd_arch_index_routed:-false}" = true ] && {
-                 _venv_torch_rocm_below "$_VENV_PY" 7 13 ||
+                 _venv_torch_rocm_below "$_VENV_PY" 7 "$([ -n "${_RX9000_INDEX_URL:-}" ] && echo 14 || echo 13)" ||
                  { _vfam=$(_venv_torch_amd_family "$_VENV_PY")
                    [ -n "$_vfam" ] && [ "$_vfam" != "${_amd_arch_index_family:-}" ]; }; }; then
             substep "reinstalling torch from the AMD per-arch index (the migrated wheels do not match it)..."
@@ -8301,7 +8321,7 @@ if [ "$_MIGRATED" = true ]; then
     # The ROCm repair above cannot reach an extras pin: whl-multi-arch is not a pip ROCm family
     # leaf, so _torch_index_is_rocm_family is false and the migrated install silently resolves
     # torch from PyPI. The pin is the only signal a specific build was wanted, so repair on it.
-    # Inert by default: every default path leaves _TORCH_EXTRA empty.
+    # Inert by default: a default path leaves _TORCH_EXTRA empty or is a ROCm family (RX 9000).
     if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_is_rocm_family" = false ] && [ -n "${_TORCH_EXTRA:-}" ]; then
         substep "reinstalling torch from the pinned index (UNSLOTH_TORCH_EXTRA=$_TORCH_EXTRA)..."
         _install_torch_default_index --force-reinstall
@@ -8728,7 +8748,7 @@ fi
 # the pin, yet whether the build works IS the reason to pin an extra. Ask torch rather than
 # read the version label: these indexes need not carry a +rocm local tag, which
 # _torch_flavor_tag would read as "cpu". Bounded: a half-working HIP runtime can hang it.
-if [ "$SKIP_TORCH" = false ] && [ -n "${_TORCH_EXTRA:-}" ]; then
+if [ "$SKIP_TORCH" = false ] && [ -n "${_TORCH_EXTRA:-}" ] && [ -z "${_RX9000_INDEX_URL:-}" ]; then
     # A sentinel line, not all of stdout: a sitecustomize or import hook prints before torch
     # does, and that text made the equality below fail on a working GPU (as for _PREV_TORCH_VER).
     _extra_probe=$(_run_bounded "$_VENV_PY" -I -c \

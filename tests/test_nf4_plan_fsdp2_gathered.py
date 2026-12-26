@@ -21,7 +21,7 @@ _GATHERED = "_unsloth_fsdp2_gathered"
 
 def _utils():
     from unsloth.kernels import triton_launch, utils
-    if not utils._USE_NF4_KERNELS or not triton_launch._ENABLED:
+    if not utils._USE_NF4_KERNELS or not triton_launch._ENABLED or triton_launch._HIP:
         pytest.skip("fused NF4 kernels or the fast Triton relaunch are off here")
     return utils
 
