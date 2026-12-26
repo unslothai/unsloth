@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Runs of small MoE models over one or more CPU processes (gloo) for the expert parallel layout tests: a script
-trained with UNSLOTH_PARALLEL set, its losses, gradient norms and experts per rank, and the saved adapters."""
 
 from __future__ import annotations
 
@@ -159,7 +157,7 @@ def _needs_fused_experts():
 
 
 def _router_loss():
-    """Whether TRL can switch the router loss on; an older one trains without it."""
+    """An older TRL cannot switch the router loss on and trains without it."""
     import trl
     return hasattr(trl.SFTConfig, "router_aux_loss_coef")
 
@@ -169,8 +167,7 @@ def _wrapper_fixture(
     family,
     wide = False,
 ):
-    """A small random checkpoint of a published multimodal MoE class, trained on text. wide: half of every
-    projection is still whole 4-bit blocks (tensor parallel over two ranks), and four ranks get two experts each."""
+    """wide: half of each projection stays whole 4-bit blocks for two-rank TP; four ranks get two experts each."""
     _needs_fused_experts()
     if (out / family / "config.json").exists():
         return
@@ -278,7 +275,7 @@ def _run(
 
 
 def _launch(out, name, world, layout, args):
-    """(exit codes, end of the logs) of one process per rank; the first failure ends the others."""
+    """(exit codes, end of logs) per rank; the first failure ends the others."""
     port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
     env.update(
@@ -346,9 +343,7 @@ def _same_adapter(out, a, b, tolerance):
 
 
 def _close_adapter(out, a, b):
-    """4-bit runs: AdamW turns bfloat16 rounding of a near-zero expert gradient into a whole step, so compare each
-    trained tensor's norm. The experts' lora_B differ by up to 5% with or without expert parallel, the rest hardly; the
-    losses and gradient norms are what shows a wrong base weight."""
+    """4-bit AdamW magnifies bfloat16 rounding of near-zero expert gradients, so compare tensor norms."""
     from safetensors.torch import load_file
 
     x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))
