@@ -22968,9 +22968,9 @@ class DiffusionBackend:
                 return None
             from .image_request_batching import batch_max
             return frozenset(range(2, batch_max() + 1)) - losers
-        if getattr(state.family, "name", None) == "qwen-image-2.1" and self._flux3_rows_alone(
-            state, guidance
-        ):
+        if getattr(
+            getattr(state, "family", None), "name", None
+        ) == "qwen-image-2.1" and self._flux3_rows_alone(state, guidance):
             # The shared call would render one by one and hold the first picture back.
             return frozenset()
         dims = (int(width), int(height))
