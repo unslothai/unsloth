@@ -7274,6 +7274,9 @@ def _resident_tensors(group: Any) -> list:
 
 def _release_group(group: Any) -> None:
     rebuild_dropped_host_copy(group)
+    from .diffusion_flux_convrot_fused import drop_unread_qkv
+
+    drop_unread_qkv(getattr(group, "modules", None) or ())
     onload_, offload_ = getattr(group, "_unsloth_streamed_hooks", (None, None))
     for name, fn in (("onload_", onload_), ("offload_", offload_)):
         if fn is not None:

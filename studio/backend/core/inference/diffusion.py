@@ -5083,8 +5083,9 @@ def _stream_before_refusal(
     logger: Any,
 ) -> tuple[Optional[Callable[[], None]], dict]:
     """The release above is priced from measured peaks, the refusal from its own higher price: stream the difference."""
-    # a second round when the first freed a little less than its groups weigh
-    for _ in range(2):
+    # Groups can free less than they weigh (another holder keeps a part): read the card again until the request fits.
+    # Every round streams at least one group, so this ends.
+    while True:
         short = _refusal_short_mib(pipe, guard_kwargs)
         more = short and release_resident_groups(
             pipe, short, logger, reason = "a request the size check would refuse", device = device

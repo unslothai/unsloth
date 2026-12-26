@@ -27,10 +27,12 @@ class _Group:
     def __init__(self, card, mib):
         self.card, self.mib, self._unsloth_resident = card, mib, True
         self._unsloth_resident_bytes = mib << 20
+        self.held = 0.0  # share that another holder keeps on the card
 
     def move(self, resident):
         if resident != self._unsloth_resident:
-            self.card.free += -self.mib if resident else self.mib
+            mib = self.mib - round(self.mib * self.held)
+            self.card.free += -mib if resident else mib
             self._unsloth_resident = resident
 
 
@@ -139,6 +141,40 @@ def test_an_admitted_request_streams_nothing_more(load, size):
     action, streamed, _ = _edit(*load(11909, 6144, 1424), size, streams = False)
     if action != dm.ACTIVATION_REFUSE:
         assert _edit(*load(11909, 6144, 1424), size)[1] == streamed
+
+
+def test_groups_that_free_less_than_they_weigh_stream_until_the_edit_fits(load, monkeypatch):
+    """The numbers of an RTX 3060 12 GB: 2221 MiB short, 19 blocks freed 1731 of 2223 MiB, 5 more 455 of 585, refused
+    36 MiB short. The rest was joined Q / K / V rows (3 of a block's 13 d^2) that a second holder kept."""
+    card, pipe = load(11909, 6144, 1424)
+    blocks = [_Group(card, 300) for _ in range(8)] + [_Group(card, 117) for _ in range(32)]
+    pipe.components["transformer"].groups = blocks
+    for group in blocks:
+        group.held = 0.2215
+    card.free = 4716 - 1424
+    asked = []
+    release = diff.release_resident_groups
+    monkeypatch.setattr(
+        diff,
+        "release_resident_groups",
+        lambda pipe, need, *a, **k: asked.append(need) or release(pipe, need, *a, **k),
+    )
+    action, _, undo = _edit(card, pipe, 1024)
+    assert action != dm.ACTIVATION_REFUSE, asked
+    assert abs(asked[0] - 2221) < 30 and len(asked) == 3 and asked[2] < 117, asked
+    before = dm.resident_group_mib(pipe)
+    undo()
+    assert dm.resident_group_mib(pipe) - before > 25 * 117
+
+
+def test_nothing_left_to_stream_ends_the_search(load):
+    card, pipe = load(11909, 6144, 1424)
+    before = card.free
+    for group in pipe.components["transformer"].groups:
+        group.held = 1.0
+    action, _, undo = _edit(card, pipe, 1024)
+    undo()
+    assert action == dm.ACTIVATION_REFUSE and card.free == before
 
 
 def test_a_request_that_cannot_fit_is_refused_with_the_weights_in_place(load):

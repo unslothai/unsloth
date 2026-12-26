@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import types
+import weakref
 
 import pytest
 
@@ -193,3 +194,35 @@ def test_int8_attention_route_keeps_three_gemms(monkeypatch):
     del attn.processor
     F._shared_qkv(attn, x)
     assert seen == [None, merged, merged]
+
+
+@pytest.mark.parametrize("int8_attention", (True, False))
+def test_a_streamed_group_frees_its_joined_rows(int8_attention):
+    """INT8 attention runs three GEMMs, so nothing reads the joined rows; any other route still needs them."""
+    from core.inference import diffusion_memory as dm
+
+    attn = _Attn()
+    attn.processor = types.SimpleNamespace(_unsloth_int8 = int8_attention)
+    parts = (attn.to_q, attn.to_k, attn.to_v)
+    host = [(m.weight.qdata.clone(), m.weight.scale.clone()) for m in parts]
+    want = _gemms_of(attn)
+    merged = G.merge_payloads(parts)
+    rows = weakref.ref(merged[0])
+    attn.__dict__[F._QKV_ATTR] = (*parts, merged)
+    del merged
+
+    def offload_():
+        for m, (q, s) in zip(parts, host):
+            m.weight.qdata, m.weight.scale = q, s
+
+    group = types.SimpleNamespace(modules = [torch.nn.Sequential(attn)], offload_ = offload_)
+    group._unsloth_streamed_hooks = (None, offload_)
+    dm._release_group(group)
+    assert (rows() is None) is int8_attention
+    assert (F._QKV_ATTR in attn.__dict__) is not int8_attention
+    for a, b in zip(want, _gemms_of(attn)):
+        assert torch.equal(a, b)
+
+
+def _gemms_of(attn):
+    return [m.weight.qdata.clone() for m in (attn.to_q, attn.to_k, attn.to_v)]
