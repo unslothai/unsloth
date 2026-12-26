@@ -422,8 +422,9 @@ def test_a_changed_attached_file_is_evidence_only_if_it_fits(
     )
 
 
+@pytest.mark.parametrize("place", ["project-p1", "project-p1@0"])
 @pytest.mark.parametrize("changed_by", ["this chat", "another chat", "nobody"])
-def test_a_file_picked_from_the_project_is_read_where_it_is(chats, monkeypatch, changed_by):
+def test_a_file_picked_from_the_project_is_read_where_it_is(chats, monkeypatch, changed_by, place):
     chats.project("p1")
     chats.chat("thread-2", "p1")
     chats.move("thread-1", "p1")
@@ -437,7 +438,7 @@ def test_a_file_picked_from_the_project_is_read_where_it_is(chats, monkeypatch, 
     offer = {
         **_document(ARTICLE, "offer.md"),
         "original": {"sha256": sha256},
-        "projectPlace": {"sessionId": "project-p1", "file": "letters/offer.md"},
+        "projectPlace": {"sessionId": place, "file": "letters/offer.md"},
     }
     made = _made(session = "project-p1", tool = "edit_file", text = text)
     prompts, _ = _research(monkeypatch, made, [offer])
@@ -486,12 +487,49 @@ def test_a_file_picked_from_the_project_is_read_after_the_chat_left(chats, monke
     offer = {
         **_document(ARTICLE, name),
         "original": {"sha256": sha256},
-        "projectPlace": {"sessionId": "project-p1", "file": name},
+        "projectPlace": {"sessionId": "project-p1@0", "file": name},
     }
     prompts, _ = _research(monkeypatch, _made(), [offer])
 
     now = ARTICLE.strip().replace("1788", "1791")
     assert _files_in(prompts) == f"<attachment name={name}>\n{now}\n</attachment>"
+
+
+def test_a_file_picked_in_an_earlier_folder_is_read_from_its_copy(chats, monkeypatch, tmp_path):
+    from storage.studio_db import get_chat_project
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    chats.project("p1", a)
+    before = get_chat_project("p1")["folder"]
+    chats.chat("thread-1", "p1")
+    chats.project("p1", b)
+    chats.edit("thread-1", "report.md", "LOTUS-184 is another report.")
+    digest, path = chats.attach("thread-1", "report.md", ARTICLE.encode())
+    chats.edit("thread-1", path, "1791", old = "1788")
+    picked = {
+        **_document(ARTICLE, "report.md"),
+        "original": {"sha256": digest},
+        "projectPlace": {"sessionId": f"project-p1@{before}", "file": "report.md"},
+    }
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [picked])
+    assert "1791" in _files_in(prompts) and "LOTUS-184" not in _files_in(prompts)
+
+
+def test_marks_on_a_project_file_are_not_replaced_by_the_file(chats, monkeypatch):
+    chats.project("p1")
+    chats.move("thread-1", "p1")
+    chats.edit("thread-1", "offer.md", ARTICLE)
+    marks = '<document_annotations file="offer.md">\nMake this 12 euros.\n</document_annotations>'
+    digest, _ = chats.attach("thread-1", "annotations.txt", marks.encode())
+    marked = {
+        **_document(marks, "annotations.txt"),
+        "original": {"sha256": digest},
+        "projectPlace": {"sessionId": "project-p1@0", "file": "offer.md"},
+    }
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [marked])
+    assert "Make this 12 euros." in _files_in(prompts)
 
 
 def test_unmoved_project_attachment_keeps_its_text_despite_a_namesake(chats, monkeypatch, tmp_path):
