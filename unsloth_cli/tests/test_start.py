@@ -10136,8 +10136,13 @@ def test_write_pi_user_resources_links_mcp_and_agent_instructions(tmp_path, monk
         linked = agent_dir / name
         assert linked.is_symlink()
         assert linked.resolve() == (user_agent_dir / name).resolve()
-    assert not os.path.lexists(agent_dir / "AGENTS.MD")
-    assert not os.path.lexists(agent_dir / "CLAUDE.MD")
+    names = {entry.name for entry in agent_dir.iterdir()}
+    if _filesystem_is_case_sensitive(agent_dir):
+        assert "AGENTS.MD" not in names
+        assert "CLAUDE.MD" not in names
+    else:
+        assert "AGENTS.md" in names
+        assert "CLAUDE.md" in names
     assert (agent_dir / "mcp.json").read_text() == mcp
     # Pi rewrites mcp.json in place; that write has to land in the user's file.
     (agent_dir / "mcp.json").write_text('{"mcpServers": {}}\n')
@@ -10147,7 +10152,16 @@ def test_write_pi_user_resources_links_mcp_and_agent_instructions(tmp_path, monk
     assert (user_agent_dir / "AGENTS.md").read_text() == "Prefer small diffs.\n"
 
 
-@pytest.mark.skipif(os.name == "nt", reason = "case-insensitive filesystem")
+def _filesystem_is_case_sensitive(directory: Path) -> bool:
+    probe = directory / "UnslothCaseProbe"
+    probe.write_text("probe\n")
+    try:
+        return not (directory / "unslothcaseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "asserts POSIX symlinks")
 def test_write_pi_user_resources_links_context_files_pi_matches_by_name(tmp_path, monkeypatch):
     user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
     (user_agent_dir / "AGENTS.MD").write_text("upper\n")
@@ -10156,11 +10170,19 @@ def test_write_pi_user_resources_links_context_files_pi_matches_by_name(tmp_path
 
     start.write_pi_user_resources(agent_dir)
 
-    assert (agent_dir / "AGENTS.MD").is_symlink()
+    names = {entry.name for entry in agent_dir.iterdir()}
+    if _filesystem_is_case_sensitive(user_agent_dir):
+        assert "AGENTS.MD" in names
+        assert "CLAUDE.MD" in names
+        assert "AGENTS.md" not in names
+        assert "CLAUDE.md" not in names
+        assert (agent_dir / "AGENTS.MD").is_symlink()
+    else:
+        # One directory entry answers both spellings; Pi opens whichever name it tries.
+        assert names & {"AGENTS.MD", "AGENTS.md"}
+        assert names & {"CLAUDE.MD", "CLAUDE.md"}
     assert (agent_dir / "AGENTS.MD").read_text() == "upper\n"
     assert (agent_dir / "CLAUDE.MD").read_text() == "claude\n"
-    assert not os.path.lexists(agent_dir / "AGENTS.md")
-    assert not os.path.lexists(agent_dir / "CLAUDE.md")
 
 
 def test_write_pi_user_resources_ignores_missing_mcp_and_agents(tmp_path, monkeypatch, capsys):
@@ -10266,6 +10288,103 @@ def test_write_pi_user_resources_hardlinks_mcp_when_symlink_fails(tmp_path, monk
     assert os.path.samefile(agent_dir / "AGENTS.md", user_agent_dir / "AGENTS.md")
     (agent_dir / "AGENTS.md").write_text("edited\n")
     assert (user_agent_dir / "AGENTS.md").read_text() == "edited\n"
+    recorded = json.loads((agent_dir / start._PI_USER_RESOURCE_FILES_MANIFEST).read_text())
+    assert recorded["mcp.json"]["mode"] == "hardlink"
+    assert recorded["mcp.json"]["source"] == str(user_agent_dir / "mcp.json")
+
+
+def _deny_symlinks(monkeypatch) -> None:
+    def no_symlink(
+        self,
+        target,
+        target_is_directory = False,
+    ):
+        raise OSError("symlink privilege not held")
+
+    monkeypatch.setattr(Path, "symlink_to", no_symlink)
+
+
+def test_write_pi_user_resources_refreshes_a_replaced_hardlinked_mcp(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    (user_agent_dir / "mcp.json").write_text('{"mcpServers": {"old": {}}}\n')
+    (user_agent_dir / "AGENTS.md").write_text("old rules\n")
+    agent_dir = tmp_path / "session" / ".pi" / "agent"
+    _deny_symlinks(monkeypatch)
+    start.write_pi_user_resources(agent_dir)
+    assert os.path.samefile(agent_dir / "mcp.json", user_agent_dir / "mcp.json")
+
+    replacement = user_agent_dir / "mcp.json.next"
+    replacement.write_text('{"mcpServers": {"new": {}}}\n')
+    os.replace(replacement, user_agent_dir / "mcp.json")
+    rules = user_agent_dir / "AGENTS.md.next"
+    rules.write_text("new rules\n")
+    os.replace(rules, user_agent_dir / "AGENTS.md")
+    assert "old" in (agent_dir / "mcp.json").read_text()
+
+    start.write_pi_user_resources(agent_dir)
+
+    assert os.path.samefile(agent_dir / "mcp.json", user_agent_dir / "mcp.json")
+    assert (agent_dir / "mcp.json").read_text() == '{"mcpServers": {"new": {}}}\n'
+    assert (agent_dir / "AGENTS.md").read_text() == "new rules\n"
+
+
+def test_write_pi_user_resources_drops_a_hardlink_when_the_user_deletes_mcp(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    (user_agent_dir / "mcp.json").write_text('{"mcpServers": {"docs": {}}}\n')
+    (user_agent_dir / "AGENTS.md").write_text("keep\n")
+    agent_dir = tmp_path / "session" / ".pi" / "agent"
+    _deny_symlinks(monkeypatch)
+    start.write_pi_user_resources(agent_dir)
+    (user_agent_dir / "mcp.json").unlink()
+    # The session hard link keeps the old inode alive after the user deletes the source.
+    assert (agent_dir / "mcp.json").is_file()
+
+    start.write_pi_user_resources(agent_dir)
+
+    assert not os.path.lexists(agent_dir / "mcp.json")
+    assert os.path.samefile(agent_dir / "AGENTS.md", user_agent_dir / "AGENTS.md")
+    assert (agent_dir / "AGENTS.md").read_text() == "keep\n"
+
+
+def test_write_pi_user_resources_keeps_a_session_file_that_replaced_a_hardlink(
+    tmp_path, monkeypatch
+):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    (user_agent_dir / "mcp.json").write_text('{"mcpServers": {"user": {}}}\n')
+    (user_agent_dir / "AGENTS.md").write_text("user\n")
+    agent_dir = tmp_path / "session" / ".pi" / "agent"
+    _deny_symlinks(monkeypatch)
+    start.write_pi_user_resources(agent_dir)
+    (agent_dir / "mcp.json").unlink()
+    (agent_dir / "mcp.json").write_text('{"mcpServers": {"session": {}}}\n')
+    (agent_dir / "AGENTS.md").unlink()
+    (agent_dir / "AGENTS.md").write_text("session\n")
+
+    start.write_pi_user_resources(agent_dir)
+
+    assert (agent_dir / "mcp.json").read_text() == '{"mcpServers": {"session": {}}}\n'
+    assert (agent_dir / "AGENTS.md").read_text() == "session\n"
+    assert "user" in (user_agent_dir / "mcp.json").read_text()
+    assert (user_agent_dir / "AGENTS.md").read_text() == "user\n"
+
+
+def test_clear_pi_user_resources_removes_hardlinks_and_keeps_session_files(tmp_path, monkeypatch):
+    user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
+    (user_agent_dir / "mcp.json").write_text('{"mcpServers": {"docs": {}}}\n')
+    (user_agent_dir / "AGENTS.md").write_text("rules\n")
+    agent_dir = tmp_path / "session" / ".pi" / "agent"
+    _deny_symlinks(monkeypatch)
+    start.write_pi_user_resources(agent_dir)
+    (agent_dir / "AGENTS.md").unlink()
+    (agent_dir / "AGENTS.md").write_text("session rules\n")
+
+    start._clear_pi_user_resources(agent_dir)
+
+    assert not os.path.lexists(agent_dir / "mcp.json")
+    assert (agent_dir / "AGENTS.md").read_text() == "session rules\n"
+    assert not (agent_dir / start._PI_USER_RESOURCE_FILES_MANIFEST).exists()
+    assert (user_agent_dir / "mcp.json").is_file()
+    assert (user_agent_dir / "AGENTS.md").read_text() == "rules\n"
 
 
 def test_write_pi_user_resources_warns_when_mcp_cannot_be_linked(tmp_path, monkeypatch, capsys):
