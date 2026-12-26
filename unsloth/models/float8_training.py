@@ -1096,6 +1096,29 @@ def _card_min_tokens(device):
     return _INT8_LORA_AUTO_CARD_MIN_TOKENS.get(entry[0], 0) if entry else 0
 
 
+def _whole_batch(inputs):
+    """`inputs`, or the shape of the one batch a preference trainer makes of its columns: ORPO and CPO run the chosen
+    and the rejected answers together, KTO and BCO call their rows completion_input_ids."""
+    from collections.abc import Mapping
+
+    if not isinstance(inputs, Mapping):
+        return inputs
+    if any(isinstance(inputs.get(k), torch.Tensor) for k in ("input_ids", "inputs_embeds")):
+        return inputs
+    rows = [inputs.get(k) for k in ("chosen_input_ids", "rejected_input_ids")]
+    pair = all(isinstance(x, torch.Tensor) and x.dim() == 2 for x in rows)
+    if not pair:
+        rows = [inputs.get("completion_input_ids")]
+        if not (isinstance(rows[0], torch.Tensor) and rows[0].dim() == 2):
+            return inputs
+    length = max(x.shape[1] for x in rows)
+    prompt = inputs.get("prompt_input_ids")
+    # DPO before TRL 1.0 keeps the prompt out of both answers and has no labels.
+    if pair and "chosen_labels" not in inputs and isinstance(prompt, torch.Tensor):
+        length += prompt.shape[-1]
+    return {"input_ids": torch.empty(sum(x.shape[0] for x in rows), length, device = "meta")}
+
+
 def _micro_batch_tokens(inputs):
     """Rows every frozen-base GEMM sees in this micro-batch (padding included), else None."""
     from collections.abc import Mapping
@@ -1196,6 +1219,7 @@ def settle_int8_lora_auto(model, inputs):
     """At the first training step, put an automatic int8 base back to 16-bit if the micro-batch is too small to win."""
     if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
         return None
+    inputs = _whole_batch(inputs)
     from . import int8_lora_ddp
 
     if int8_lora_ddp.mode(model) == int8_lora_ddp.INT8_LORA_DDP_PENDING:

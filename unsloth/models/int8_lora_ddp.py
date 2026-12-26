@@ -247,6 +247,7 @@ def settle(trainer, ddp, inputs):
     model = getattr(trainer, "model", None)
     if model is None or not getattr(model, "peft_config", None):
         return None
+    inputs = f8t._whole_batch(inputs)
     recorded = _recorded_layers(trainer)
     try:
         facts = _facts(trainer, model, inputs)

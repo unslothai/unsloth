@@ -470,6 +470,7 @@ def test_more_fixed_batch_setups_skip_default_packing(monkeypatch, trigger):
     elif trigger == "process_group":  # launched without WORLD_SIZE, process group already up
         monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
         monkeypatch.setattr(torch.distributed, "get_world_size", lambda *a, **k: 2)
+        monkeypatch.setattr("unsloth._packed_rows._on_any_rank", lambda *flags: flags)
     elif trigger == "global_batch":
         monkeypatch.setenv("UNSLOTH_GLOBAL_BATCH_SIZE", "8")
     else:

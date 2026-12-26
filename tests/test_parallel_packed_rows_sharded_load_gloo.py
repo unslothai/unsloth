@@ -96,8 +96,11 @@ rows = [dict(input_ids = [1] + [(7 * i + 3 * j) % 120 + 4 for j in range(11)]) f
 kwargs = {}
 if own == "optimizer":
     kwargs["optimizers"] = (torch.optim.SGD(model.parameters(), lr = 0.1), None)
-elif own == "lora":
+elif own.startswith("lora"):
     import peft
+    if own == "lora_mixes":
+        import unsloth._packed_rows
+        unsloth._packed_rows._packed_rows_verdict = lambda *a, **k: "mixes"
     kwargs["peft_config"] = peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], task_type = "CAUSAL_LM")
 elif own == "noise" and rank == 1:
     noise = model.model.register_forward_hook(
@@ -123,7 +126,7 @@ if error is None:
     result.update(
         packing = trainer.args.packing, longest = max(len(x["input_ids"]) for x in trainer.train_dataset),
         split = tp_native.is_tensor_parallel(model) if kind == "tp" else ep_native.is_expert_parallel(model),
-        moved = sum(moved), parameters = len(moved), losses = [x["loss"] for x in trainer.state.log_history if "loss" in x],
+        moved = sum(moved), parameters = len(moved), lora = sum("lora_" in n for n, _ in model.named_parameters()), losses = [x["loss"] for x in trainer.state.log_history if "loss" in x],
     )
 (out / f"{rank}.json").write_text(json.dumps(result))
 """
@@ -217,14 +220,31 @@ def test_an_optimizer_of_the_script_is_still_refused(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
-def test_a_check_that_cannot_run_does_not_blame_the_model(tmp_path):
-    # The trainer attaches LoRA before the split, so the check cannot run: rows stay padded, with the reason.
-    results, text = _run(tmp_path, "tp", "lora")
+@pytest.mark.parametrize("kind", ["tp", "ep"])
+def test_a_lora_given_to_the_trainer_keeps_packing(tmp_path, kind):
+    # The trainer attaches it before the split, so the check cannot run; these classes are measured apart.
+    results, text = _run(tmp_path, kind, "lora")
+    for result in results:
+        assert result["error"] is None and result["packing"] is True, (result, text)
+        assert result["split"] and result["longest"] > 40 and result["moved"], result
+    (tmp_path / "one").mkdir()
+    (one,), text = _run(tmp_path / "one", kind, "lora", world = 1, rows = 2 if kind == "ep" else 1)
+    assert one["packing"] is True and one["lora"] == results[0]["lora"] > 0, (one, results)
+    assert results[0]["losses"] == pytest.approx(one["losses"], rel = 1e-4)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
+def test_a_lora_given_to_the_trainer_of_a_model_that_mixes_rows(tmp_path):
+    results, text = _run(tmp_path, "tp", "lora_mixes")
     for result in results:
         assert result["error"] is None and result["packing"] is False, (result, text)
-        assert result["split"] and len(result["losses"]) == 2, result
-    assert "packing=True ignored (the check for mixed rows could not run: RuntimeError" in text
-    assert "mixes tokens" not in text
+        assert (
+            result["longest"] < 40 and result["split"] and result["moved"] == result["lora"] > 0
+        ), result
+    assert "mixes tokens across packed documents" in text
+    (tmp_path / "one").mkdir()
+    (one,), text = _run(tmp_path / "one", "tp", "lora_mixes", world = 1)
+    assert results[0]["losses"] == pytest.approx(one["losses"], rel = 1e-4)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")

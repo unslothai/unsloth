@@ -466,17 +466,23 @@ def _repair_tokenizer_backend_from_json(
 
 
 def _mark_inline_reasoning_split(tokenizer):
-    # Rendering moves inline reasoning for these templates. datasets keys a cached map on the tokenizer, not on the
-    # renderer, so rows prepared before that would come back; the mark is not saved with the tokenizer.
+    # Rendering moves inline reasoning, or text blocks that got lost, for these templates. datasets keys a cached map on
+    # the tokenizer, not on the renderer, so rows prepared before that would come back; the marks are not saved.
     from transformers.utils.chat_template_utils import render_jinja_template
 
-    from .import_fixes import _turns_with_a_second_think_block
+    from .import_fixes import _text_block_format, _turns_with_a_second_think_block
 
     render = getattr(render_jinja_template, "__wrapped__", render_jinja_template)
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if isinstance(template, str) and _turns_with_a_second_think_block(template, render):
             obj._unsloth_inline_reasoning_split = True
+        if isinstance(template, str) and any(
+            _text_block_format(template, render, role, key) in ("silent", "text")
+            for role in ("system", "user", "assistant")
+            for key in ("text", "value")
+        ):
+            obj._unsloth_text_blocks = True
     return tokenizer
 
 

@@ -163,6 +163,8 @@ def test_mixed_gpu_torchrun_ranks_take_the_same_path(tmp_path):
     )
     env = dict(
         os.environ,
+        # Workers run outside the repo; unsloth_zoo needs unsloth importable.
+        PYTHONPATH = os.pathsep.join([str(ROOT), *filter(None, [os.environ.get("PYTHONPATH")])]),
         CUDA_VISIBLE_DEVICES = "",
         UNSLOTH_ALLOW_CPU = "1",
         UNSLOTH_DDP_TIMEOUT = "30",
