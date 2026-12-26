@@ -436,7 +436,8 @@ class TestRepeatLoadMatchesTheEffectiveCache:
 
         load = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
         assert "self._effective_cache_types=_effective_main_cache_types(" in load
-        assert "self._requested_cache_types=_planned_cache_pair" in load
+        assert "self._requested_cache_types=(_planned_main_cache_types(intent.cache_type_kv" in load
+        assert "if_as_auto_trialelse_planned_cache_pair)" in load
 
 
 @pytest.mark.parametrize("model", [LoadRequest, ValidateModelRequest])

@@ -174,6 +174,8 @@ class TestTheLaunch:
         assert _flash_attn_values(cmd) == ["on"], cmd
         assert seen and all(state is True for state in seen)
 
+    # Reads the prices of one plan; Auto's are for another K/V type.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_quantized_v_cache_launches_on(self, tmp_path, host):
         host(apple_silicon = True, metal_build = True)
         cmd, seen, _ = _launch(tmp_path, n_ctx = 32768, cache_type_kv = "q8_0")

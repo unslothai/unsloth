@@ -2327,6 +2327,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                         **kw,
                     )
                     return
+                if PROFILES[cell["profile"]].get("server_runs"):
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__(
+                        [sys.executable, "-c", "import time; time.sleep(60)"], *pa, **kw
+                    )
+                    return
                 raise SystemExit(0)
             super().__init__(args, *pa, **kw)
 
@@ -2646,6 +2652,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "n_ubatch" in prof:
+        req_kw["n_ubatch"] = prof["n_ubatch"]
     if "n_parallel" in prof:
         req_kw["n_parallel"] = prof["n_parallel"]
     if "load_mode" in prof:
@@ -2701,8 +2709,19 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         pass
     except Exception as e:  # noqa: BLE001
         err = repr(e)[:600]
+    started = None
+    if prof.get("server_runs"):
+        started = dict(
+            reused = backend.adopt_load_intent_if_matched(intent),
+            requested_n_ctx = backend.requested_n_ctx,
+            cache_type_kv = backend.cache_type_kv,
+            context_length = backend.context_length,
+            max_context_length = backend.max_context_length,
+        )
+        backend.unload_model()
     return dict(
         id = cell["id"],
+        started = started,
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
