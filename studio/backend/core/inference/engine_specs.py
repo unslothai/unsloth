@@ -82,7 +82,7 @@ class ServerEngine:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
 
     def check_config(self, config: dict) -> None:
-        """Raise ValueError when the installed engine cannot read this config.json; nothing is unloaded before this."""
+        """Raise ValueError when the engine cannot read this config.json; nothing is unloaded before this."""
 
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError

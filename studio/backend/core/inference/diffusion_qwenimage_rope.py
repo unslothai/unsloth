@@ -11,7 +11,7 @@ from typing import Any
 QWEN_REAL_ROPE_ENV = "UNSLOTH_DIFFUSION_QWEN_REAL_ROPE"
 _MODULE = "diffusers.models.transformers.transformer_qwenimage"
 _FINGERPRINT = frozenset({"ba81dd3fc907c23a"})  # apply_rotary_emb_qwen, shared with Qwen-Image-2.1
-# Processor sources calling global apply_rotary_emb_qwen directly: main d42ebf9c, 0.42.1 and 0.43.0.
+# Processor sources calling global apply_rotary_emb_qwen directly: main d42ebf9c, 0.42.1, 0.43.0.
 _PROCESSOR_FINGERPRINT = frozenset({"98406ca5a85151f8", "e42c8eda9a55d8cd"})
 _PROCESSOR = "QwenDoubleStreamAttnProcessor2_0"
 _LOCK = threading.Lock()

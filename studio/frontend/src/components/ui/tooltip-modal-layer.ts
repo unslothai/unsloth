@@ -29,7 +29,7 @@ function readPointerEvents(style: string | null): string {
 function readStackedLayerMutations(records: MutationRecord[]): void {
   for (const record of records) {
     const previous = record.oldValue;
-    // getAttribute would serialise the style.
+    // getAttribute would serialise style.
     const current = (record.target as HTMLElement).style?.pointerEvents ?? "";
     if (
       current === "" &&

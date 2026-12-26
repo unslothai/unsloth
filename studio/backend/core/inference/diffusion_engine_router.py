@@ -166,7 +166,7 @@ def _vulkan_loader_loads() -> bool:
 
 
 def _masked_vendors() -> set:
-    """Vendors with a set runtime mask (all if unreadable). Vulkan ignores masks; keep their hidden cards hidden."""
+    """Vendors with a set mask (all if unreadable); Vulkan ignores masks, so keep their hidden cards hidden."""
     try:
         from utils.hardware.hardware import _VISIBILITY_MASK_VENDORS, _ze_affinity_mask
 
@@ -251,7 +251,7 @@ def _vulkan_gpu_for_cpu_torch() -> bool:
 
     from utils.prebuilt.llama_backend import environment_backend_override
 
-    # A non-Arc iGPU can render slower than the CPU build, so it needs an explicit Vulkan request.
+    # A non-Arc iGPU can render slower than the CPU build, so Vulkan must be requested.
     vulkan_requested = (
         environment_backend_override(
             os.environ.get("UNSLOTH_LLAMA_CPP_BACKEND"), os.environ.get("UNSLOTH_FORCE_VULKAN")
@@ -408,7 +408,6 @@ def _windows_arm64_vulkan_gpu() -> bool:
 
 
 def image_install_accelerator(backend: str) -> str:
-    """Image only: torch places video loads, so video uses _install_accelerator_for."""
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         return off_torch.accelerator
@@ -419,6 +418,12 @@ def image_install_accelerator(backend: str) -> str:
         return "vulkan"
     if backend == "cpu" and _cuda_gpu_for_cpu_torch():
         return "cuda"
+    return _install_accelerator_for(backend)
+
+
+def h3_video_install_accelerator(backend: str) -> str:
+    if backend == "cpu" and image_install_accelerator(backend) == "vulkan":
+        return "vulkan"
     return _install_accelerator_for(backend)
 
 
@@ -521,7 +526,7 @@ def _mlx_runtime_refusal() -> Optional[str]:
 
 
 def has_active_loras(loras: Any) -> bool:
-    """Loaders drop weight-0 entries, so routing must too; an unreadable weight counts as active."""
+    """Loaders drop weight-0 entries; an unreadable weight counts as active."""
     for entry in loras or ():
         weight = getattr(entry, "weight", None)
         if weight is None:
@@ -547,7 +552,6 @@ def mlx_selection(
     with_loras: bool = False,
     load_blocker: Optional[str] = None,
 ) -> tuple[bool, Optional[str]]:
-    """Shared with predict_engine so the download plan and the load cannot disagree about MLX."""
     mode = mlx_mode()
     if mode == MLX_OFF:
         return False, None
@@ -763,7 +767,7 @@ def _activate(name: str, reason: Optional[str]) -> Any:
         if check is not None:
             check()
         if engine_to_unload is not None:
-            # A FLUX.3 upsampler warm start holds the generation slot that the unload waits on.
+            # A FLUX.3 upsampler warm start holds the slot the unload waits on.
             _upsampler = sys.modules.get("core.inference.flux3_prompt_upsampler")
             if _upsampler is not None:
                 try:
@@ -774,7 +778,7 @@ def _activate(name: str, reason: Optional[str]) -> Any:
             try:
                 engine_to_unload.unload()
             except Exception as exc:
-                # Publishing after a failed teardown would hide the leaked old model from the evictor.
+                # Publishing now would hide the leaked old model from the evictor.
                 logger.error("failed to unload previous engine %s: %s", old_name, exc)
                 raise RuntimeError(
                     f"Could not switch the diffusion engine to {name}: unloading the current "
@@ -804,7 +808,7 @@ def begin_load_on(expected_engine: Any, start: Callable[[], Any]) -> Any:
 
 
 def _selected_card(gpu_ordinal) -> Optional[str]:
-    """Takes a resolved ordinal (None = all cards); re-deriving it could differ, as ranking uses free VRAM."""
+    """Takes a resolved ordinal (None = all cards): ranking uses free VRAM, so re-deriving could differ."""
     if gpu_ordinal is None:
         return None
     try:
@@ -836,7 +840,7 @@ _NO_SNAPSHOT = object()
 
 
 def loaded_state_of(engine: Any) -> Any:
-    """Held weakly: a strong reference would pin the old pipeline's VRAM past ``_unload_locked``."""
+    """Held weakly: a strong reference would pin the old pipeline's VRAM."""
     state = getattr(engine, "_state", None)
     if state is None:
         return None
@@ -939,7 +943,6 @@ def select_and_activate_engine(
     incapable_build = False
     clear_native_start_failure()
     if policy_eligible and fam_ok:
-        # Once, so server and CLI cannot disagree.
         selected_card = _selected_card(gpu_ordinal)
         install_accelerator = image_build_accelerator(backend, selected_card, fam)
         if off_torch is not None:
@@ -983,7 +986,6 @@ def select_and_activate_engine(
                 )
                 unlaunchable_server = server_binary
                 server_binary = None
-            # Probe runnability first, else a non-runnable binary fails inside the background load.
             binary = _accept(
                 ensure_sd_cpp_binary(
                     allow_install = _install_allowed() and server_binary is None,
@@ -1020,7 +1022,6 @@ def select_and_activate_engine(
                     install_accelerator = stepped
                     continue
             break
-        # Runnable is not capable: an old build is never upgraded and fails late on new families.
         for name, candidate in (("sd-server", server_binary), ("sd-cli", binary)):
             if candidate and not sd_cpp_binary_runs_family(candidate, fam):
                 incapable_build = True
@@ -1091,7 +1092,7 @@ _CPU_GGUF_DIFFUSERS_PICKED = "diffusers picked"
 _CPU_GGUF_DIFFUSERS_PINNED = "diffusers pinned"
 _CPU_GGUF_NATIVE_DISABLED = "native disabled"
 
-# Native-GGUF families with no GGUF row in model-catalog.ts: a CPU refusal must not point at unlisted GGUFs.
+# Native-GGUF families with no GGUF row in model-catalog.ts: a CPU refusal must not point at one.
 CPU_NO_CURATED_GGUF_IMAGE_FAMILIES = frozenset({"krea-2"})
 
 _VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
@@ -1358,7 +1359,6 @@ def predict_engine(
         backend, native_available = native_available, prefer_native = prefer_native
     )
     if choice != ENGINE_SD_CPP and cpu_gguf_native_only(fam, model_kind, backend):
-        # Same refusal as selection, so the plan never stages the dense diffusers set.
         installed = native_binary_installed(gpu_ordinal = gpu_ordinal, build_for = fam)
         raise ValueError(
             cpu_gguf_refusal(
@@ -1388,7 +1388,7 @@ def family_buildable_here(
     gguf_filename: Optional[str] = None,
     provisional: bool = False,
 ) -> bool:
-    """Shared by the listing routes and ``validate_load_request`` so the picker and the loader cannot disagree."""
+    """Shared by the listing routes and ``validate_load_request`` so they cannot disagree."""
     if fam is None:
         return False
 
@@ -1438,7 +1438,7 @@ def annotate_status(status: dict[str, Any]) -> dict[str, Any]:
 
 
 def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
-    """Engine-choice status for the Images page; the sd.cpp binary is checked on reload, not on a status poll."""
+    """The sd.cpp binary is checked on reload, not on a status poll."""
     from .diffusion_lora import NATIVE_LORA_FAMILIES, supports_lora
 
     fam = None

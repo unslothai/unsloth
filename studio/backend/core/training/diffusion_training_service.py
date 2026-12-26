@@ -470,7 +470,6 @@ def _append_metric(
         steps = state["metric_steps"]
     steps.append(istep)
     for key in _METRIC_SERIES:
-        # setdefault: older records may lack newer series.
         state.setdefault(key, []).append(values[key])
 
 
@@ -532,7 +531,7 @@ class DiffusionTrainingService:
         self._config = {}
 
     def is_active(self) -> bool:
-        # No lock: a stop holds it for seconds and async routes ask here. _reserved first, as start() sets _proc before it clears.
+        # No lock: a stop holds it for seconds and async routes ask here. _reserved first: start() sets _proc first.
         return self._reserved or ((proc := self._proc) is not None and proc.is_alive())
 
     @property
@@ -540,7 +539,7 @@ class DiffusionTrainingService:
         return self._state.get("job_id")
 
     def wait_for_stop(self) -> None:
-        """Blocks until a stop in progress has ended the child and its pump, so start() need not."""
+        """Blocks until a stopping child and its pump have ended, so start() need not."""
         with self._lock:
             pump = None if self._proc is None or self._proc.is_alive() else self._pump
         if pump is not None:
@@ -632,7 +631,7 @@ class DiffusionTrainingService:
         reason: str,
         timeout: float = 30.0,
     ):
-        """Asks training to drop its speed-only GPU cache until exit; waits up to timeout s, yields True if acked."""
+        """Asks training to drop its speed-only GPU cache until exit; yields True if acknowledged in time."""
         waiter = self._send_vram_request("lend")
         acked = False
         if waiter is not None:
@@ -659,7 +658,6 @@ class DiffusionTrainingService:
     @owned_job()
     @pauses_background_embedding
     def start(self, config: dict) -> str:
-        """Raises ValueError for an unusable config, RuntimeError if a job is already running."""
         validate_job_paths(config)
         from .diffusion_lora_trainer import _config_from_dict
         from .diffusion_train_common import train_recipe_overrides
@@ -766,7 +764,6 @@ class DiffusionTrainingService:
         download_only: bool = False,
         download_generation: Optional[int] = None,
     ) -> bool:
-        """save=False discards the run instead of saving a partial adapter."""
         with (
             self._lock,
             self._download_phase[1] if self._download_phase else contextlib.nullcontext(),
@@ -855,7 +852,7 @@ class DiffusionTrainingService:
         if settled():
             return True
         if proc is not None and proc.is_alive():
-            # The signal path runs as the owner, whom job_control refuses for a managed account's run, so use run_as.
+            # The signal path runs as the owner, whom job_control refuses for a managed account's run.
             run_as(account, self.stop, save = True)
         deadline = time.monotonic() + max(0.0, timeout)
         while time.monotonic() < deadline:
@@ -1103,7 +1100,6 @@ class DiffusionTrainingService:
         ev: dict[str, Any],
         proc: Any = None,
     ) -> None:
-        """Drops events from a superseded process."""
         etype = ev.get("type")
         if etype == "vram_request_ack":
             with self._lock:
@@ -1212,7 +1208,7 @@ class DiffusionTrainingService:
                     resumed_source_created_at = ev.get("source_created_at"),
                     message = f"Resuming from step {ev.get('step')}...",
                 )
-                # Seed the counters here, else they read 0/0 until the first progress event.
+                # Seed the counters here, or they read 0/0 until the first progress event.
                 if ev.get("step") is not None:
                     s["step"] = int(ev["step"])
                 if ev.get("total_steps") is not None:

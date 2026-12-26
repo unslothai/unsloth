@@ -22,7 +22,7 @@ _DISABLE_TOKENS = frozenset({"0", "off", "false", "no"})
 _FORCE_TOKENS = frozenset({"1", "on", "true", "yes"})
 # On ARM (Neoverse N2) ggml's decode was faster, so aarch64 needs the explicit switch.
 _DEFAULT_MACHINES = frozenset({"x86_64", "amd64"})
-# Families whose final sd.cpp latent is the 128-channel patchified one diffusers' Flux2 pipelines decode.
+# Families whose final sd.cpp latent is the 128-channel patchified FLUX.2 one.
 FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 SERVER_FEATURE = "output_latent"
 
@@ -43,7 +43,7 @@ def enabled() -> bool:
 
 
 def _measured_host() -> bool:
-    """x86-64 non-Mac hosts only; also excludes x64 Python emulated on Windows ARM, as sd-server is native there."""
+    """Also excludes x64 Python emulated on Windows ARM, as sd-server is native there."""
     if platform.system() == "Darwin" or platform.machine().lower() not in _DEFAULT_MACHINES:
         return False
     if platform.system() != "Windows":
@@ -201,7 +201,6 @@ def release() -> None:
 
 
 def check(vae_path: str) -> None:
-    """Reads only the file header: no torch or diffusers import."""
     from safetensors import safe_open
 
     if _file_key(vae_path) in _FAILED:
@@ -296,7 +295,7 @@ def decode(
                     .permute(0, 1, 4, 2, 5, 3)
                     .reshape(n, c // 4, h * 2, w * 2)
                 )
-                # One image at a time: a batch would multiply the full-resolution activations.
+                # A batch would multiply the full-resolution activations.
                 for one in z.split(1):
                     if cancel_event is not None and cancel_event.is_set():
                         from core.inference.sd_cpp_engine import SdCppCancelled
@@ -304,7 +303,7 @@ def decode(
                     out = vae.decode(
                         one.contiguous(memory_format = torch.channels_last), return_dict = False
                     )[0]
-                    # Matches VaeImageProcessor.postprocess: [-1, 1] to [0, 1], rounded to uint8.
+                    # Matches VaeImageProcessor.postprocess.
                     pixels = ((out.float() / 2 + 0.5).clamp(0, 1) * 255).round().to(torch.uint8)
                     for frame in pixels.permute(0, 2, 3, 1).contiguous().numpy():
                         images.append(Image.fromarray(frame, mode = "RGB"))

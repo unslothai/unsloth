@@ -83,7 +83,7 @@ def _validate_key(token: str) -> tuple[Optional[dict], str]:
         verified = storage.validate_api_key_account(token, touch = False)
         if verified is None:
             return None, INVALID_KEY
-        # Recipe and Deep Research keys have less authority than MCP tools.
+        # Recipe and Deep Research keys rank below MCP tools.
         if storage.is_internal_api_key(token):
             return None, WORKFLOW_KEY
         if verified[0].get("key_access") == storage.API_KEY_ACCESS_INFERENCE:
@@ -253,7 +253,7 @@ class StudioMcpGate:
         scope.setdefault("state", {})[STATE_KEY] = Caller(
             token = token,
             account_id = record["account_id"],
-            # Host files are owner-only; managed accounts stay sandboxed even on loopback.
+            # Host files are owner-only; managed accounts are sandboxed on loopback too.
             direct_local = record.get("role") == ROLE_OWNER
             and is_direct_local_request(Request(scope)),
             public_base = f"{outer.scheme}://{outer.netloc}{prefix}",

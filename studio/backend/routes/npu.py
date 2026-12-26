@@ -80,7 +80,6 @@ _downloads: dict[str, _Download] = {}
 _downloads_lock = threading.Lock()
 
 
-# Each running delete's model ids; None reserves every model.
 _deleting: list[Optional[frozenset[str]]] = []
 
 

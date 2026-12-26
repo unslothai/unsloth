@@ -30,7 +30,7 @@ export async function openSourceAudio(
   };
 }
 
-/** The next link once `failedUrl` stops playing; null for a local copy or a link just renewed. */
+/** Null for a local copy or a link just renewed. */
 export function renewSourceLink(
   source: SourceId,
   links: AudioPlaybackLinks,

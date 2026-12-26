@@ -94,7 +94,7 @@ def test_load_model_index_rejects_non_object_json(tmp_path, payload):
 
 
 def test_load_model_index_wraps_unreadable_local_file(monkeypatch, tmp_path):
-    # Faulted at the read because chmod is a no-op as root.
+    # Faulted at the read: chmod is a no-op as root.
     (tmp_path / "model_index.json").write_text('{"patch_size": 2}', encoding = "utf-8")
     original = Path.read_text
 

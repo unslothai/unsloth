@@ -1099,8 +1099,7 @@ def _card_min_tokens(device):
 
 
 def _whole_batch(inputs):
-    """`inputs`, or the shape of the one batch a preference trainer makes of its columns: ORPO and CPO run the chosen
-    and the rejected answers together, KTO and BCO call their rows completion_input_ids."""
+    """Shape of the trainer's one batch: ORPO/CPO join chosen + rejected; KTO/BCO use completion_input_ids."""
     from collections.abc import Mapping
 
     if not isinstance(inputs, Mapping):
@@ -2625,8 +2624,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
     import inspect
     import os
     import types
-    from transformers.activations import ACT2FN
-    from ..kernels.fast_lora import apply_lora_mlp_swiglu
+    from ..kernels.fast_lora import apply_lora_mlp_swiglu, has_silu_activation
     from ..kernels.rms_layernorm import fast_rms_layernorm
     from unsloth_zoo.temporary_patches.common import unwrap_already_compiled
 
@@ -2711,13 +2709,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
                 if function.__code__.co_argcount != 2:
                     continue
                 if kernel is fused_mlp:
-                    activation = getattr(module, "act_fn", None)
-                    if type(activation) not in (type(ACT2FN["silu"]), torch.nn.SiLU):
-                        continue
-                    if (
-                        getattr(activation, "act", torch.nn.functional.silu)
-                        is not torch.nn.functional.silu
-                    ):
+                    if not has_silu_activation(module):
                         continue
                     projs = [
                         getattr(module, part, None)
@@ -3106,8 +3098,7 @@ def _leaves_answer_room(module) -> bool:
 
 
 def restore_fp8_lora_for_inference(model, keep_if_short = False):
-    """`keep_if_short` (not in a rollout): layers that do not all fit stay int8 / fp8 for a later call, instead of
-    raising, and the last free memory is left for generate."""
+    """keep_if_short (not in rollouts): if not all fit, stay int8/fp8 instead of raising; spare memory for generate."""
     owner = _fp8_lora_owner(model)
     try:
         from .gguf_packed import drop_gguf_int8_codes

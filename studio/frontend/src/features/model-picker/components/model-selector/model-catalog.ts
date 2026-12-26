@@ -51,13 +51,11 @@ export interface ModelArtifact {
   prequantSizeGb?: Readonly<Partial<Record<DenseQuantScheme, number>>>;
   /** GiB; absent means an auto load keeps the bf16 encoder. */
   autoQuantTextEncoderGb?: Readonly<{ denseGb: number; quantisedGb: number }>;
-  /** Omitted size means never auto-picked unless downloaded; GGUF omits it. */
+  /** Without it, never auto-picked unless downloaded; GGUF omits it. */
   approxSizeGb?: number;
-  /** A met tier bypasses the resident 70% rule. */
   offloadFitTiers?: readonly OffloadFitTier[];
   keywords?: readonly string[];
   totalParams?: number;
-  /** A bare group click skips a gated repo unless downloaded. */
   gated?: boolean;
   deviceQuant?: string;
 }
@@ -68,7 +66,7 @@ export interface CatalogGroup {
   description: string;
   scope: "image" | "video" | "audio";
   task?: "tts" | "stt";
-  /** Descending quality order; the router walks it. */
+  /** Best quality first. */
   artifacts: ModelArtifact[];
   /** Must match family_sd_cpp_supported (tested). */
   nativeGgufRoute?: boolean;
@@ -228,7 +226,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     artifacts: [gguf("unsloth/Z-Image-GGUF")],
   },
   {
-    // CUDA / ROCm only. Keeps the official id: the loader reads VAE, tokenizer and config from it.
+    // CUDA/ROCm only; the loader reads VAE, tokenizer and config from the official id.
     canonicalId: "MiniMaxAI/MiniMax-H3-Image",
     displayName: "MiniMax-H3-Image",
     description: "Text-to-image and image editing with up to 16 pictures",
@@ -251,7 +249,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     ],
   },
   {
-    // The GGUFs take the Qwen3-VL text encoder and FLUX.2 VAE from the FP8 repo.
+    // GGUFs take the text encoder and VAE from the FP8 repo.
     canonicalId: "black-forest-labs/flux-3-image-klein",
     displayName: "FLUX.3 Image Klein",
     description: "Text-to-image and image editing",
@@ -261,7 +259,6 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     // Its GGUF row sits right under the Fast FP8 one, above Qwen-Image 2.1's rows.
     pinRowsTogether: true,
     artifacts: [
-      // Resident bf16 GiB, as the fit rule reads it.
       bf16Pipeline("black-forest-labs/flux-3-image-klein", 18.92, {
         totalParams: 5548681984,
         prequantRepo: "unsloth/flux-3-image-klein-FP8",
@@ -369,7 +366,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
         prequantRepo: "unsloth/Qwen-Image-2512-FP8",
         prequantSizeGb: { fp8: 19.06, int8: 25.4 },
       }),
-      // No FP8 row: that repo holds torch .pt checkpoints, not single-file safetensors.
+      // No FP8 row: that repo holds .pt files, not safetensors.
       bnb4bit("unsloth/Qwen-Image-2512-unsloth-bnb-4bit", 14, { totalParams: 10850871408 }),
       gguf("unsloth/Qwen-Image-2512-GGUF"),
     ],
@@ -491,7 +488,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     ],
   },
   {
-    // The MIT repos lack text_encoder_4; the backend assembles it from the unsloth mirror.
+    // The backend adds text_encoder_4, missing in MIT repos, from the unsloth mirror.
     canonicalId: "HiDream-ai/HiDream-I1-Full",
     displayName: "HiDream I1",
     description: "Text-to-image",
@@ -616,7 +613,7 @@ export const VIDEO_CATALOG: CatalogGroup[] = [
         90,
         { fetchedFrom: "unsloth/LTX-2.3-FP8" },
       ),
-      // No FP8 artifact: the LTX-2.3 loader refuses the official scaled-FP8 single file.
+      // No FP8 row: the loader refuses the official scaled-FP8 file.
       gguf("unsloth/LTX-2.3-GGUF", { totalParams: 21_005_004_544 }),
     ],
   },
@@ -701,7 +698,7 @@ export const VIDEO_CATALOG: CatalogGroup[] = [
     description: "Text-to-video",
     scope: "video",
     artifacts: [
-      // pickDefaultArtifact sorts only by format, so catalog order decides the resolution.
+      // Catalog order decides the default resolution.
       bf16Pipeline("hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v", 52, {
         label: "BF16 - 720p",
         keywords: ["bf16", "720p"],
@@ -832,7 +829,7 @@ export const AUDIO_CATALOG: CatalogGroup[] = [
     artifacts: [
       bf16Pipeline("MiniMaxAI/MiniMax-Music3", 67, {
         label: "Diffusers",
-        // 67 GB is the download size; the BF16 ModularPipeline fits a 24 GB GPU.
+        // 67 GB is the download; BF16 fits a 24 GB GPU.
         offloadFitTiers: [{ gpuGb: 24, systemRamGb: 0 }],
       }),
     ],
@@ -981,7 +978,6 @@ function indexFor(catalog: CatalogGroup[]): CatalogIndex {
     byKey.set(canonicalKeyFor(group.canonicalId), group);
     for (const alias of group.aliases ?? []) {
       byId.set(alias.toLowerCase(), group);
-      // Aliases claim their stripped key too, so the aliased owner's sibling artifacts group.
       byKey.set(canonicalKeyFor(alias), group);
     }
     for (const artifact of group.artifacts) {
@@ -1076,7 +1072,6 @@ export function curatedDisplayNameFor(
 ): string | null {
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
-  // Trigger and row must read the same, or the model renames itself as the popover opens.
   if (
     curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows) ||
     (hit.artifact.format === "gguf" && hit.group.scope !== "audio" && hostIsAccelerated(host))
@@ -1187,9 +1182,7 @@ export function pinnedGroupsFor(
   return catalog.filter((g) => g.pinToTop);
 }
 
-/** Video Recommended tiers on an accelerated host: the "Fast" rows lead, every GGUF trails, "Slow" or not.
- *  Video only, since its dense rows keep vendor ids and would otherwise sort under the unsloth/* GGUFs; undefined
- *  for Images, Audio and hosts without the Fast / Slow split, whose orders stay as they are. */
+/** Video only: its dense rows keep vendor ids and would sort under the unsloth/* GGUFs. */
 export function videoRecommendedTierFor(
   catalog: CatalogGroup[] | undefined,
   host: HostClass,
@@ -1333,11 +1326,10 @@ export interface OffloadFitTier {
   systemRamGb: number;
   requiresQuantisedStreaming?: boolean;
   requiresDenseQuant?: boolean;
-  /** On shared-memory GPUs gpuGb is what the driver gives; the tier is only offered there. */
+  /** The tier is only for shared-memory GPUs, where gpuGb is what the driver gives. */
   sharedMemory?: boolean;
 }
 
-// Cards report slightly under their nominal size.
 const CARD_SIZE_SLACK_GB = 0.1;
 
 function offloadTierMet(tier: OffloadFitTier, budget: DeviceBudget): boolean {
@@ -1397,7 +1389,7 @@ export function classifyGgufFit(
   return classifyGgufFitForDevice(sizeBytes, budget);
 }
 
-/** Media GGUFs load through the diffusion backend (diffusion_memory.py), not llama.cpp. */
+/** Media GGUFs load via diffusion_memory.py, not llama.cpp. */
 export function classifyMediaGgufFit(
   sizeBytes: number,
   gpuGb: number,
@@ -1425,14 +1417,13 @@ export function ggufFitIsComfortable(fit: GgufFitClass): boolean {
 
 /** Image GGUF quants for CPU-only hosts and Macs, chosen for speed within ~0.05 LPIPS of BF16. */
 export const HOST_IMAGE_QUANT_LADDER: readonly string[] = ["Q6_K"];
-/** On these repos Q6_K loses too much accuracy; keys are lowercase repo ids. */
+/** Q6_K is too lossy on these repos; keys are lowercase. */
 export const HOST_IMAGE_QUANT_LADDER_BY_REPO: Readonly<Record<string, readonly string[]>> = {
   "unsloth/flux.2-klein-4b-gguf": ["Q8_0"],
 };
-/** A rung with no listed footprint needs this many copies of its weights, for encoder and VAE. */
 export const HOST_IMAGE_QUANT_HEADROOM = 3;
 
-/** The download footprint if it includes the text encoder and VAE, else weights times headroom. */
+/** Footprint if it covers text encoder and VAE, else weights x headroom. */
 export function hostImageQuantNeedBytes(variant: GgufVariantSizes): number {
   const footprint = variant.download_size_bytes ?? 0;
   return footprint > variant.size_bytes ? footprint : variant.size_bytes * HOST_IMAGE_QUANT_HEADROOM;
@@ -1565,7 +1556,7 @@ function autoQuantTextEncoderSavingGb(artifact: ModelArtifact): number {
   return te ? Math.max(0, te.denseGb - te.quantisedGb) : 0;
 }
 
-/** Pre-quantised transformer plus companions, with the text encoder at the size an auto load takes. */
+/** Pre-quantised transformer plus companions, counting the text encoder at its auto-load size. */
 function residentSizeGb(
   group: CatalogGroup,
   artifact: ModelArtifact,
@@ -1673,7 +1664,7 @@ export function curatedArtifactFit(
       sizeGb: artifact.approxSizeGb,
     };
   }
-  // STT retries on CPU so RAM counts, but use the larger device, not the sum.
+  // STT retries on CPU: use the larger device, not the sum.
   const onRam =
     group.task === "stt" ? budget.systemRamGb > budget.gpuGb : budget.gpuGb <= 0;
   const deviceGb = onRam ? budget.systemRamGb : budget.gpuGb;

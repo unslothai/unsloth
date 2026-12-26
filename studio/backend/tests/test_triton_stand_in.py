@@ -32,7 +32,7 @@ def test_a_real_triton_and_other_modules_are_returned(monkeypatch):
 
 
 def test_the_stand_in_still_has_the_name_the_check_asks_for():
-    """Runs in a child: the import leaves the stand-in in sys.modules."""
+    """Use a child: the import leaves the stand-in in sys.modules."""
     import importlib.util
     import subprocess
 

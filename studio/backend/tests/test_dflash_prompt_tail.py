@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_DFLASH_PROMPT_TAIL=1: the DFlash drafter of Muse Glimmer reads only the end of a prompt (one NVIDIA card, Linux)."""
-
 from __future__ import annotations
 
 import sys
@@ -40,7 +38,6 @@ def _launch(
     backend = "cuda",
     n_gpus = 1,
 ):
-    """The Muse switches of a launch whose libllama-common holds ``keys``."""
     (path / "llama-server").write_bytes(b"\x7fELF" + b"\0" * 64)
     (path / "libggml-cuda.so").write_bytes(b"x\0")
     (path / "libllama-server-impl.so").write_bytes(b"\x7fELF\0LLAMA_SERVER_CKPT_MIN_SPAN\0")
@@ -55,7 +52,7 @@ def _launch(
         backend = backend,
         n_gpus = n_gpus,
     )
-    # The checkpoints of Muse stay: the live window already reads a short prompt in one pass.
+    # Muse's checkpoints stay: its live window already reads a short prompt in one pass.
     assert "LLAMA_SERVER_CKPT_MIN_SPAN" not in env
     return env.get(ENV)
 

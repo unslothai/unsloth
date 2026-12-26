@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF LoRAs (LTX-2.x, Wan) run unmerged as base(x) + (x @ A.T) @ B.T; UNSLOTH_VIDEO_GGUF_LORA=0 refuses them."""
-
 from __future__ import annotations
 
 import os
@@ -82,7 +80,7 @@ def check(module: Any, deltas: dict, label: str) -> None:
 
 
 def attach_(module: Any, deltas: dict) -> None:
-    """Puts checked ``deltas`` (run ``check`` first) beside ``module``'s layers; empties ``deltas``."""
+    """Run ``check`` first; this empties ``deltas``."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 

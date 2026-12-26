@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PyAV 18.1.1 resamplers form cycles that keep FFmpeg threads until GC."""
+"""PyAV 18.1.1 resampler cycles keep FFmpeg threads until GC."""
 
 from __future__ import annotations
 

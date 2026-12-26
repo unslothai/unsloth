@@ -16,7 +16,6 @@ _HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][\w.\-]*/[\w.\-]+$")
 _PROBE_REPO_ID = "ggml-org/models"
 # Keeps ".gguf" so unrelated finetune repos named stories260K are not hidden.
 _PROBE_FILENAME = "stories260k.gguf"
-# Old cached defaults stay hidden after settings changes.
 _DEFAULT_EMBEDDING_REPO_IDS = {
     "unsloth/bge-small-en-v1.5",
     "unsloth/bge-small-en-v1.5-GGUF",

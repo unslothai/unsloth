@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""importance_sampling_level only exists from TRL 0.20.0; reading it unconditionally breaks 0.18.2."""
+"""importance_sampling_level needs TRL 0.20.0; reading it unconditionally breaks 0.18.2."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-# `import unsloth` raises its own ImportError without torch, which importorskip re-raises.
+# `import unsloth` without torch raises an ImportError that importorskip re-raises.
 try:
     from unsloth.models.rl_replacements import RL_PRE_ITEMS, grpo_trainer_compute_loss
 except ImportError as exc:
@@ -17,7 +17,7 @@ except ImportError as exc:
 
 
 class _Stop(Exception):
-    """Raised by the loss stubs once the kwarg under test has been captured."""
+    """Stops the loss once the kwarg under test is captured."""
 
 
 class _Args:

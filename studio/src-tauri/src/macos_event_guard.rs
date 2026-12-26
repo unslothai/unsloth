@@ -1,4 +1,4 @@
-//! tao's sendEvent: aborts on ObjC exceptions; catch them in AppKit's sendEvent: (fix: tauri-apps/tao#1354).
+//! tao's sendEvent: aborts on ObjC exceptions; guard AppKit's (tauri-apps/tao#1354).
 
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;

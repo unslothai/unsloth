@@ -426,7 +426,6 @@ def _adapter_path(name: str) -> bool:
 
 def graph_variant(transformer: Any, *, skip_adapters: bool = False) -> dict[str, Any]:
     """Must be stable across processes and distinct per quant variant; never raises."""
-    # skip_adapters ignores PEFT adapter modules, for the learned-peak key.
     variant: dict[str, Any] = {}
     try:
         import torch  # noqa: PLC0415
@@ -512,7 +511,6 @@ def model_fingerprint(
     switches = graph_switches()
     if switches:
         fp["switches"] = switches
-    # Added only when armed, so other bundles keep their key.
     try:
         from .diffusion_dynamic_text import fingerprint as _dynamic_text_fp
         dynamic_text = _dynamic_text_fp(transformer, compile_kwargs.get("dynamic", True))
@@ -961,7 +959,6 @@ _collections: list[_Collection] = []
 # the open collection: Dynamo's entries at its start, and the forwards it serves
 _collecting_since: Optional[dict[int, tuple[Any, tuple]]] = None
 _collecting_forwards: set = set()
-# Past this the collector keeps accumulating, as torch does.
 _COLLECTIONS_MAX_BYTES = 2 << 30
 
 
@@ -1079,7 +1076,7 @@ def _merge_groups(bundles: list[bytes], logger: Any) -> Optional[bytes]:
 
 
 def _one_group_per_type(data: bytes, logger: Any) -> bytes:
-    """torch loads groups with dict(...), so a re-saved bundle would keep only the newest group of each type."""
+    """torch loads groups with dict(...), so a re-saved bundle would keep only each type's newest group."""
     try:
         from torch.compiler._cache import (  # noqa: PLC0415
             CacheArtifactManager,
@@ -1092,16 +1089,14 @@ def _one_group_per_type(data: bytes, logger: Any) -> bytes:
     try:
         CacheArtifactManager._ensure_cache_artifacts_registered()
         groups = AppendingByteSerializer.to_list(data, deserialize_fn = _deserialize_single_cache)
-        # Entries sharing a key can be distinct candidates; a repeat moves last so the newest autotune bytes win.
+        # Entries sharing a key can be distinct; a repeat moves last so the newest autotune bytes win.
         merged: dict[str, dict] = {}
         for kind, artifacts in groups:
             bucket = merged.setdefault(kind, {})
             for artifact in artifacts:
                 content = artifact.content
                 if not isinstance(content, (bytes, bytearray, memoryview)):
-                    content = json.dumps(
-                        content, sort_keys = True, default = repr
-                    ).encode()  # autotune: JSON
+                    content = json.dumps(content, sort_keys = True, default = repr).encode()
                 ident = (artifact.key, hashlib.sha256(content).digest())
                 bucket.pop(ident, None)
                 bucket[ident] = artifact
@@ -1128,7 +1123,7 @@ def _write_bundle(ctx: CacheContext, logger: Any) -> bool:
     try:
         import torch  # noqa: PLC0415
 
-        # an artifact recorded mid-serialise is dropped from pending but stays "seen", so it would never be saved
+        # an artifact recorded mid-serialise is dropped from pending but stays "seen", so it is never saved
         with _compile_lock():
             result = torch.compiler.save_cache_artifacts()
     except Exception as exc:  # noqa: BLE001
@@ -1251,7 +1246,6 @@ def wait_for_saves(timeout: float = _SAVE_JOIN_TIMEOUT) -> bool:
 
 
 def restore(ctx: Optional[CacheContext], *, logger: Any = None) -> None:
-    """Call on unload."""
     if ctx is None:
         return
     _unregister_live(ctx.dir)

@@ -18,18 +18,15 @@ FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
 _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
 # gfx1200: RX 9060 XT, gfx1201: RX 9070 / R9700, gfx1151: Ryzen AI Max
 ROCM_ARCHS = frozenset({"gfx1200", "gfx1201", "gfx1151"})
-_GFX1200_MIN_BYTES = 12 << 30  # The card is also sold with 8 GB, which is untested.
+_GFX1200_MIN_BYTES = 12 << 30  # The 8 GB card is untested.
 _GROUP = 256
 # Below this the conversions cost as much as the INT8 multiply saves.
 MIN_ROWS = 256
 _MARK = "_unsloth_gguf_w8a8"  # fewest input rows for the INT8 multiply (0 / absent: never)
 _KEEP = "_unsloth_gguf_w8a8_keep"  # another Linear reads this one's input next (Q / K / V)
 _GELU = "_unsloth_gguf_w8a8_gelu"  # set around one call: put the tanh GELU in the multiply; "done" once it is
-_WHOLE = (
-    "_unsloth_gguf_w8a8_whole"  # on the denoiser: no Linear of the INT8 build is left in 16 bits
-)
+_WHOLE = "_unsloth_gguf_w8a8_whole"  # on the denoiser: no Linear of the INT8 build stays in 16 bits
 _STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
-# card index -> (GEMM tile, GELU in it)
 _TILES: dict = {}
 _NO_TILE = (None, False)
 _SLOT = threading.local()  # .codes: (weak ref to an input, [its INT8 rows and scales])
@@ -248,7 +245,6 @@ def mark(
         return 0
     wanted = make_filter_fn(DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme(TQ_INT8, family))
     count = left = 0
-    # a family without a table entry (LTX-2.5) has every quantised Linear rotated
     listed = set(convrot_fqns(transformer, wanted, group, suffixes)) if group else None
     for fqn, module in transformer.named_modules():
         if not (wanted(module, fqn) if listed is None else fqn in listed):
@@ -278,7 +274,6 @@ def _packed(module: Any, types: Any) -> bool:
 
 
 def _mark_shared(attn: Any) -> None:
-    """Q, K and V read one tensor: all but the last called keep its INT8 rows."""
     qkv = [getattr(attn, n, None) for n in ("to_q", "to_k", "to_v")]
     # A LoRA hands its input to the packed layer first.
     qkv = [getattr(m, "base_layer", m) for m in qkv]
@@ -345,7 +340,7 @@ def takes(module: Any, inputs: Any) -> bool:
     from .diffusion_native_quant import _autocast_on
 
     rows = inputs.numel() // module.in_features
-    # raw launches carry no autograd edge, no autocast dtype, and tracers miss them
+    # raw launches carry no autograd or autocast, and tracers miss them
     return not (
         inputs.dtype != torch.bfloat16
         or rows < least
@@ -398,7 +393,7 @@ def multiply(module: Any, inputs: Any, codes: tuple, bias: Any) -> Any:
     weight, weight_scale = codes
     xq, xs = _input_codes(module, inputs)
     rdna = _rdna()
-    if rdna is not None:  # its multiply has no GELU: ``Int8GELU`` applies it after
+    if rdna is not None:  # its multiply has no GELU: Int8GELU applies it after
         out = rdna.w8a8_mm(xq, xs, weight, weight_scale, bias, inputs.dtype)
         return out.reshape(*inputs.shape[:-1], weight.shape[0])
     index = inputs.device.index

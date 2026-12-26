@@ -29,7 +29,7 @@ logger = get_logger(__name__)
 
 _META_KEY = "unsloth"
 RECIPE_SCHEMA_VERSION = 1
-# Restricts ids to safe characters so a crafted id cannot escape the directory.
+# Safe characters only, so no crafted id escapes the directory.
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 

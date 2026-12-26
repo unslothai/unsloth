@@ -277,7 +277,7 @@ def install_shared_qkv(transformer: Any, logger: Any = None) -> int:
 
 
 def _swap_card_present(transformer: Any) -> bool:
-    """Check the cards holding the transformer, not the current card: on a mixed host that one may not hold it."""
+    """Check the cards holding the transformer: on a mixed host the current card may not hold it."""
     import torch
 
     from .diffusion_int8_fused import resident_cuda_cards

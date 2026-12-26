@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-# Three follower keep-alive periods; errs towards user present.
+# Three follower keep-alives; errs towards user present.
 _ATTENDED_FOR_S = 45.0
 
 _LOCK = threading.Lock()

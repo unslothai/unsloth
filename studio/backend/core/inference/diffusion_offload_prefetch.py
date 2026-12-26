@@ -20,15 +20,14 @@ PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
 CROSS_FORWARD_ENV = "UNSLOTH_DIFFUSION_PREFETCH_CROSS_FORWARD"
 # "0": pins always count on top of the host copies they replace
 PIN_REPLACES_HOST_ENV = "UNSLOTH_DIFFUSION_PIN_REPLACES_HOST"
-# "0": a streamed list's first forward records its order instead of prefetching in list order
+# "0": a streamed list's first forward only records its order, not prefetching in list order
 SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
-# "0": a block_level streamed module's first forward records its order instead of prefetching in block order
+# "0": a block_level module's first forward only records its order, not prefetching in block order
 SEED_GROUP_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_GROUP_ORDER"
 # "0": checkpoint pages a streamed member's pinned copies replaced stay mapped until their tensors die
 PIN_RELEASE_MAPPED_ENV = "UNSLOTH_DIFFUSION_PIN_RELEASE_MAPPED"
 # "0": a background pin keeps copied checkpoint pages in the page cache; "1": drops them on any Linux host
 PIN_DROP_PAGES_ENV = "UNSLOTH_DIFFUSION_PIN_DROP_PAGES"
-# Groups carried while the last streamed block still runs.
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
 MAX_PREFETCH_DEPTH = 8
@@ -343,7 +342,6 @@ def seed_group_order_enabled() -> bool:
     )
 
 
-# Per thread: the prefetcher whose forward began last (detects interleaved prefetchers).
 _LAST_BEGUN = threading.local()
 
 
@@ -817,7 +815,7 @@ class GroupPrefetcher:
                         touched = i + 1
                         _point_at(t, buffers[i], is_torchao(t), swap)
                         continue
-                    # not swap_tensors: it refuses a weight a compile traced (its fake-mode memo holds a weakref to it)
+                    # Not swap_tensors: it refuses a compile-traced weight (its fake-mode memo holds a weakref to it)
                     buf = _to_device(src, self.device)
                     touched = i + 1
                     _point_at(t, buf, is_torchao(t), swap)
@@ -854,7 +852,7 @@ class GroupPrefetcher:
         return self.staged
 
     def _bound_staging(self, nbytes: int) -> None:
-        """Drop landed copies, then wait on the oldest until `nbytes` fits; all are already queued, so waits end."""
+        """All staged copies are already queued, so waiting on the oldest always ends."""
         staged = self._staging()
         while staged and staged[0][0].query():
             self.staged_bytes -= staged.popleft()[1]
@@ -1010,7 +1008,7 @@ class GroupPrefetcher:
         )
 
     def _carry(self, ahead: int) -> None:
-        """Carry at most TAIL_CARRY_GROUPS while the last block runs: a second group lifts the peak."""
+        """Carrying a second group while the last block runs lifts the peak."""
         carried = self.__dict__.setdefault("carried", set())
         running = any(gid not in carried for gid in self.ready)
         limit = min(self.depth, TAIL_CARRY_GROUPS) if running else self.depth
@@ -1126,7 +1124,7 @@ class GroupPrefetcher:
         return where is not None and self.slot_owner.get(where) == id(group)
 
     def enable_slots(self, logger: Any = None) -> int:
-        """Fixed slots keep copy offsets stable for graph replay; the top-level group stays fresh."""
+        """Fixed slots keep copy offsets stable for graph replay."""
         if self.slot_of:
             return self.slot_bytes_planned >> 20
         if not self.active:
@@ -1147,7 +1145,7 @@ class GroupPrefetcher:
             size = max(size, need)
         if not members:
             return 0
-        # Size for the built depth, not a memory-tight request's: requests never resize a ring, so depth 1 would stick.
+        # Size for the built depth, not a memory-tight request's: requests never resize a ring.
         base_depth = int(getattr(self, "_unsloth_base_depth", self.depth))
         if base_depth != self.depth:
             self.depth = base_depth
@@ -1363,7 +1361,7 @@ def _adopt_top_group(
     logger: Any = None,
     device: Any = None,
 ) -> Optional[Any]:
-    """Give a torchao top-level group (synchronous in diffusers) pinned copies and the copy stream; None if unchanged."""
+    """Pin and stream a torchao top-level group (diffusers onloads it synchronously); None if unchanged."""
     import torch
 
     from .diffusion_memory import (
@@ -1459,7 +1457,7 @@ def seeded_group_order(
     groups: list,
     top: Any = None,
 ) -> list:
-    """Empty unless the non-`top` groups match the only block list one to one, in order; else the forward records it."""
+    """Empty unless the non-`top` groups match the only block list one to one, in order."""
     import torch
 
     lists = [
@@ -1490,7 +1488,7 @@ def install_group_prefetch(
     depth: Optional[int] = None,
     carry: bool = True,
 ) -> int:
-    """`carry = False` copies nothing for a next forward: an encoder's copies would sit on the card while denoising."""
+    """`carry = False` skips next-forward copies: an encoder's would sit on the card while denoising."""
     if not async_prefetch_enabled():
         return 0
     top = None
@@ -2057,7 +2055,7 @@ def stream_module_list(
         kept_bytes = sum(int(_group_nbytes(reuse[id(b)])) for b in streamed if id(b) in reuse)
         budget = _pin_budget_mib()
         replaced = need if replaces_counted and pin_replaces_host_enabled() else 0
-        # Empty the cache after each forward only if the pin fits `max_pin_bytes` just through the replaced-host credit.
+        # Empty the cache per forward only if the pin fits `max_pin_bytes` just through the replaced-host credit.
         release_after_forward = bool(
             release_after_forward
             and replaced

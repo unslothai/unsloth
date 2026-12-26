@@ -29,7 +29,6 @@ export type PanelResizeHandleProps = {
   edge: "left" | "right"
   open: boolean
   width: number
-  /** Uncapped preference. */
   stored: number
   min: number
   max: number
@@ -53,7 +52,7 @@ export type PanelResizeHandleProps = {
   dataSlot?: string
   className?: string
   rootVar?: string
-  /** Narrower cssVar target under PANEL_RESIZE_SCOPED_VARS_ENABLED; must hold every consumer. */
+  /** Scoped cssVar target (PANEL_RESIZE_SCOPED_VARS_ENABLED); must hold all consumers. */
   scopedTarget?: () => HTMLElement | null
   rootVarTargets?: () => HTMLElement[]
 }
@@ -213,7 +212,7 @@ export function PanelResizeHandle({
     if (!open) return
     // An outward pull past the cap must not lower the stored preference.
     if (stored > max && rawRef.current >= max) return
-    // Commit the requested width, not the capped paint, so narrow windows keep the preference.
+    // Commit the requested, uncapped width so narrow windows keep the preference.
     setWidth(rawRef.current)
   }
 

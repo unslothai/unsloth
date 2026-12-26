@@ -34,7 +34,6 @@ _LEGACY_ENV = {
 }
 
 DEFAULT_ADMISSION_ENABLED = True
-# None: a queued request waits indefinitely.
 DEFAULT_ADMISSION_QUEUE_TIMEOUT_S = None
 DEFAULT_ADMISSION_KEEPALIVE_INTERVAL_S = 5.0
 DEFAULT_ADMISSION_MAX_QUEUE = None
@@ -647,7 +646,6 @@ class LlamaAdmissionQueue:
         budget: Optional[int] = None,
         background: bool = False,
     ) -> LlamaAdmissionReservation:
-        """Without tokens, budget or kv_budget, only a slot is reserved."""
         capacity = max(1, int(capacity or 1))
         if not config.enabled:
             return LlamaAdmissionReservation(
@@ -987,7 +985,6 @@ class LlamaAdmissionQueue:
             lease.release()
 
     def _prune_waiters_locked(self) -> None:
-        # Rebuild only when a waiter died: this is a hot path.
         for waiter in self._waiters:
             if waiter.cancelled or waiter.future.done():
                 break
@@ -1026,7 +1023,7 @@ def get_llama_admission_queue(key: str) -> LlamaAdmissionQueue:
         if queue is None:
             queue = LlamaAdmissionQueue(key)
             _QUEUES[key] = queue
-            # base_url has a fresh port per load, so idle queues would pile up.
+            # Each load has a fresh port, so idle queues would pile up.
             for stale_key in [k for k in _QUEUES if k != key and _QUEUES[k].is_idle()]:
                 del _QUEUES[stale_key]
         return queue
