@@ -6,6 +6,8 @@ is priced there: no price counts it, so a chat model would get fewer layers on t
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import sys
 import threading
 import weakref
@@ -77,9 +79,9 @@ def _load(
 @pytest.mark.parametrize("policy", ["fit", "always"])
 @pytest.mark.parametrize("owner", [arb.CHAT, arb.VIDEO])
 def test_another_model_on_that_card_gets_the_memory_of_the_copy(studio, owner, policy):
-    copy = weakref.ref(studio.router.replica)
+    gone = weakref.ref(studio.router.replica)
     _load(owner, [1], policy)
-    assert studio.router.replica is None and copy() is None
+    assert studio.router.replica is None and gone() is None
     assert not studio.engine._generate_lock.locked()
 
 
@@ -125,7 +127,7 @@ def test_the_free_memory_is_read_after_the_copy_left(studio, monkeypatch, owner,
 def test_a_picture_that_is_being_drawn_on_the_copy_is_not_interrupted(studio, owner, policy):
     """The load arrives while both cards work on a step, and does not wait for the picture."""
     studio.router.secondary = torch.device("cpu")
-    copy, x = studio.router.replica, torch.ones(1, 8)
+    kept, x = studio.router.replica, torch.ones(1, 8)
     waited = []
 
     def first_card():
@@ -137,13 +139,13 @@ def test_a_picture_that_is_being_drawn_on_the_copy_is_not_interrupted(studio, ow
 
     with studio.engine._generate_lock, torch.no_grad():
         steps = [studio.router.run_pair(first_card, (x,), {}) for _ in range(2)]
-    assert waited == [False, False] and studio.router.replica is copy
+    assert waited == [False, False] and studio.router.replica is kept
     assert all(torch.equal(*step) for step in steps) and studio.router.stats["replica_calls"] == 2
 
 
 def test_a_copy_that_is_being_built_is_finished_and_then_dropped(studio):
     """The build of the pass after the load holds the engine for some seconds."""
-    copy, studio.router.replica = studio.router.replica, None
+    built, studio.router.replica = studio.router.replica, None
     started, stops = threading.Event(), []
 
     def after_load():
@@ -154,7 +156,7 @@ def test_a_copy_that_is_being_built_is_finished_and_then_dropped(studio):
                     break
                 threading.Event().wait(0.01)
             stops.append(stopped())
-            studio.router.replica = copy
+            studio.router.replica = built
 
     # no request is under way in this test
     with pytest.MonkeyPatch.context() as patch:
@@ -206,3 +208,34 @@ def test_a_guided_picture_uses_the_copy_again_once_the_other_model_is_gone(studi
         free[0] = 100
         picture()
         assert router.disabled_reason is not None
+
+
+@pytest.mark.parametrize(
+    "free, readings, built, waits",
+    [
+        (
+            CARD_MIB,
+            [100.0, 0.0],
+            True,
+            1,
+        ),  # measured on two RTX 3060: 100% busy 0.4 s after the release
+        (CARD_MIB, [100.0, 100.0], False, 1),
+        (CARD_MIB, [0.0], True, 0),
+        (CARD_MIB - 6000, [100.0], False, 0),  # another model is there: no request waits for it
+    ],
+)
+def test_a_card_that_reads_busy_right_after_the_release_is_read_again(
+    studio, monkeypatch, free, readings, built, waits
+):
+    router, slept = studio.router, []
+    assert mg.release_idle_copy(studio.engine._state.pipe, "a chat model", lambda index: True)
+    router.automatic_idle_only, router.replica_factory = True, lambda: copy.deepcopy(studio.model)
+    monkeypatch.setattr(mg, "_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(mg, "_ReplicaWorker", lambda device: SimpleNamespace(close = lambda: None))
+    monkeypatch.setattr(mg, "_smi_util_pct", lambda index: readings.pop(0))
+    monkeypatch.setattr(mg.time, "sleep", slept.append)
+    monkeypatch.setattr(mg, "replica_need_mib", lambda *a, **k: 100)
+    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (free, CARD_MIB))
+    refused = router._build_replica(None)
+    assert (refused is None) is built and len(slept) == waits
+    assert router.disabled_reason is None

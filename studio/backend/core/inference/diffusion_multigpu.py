@@ -5848,16 +5848,18 @@ class CfgParallelRouter:
             )
             free, total = self._secondary_free_total_mib()
             if automatic:
-                if not _idle_card(
-                    DeviceProbe(
-                        ordinal = self.secondary.index,
-                        name = "",
-                        total_mib = total,
-                        free_mib = free,
-                        util_pct = util,
-                    ),
-                    own_mib,
-                ):
+                probe = DeviceProbe(
+                    ordinal = self.secondary.index,
+                    name = "",
+                    total_mib = total,
+                    free_mib = free,
+                    util_pct = util,
+                )
+                if self.lent and _idle_card(dataclasses.replace(probe, util_pct = None), own_mib):
+                    # nobody's memory is there: the reading may still cover the release of the copy itself
+                    settled = _settled_util_pct(self.secondary.index, util, max(1, own_mib))
+                    util, probe = settled, dataclasses.replace(probe, util_pct = settled)
+                if not _idle_card(probe, own_mib):
                     raise _NoRoomForCopy(
                         f"{self.secondary} is no longer idle ({free} of {total} MiB free, {util}% busy)"
                     )
