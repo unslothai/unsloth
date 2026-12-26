@@ -6436,9 +6436,17 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
 
 def _stopped_and_server_gone(cancel_event, llama_backend) -> Callable[[], bool]:
     """Until the server goes, a blocked worker may still use its slot, so the request keeps it.
-    Each load picks a new port."""
+    Each load picks a new port; a crash recovery takes a chat that was not stopped along."""
     served_by = getattr(llama_backend, "base_url", None)
-    return lambda: (getattr(llama_backend, "base_url", None) != served_by and cancel_event.is_set())
+
+    def _gone() -> bool:
+        nonlocal served_by
+        current = getattr(llama_backend, "base_url", None)
+        if not cancel_event.is_set():
+            served_by = current
+        return current != served_by
+
+    return _gone
 
 
 # asyncio holds tasks weakly, and an abandoned one has no stream left to hold it.

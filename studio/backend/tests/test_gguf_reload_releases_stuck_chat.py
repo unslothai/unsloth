@@ -145,13 +145,18 @@ def test_a_stopped_chat_keeps_its_slot_while_its_server_runs(monkeypatch, route)
 
 @_every_route
 def test_a_running_chat_survives_a_new_server_address(monkeypatch, route):
-    """A crash recovery moves the server too; only a stopped chat may be given up."""
+    """A crash recovery moves the server too, and a later stop has to wait for that one to go."""
 
     async def _scenario(backend, chat):
         backend.base_url = "http://127.0.0.1:50002"
         await asyncio.sleep(0.3)
         assert not chat.done()
+        active_generations.cancel_all()
+        await asyncio.sleep(0.3)
+        assert not chat.done()
         assert active_generations.count() == 1
+        backend.base_url = "http://127.0.0.1:50003"
+        assert await _until(chat.done)
 
     _run(monkeypatch, route, _scenario)
 
