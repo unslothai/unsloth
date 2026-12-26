@@ -453,7 +453,6 @@ def test_when_it_does_not_apply(monkeypatch):
 
 
 def test_the_same_request_again_keeps_the_running_server(tmp_path):
-    # Auto's plan starts from four slots, or from an open K/V type. The user asked for neither.
     H.needs_fork()
     slots = "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|one_slot"
     f16 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|own_f16"
@@ -469,5 +468,4 @@ def test_the_same_request_again_keeps_the_running_server(tmp_path):
     for cell in (slots, f16):
         assert on[cell][2] != off[cell][2], "Auto's plan was not taken"
         assert on[cell][0]["started"]["reused"], cell
-    # Studio shows the type set by hand, not Auto's open one.
     assert on[f16][0]["started"]["cache_type_kv"] == "f16"

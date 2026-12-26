@@ -63163,7 +63163,7 @@ class LlamaCppBackend:
                 # Local n_parallel may have been reduced above; the snapshot has the ask.
                 self._requested_n_parallel = max(1, int(intent.n_parallel))
                 if _as_auto_trial:
-                    # Auto's plan stands in for values set by hand: what it started from is not what the user asked for.
+                    # Hand-set values win over Auto's plan; Auto's starting slots are not a user ask.
                     if _as_auto_try.auto_slots and n_parallel >= self._requested_n_parallel:
                         _mtp_slots_asked = _host_ram_slots_asked = None
                     _kv_by_hand = _requested_kv_type(intent.cache_type_kv)
