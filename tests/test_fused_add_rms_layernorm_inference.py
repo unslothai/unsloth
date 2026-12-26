@@ -121,6 +121,60 @@ def test_strided_rows_match_unfused(dtype, rows):
     assert torch.all(wide_new[..., 2048:] == 5.0)
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("scale", [1e19, 1e20, 1e30, 5e37])
+@pytest.mark.parametrize("add", [True, False])
+@torch.inference_mode()
+def test_large_finite_rows_match_fp64(dtype, scale, add):
+    # Their squares overflow fp32, which used to zero the whole row. Every other row stays small.
+    from unsloth.kernels.fused_add_rms_layernorm import fast_add_rms_layernorm_inference
+
+    X, R, W = _inputs(8, 2048, dtype, dtype, seed = 26964)
+    small = fast_add_rms_layernorm_inference(X.clone(), R.clone(), W, 1e-6, add = add)
+    X[::2] = (X[::2].float().clamp(-6, 6) * (scale / 20)).to(dtype)
+    R[::2] = (R[::2].float().clamp(-120, 120) * (scale / 20)).to(dtype)
+    assert X.isfinite().all() and R.isfinite().all()
+
+    residual = R.clone()
+    out = fast_add_rms_layernorm_inference(X.clone(), residual, W, 1e-6, add = add)
+    h = (X.float() + R.float()).to(dtype) if add else X
+    assert torch.equal(residual, h)
+    assert torch.equal(out[1::2], small[1::2])
+
+    h = h[::2].double()
+    normed = h * torch.rsqrt(h.square().mean(-1, keepdim = True))
+    ref = normed * W.double()
+    ulp = torch.finfo(dtype).eps
+    err = (out[::2].double() - ref).abs()
+    assert torch.all(err <= 2 * ulp * (normed.abs() + 1e-3) * W.double().abs() + ulp * ref.abs())
+
+
+@torch.inference_mode()
+def test_rows_near_the_float32_max_at_the_widest_size():
+    from unsloth.kernels.utils import MAX_FUSED_SIZE
+    from unsloth.kernels.fused_add_rms_layernorm import fast_add_rms_layernorm_inference
+
+    X = torch.full((2, 1, MAX_FUSED_SIZE), 3.0e38, device = "cuda")
+    X[1, :, ::2] = -3.0e38
+    ones = torch.ones(MAX_FUSED_SIZE, device = "cuda")
+    out = fast_add_rms_layernorm_inference(X.clone(), X.clone(), ones, 1e-6, add = False)
+    assert torch.allclose(out.abs(), torch.ones_like(out), rtol = 1e-6, atol = 0)
+    assert torch.equal(out.sign(), X.sign())
+
+
+@torch.inference_mode()
+def test_nonfinite_rows_stay_nonfinite():
+    from unsloth.kernels.fused_add_rms_layernorm import fast_add_rms_layernorm_inference
+
+    X, R, W = _inputs(3, 2048, torch.float32, torch.float32, seed = 1)
+    clean = fast_add_rms_layernorm_inference(X.clone(), R.clone(), W, 1e-6, add = False)
+    X[0, 0, 5] = float("inf")
+    X[1, 0, 9] = float("nan")
+    out = fast_add_rms_layernorm_inference(X.clone(), R.clone(), W, 1e-6, add = False)
+    assert out[0, 0, 5].isnan() and out[1].isnan().all()
+    assert torch.equal(out[2], clean[2])
+
+
 @torch.inference_mode()
 def test_ok_rejects_what_it_cannot_take():
     from unsloth.kernels.fused_add_rms_layernorm import fast_add_rms_layernorm_inference_ok
