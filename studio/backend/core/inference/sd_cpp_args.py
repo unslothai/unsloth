@@ -161,6 +161,9 @@ class SdCppClipParams:
     sample_method: Optional[str] = "euler"
     lossless_output: bool = False
     preview_path: Optional[str] = None
+    # Latent frames decoded at a time (0: the whole clip), and whether each piece's picture is cut into tiles too.
+    decode_frames: int = 0
+    decode_picture_tiles: bool = False
 
 
 @dataclass(frozen = True)
@@ -1645,6 +1648,10 @@ def _check_clip(params: SdCppClipParams) -> None:
         raise ValueError("width, height, and num_frames must be positive")
 
 
+def _decode_frames_arg(params: SdCppClipParams) -> str:
+    return f"temporal_tile_frames={params.decode_frames}"
+
+
 def build_sd_cpp_clip_command(
     binary: str,
     files: SdCppModelFiles,
@@ -1701,6 +1708,10 @@ def build_sd_cpp_clip_command(
         cmd.append("--lossless-video")
     if params.preview_path:
         cmd += ["--preview", "proj", "--preview-path", params.preview_path]
+    if params.decode_frames:
+        cmd += ["--temporal-tiling", "--extra-tiling-args", _decode_frames_arg(params)]
+    if params.decode_picture_tiles and "--vae-tiling" not in (offload or ()):
+        cmd.append("--vae-tiling")
     return cmd + _video_command_tail(
         binary,
         output_path = output_path,
@@ -1763,6 +1774,13 @@ def build_clip_request(
         req["seed"] = int(params.seed)
     if preview:
         req["preview"] = "proj"
+    tiling: dict = {}
+    if params.decode_frames:
+        tiling.update(temporal_tiling = True, extra_tiling_args = _decode_frames_arg(params))
+    if params.decode_picture_tiles:
+        tiling["enabled"] = True
+    if tiling:
+        req["vae_tiling_params"] = tiling
     return req
 
 

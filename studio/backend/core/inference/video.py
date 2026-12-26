@@ -8789,7 +8789,7 @@ def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, A
     try:
         from .video_minimax_h3 import H3NativeMemoryRefusal
 
-        if isinstance(exc, H3NativeMemoryRefusal):
+        if isinstance(exc, (H3NativeMemoryRefusal, video_sd_cpp.NativeClipError)):
             return f"{VIDEO_GENERATION_FAILED_MSG} {exc}"
         if isinstance(exc, NonFiniteFramesError):
             return f"{VIDEO_GENERATION_FAILED_MSG} {NON_FINITE_FRAMES_MSG}"
