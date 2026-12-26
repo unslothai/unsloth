@@ -41,8 +41,7 @@ try:
         tl.store(DX + rows, (2.0 * dy * c * (1.0 - t * t)).to(DT), mask = rows < N)
 
     @triton.jit(do_not_specialize = ["N"])
-    def _backward_dot_kernel(X, DY, DX, DOT, N, SCALE, INV, BLOCK: tl.constexpr):  # values per step
-        """_backward_kernel for one row of N values, and DOT = <activation, DY> of the row."""
+    def _backward_dot_kernel(X, DY, DX, DOT, N, SCALE, INV, BLOCK: tl.constexpr):
         DT: tl.constexpr = DX.dtype.element_ty
         row = tl.program_id(0).to(tl.int64)
         dot = tl.full((), 0.0, tl.float32)
@@ -164,7 +163,6 @@ def _dot(a, b, dtype):
 
 
 def clamped_relu2_bwd_dot(grad, x, scale, dtype):
-    """clamped_relu2_bwd, and per row <clamped_relu2_fwd(x), grad> summed in `dtype`, in one pass over the rows."""
     if dtype == torch.float32 and _fused(x):
         return _launch_dot(x.contiguous(), grad.contiguous(), scale)
     dot = _dot(clamped_relu2_fwd(x, scale), grad, dtype)
