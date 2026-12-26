@@ -49,11 +49,11 @@ def retrieve_web_chunks(
     query = (query or "").strip()
     if not query or top_n <= 0 or not pages or not rag_db.RAG_AVAILABLE:
         return "", []
-    model = model_name or config.effective_embedding_model()
     overlap = config.CHUNK_OVERLAP if overlap is None else overlap
-    count = embeddings.token_counter(model)
 
     try:
+        model = model_name or config.effective_embedding_model()
+        count = embeddings.token_counter(model)
         conn = rag_db.get_connection()
     except Exception:
         logger.warning("research.web_rank_failed", exc_info = True)
