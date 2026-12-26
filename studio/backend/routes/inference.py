@@ -26332,6 +26332,132 @@ async def mlx_drafters(
     )
 
 
+_owner_resident_namespace = uuid.uuid4()
+
+
+def _owner_chat_residents():
+    """Snapshot the serving seats, never the account-scoped model picker's aliases."""
+    from core.inference.npu_backend import peek_npu_backend
+
+    names = {a["account_id"]: a["username"] for a in auth_storage.list_accounts()}
+    primary_loader, primary_sharers = account_access.resident_accounts("chat")
+
+    def read(slot):
+        identifier = _loaded_slot_ident()
+        if identifier is None:
+            return None
+        llama = get_llama_cpp_backend()
+        backend = _peek_inference_backend()
+        if getattr(backend, "active_model_name", None):
+            model = _orchestrator_public_model_id(backend)
+            key = (id(backend), backend.load_generation, identifier)
+            variant = None
+        elif llama.is_loaded:
+            model = _llama_public_model_id(llama)
+            key = (id(llama), llama._unload_epoch, identifier)
+            variant = llama.hf_variant
+        else:
+            npu = peek_npu_backend()
+            loaded = npu.resident() if npu is not None else None
+            if loaded is None or loaded.model.model_path != identifier:
+                return None
+            model = loaded.model.display_name or identifier
+            key = (id(npu), loaded.load_id, identifier)
+            variant = None
+
+        loader, sharers = (primary_loader, primary_sharers) if slot is None else (slot.account, ())
+        if loader is None and len(names) == 1:
+            loader = next(iter(names))
+        active = (
+            active_generations.snapshot(exclude = model_slots.all_generations(), include_external = False)
+            if slot is None
+            else active_generations.snapshot(only = slot.generations)
+        )
+        row = {
+            "id": uuid.uuid5(_owner_resident_namespace, repr((slot.seat_id if slot else None, key))).hex,
+            "model": model,
+            "variant": variant,
+            "loaded_by": names.get(loader),
+            "shared_with": sorted(names[a] for a in sharers if a != loader and a in names),
+            "active_requests": len(active),
+            "active_accounts": sorted(
+                {names[request["account_id"]] for request in active if request["account_id"] in names}
+            ),
+        }
+        return row, slot, identifier
+
+    return [
+        resident
+        for slot in (None, *model_slots.visible())
+        if (resident := model_slots.in_slot(slot, lambda: read(slot))) is not None
+    ]
+
+
+async def _require_owner_resident_session(
+    _subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    await auth_policy.require_owner()
+    if via_api_key:
+        raise HTTPException(status_code = 403, detail = "Use the installation owner's UI session.")
+
+
+@studio_router.get("/owner-residents", dependencies = [Depends(_require_owner_resident_session)])
+async def owner_chat_residents(_subject: str = Depends(get_current_subject)):
+    return {"models": [row for row, _, _ in await asyncio.to_thread(_owner_chat_residents)]}
+
+
+@studio_router.post(
+    "/owner-residents/{resident_id}/eject",
+    dependencies = [Depends(_require_owner_resident_session)],
+)
+@account_access.gpu_busy_route
+async def eject_owner_chat_resident(
+    resident_id: str, current_subject: str = Depends(get_current_subject)
+):
+    return await _tunnel_safe_json(
+        _eject_idle_owner_chat_resident(resident_id, current_subject), label = "Model unload"
+    )
+
+
+async def _eject_idle_owner_chat_resident(resident_id: str, current_subject: str):
+    from core.inference.llama_keepwarm import (
+        inference_lifecycle_gate,
+        model_load_gate,
+        other_inference_request_count,
+    )
+
+    async with model_load_gate(), inference_lifecycle_gate():
+        for row, slot, identifier in await asyncio.to_thread(_owner_chat_residents):
+            if row["id"] != resident_id:
+                continue
+            if slot is not None:
+                # Removes the slot from routing only if nobody got a reference after the snapshot.
+                if not model_slots.claim_to_save([slot]):
+                    raise HTTPException(status_code = 409, detail = "This model is in use.")
+                kept = await asyncio.to_thread(
+                    model_slots.drop, slot, chat_swap_kv.kept_kv_saver(current_account_id())
+                )
+                if kept:
+                    raise HTTPException(status_code = 409, detail = "This model is in use.")
+                await asyncio.to_thread(release_chat_after_kept_models)
+                api_monitor.record_lifecycle(
+                    event = "unload",
+                    model = _lifecycle_model_label(row["model"], row["variant"]),
+                    reason = "manual",
+                )
+            else:
+                if other_inference_request_count(False, include_pending = False):
+                    raise HTTPException(status_code = 409, detail = "Chat inference is in use.")
+                await _unload_model_impl(
+                    UnloadRequest(model_path = identifier),
+                    current_subject,
+                    owner_eject = True,
+                )
+            return {"ejected": True}
+    raise HTTPException(status_code = 409, detail = "The loaded model changed. Refresh and try again.")
+
+
 @router.post("/unload", response_model = UnloadResponse)
 @account_access.gpu_busy_route
 async def unload_model(request: UnloadRequest, current_subject: str = Depends(get_current_subject)):
@@ -26349,11 +26475,13 @@ async def unload_model(request: UnloadRequest, current_subject: str = Depends(ge
     )
 
 
-async def _unload_model_impl(request: UnloadRequest, current_subject: str):
+async def _unload_model_impl(
+    request: UnloadRequest, current_subject: str, *, owner_eject: bool = False
+):
     """Routes the unload to llama-server for GGUF models and to Unsloth otherwise."""
     extra = (
         await _route_to_extra_slot(request.model_path, touch = False)
-        if request.cancel_load_request_id is None
+        if not owner_eject and request.cancel_load_request_id is None
         else None
     )
     if extra is not None:
@@ -26375,7 +26503,7 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
             event = "unload", model = _lifecycle_model_label(request.model_path), reason = "manual"
         )
         return UnloadResponse(status = "unloaded", model = request.model_path)
-    filling = model_slots.visible_loading()
+    filling = None if owner_eject else model_slots.visible_loading()
     if filling and _names_the_loading_model(filling[1], request.model_path):
         routed_slot.set(filling[0])
     on_primary = routed_slot.get() is None
@@ -26439,7 +26567,7 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
             if npu is not None and await asyncio.to_thread(npu.cancel_load, requested_id):
                 logger.info(f"Cancelled in-flight NPU load: {request.model_path}")
                 return UnloadResponse(status = "unloaded", model = request.model_path)
-            async with inference_lifecycle_gate():
+            async with nullcontext() if owner_eject else inference_lifecycle_gate():
                 # Only the named model: another tab may have replaced it since.
                 npu_model = npu.loaded_model if npu is not None else None
                 if npu_model is not None and npu_model.id == requested_id:
@@ -26540,7 +26668,7 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
             )
 
         # Serialize with /load: otherwise a new subprocess could receive this unload command.
-        async with inference_lifecycle_gate():
+        async with nullcontext() if owner_eject else inference_lifecycle_gate():
             # Rechecked under the gate, like /load: a chat can register while this queues.
             if await asyncio.to_thread(_unload_may_evict, request.model_path):
                 _raise_or_cancel_active_generations(

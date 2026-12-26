@@ -364,7 +364,7 @@ function parseErrorText(status: number, body: unknown): string {
 }
 
 /** `/api/inference/load` and `/unload` pad their body so a proxy cannot time the request out,
- *  which commits the status early: a later failure can only arrive as `_deferred_error`. */
+ *  which commit the status early: a later failure can only arrive as `_deferred_error`. */
 function deferredError(
   body: unknown,
 ): { status: number; message: string; detail: unknown } | null {
@@ -397,7 +397,7 @@ export class LoadModelError extends Error {
   }
 }
 
-/** `paddedLabel` opts a caller into `assertCompletedPaddedBody`; only the two padded routes may,
+/** `paddedLabel` opts a caller into `assertCompletedPaddedBody`; only padded routes may,
  *  since a truncated body means unfinished there but is legitimate elsewhere. */
 async function parseJsonOrThrow<T>(
   response: Response,
@@ -685,6 +685,15 @@ export async function unloadModel(payload: UnloadModelRequest): Promise<void> {
   await parseJsonOrThrow<unknown>(response, "Model unload");
   // Only after a confirmed unload; a rejected one leaves the model resident.
   dismissCarveoutAdviceForModel(payload.model_path);
+}
+
+export async function ejectOwnerChatResident(residentId: string): Promise<void> {
+  const response = await authFetch(
+    `/api/inference/owner-residents/${encodeURIComponent(residentId)}/eject`,
+    { method: "POST" },
+  );
+  const result = await parseJsonOrThrow<{ ejected: boolean }>(response, "Model unload");
+  if (result.ejected !== true) throw new Error("The server did not confirm the eject.");
 }
 
 /** The approval is no longer waiting (expired, cancelled, backend restarted); unlike a failed

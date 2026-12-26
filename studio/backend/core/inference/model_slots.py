@@ -8,6 +8,7 @@ import atexit
 import contextvars
 import threading
 import time
+import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -26,6 +27,7 @@ class ExtraSlot:
     llama: Any
     orchestrator: Any
     account: str
+    seat_id: str = field(default_factory = lambda: uuid.uuid4().hex, kw_only = True)
     request: Any = None
     last_used: float = 0.0
     generations: set = field(default_factory = set)
