@@ -357,6 +357,18 @@ def test_32gb_pcs_plan_64k_and_go_back_when_it_does_not_start(tmp_path, profile)
         assert retry[retry.index("-c") + 1] == "32768"
 
 
+def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {ENV: "0"}, release)],
+        {"q8_32k": {"ctx": 32768, "kv": "q8_0"}},
+    )
+    assert "LLAMA_KV_LEND" not in on[cell][0]["env_added"]
+    assert on[cell][2] == off[cell][2]
+
+
 def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     for name, body, want in (

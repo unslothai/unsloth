@@ -58396,6 +58396,10 @@ class LlamaCppBackend:
                 )
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
+                _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
+                # Only measured at its full context, not at a shorter one the user set.
+                if _lean_ram and 0 < _as_auto_cap < _long_ctx[0]:
+                    _long_ctx = None
                 if _plain_window:
                     self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
                 if self._host_peak_estimate_bytes is not None:
@@ -59994,7 +59998,6 @@ class LlamaCppBackend:
                         _attempt_env = env
                         if _lend_now:
                             _lend_args = (run_cmd, env, _llama_lib_dir(binary))
-                            _lean_ram = _lend_now[1] == _QWEN4_LEAN_RAM_START
                             _attempt_env = {
                                 **env,
                                 **_qwen4_keep_env(*_lend_args, lean_ram = _lean_ram),
