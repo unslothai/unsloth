@@ -46,9 +46,14 @@ def walk_parameters(modules):
     return parameters
 
 
-def modules_with(modules, names):
+def modules_with(
+    modules,
+    names,
+    ask = True,
+):
     """The modules for which hasattr(module, name) holds for one of names. A failing hasattr on a torch module builds
-    and raises an error, so modules whose class and own dicts hold none of the names are skipped without asking."""
+    and raises an error, so modules whose class and own dicts hold none of the names are skipped without asking.
+    ask = False keeps the rest without asking: `weight` of a packed layer is a property that decodes the whole weight."""
     plain, found = {}, []
     for module in modules:
         cls = type(module)
@@ -70,6 +75,6 @@ def modules_with(modules, names):
                 ):
                     found.append(module)
                     break
-        elif any(hasattr(module, name) for name in names):
+        elif not ask or any(hasattr(module, name) for name in names):
             found.append(module)
     return found

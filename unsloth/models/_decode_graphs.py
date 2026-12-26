@@ -22,8 +22,12 @@ except ImportError:  # loaded by its path, without the package
     def walk_parameters(modules):
         return list(modules[0].parameters())
 
-    def modules_with(modules, names):
-        return [m for m in modules if any(hasattr(m, name) for name in names)]
+    def modules_with(
+        modules,
+        names,
+        ask = True,
+    ):
+        return [m for m in modules if not ask or any(hasattr(m, name) for name in names)]
 
 
 # Test override: True/False force graphs on/off; None follows the env var and RL/Studio scopes.

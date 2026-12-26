@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 import unsloth  # noqa: F401
-from unsloth._module_walk import walk_modules
+from unsloth._module_walk import modules_with, walk_modules
 
 
 FOR_INFERENCE = 1
@@ -143,6 +143,23 @@ def test_keeping_the_decode_graphs_takes_one_walk(lora_model, monkeypatch):
     lora_model.__dict__["_unsloth_decode_graphs"] = types.SimpleNamespace(graphs = {1: 1})
     assert walks(graphs.release_for_training, lora_model) == 1, TOO_MANY
     assert lora_model.__dict__[graphs.KEEP_CASTS] is True  # they were kept
+
+
+def test_a_property_is_not_read_when_nobody_asks():
+    """The weight of a packed layer decodes the whole weight when it is read."""
+
+    class Packed(nn.Module):
+        reads = 0
+
+        @property
+        def weight(self):
+            type(self).reads += 1
+            return torch.ones(1)
+
+    model = nn.Sequential(nn.Linear(2, 2), nn.ReLU(), Packed())
+    found = modules_with(walk_modules(model), ("weight",), ask = False)
+    assert found == [model[0], model[2]] and Packed.reads == 0
+    assert modules_with(walk_modules(model), ("weight",)) == found and Packed.reads == 1
 
 
 def test_accelerate_finds_compiled_regions_as_before():

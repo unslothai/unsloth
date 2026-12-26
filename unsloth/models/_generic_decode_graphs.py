@@ -2121,7 +2121,7 @@ def _fingerprint(model, state = None):
     items.append(("devices", tuple(sorted(str(d) for d in devices))))
     for b in model.buffers():
         items.append((b.data_ptr(), b.dtype, tuple(b.shape)))
-    weighted = set(G.modules_with(modules, ("weight",)))
+    weighted = set(G.modules_with(modules, ("weight",), ask = False))
     for module in modules:
         # Captured kernels bake in LoRA's float scale; PEFT's set_scale changes it without touching a parameter.
         scaling = module.__dict__.get("scaling")
