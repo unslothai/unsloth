@@ -13,11 +13,13 @@ import hashlib
 import itertools
 import logging
 import json
+import math
 import os
 import re
 import threading
 import time
-from collections import OrderedDict
+from array import array
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
@@ -25,7 +27,7 @@ from core.inference.mcp_images import without_image_names, without_image_notes
 from core.inference.message_content import is_injected, with_attachments
 from storage import rag_db
 
-from . import config, embeddings, retrieval, store, tool
+from . import config, embeddings, retrieval, store, tool, vec_cache
 from .chunking import chunk_pages
 from .parsers import Page
 
@@ -199,6 +201,8 @@ def _probe_text(message: dict) -> str:
         return [spaced] if spaced == compact else [spaced, compact]
 
     content = message.get("content")
+    if isinstance(content, str) and content and not message.get("tool_calls"):
+        return content
     if isinstance(content, list):
         for part in content:
             if not isinstance(part, dict):
@@ -1055,18 +1059,24 @@ def _archive_groups(
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
             seats = _occurrences(positions, group, seat_memo)
             budget = _write_budget(positions, seats, live_positions, group, live_memo)
-            if _archived_under(conn, scope, digest, expected_identity, occurrences = budget):
+            copies = store.documents_by_hash(conn, scope, digest)
+            stale = _stale_document(
+                conn, scope, digest, expected_identity, occurrences = budget, copies = copies
+            )
+            if stale is _ARCHIVED:
                 # Commit here: this path may return before the write lock.
                 _restamp(
                     conn,
                     scope,
                     digest,
                     seats[: max(1, budget)] if seats else seats,
+                    copies = copies,
                     commit = True,
                 )
                 if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
                     conn.commit()
-                _widen_span(conn, scope, digest, span)
+                if any((copy["archive_messages"] or 0) < span for copy in copies):
+                    _widen_span(conn, scope, digest, span)
                 continue
             if collected >= max_chunks:
                 skipped += 1
@@ -1207,7 +1217,7 @@ def _archive_groups(
                 _restamp(conn, scope, digest, seats, copies = copies)
                 if _write_lock:
                     conn.commit()
-                # Widen after the commit above, since _widen_span commits on its own.
+                # Widen after the commit above, as _widen_span commits on its own.
                 _widen_span(conn, scope, digest, span)
                 continue
             ordinal = None
@@ -1361,11 +1371,13 @@ def _archive_turns_lexically(
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
             seats = _occurrences(positions, group, seat_memo)
             budget = _write_budget(positions, seats, live_positions, group, live_memo)
-            if len(store.documents_by_hash(conn, scope, digest)) >= budget:
-                _restamp(conn, scope, digest, seats[:budget], commit = True)
+            copies = store.documents_by_hash(conn, scope, digest)
+            if len(copies) >= budget:
+                _restamp(conn, scope, digest, seats[:budget], copies = copies, commit = True)
                 if _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats):
                     conn.commit()
-                _widen_span(conn, scope, digest, span)
+                if any((copy["archive_messages"] or 0) < span for copy in copies):
+                    _widen_span(conn, scope, digest, span)
                 continue
             chunks = _turn_chunks(text, max(1, int(config.CHUNK_TOKENS)), _rough_token_count)
             if not chunks:
@@ -1810,6 +1822,13 @@ def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict
     """Pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
+        content = message.get("content")
+        if content and isinstance(content, str) and not message.get("attachments"):
+            if sanitise_assistant and str(message.get("role") or "") == "assistant":
+                content = _sanitised_assistant_text(content)
+            calls = message.get("tool_calls")
+            wire.append({"role": message.get("role"), "content": content, "tool_calls": calls})
+            continue
         # Stored rows keep the answer copy that the request dropped.
         content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
@@ -1915,15 +1934,29 @@ _REQUEST_ONLY_TEXT = re.compile(
 )
 
 
+_seat_texts: dict[tuple, str] = {}
+_seat_chars = 0
+_SEAT_CHARS_MAX = 8 << 20
+
+
 def _seat_text(message: dict) -> str:
+    global _seat_chars
     text = _probe_text(message)
-    if str(message.get("role") or "") == "user":
-        text = _REQUEST_ONLY_TEXT.sub("", text)
-    return _normalise_cased(text)
+    user = str(message.get("role") or "") == "user"
+    key = user, len(text), hash(text)
+    seat = _seat_texts.get(key)
+    if seat is None:
+        seat = _normalise_cased(_REQUEST_ONLY_TEXT.sub("", text) if user else text)
+        _seat_chars += len(seat) + 200
+        if _seat_chars > _SEAT_CHARS_MAX:
+            _seat_texts.clear()
+            _seat_chars = len(seat) + 200
+        _seat_texts[key] = seat
+    return seat
 
 
 def _fallback_ordinal(conn, scope: str, positions: Optional[list[list[str]]]) -> int:
-    """Max of both, since archive and transcript numbering differ; gaps are harmless."""
+    """Max of both, as archive and transcript numbering differ; gaps are harmless."""
     return max(store.next_archive_ordinal(conn, scope), len(positions or []))
 
 
@@ -1970,7 +2003,7 @@ def _occurrences(
         if live in stored:
             return True
 
-        # Splitting removes one space; the remaining characters must fit without overlap.
+        # Splitting removes one space; remaining characters must fit without overlap.
         if len(stored) < len(live) - 1:
             return False
 
@@ -2167,8 +2200,10 @@ def _stale_document(
     identity: str,
     *,
     occurrences: int = 1,
+    copies: Optional[list[dict]] = None,
 ):
-    copies = store.documents_by_hash(conn, scope, digest)
+    if copies is None:
+        copies = store.documents_by_hash(conn, scope, digest)
     if not copies:
         return None
     for copy in copies:
@@ -2803,6 +2838,131 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
     return hits
 
 
+LATER_RECALL_PREFIX = "conv_recall_later_"
+# Enough of a later question's words (rare ones weigh more) to beat chance, which grows with chat length.
+_LATER_SHARE = 0.6
+_LATER_WORDS = 2
+_LATER_CHANCE = 3.33
+
+
+def _singular(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") else word
+
+
+_WORD_PARTS_MAX = 4
+_word_parts: "OrderedDict[tuple[str, str], tuple]" = OrderedDict()
+_word_parts_lock = threading.Lock()
+
+
+def _parts_by_word(conn, scope: str) -> tuple[list, dict]:
+    """([(chunk id, document id), None where one is gone], {word: places in it}), under ``_word_parts_lock``."""
+    key = (str(rag_db.rag_db_path()), scope)
+    epoch = vec_cache.read_epoch(conn, scope)
+    seen, parts, places = _word_parts.pop(key, (None, [], {}))
+    if epoch is None or seen != epoch:
+        # Later requests write turns again with their vectors: only those are read again.
+        now = dict(conn.execute("SELECT id, rowid FROM chunks WHERE scope=?", (scope,)).fetchall())
+        parts = [part if part and part[0] in now else None for part in parts]
+        if len(parts) > 2 * len(now):
+            parts, places = [], {}
+        for part in parts:
+            if part:
+                del now[part[0]]
+        rows = conn.execute(
+            "SELECT id, document_id, text FROM chunks WHERE scope=? AND rowid>=? ORDER BY rowid",
+            (scope, min(now.values(), default = 1 << 62)),
+        )
+        for row in rows:
+            if row["id"] not in now:
+                continue
+            for word in set(store.words(row["text"])):
+                if word in places:
+                    places[word].append(len(parts))
+                else:
+                    places[word] = array("I", (len(parts),))
+            parts.append((row["id"], row["document_id"]))
+    if epoch is not None:
+        _word_parts[key] = epoch, parts, places
+        while len(_word_parts) > _WORD_PARTS_MAX:
+            _word_parts.popitem(last = False)
+    return parts, places
+
+
+def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
+    with _word_parts_lock:
+        parts, places = _parts_by_word(conn, scope)
+        found = {}
+        total = len(parts) - parts.count(None)
+        for word in words:
+            found[word] = places.get(word, ())
+            if len(word) > 2 and word + "s" in places:
+                found[word] = {*found[word], *places[word + "s"]}
+            if total < len(parts):
+                found[word] = {at for at in found[word] if parts[at]}
+        rare = {w: math.log((total + 1) / (len(at) + 0.5)) for w, at in found.items()}
+        left = sum(rare.values())
+        enough = max(_LATER_SHARE * left, left / 2 + math.log(total or 1) - _LATER_CHANCE)
+        weight, held = {}, Counter()
+        for word in sorted(words, key = rare.get, reverse = True):
+            if left >= enough:
+                holders = found[word]
+            else:
+                weight = {at: sum_ for at, sum_ in weight.items() if sum_ + left >= enough - 1e-9}
+                if not weight:
+                    break
+                holders = weight.keys() & found[word]
+            for at in holders:
+                weight[at] = weight.get(at, 0.0) + rare[word]
+            held.update(holders)
+            left -= rare[word]
+        good = {
+            at for at, sum_ in weight.items() if held[at] >= _LATER_WORDS and sum_ >= enough > 0
+        }
+        return (dict(filter(None, parts)), {parts[at][0] for at in good}) if good else ({}, good)
+
+
+def holds_an_answer(
+    thread_id: str,
+    query: str,
+    branch_messages: Optional[list[dict]] = None,
+) -> bool:
+    asked = [w for w in store.words(query) if w not in store._ARCHIVE_STOPWORDS]
+    words = list(dict.fromkeys(map(_singular, asked)))
+    if not thread_id or len(words) < _LATER_WORDS or not enabled():
+        return False
+    conn = None
+    try:
+        conn = rag_db.get_connection()
+        scope = store.conversation_archive_scope(thread_id)
+        document, good = _good_parts(conn, scope, words)
+        if not good:
+            return False
+        transcript, index, live = _recall_transcript(branch_messages, thread_id)
+        shown = 0
+        for hit in _focused_lexical(
+            conn, scope, query, config.effective_embedding_model(), _BRANCH_FILTER_MAX_CANDIDATES
+        ):
+            if hit.chunk_id not in document or (
+                transcript
+                and not _document_on_live_branch(
+                    conn, document[hit.chunk_id], transcript, live, index
+                )
+            ):
+                continue
+            if hit.chunk_id in good:
+                return True
+            shown += 1
+            if shown >= config.CONVERSATION_ARCHIVE_TOP_K:
+                break
+        return False
+    except Exception:
+        logger.warning("conversation_archive.later_match_failed", exc_info = True)
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def _transcript_records(messages):
     from core.inference.context_window import group_turns
     from core.inference.tool_loop_controller import redact_studio_credentials
@@ -3045,7 +3205,7 @@ def _recall(
     try:
         conn = rag_db.get_connection()
         model = config.effective_embedding_model()
-        # Prefer the request's branch; stored rows (the whole DAG) are a fallback that beats no filtering.
+        # Prefer the request's branch; stored rows (whole DAG) are a fallback that beats no filtering.
         transcript, index, live_documents = _recall_transcript(branch_messages, thread_id)
         fetch = limit * _BRANCH_FILTER_OVERFETCH
         rows: dict = {}

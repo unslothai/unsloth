@@ -88,7 +88,7 @@ def _local_gguf_path(repo_id: str, gguf_filename: str) -> Optional[str]:
         from huggingface_hub import try_to_load_from_cache
         from utils.hf_cache_settings import active_hf_hub_cache
 
-        # Not via diffusion.hub_cache_dir: that module imports this one.
+        # Not diffusion.hub_cache_dir: that module imports this one.
         for root in (active_hf_hub_cache(), None):
             hit = try_to_load_from_cache(repo_id, gguf_filename, cache_dir = root)
             if isinstance(hit, str) and Path(hit).is_file():
@@ -147,7 +147,7 @@ def _cached_hub_snapshot_file(
     candidates: list[tuple[int, str, bool]] = []
     no_exist_dir = repo_dir / ".no_exist"
     try:
-        # EntryNotFound writes only .no_exist/<rev>, with no snapshots/<rev>: scan both.
+        # EntryNotFound writes only .no_exist/<rev>, not snapshots/<rev>: scan both.
         revs = {p.name for p in snapshots_dir.iterdir() if p.is_dir()}
         if no_exist_dir.is_dir():
             revs.update(p.name for p in no_exist_dir.iterdir() if p.is_dir())
@@ -268,7 +268,7 @@ def _read_gguf_header(
                 get_session(), hf_hub_url(repo_id, gguf_filename, revision = revision), headers
             ) as response:
                 holder[0] = response
-                # A server ignoring Range answers 200 with the whole multi-GB checkpoint.
+                # A server ignoring Range sends 200 and the whole multi-GB checkpoint.
                 if response.status_code != 206:
                     return
                 deadline = time.monotonic() + timeout_seconds
@@ -279,7 +279,7 @@ def _read_gguf_header(
         except Exception:  # noqa: BLE001 — offline, deadline fired, or the peer went away
             pass
 
-    # iter_content blocks until a full chunk arrives, so the worker cannot see its deadline.
+    # iter_content blocks until a chunk is full, so the worker cannot see its deadline.
     watchdog = threading.Timer(timeout_seconds, lambda: _interrupt_read(holder[0]))
     watchdog.daemon = True
     watchdog.start()
@@ -406,7 +406,7 @@ def _arch_from_prefix(prefix: bytes, gguf_filename: str) -> Optional[str]:
 
         from utils.models.gguf_metadata import read_gguf_architecture
         with tempfile.TemporaryDirectory(prefix = "unsloth-speech-probe-") as probe_dir:
-            # Named after the real file: a GGUF without architecture is judged by name.
+            # Keep the real file name: a GGUF without architecture is judged by it.
             probe_path = os.path.join(probe_dir, os.path.basename(gguf_filename))
             with open(probe_path, "wb") as handle:
                 handle.write(prefix)
@@ -461,7 +461,7 @@ def _speech_probe_architecture(
     )
     arch = _arch_from_prefix(prefix, gguf_filename)
     arch = _revalidated_speech_arch(repo_id, gguf_filename, token, local, arch, allow_network)
-    # Skipped revision check is half an answer: do not memoise.
+    # Skipped revision check is half an answer: don't memoise.
     if not allow_network and _snapshot_revision(local) is not None:
         return arch
     with _CACHE_LOCK:
@@ -486,13 +486,13 @@ def speech_pick_refusal(
         return None
     arch = _speech_probe_architecture(repo_id, gguf_filename, hf_token, allow_network)
     if is_speech_gguf_architecture(arch):
-        # The Mimi vocoder puts a whole sentence in general.architecture.
+        # The Mimi vocoder's general.architecture is a whole sentence.
         named = f"{arch} " if arch in _SPEECH_GGUF_ARCHS else ""
         return (
             f"'{os.path.basename(gguf_filename)}' is a {named}speech checkpoint, which no image "
             "or video backend can decode. Pick one of this folder's media GGUFs instead."
         )
-    # A text-encoder GGUF can match a family by name, then die in .to() on meta tensors (#9875).
+    # A text-encoder GGUF can match a family name, then die in .to() on meta tensors (#9875).
     from core.inference.diffusion_content import _TE_GGUF_ARCHS
 
     if arch in _TE_GGUF_ARCHS:

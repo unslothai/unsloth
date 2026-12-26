@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF base under PEFT's LoRA forward (FastModel): base + LoRA is rounded once, as on FastLanguageModel."""
+"""A packed GGUF base under PEFT's LoRA forward (FastModel) rounds base + LoRA once, like FastLanguageModel."""
 
 import numpy as np
 import pytest
@@ -43,13 +43,13 @@ def _tensors(layer):
     w = layer.dequantize_weight(BF16)
     x = torch.randn(M, K, generator = g).to(BF16)
     exact = x.float() @ w.float().t()
-    # Under half a bf16 step of the base output.
+    # Under half a bf16 step of base output.
     delta = (torch.randn(M, N, generator = g) * exact.abs().mean() * 4e-4).to(BF16)
     return w, x, delta, exact, torch.randn(M, N, generator = g).to(BF16)
 
 
 def _kept(y, exact, delta):
-    """Share of the LoRA term that is left in y."""
+    """Share of the LoRA term left in y."""
     term = delta.float()
     return float(((y.float() - exact.to(BF16).float()) * term).sum() / term.square().sum())
 
@@ -62,7 +62,7 @@ def _check(call, w, x, delta, exact, dy):
     assert _kept(exact.to(BF16) + delta, exact, delta) < 0.6  # the order it replaces
     assert torch.equal(dd, dy)
     assert (dx.float() - dy.float() @ w.float()).norm() < 0.01 * dx.float().norm()
-    # A frozen input: no gradient for it, the LoRA term still gets its own.
+    # Frozen input: it gets no gradient, the LoRA term still does.
     y = call(x.detach(), start * 1)
     assert torch.equal(torch.autograd.grad(y, start, dy)[0], dy)
 
@@ -72,7 +72,7 @@ def _check(call, w, x, delta, exact, dy):
 def test_the_lora_term_is_added_before_the_rounding(name, permute, recompute, monkeypatch):
     monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [recompute])
     layer = _gguf(name, permute, bias = True)
-    # The caller puts the bias into delta: it is not added again.
+    # The caller puts bias into delta: not re-added.
     _check(lambda x, delta: layer._unsloth_lora_add(x)(delta), *_tensors(layer))
 
 

@@ -222,7 +222,7 @@ function readAll(): StoredAudioOptions {
   }
 }
 
-/** Saved values are unvalidated and the schema can change; read them via the helpers above. */
+/** Saved values are unvalidated, schema can change; read via helpers above. */
 export function readAudioOptionValues(modelId: string | null | undefined): AudioOptionValues {
   if (!modelId?.trim()) return {};
   const entry = readAll()[storageKey(modelId)];

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Streams W once and sums base and LoRA in fp32, so the result is rounded to W's dtype once.
+# Streams W once and sums base and LoRA in fp32, so it rounds to W's dtype once.
 
 import os
 import re
@@ -58,7 +58,7 @@ if (_ENV != "0") if _HIP else (_CUDA_ENV != "0" and torch.version.cuda is not No
         triton = None
 
 if triton is not None:
-    # M is not specialized: Triton would otherwise compile extra variants for M == 1 and M % 16 == 0.
+    # M is not specialized, else Triton compiles extra variants for M == 1 and M % 16 == 0.
     @triton.jit(do_not_specialize = ["M"])
     def _skinny_linear_kernel(
         X,
@@ -471,7 +471,7 @@ if triton is not None:
 
 
 def _compile_failure(error):
-    """True if the kernel failed to build: nothing ran, so falling back is safe."""
+    """True if the kernel failed to build: nothing ran, so fallback is safe."""
     if isinstance(error, _DEVICE_ERRORS):
         return False
     if _TritonError is not None and isinstance(error, _TritonError):
@@ -613,7 +613,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         o_span = (bsz - 1) * os0 + (N - 1) * os1 + 1
         if o_span >= _INT32:
             return None
-        # The kernel reads operands while it writes out, so any byte range overlap is rejected.
+        # The kernel reads operands while it writes out, so reject any byte range overlap.
         size = X.element_size()
         o_start = out.data_ptr()
         o_end = o_start + o_span * size

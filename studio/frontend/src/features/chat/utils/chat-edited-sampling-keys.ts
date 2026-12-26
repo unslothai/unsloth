@@ -3,7 +3,7 @@
 
 const STORAGE_KEY = "unsloth_chat_edited_sampling_keys";
 
-// Read fresh each time: another tab may have written since.
+// Always reread: another tab may have written.
 function editedSamplingKeysByChat(): Record<string, unknown> {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
@@ -28,7 +28,7 @@ export function setChatEditedSamplingKeys(threadId: string, keys: ReadonlySet<st
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(byChat));
   } catch {
-    // Falls back to comparing values.
+    // Fallback: compare values.
   }
 }
 

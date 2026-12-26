@@ -75,7 +75,7 @@ _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 
 
 def _class(chars) -> str:
-    # Ranges are used because sre scans a literal list per non-word character.
+    # Use ranges: sre scans a literal list per non-word character.
     runs = []
     for c in sorted(map(ord, chars)):
         if runs and runs[-1][1] == c - 1:
@@ -142,9 +142,22 @@ def _or_terms(tokens) -> str:
     )
 
 
+_ASCII_GAPS = {c: " " for c in range(128) if not (chr(c).isalnum() or chr(c) == "_")}
+
+
+def words(text: str) -> list[str]:
+    text = text.lower()
+    return text.translate(_ASCII_GAPS).split() if text.isascii() else _TOKEN.findall(text)
+
+
 def _match_query(query: str) -> str:
     """Quoting defuses FTS5 operators; "" means no lexical results."""
     return _or_terms(_TOKEN.findall(query.lower()))
+
+
+def content_match_query(query: str) -> str:
+    tokens = _TOKEN.findall(query.lower())
+    return _or_terms([t for t in tokens if t not in _ARCHIVE_STOPWORDS] or tokens)
 
 
 # 'no' and 'not' are deliberately not stopwords: they carry meaning.
@@ -337,6 +350,30 @@ def set_document_status(
     conn.commit()
 
 
+def set_document_unread_pages(conn: sqlite3.Connection, document_id: str, pages, *, tried) -> None:
+    value = json.dumps({"pages": sorted(pages), "tried": sorted(tried)}) if pages else None
+    conn.execute(
+        "UPDATE documents SET unread_pages=? WHERE id=? AND unread_pages IS NOT ?",
+        (value, document_id, value),
+    )
+    conn.commit()
+
+
+def unread_pages(document: dict | sqlite3.Row | None) -> list[int]:
+    saved = document["unread_pages"] if document is not None else None
+    return json.loads(saved)["pages"] if saved else []
+
+
+def partly_read_files(conn: sqlite3.Connection, folder_id: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT ff.relative_path, d.unread_pages FROM linked_folder_files ff "
+        "JOIN documents d ON d.id=ff.document_id "
+        "WHERE ff.folder_id=? AND d.unread_pages IS NOT NULL",
+        (folder_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def set_document_embedding_model(
     conn: sqlite3.Connection, document_id: str, embedding_model: str
 ) -> None:
@@ -351,10 +388,10 @@ def set_document_embedding_model(
 def list_documents(conn: sqlite3.Connection, scope: str) -> list[dict]:
     rows = conn.execute(
         "SELECT id, scope, kb_id, thread_id, project_id, filename, sha256, status, error, "
-        "num_chunks, created_at, linked_folder_id "
+        "num_chunks, created_at, linked_folder_id, unread_pages "
         "FROM documents d WHERE scope=? AND NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
-        "ORDER BY created_at DESC",
+        "ORDER BY created_at DESC, rowid DESC",
         (scope,),
     ).fetchall()
     return [dict(r) for r in rows]
@@ -363,11 +400,11 @@ def list_documents(conn: sqlite3.Connection, scope: str) -> list[dict]:
 def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT id, scope, kb_id, thread_id, project_id, filename, sha256, status, error, "
-        "num_chunks, stored_path, created_at, linked_folder_id "
+        "num_chunks, stored_path, created_at, linked_folder_id, unread_pages "
         "FROM documents d WHERE NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
         "AND d.scope NOT LIKE 'convarchive#_%' ESCAPE '#' "
-        "ORDER BY created_at DESC"
+        "ORDER BY created_at DESC, rowid DESC"
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -409,7 +446,7 @@ def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str |
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
         "AND linked_folder_id IS NULL "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (scope, sha256),
     ).fetchone()
     return row["id"] if row else None
@@ -438,7 +475,7 @@ def reusable_document_by_hash(
 def documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list[dict]:
     """Every live copy in the scope, oldest first, so the nth copy matches the nth transcript occurrence."""
     rows = conn.execute(
-        "SELECT id, archive_ordinal, embedding_model, created_at FROM documents "
+        "SELECT id, archive_ordinal, archive_messages, embedding_model, created_at FROM documents "
         "WHERE scope=? AND sha256=? AND status!='failed' AND linked_folder_id IS NULL "
         "ORDER BY COALESCE(archive_ordinal, -1), created_at",
         (scope, sha256),
@@ -938,7 +975,8 @@ def copy_documents(
         )
         document_ids[source["id"]] = document_id
         conn.execute(
-            "UPDATE documents SET num_chunks=? WHERE id=?", (source["num_chunks"], document_id)
+            "UPDATE documents SET num_chunks=?, unread_pages=? WHERE id=?",
+            (source["num_chunks"], source.get("unread_pages"), document_id),
         )
         chunk_ids.update(_copy_chunk_rows(conn, source["id"], document_id, scope))
     if chunk_ids and rag_db.vec_table_exists(conn):
@@ -985,7 +1023,7 @@ def _lexical_scope_filter(conn: sqlite3.Connection, scopes: list[str], placehold
     if lo is None:
         return None, None
     if len(scopes) > 1:
-        # With several scopes, reading content beats an index seek per scope per match.
+        # For several scopes, reading content beats an index seek per scope per match.
         return f"chunks_fts.rowid BETWEEN ? AND ? AND chunks_fts.scope IN ({placeholders})", [
             lo,
             hi,
@@ -1180,7 +1218,7 @@ _COMPATIBLE_CHUNKS = (
 
 
 def _search_compatible_dense(conn, scope, query, embedding_model, untagged):
-    # Prefilter on rowid because vec0 matches a TEXT IN list per row x per value.
+    # Prefilter on rowid: vec0 matches a TEXT IN list per row x per value.
     rows = conn.execute(
         "SELECT chunk_id, distance FROM chunks_vec "
         "WHERE scope=? AND embedding MATCH ? AND k=? AND rowid IN ("
@@ -1297,6 +1335,17 @@ def opening_chunks(
         if total >= min_tokens:
             break
     return rows
+
+
+def opening_passages(conn: sqlite3.Connection, scopes: list[str], limit: int) -> list[str]:
+    marks = ",".join("?" * len(scopes))
+    rows = conn.execute(
+        "SELECT c.text FROM (SELECT id FROM documents "
+        f"WHERE scope IN ({marks}) AND status='completed' ORDER BY created_at DESC LIMIT ?) d "
+        "JOIN chunks c ON c.document_id=d.id AND c.chunk_index=0",
+        (*scopes, limit),
+    ).fetchall()
+    return [r["text"] for r in rows]
 
 
 def scope_token_estimate(conn: sqlite3.Connection, scope) -> int:

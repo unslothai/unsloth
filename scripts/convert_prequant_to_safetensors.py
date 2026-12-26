@@ -264,7 +264,7 @@ def convert(
         if str(src).lower().endswith(".safetensors"):
             ckpt = dp._load_prequant_checkpoint(src, map_location = "cpu", mmap = True)
         else:
-            # Deliberately bypasses the nvfp4 pickle refusal.
+            # Bypasses nvfp4 pickle refusal on purpose.
             ckpt = dp._torch_load_prequant(src, map_location = "cpu", mmap = True)
     finally:
         restore()
@@ -277,7 +277,7 @@ def convert(
     if is_te:
         written = state_dict
         if drop_tied:
-            # Older readers refuse deduped files (use only for new encoders). TE's loader never refills lm_head: keep it.
+            # Old readers reject deduped files: new encoders only. TE loader never refills lm_head: keep it.
             dropped = {
                 alias: key
                 for alias, key in tied_copies(state_dict).items()
