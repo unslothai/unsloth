@@ -163,7 +163,7 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
-_UNIT_POWER = rf"(?:\${_EXPONENT}\$|{_EXPONENT})"
+_UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"
 _UNIT_SPACE = r"(?:~|\\[,:;! ]|\\(?:q?quad|enspace|(?:neg)?(?:thin|med|thick)space)\b)"
 _AFTER_QUANTITY = rf"(?:(?<=[\d}}π)$])|(?<=(?<![A-Za-z])pi))(?:\s|{_UNIT_SPACE})+"
 _UNIT = (
@@ -173,7 +173,7 @@ _UNIT = (
 )
 _UNIT_EXPONENT = _re.compile(
     rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
-    rf"(?:\s*\}}{_UNIT_POWER}|{_EXPONENT}\s*\}})"
+    rf"(?:\s*\}}{_UNIT_POWER}|{_UNIT_POWER}\s*\}})"
     rf"|(?:(?<![A-Za-z\\]){_UNIT}"
     rf"|{_AFTER_QUANTITY}[ms]"
     rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms]){_UNIT_POWER}"

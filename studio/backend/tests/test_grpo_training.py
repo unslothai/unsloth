@@ -454,6 +454,8 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
 @pytest.mark.parametrize("mode", ["auto", "last_number"])
 def test_numeric_match_keeps_symbolic_values_across_tex_unit_spacing(mode):
     spec = {"type": "numeric_match", "extract": mode}
+    for unit in (r"\mbox{ cm$^2$}", r"\text{ m\(^2\)}", r"\mathrm{cm}$^{2}$"):
+        assert _score(spec, ["9", "28.27433388"], [r"9\pi" + unit] * 2) == [0, 1]
     for gap in (r"\;", r"\:", r"\ ", "~", r"\quad ", r"\,"):
         area = r"\pi" + gap + r"\mathrm{cm}^{2}"
         assert _score(spec, ["9", "28.27433388", area], ["9" + area] * 2 + [area]) == [0, 1, 1]
