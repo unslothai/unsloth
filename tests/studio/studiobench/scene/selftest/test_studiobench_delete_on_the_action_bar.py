@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`delete_message` reaches Delete where the app puts it: a button on the reply's action bar.
-
-#12735 moved Delete off the assistant action bar into the More menu, and #13615 put it back on the
-bar as an inline button. Each move left the scene looking in the old place, waiting out its bound
-and reporting `delete_message: NOT RUN`, which fails the real-path session's liveness gate.
-
-Two checks. The first runs the shipped `DELETE_JS` and `dom.js` in node against a shim of the
-handful of DOM calls they make, so the lookup is exercised rather than re-implemented. The second
-reads thread.tsx and requires every control name the scene asks for to still be rendered there, so
-the next move of a control fails here, with its name, instead of as a NOT RUN in a browser job.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from _en_catalog import en_string  # noqa: E402
 from studiobench.scene.actions import DELETE_JS  # noqa: E402
 
 SCENE = Path(__file__).resolve().parents[1]
@@ -164,7 +153,6 @@ def _names_the_scene_asks_for() -> tuple[set[str], set[str]]:
 
 
 def _component_body(tsx: str, name: str) -> str | None:
-    """The source of a component defined in thread.tsx, `const X: FC = ...` or `function X(`."""
     match = re.search(rf"^(?:const {name}\b[^\n]*=>\s*\{{|function {name}\()", tsx, re.M)
     if not match:
         return None
@@ -173,7 +161,7 @@ def _component_body(tsx: str, name: str) -> str | None:
 
 
 def _assistant_bar_source(tsx: str) -> str:
-    """Collects only what AssistantActionBar renders; a whole-file search would find the user's More too."""
+    """Only what AssistantActionBar renders; a whole-file search would find the user's More too."""
     seen: dict[str, str] = {}
     queue = ["AssistantActionBar"]
     while queue:
@@ -190,22 +178,22 @@ def _assistant_bar_source(tsx: str) -> str:
 
 
 def test_every_control_the_scene_asks_for_is_still_rendered():
-    """Buttons by tooltip, menu items by text, from the assistant action bar in thread.tsx."""
     tsx = _assistant_bar_source(THREAD_TSX.read_text(encoding = "utf-8"))
     buttons, items = _names_the_scene_asks_for()
     assert {
         "Copy",
         "Delete",
     } <= buttons, "parsed fewer control names than the scene uses; this check would pass on nothing"
-    tooltips = set(re.findall(r"tooltip=\"([^\"]+)\"", tsx))
+    tooltips = {en_string(key) for key in re.findall(r"tooltip=\{t\(\"([^\"]+)\"\)\}", tsx)}
     # Attributes can hold arrow functions, so the opening tag cannot be skipped with [^>]*.
     rendered_items = set()
     for body in re.findall(
         r"<ActionBarMorePrimitive\.Item\b([\s\S]*?)</ActionBarMorePrimitive\.Item>", tsx
     ):
         lines = [line.strip() for line in body.splitlines() if line.strip()]
-        if lines and not lines[-1].startswith(("<", "{", "/")):
-            rendered_items.add(lines[-1])
+        label = re.fullmatch(r"\{t\(\"([^\"]+)\"\)\}", lines[-1]) if lines else None
+        if label:
+            rendered_items.add(en_string(label.group(1)))
     missing = sorted(buttons - tooltips) + sorted(items - rendered_items)
     assert not missing, (
         f"the studiobench scene asks for {missing}, which the assistant action bar in thread.tsx "

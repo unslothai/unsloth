@@ -63,7 +63,7 @@ test("only Hub repos are looked up: snapshot paths map back, other local paths d
 test("Information is the last settings section, collapsed by default, for the loaded Hub model", () => {
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
   const info = sheet.indexOf(
-    '<CollapsibleSection label="Information">{modelInfo}</CollapsibleSection>',
+    '<CollapsibleSection label={t("runSettings.sections.information")} stateKey="Information">{modelInfo}</CollapsibleSection>',
   );
   assert.ok(info > 0, "Information section rendered");
   assert.equal(

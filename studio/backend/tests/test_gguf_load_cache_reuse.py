@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cached GGUF reuse and load/download exclusion; runs without GPU, network, or subprocesses."""
-
 from __future__ import annotations
 
 import ast
@@ -99,7 +97,6 @@ def _build_cache(
     *,
     snapshot_sha: str = "a" * 40,
 ) -> Path:
-    """Create ``$root/models--<repo>/snapshots/<sha>/<rel>`` for each entry."""
     repo_dir = root / f"models--{repo_id.replace('/', '--')}"
     (repo_dir / "blobs").mkdir(parents = True, exist_ok = True)
     snap = repo_dir / "snapshots" / snapshot_sha
@@ -279,7 +276,6 @@ class TestLoadReusesCachedCopy:
         }
 
     def test_online_reuse_after_revision_bump(self, hf_cache):
-        """A new repo revision does not replace a complete cached model."""
         backend = LlamaCppBackend()
         snap = _build_cache(hf_cache, REPO, {MAIN: 4})
 
@@ -293,7 +289,6 @@ class TestLoadReusesCachedCopy:
         assert out == str(snap / MAIN)
 
     def test_reuse_size_check_uses_cached_snapshot_revision(self, hf_cache):
-        """Current-revision size changes do not invalidate an older complete copy."""
         backend = LlamaCppBackend()
         snap = _build_cache(hf_cache, REPO, {MAIN: 4})
         revisions: list[str | None] = []
@@ -404,7 +399,6 @@ class TestLoadReusesCachedCopy:
         assert out == f"/fake/{REPO}/{shard1}"
 
     def test_online_reuse_when_reupload_renamed_the_file(self, hf_cache):
-        """A renamed variant still reuses its cached file."""
         backend = LlamaCppBackend()
         old_name = f"gemma-test-old-{VARIANT}.gguf"
         snap = _build_cache(hf_cache, REPO, {old_name: 4})
@@ -450,7 +444,6 @@ class TestLoadReusesCachedCopy:
         assert out == f"/fake/{REPO}/{MAIN}"
 
     def test_force_redownloads_despite_cache(self, hf_cache):
-        """A forced download ignores a complete cached copy."""
         backend = LlamaCppBackend()
         _build_cache(hf_cache, REPO, {MAIN: 4})
         downloaded: list[str] = []
@@ -499,7 +492,6 @@ class TestLoadReusesCachedCopy:
         assert out == str(snap / shard1)
 
     def test_partial_split_set_downloads(self, hf_cache):
-        """A partial split set is not reused."""
         backend = LlamaCppBackend()
         shard1 = f"gemma-test-{VARIANT}-00001-of-00002.gguf"
         shard2 = f"gemma-test-{VARIANT}-00002-of-00002.gguf"
@@ -534,7 +526,6 @@ class TestLoadReusesCachedCopy:
         assert out == f"/fake/{REPO}/{shard1}"
 
     def test_reuse_prefers_newest_snapshot_after_update(self, hf_cache):
-        """Loads prefer the newest complete snapshot."""
         import os
 
         backend = LlamaCppBackend()
@@ -720,7 +711,6 @@ class TestLoadReusesCachedCopy:
         assert backend.last_load_warning is None
 
     def test_companion_prefers_main_snapshot_sibling(self, hf_cache):
-        """A cached mmproj is reused from the main model's snapshot."""
         backend = LlamaCppBackend()
         snap = _build_cache(hf_cache, REPO, {MAIN: 4, "mmproj-F16.gguf": 2})
 
@@ -745,7 +735,6 @@ class TestLoadReusesCachedCopy:
         assert out == str(projector)
 
     def test_a_published_projector_still_wins_over_the_repo_root(self, hf_cache):
-        """The fallback runs last, so a repo that ships one resolves as it did before."""
         backend = LlamaCppBackend()
         snap = _build_cache(hf_cache, REPO, {MAIN: 4})
         (snap.parent.parent / "mmproj-F16.gguf").write_bytes(b"mmproj")
@@ -790,7 +779,6 @@ class TestLoadReusesCachedCopy:
         assert out == str(projector)
 
     def test_an_empty_resolved_projector_does_not_shadow_the_repo_root(self, hf_cache):
-        """A zero-byte resolved copy is not returned."""
         backend = LlamaCppBackend()
         snap = _build_cache(hf_cache, REPO, {MAIN: 4})
         empty = snap.parent.parent / "stale-mmproj.gguf"
@@ -828,7 +816,6 @@ class TestLoadReusesCachedCopy:
         assert out == str(projector)
 
     def test_an_unanswered_listing_still_reaches_the_repo_root(self, hf_cache):
-        """An unanswered (offline) listing still falls back."""
         backend = LlamaCppBackend()
         snap = _build_cache(hf_cache, REPO, {MAIN: 4})
         projector = snap.parent.parent / "mmproj-F16.gguf"
@@ -1180,6 +1167,8 @@ class TestLoadHubDownloadExclusion:
             "engine_kv_cache_dtype",
             "engine_seed",
             "engine_gpu_memory_utilization",
+            "engine_mtp",
+            "engine_parallel_requests",
             "requires_trust_remote_code",
             "speculative_type",
             "requested_parallel_slots",
@@ -1191,6 +1180,7 @@ class TestLoadHubDownloadExclusion:
             "npu_prefill_chunk_len",
             "npu_img_pre_resize",
             "speaks",
+            "chat_audio",
             "mlx_kv_quant",
             "mlx_kv_quant_requested",
             "mlx_kv_bits",
@@ -1224,7 +1214,6 @@ class TestLoadHubDownloadExclusion:
             "audio_required_inputs",
             "audio_request_inputs",
             "audio_device_fallback",
-            # Constant None: nor converts one.
             "audio_options_by_workflow",
             "audio_workflow_tasks",
             "audio_server_task",
@@ -1477,8 +1466,7 @@ class TestLoadHubDownloadExclusion:
         gguf_branch_start = source.rindex("async def _load_model_impl", 0, marker)
         gguf_branch = source[gguf_branch_start:]
 
-        # Order: inherited extras (shape require_mmproj), load marker, hub guard, CHAT handoff, unload.
-        # The guard's 409 must precede the handoff or a resident pipeline is torn down for nothing.
+        # The hub guard's 409 must precede the CHAT handoff, or a resident pipeline is torn down for nothing.
         assert (
             gguf_branch.index("= _resolve_inherited_extra_args(")
             < gguf_branch.index("enter_context(gguf_load_in_flight")
@@ -1489,7 +1477,7 @@ class TestLoadHubDownloadExclusion:
         llama_source = (
             Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
         ).read_text(encoding = "utf-8")
-        # Any position in the stack (#14546 put @holds_inference under it); the marker must wrap load_model.
+        # The load marker must wrap load_model, at any position in the decorator stack.
         loads = [
             node
             for cls in ast.parse(llama_source).body
@@ -1505,8 +1493,7 @@ class TestLoadHubDownloadExclusion:
         stored_extra_args,
         request_extra_args = None,
     ):
-        """Drives /load's GGUF path; the hub guard's 409 is the observation point, so no llama-
-        server starts."""
+        """The hub guard's 409 is the observation point, so no llama-server starts."""
         import core.inference.llama_cpp as llama_cpp_module
 
         from fastapi import HTTPException
@@ -1695,7 +1682,6 @@ class TestPathLoadCompanionRoots:
         assert tuple(map(Path, roots or ())) == (selected, companions)
 
     def test_path_load_resolves_both_the_mtp_head_and_the_mmproj(self, tmp_path):
-        """The user-visible symptom, through the real ModelConfig: both companions."""
         from utils.models.model_config import ModelConfig
         from core.inference.local_model_resolver import local_path_gguf_companion_roots
 
@@ -1737,8 +1723,7 @@ class TestPathLoadCompanionRoots:
         )
 
     def test_roots_the_caller_already_set_are_left_alone(self, tmp_path):
-        """Auto-switch resolved these from the repo, and the idle stash restores what
-        the last load actually used: neither may be recomputed from the path."""
+        """Preset roots from auto-switch or the idle stash must not be recomputed from the path."""
         _repo, selected, _companions = _companion_cache_repo(tmp_path)
         roots = self._roots_for(
             tmp_path,
@@ -1749,7 +1734,6 @@ class TestPathLoadCompanionRoots:
         assert tuple(map(Path, roots or ())) == (selected,)
 
     def test_an_explicitly_empty_scope_is_left_alone(self, tmp_path):
-        """An explicit () scope from an exact revision is left alone, not recomputed from the path."""
         _repo, selected, _companions = _companion_cache_repo(tmp_path)
         assert not self._roots_for(
             tmp_path,
@@ -1883,7 +1867,6 @@ def test_a_sibling_symlinked_to_the_selected_snapshot_is_not_a_second_root(tmp_p
 
 
 def test_an_aliased_sibling_does_not_displace_a_real_one(tmp_path):
-    """The alias drops out; a genuine sibling revision still widens the scope."""
     from core.inference.local_model_resolver import local_gguf_companion_roots
 
     repo = tmp_path / "cache" / "models--a--b"

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fused NVFP4 quantizer writes the same codes and E4M3 scales as torchao's eager `nvfp4_quantize` on CUDA:
-exact E2M1 midpoints, negative zeros, all-zero blocks, odd row counts, 3-D per-expert scales and every finite
-bfloat16 bit pattern. The CPU check runs the kernel in the Triton interpreter (TRITON_INTERPRET must be set
-before triton imports, so in a subprocess) against the eager float32 arithmetic; the CUDA check compares with
-torchao directly."""
+"""TRITON_INTERPRET must be set before triton imports, so the CPU check runs in a subprocess."""
 
 import os
 import subprocess
@@ -110,7 +106,6 @@ def test_kill_switch(monkeypatch):
         assert not fq.nvfp4_fused_quant_enabled()
     monkeypatch.delenv(fq.NVFP4_FUSED_QUANT_ENV)
     assert fq.nvfp4_fused_quant_enabled()
-    # CPU tensors and unsupported layouts fall back to torchao's quantizer.
     assert fq.to_nvfp4_fused(torch.randn(4, 32)) is None
     assert fq.to_nvfp4_fused(torch.randn(4, 24)) is None
 
@@ -159,7 +154,7 @@ def test_fused_quant_nan_blocks_and_compile():
         got = fq.to_nvfp4_fused(x, pts).dequantize(torch.float32)
         assert torch.equal(ref.isnan(), got.isnan()) and ref.isnan().any()
         assert torch.equal(ref.nan_to_num(), got.nan_to_num())
-    # Traced by Dynamo (expert stacks in a compiled forward), the fused launch steps aside for torchao's path.
+    # Under Dynamo the fused launch steps aside for torchao's path.
     cfg = NVFP4FakeQuantizeConfig(use_per_tensor_scale = True)
     w = torch.randn(
         2, 128, 64, device = "cuda"

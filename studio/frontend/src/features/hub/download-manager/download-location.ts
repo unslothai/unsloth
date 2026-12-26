@@ -4,7 +4,6 @@
 import { isAccountOwner } from "@/features/auth";
 import { useEffect, useState } from "react";
 
-/** Folder new model downloads go to. Absent means the Models folder. */
 export const DOWNLOAD_DIR_STORAGE_KEY = "unsloth.studio.downloadDir";
 const CHANGE_EVENT = "unsloth:download-dir-change";
 
@@ -20,9 +19,7 @@ export function getDownloadDir(): string | null {
   }
 }
 
-/** What a model download sends: the folder pinned on the request, else the current choice. Only
- * the owner may pick a folder, and this browser may hold an owner's choice while another account
- * is signed in. */
+/** This browser may still hold an owner's folder under another account. */
 export function downloadDirForRequest(
   pinned?: string | null,
 ): string | undefined {

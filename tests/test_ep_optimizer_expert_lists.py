@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The ep x optimizer refusal (Muon / Adafactor on sliced expert stacks) spares per-expert list layouts, whose
-ranks hold every local expert tensor whole. CPU."""
-
 import pytest
 import torch
 
@@ -14,7 +11,7 @@ def _query(**kw):
     return caps.Query(trainer = "trainer", moe = True, torch = caps._torch_version(), ep = 2, **kw)
 
 
-@pytest.mark.parametrize("optim", ["adafactor", "muon"])
+@pytest.mark.parametrize("optim", ["torch.optim.adafactor", "torch.optim.muon"])
 @pytest.mark.parametrize("trains_experts", [dict(expert_lora = True), dict(mode = "full")])
 def test_stacks_refused_lists_kept(optim, trains_experts):
     with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):

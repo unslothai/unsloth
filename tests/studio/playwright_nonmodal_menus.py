@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Browser checks for NonModalDropdownMenu scroll, dismiss and focus, which AST tests cannot reach."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,7 @@ OUT = Path(os.environ.get("PW_OUT", "logs/nonmodal_menus_report.json"))
 ENTRY = "/smoke-nonmodal-menus-main.tsx"
 PAGE = "/smoke-nonmodal-menus.html"
 
-# Both sides of the `duration-100` exit window: a guard outliving the close swallows the next click.
+# Span the `duration-100` exit window: a lingering guard swallows the next click.
 EXIT_WINDOW_MS = (30, 75, 125)
 
 
@@ -74,8 +72,7 @@ def until(
     arg = None,
     timeout: int = 5000,
 ) -> None:
-    """Wait until `condition` holds without failing here, since a broken build then fails the same
-    check below; replaces flat sleeps that also asserted runner speed."""
+    """Never fails here: the check below fails on a broken build."""
     try:
         page.wait_for_function(condition, arg = arg, timeout = timeout)
     except PlaywrightTimeout:
@@ -86,12 +83,10 @@ MENUS = "document.querySelectorAll('[role=menu]').length"
 
 
 def until_menus(page, expr: str) -> None:
-    """Wait for the open-menu count to satisfy `expr`, e.g. `== 0` or `>= 2`."""
     until(page, f"() => {MENUS} {expr}")
 
 
 def frames(page) -> None:
-    """Let a scroll or focus change reach its listeners (two animation frames)."""
     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
 
@@ -105,7 +100,7 @@ def focused_label(page, label: str) -> None:
 
 
 def raw_click(page, selector: str) -> None:
-    """Mouse press at the centre; Playwright's click refuses under a modal body's pointer-events: none."""
+    """Playwright's click refuses under a modal body's pointer-events: none."""
     box = page.locator(selector).bounding_box()
     if box is None:
         raise RuntimeError(f"{selector} has no box")
@@ -164,7 +159,7 @@ def check_scroll_closes(page, checks: Checks) -> None:
     scrolled = page.evaluate("() => document.getElementById('list').scrollTop")
     checks.record("a wheel behind an open menu closes it", menus_open(page) == 0)
     checks.record("the list keeps the scroll the wheel gave it", scrolled > 0, scrolled)
-    # Observation window: a snap-back would arrive after the close, so give it time to.
+    # Give a snap-back time to arrive.
     page.wait_for_timeout(300)
     settled = page.evaluate("() => document.getElementById('list').scrollTop")
     checks.record(
@@ -201,14 +196,12 @@ def check_scrolls_that_must_not_close(page, checks: Checks) -> None:
         "() => { const v = document.querySelector('[data-slot=dropdown-menu-viewport]');"
         " v.scrollTop = 120; }"
     )
-    # Observation window: the menu must NOT close, so give a close the time it would take.
     page.wait_for_timeout(400)
     checks.record("scrolling the menu's own viewport leaves it open", menus_open(page) >= 1)
     close_all(page)
 
     open_row(page, 4)
     page.evaluate("() => { document.getElementById('other').scrollTop = 300; }")
-    # Observation window: the menu must NOT close.
     page.wait_for_timeout(400)
     checks.record("scrolling an unrelated list leaves the menu open", menus_open(page) >= 1)
     close_all(page)
@@ -222,7 +215,6 @@ def check_scrolls_that_must_not_close(page, checks: Checks) -> None:
         "() => { const vs = document.querySelectorAll('[data-slot=dropdown-menu-viewport]');"
         " vs[vs.length - 1].scrollTop = 100; }"
     )
-    # Observation window: neither menu may close.
     page.wait_for_timeout(400)
     checks.record(
         "scrolling an open submenu leaves both menus open",
@@ -258,7 +250,7 @@ def check_dismiss_guard(page, checks: Checks) -> None:
         for delay in EXIT_WINDOW_MS:
             opener()
             page.keyboard.press("Escape")
-            # Deliberate: the click has to land this far into the close's exit window.
+            # The click must land inside the exit window.
             page.wait_for_timeout(delay)
             page.evaluate("() => window.probe.resetClicks()")
             raw_click(page, "#outside-button")
@@ -277,7 +269,6 @@ def check_dismiss_guard(page, checks: Checks) -> None:
     ):
         opener()
         raw_click(page, "#outside-input")
-        # Focus is restored (or not) when the closed menu unmounts after its exit animation.
         until_menus(page, "== 0")
         frames(page)
         focus_after[label] = page.evaluate(
@@ -305,7 +296,6 @@ def check_focus_return(page, checks: Checks) -> None:
         page.evaluate(active),
     )
 
-    # The scroll-close flag must not survive into the next close.
     reset_list(page)
     open_row(page, 11)
     page.evaluate("() => { document.getElementById('list').scrollTop = 300; }")
@@ -320,14 +310,12 @@ def check_focus_return(page, checks: Checks) -> None:
         page.evaluate(active),
     )
 
-    # The scroll-close path prevents Radix's restore, so it must itself skip stealing focus back.
     reset_list(page)
     open_row(page, 14)
     page.evaluate("() => { document.getElementById('list').scrollTop = 40; }")
-    # Deliberate: the click has to land while the scroll-closed menu is still animating out.
+    # The click must land while the menu is still animating out.
     page.wait_for_timeout(20)
     raw_click(page, "#outside-input")
-    # The close-autofocus this guards against runs when the menu unmounts.
     until_menus(page, "== 0")
     frames(page)
     landed = page.evaluate(
@@ -358,8 +346,7 @@ def check_keyboard(page, checks: Checks) -> None:
     page.get_by_label("Row options 2", exact = True).focus()
     frames(page)
     page.keyboard.press("Enter")
-    # Flat wait on purpose: a keyboard-opened menu drops an ArrowDown pressed right after opening,
-    # even when focused and animated; no DOM state marks readiness.
+    # Flat wait: a keyboard-opened menu drops an early ArrowDown; no DOM state marks readiness.
     page.wait_for_timeout(300)
     checks.record("Enter opens the menu", menus_open(page) >= 1)
     page.keyboard.press("ArrowDown")
@@ -400,14 +387,12 @@ def check_lifetime(page, checks: Checks) -> None:
     ):
         opener()
         page.keyboard.press("Escape")
-        # Deliberate: reopen inside the exit animation.
         page.wait_for_timeout(30)
         page.get_by_label(name, exact = True).click()
-        # Observation window: a second menu would show up in this time.
         page.wait_for_timeout(500)
         reopened[label] = menus_open(page)
         close_all(page)
-    # The reopening click is a race either way; the invariant is never two menus open.
+    # Reopening is a race; the invariant is never two menus open.
     checks.record(
         "reopening during the exit animation never leaves two menus open",
         all(count <= 1 for count in reopened.values()),
@@ -433,14 +418,13 @@ def check_lifetime(page, checks: Checks) -> None:
         " l.scrollTop = 8 * 40 - l.clientHeight + 20; }"
     )
     frames(page)
-    # Press the visible sliver; not click_forced, which scrolls the trigger into view.
+    # Not click_forced, which scrolls the trigger into view.
     trigger = page.get_by_label("Row options 8", exact = True).bounding_box()
     clip = page.locator("#list").bounding_box()
     top = max(trigger["y"], clip["y"])
     bottom = min(trigger["y"] + trigger["height"], clip["y"] + clip["height"])
     page.mouse.click(trigger["x"] + trigger["width"] / 2, (top + bottom) / 2)
     until_menus(page, ">= 1")
-    # Observation window: the menu must also STAY open (a scroll-into-view would close it).
     page.wait_for_timeout(300)
     checks.record(
         "a partly visible trigger opens a menu that stays open",
@@ -452,7 +436,6 @@ def check_lifetime(page, checks: Checks) -> None:
     reset_list(page)
     open_row(page, 19)
     page.get_by_label("Row options 20", exact = True).click()
-    # Observation window: a second menu would show up in this time.
     page.wait_for_timeout(400)
     checks.record(
         "clicking another row's trigger does not leave two menus open",

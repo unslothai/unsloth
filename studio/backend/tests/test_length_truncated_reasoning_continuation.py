@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A turn that exhausts the window on reasoning resumes with thinking off, not an empty message."""
 
 from __future__ import annotations
 
@@ -155,9 +154,7 @@ def test_a_thought_that_filled_the_window_is_continued_not_abandoned(monkeypatch
     assert "Here is the game." in "".join(_texts(events, "content"))
 
 
-def test_the_continuation_turns_thinking_off(monkeypatch):
-    """Retrying with thinking on just re-runs the turn that failed."""
-
+def test_the_continuation_preserves_thinking(monkeypatch):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -168,7 +165,7 @@ def test_the_continuation_turns_thinking_off(monkeypatch):
     _run(backend)
 
     assert payloads[0]["chat_template_kwargs"]["enable_thinking"] is True
-    assert payloads[1]["chat_template_kwargs"]["enable_thinking"] is False
+    assert payloads[1]["chat_template_kwargs"]["enable_thinking"] is True
 
 
 def test_the_continuation_carries_progress_without_replaying_the_whole_thought(monkeypatch):
@@ -185,7 +182,8 @@ def test_the_continuation_carries_progress_without_replaying_the_whole_thought(m
 
     resumed = json.dumps(payloads[1]["messages"])
     assert "Where I had got to:" in resumed
-    assert "ran out of room while thinking" in resumed
+    assert "Continue the user" in resumed
+    assert "Stop thinking" not in resumed
     assert len(resumed) < len(_LONG_THOUGHT), "the whole thought was replayed"
 
 
@@ -206,8 +204,6 @@ def test_the_retry_is_announced_so_the_ui_is_not_a_hang(monkeypatch):
 
 
 def test_continuation_is_capped_so_a_small_window_cannot_loop(monkeypatch):
-    """If thinking-off still produces nothing, the window is too small. Stop trying."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -220,12 +216,10 @@ def test_continuation_is_capped_so_a_small_window_cannot_loop(monkeypatch):
 
     _run(backend)
 
-    assert len(payloads) == _MAX_LENGTH_CONTINUATIONS + 1
+    assert len(payloads) == 2
 
 
 def test_giving_up_says_so_instead_of_returning_an_empty_turn(monkeypatch):
-    """Giving up must name the lever (effort, window, task size), never return an empty turn silently."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -244,8 +238,6 @@ def test_giving_up_says_so_instead_of_returning_an_empty_turn(monkeypatch):
 
 
 def test_a_good_tool_round_restores_the_full_allowance(monkeypatch):
-    """A good tool round restores the continuation allowance, so a later stall gets full retries."""
-
     payloads: list[dict] = []
     _truncated = [_sse({"reasoning_content": _LONG_THOUGHT}), _finish("length"), _done()]
     _calls_a_tool = [
@@ -271,12 +263,10 @@ def test_a_good_tool_round_restores_the_full_allowance(monkeypatch):
 
     _run(backend, max_tool_iterations = 8)
 
-    assert len(payloads) == 5
+    assert len(payloads) == 4
 
 
-def test_thinking_comes_back_on_after_a_good_tool_round(monkeypatch):
-    """It was turned off to break one stall, not for the rest of the request."""
-
+def test_thinking_stays_on_after_a_good_tool_round(monkeypatch):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -307,12 +297,12 @@ def test_thinking_comes_back_on_after_a_good_tool_round(monkeypatch):
 
     _run(backend, max_tool_iterations = 8)
 
-    assert payloads[1]["chat_template_kwargs"]["enable_thinking"] is False
+    assert payloads[1]["chat_template_kwargs"]["enable_thinking"] is True
     assert payloads[2]["chat_template_kwargs"]["enable_thinking"] is True
 
 
 def test_a_turn_that_answers_is_handled_as_an_answer_not_a_stalled_thought(monkeypatch):
-    """Only an empty length stop triggers this path; a truncated answer resumes elsewhere, thinking kept."""
+    """Only an empty length stop triggers this path; a truncated answer resumes elsewhere."""
 
     payloads: list[dict] = []
     backend = _make_backend(
@@ -338,8 +328,6 @@ def test_a_turn_that_answers_is_handled_as_an_answer_not_a_stalled_thought(monke
 
 
 def test_a_clean_reasoning_only_stop_is_left_alone(monkeypatch):
-    """A thought that ENDED is promoted as the answer; only a cut-off one is resumed."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -369,18 +357,28 @@ def test_the_final_pass_continues_a_reasoning_only_stop(monkeypatch):
 
     assert len(payloads) == 2, "the final pass returned an empty message"
     assert payloads[1]["messages"][-1]["role"] == "user"
-    assert payloads[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payloads[1]["chat_template_kwargs"] == {"enable_thinking": True}
     assert "Here is the answer." in "".join(_texts(events, "content"))
 
 
-def test_the_final_pass_says_so_when_thinking_never_converges(monkeypatch):
-    """Giving up silently is the original defect. The user needs something to act on."""
+def test_prompt_refusal_on_retry_is_not_a_reasoning_cut(monkeypatch):
+    import pytest
+    from core.inference.stream_errors import LlamaStreamError
 
+    error = (
+        'data: {"error":{"code":"context_length_exceeded","message":"context window exceeded"}}\n'
+    )
+    backend = _make_backend(monkeypatch, _truncated_thought_then([error]), [])
+    with pytest.raises(LlamaStreamError):
+        _run_no_tools(backend)
+
+
+def test_the_final_pass_says_so_when_thinking_never_converges(monkeypatch):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
         [
-            [_sse({"reasoning_content": _LONG_THOUGHT}), _finish("length"), _done()]
+            [_sse({"reasoning_content": "Check the roster."}), _finish("length"), _done()]
             for _ in range(_MAX_LENGTH_CONTINUATIONS + 2)
         ],
         payloads,
@@ -388,7 +386,7 @@ def test_the_final_pass_says_so_when_thinking_never_converges(monkeypatch):
 
     events = _run_no_tools(backend)
 
-    assert len(payloads) == _MAX_LENGTH_CONTINUATIONS + 1
+    assert len(payloads) == 2
     assert "".join(_texts(events, "content")).strip(), "the turn ended showing nothing"
 
 
@@ -419,9 +417,7 @@ def _effort_backend(monkeypatch, streams, payloads):
     return backend
 
 
-def test_an_explicit_effort_does_not_survive_the_continuation(monkeypatch):
-    """An explicit effort overrides enable_thinking here, so the retry must clear the effort too."""
-
+def test_an_explicit_effort_survives_the_continuation(monkeypatch):
     payloads: list[dict] = []
     backend = _effort_backend(
         monkeypatch,
@@ -432,13 +428,10 @@ def test_an_explicit_effort_does_not_survive_the_continuation(monkeypatch):
     _run(backend, reasoning_effort = "high")
 
     assert payloads[0]["chat_template_kwargs"] == {"reasoning_effort": "high"}
-    # "low", not "none": some models in this style cannot actually disable reasoning.
-    assert payloads[1]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert payloads[1]["chat_template_kwargs"] == {"reasoning_effort": "high"}
 
 
-def test_the_caller_effort_comes_back_once_a_turn_gets_somewhere(monkeypatch):
-    """It was dropped to break ONE stall, not for the rest of the request."""
-
+def test_effort_survives_a_tool_call_after_a_cut(monkeypatch):
     payloads: list[dict] = []
     backend = _effort_backend(
         monkeypatch,
@@ -474,7 +467,7 @@ def test_the_caller_effort_comes_back_once_a_turn_gets_somewhere(monkeypatch):
 
     _run(backend, reasoning_effort = "high")
 
-    assert payloads[1]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert payloads[1]["chat_template_kwargs"] == {"reasoning_effort": "high"}
     assert payloads[2]["chat_template_kwargs"] == {"reasoning_effort": "high"}
 
 
@@ -497,7 +490,7 @@ def _tool_call_sse(index: int) -> str:
 
 
 def test_a_request_that_never_stalls_keeps_the_bound_it_always_had(monkeypatch):
-    """Continuation credit is granted on use, not reserved, so requests that never stall are unchanged."""
+    """Continuation credit is granted on use, not reserved."""
 
     streams = [[_tool_call_sse(i), _done()] for i in range(6)]
     streams.append([_sse({"content": "Done."}), _done()])
@@ -514,7 +507,7 @@ def test_a_request_that_never_stalls_keeps_the_bound_it_always_had(monkeypatch):
 
 
 def test_a_stall_does_not_eat_the_tool_budget(monkeypatch):
-    """Stall retries must not spend the real tool budget, or the requested action is never performed."""
+    """Stall retries must not spend the real tool budget."""
 
     streams = [
         [_sse({"content": "I will search for the prices now."}), _done()],
@@ -541,8 +534,6 @@ def test_a_stall_does_not_eat_the_tool_budget(monkeypatch):
 
 
 def test_the_final_pass_blames_the_cap_when_the_cap_is_what_was_spent(monkeypatch):
-    """The final pass must blame Max Tokens when that cap was spent, not the context window."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -559,8 +550,6 @@ def test_the_final_pass_blames_the_cap_when_the_cap_is_what_was_spent(monkeypatc
 
 
 def test_the_final_pass_still_blames_the_window_when_no_cap_was_set(monkeypatch):
-    """The other side of the same fork, so the fix above cannot swallow the window case."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -579,7 +568,7 @@ def test_the_final_pass_still_blames_the_window_when_no_cap_was_set(monkeypatch)
 
 
 def test_the_final_pass_retry_is_admitted_under_the_kwargs_it_will_be_sent_with(monkeypatch):
-    """Admission must price the retry with the kwargs it is actually sent with, not the original turn."""
+    """Admission must price the retry with the kwargs it is actually sent with."""
 
     seen: list[object] = []
     payloads: list[dict] = []
@@ -603,15 +592,15 @@ def test_the_final_pass_retry_is_admitted_under_the_kwargs_it_will_be_sent_with(
     events = _run_no_tools(backend)
 
     assert len(payloads) == 2, "the retry was refused"
-    assert payloads[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payloads[1]["chat_template_kwargs"] == {"enable_thinking": True}
     assert {
-        "enable_thinking": False
+        "enable_thinking": True
     } in seen, "the retry was admitted under kwargs it is not sent with"
     assert "Here is the answer." in "".join(_texts(events, "content"))
 
 
 def test_the_in_loop_retry_is_admitted_under_the_kwargs_it_will_be_sent_with(monkeypatch):
-    """In-loop retry admission priced the previous kwargs with thinking on, not the retry actually sent."""
+    """In-loop retry admission must price the retry's kwargs, not the previous ones with thinking on."""
 
     seen: list[object] = []
     payloads: list[dict] = []
@@ -632,9 +621,9 @@ def test_the_in_loop_retry_is_admitted_under_the_kwargs_it_will_be_sent_with(mon
     _run(backend)
 
     assert len(payloads) == 2, "the retry was refused"
-    assert payloads[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payloads[1]["chat_template_kwargs"] == {"enable_thinking": True}
     assert {
-        "enable_thinking": False
+        "enable_thinking": True
     } in seen, "the retry was admitted under kwargs it is not sent with"
 
 
@@ -646,12 +635,12 @@ def test_the_in_loop_give_up_names_the_cap_when_the_last_attempt_spent_it(monkey
         monkeypatch,
         [
             [
-                _sse({"reasoning_content": _LONG_THOUGHT}),
+                _sse({"reasoning_content": _LONG_THOUGHT + str(attempt)}),
                 _usage(100),
                 _finish("length"),
                 _done(),
             ]
-            for _ in range(_MAX_LENGTH_CONTINUATIONS + 2)
+            for attempt in range(_MAX_LENGTH_CONTINUATIONS + 2)
         ],
         payloads,
     )

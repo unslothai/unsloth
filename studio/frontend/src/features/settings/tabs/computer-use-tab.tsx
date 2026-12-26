@@ -146,7 +146,7 @@ export function ComputerUseTab() {
         </p>
       </header>
       <SettingsSection title={t("computerUse.settings.control")}>
-        {!isTauri && !status?.available ? (
+        {!isTauri && !status?.available && !status?.reason ? (
           <SettingsRow
             icon={<HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.75} className={ROW_ICON_CLASS} />}
             label={t("computerUse.settings.anyApp")}

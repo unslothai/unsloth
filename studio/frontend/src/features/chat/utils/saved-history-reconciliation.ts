@@ -134,7 +134,7 @@ export function reconcileOrdinarySavedMessagesInExport(
       imported === item.message.content &&
       contentProjectionKey(stored.content) !== runtimeKey
     ) {
-      // The stored snapshot is behind the view. Keep the newer reply and its status together.
+      // The stored snapshot is behind the view; keep the newer reply and status.
       return item;
     }
 
@@ -183,7 +183,7 @@ export function appendExternalStoredTurns(
   const known = new Set(exported.messages.map((item) => item.message.id));
   // A local delete raced the read, so the snapshot still holds the removed rows.
   if (idsAtRead && [...idsAtRead].some((id) => !known.has(id))) return null;
-  // In-flight runs are added like a reload adds them; generation recovery then streams them.
+  // Generation recovery streams the in-flight runs added here.
   const pending = storedMessages
     .filter((message) => !known.has(message.id))
     .sort((a, b) => a.createdAt - b.createdAt);
@@ -357,7 +357,7 @@ export function reconcileOrdinarySavedMessagesInView(
   }
 }
 
-/** Reconciles when this view's thread becomes the active one; other mounted views stay idle. */
+/** Only the active thread reconciles; other mounted views stay idle. */
 export function subscribeThreadSwitchRecovery(
   store: {
     subscribe: (

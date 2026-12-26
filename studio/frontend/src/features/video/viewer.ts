@@ -9,7 +9,6 @@ type PlayerState = Pick<
   "currentTime" | "paused" | "ended" | "muted" | "volume" | "readyState"
 >;
 
-// Spelled out so this also runs where there is no DOM.
 const HAVE_METADATA = 1;
 
 export function readPlayback(
@@ -29,7 +28,7 @@ export function readPlayback(
 
 export function playWithMutedFallback(video: Pick<HTMLMediaElement, "play" | "muted">): Promise<void> {
   return video.play().catch((error: unknown) => {
-    // An AbortError is a newer load or pause taking over, not a refusal.
+    // AbortError is a newer load or pause, not a refusal.
     if (video.muted || (error as { name?: unknown } | null)?.name !== "NotAllowedError") return;
     video.muted = true;
     return video.play().catch(() => undefined);

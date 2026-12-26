@@ -38,7 +38,6 @@ def _phase_of(index: int, steps: list[dict]) -> int:
 
 
 def _exports(step: dict) -> dict[str, str]:
-    """The KEY=VALUE pairs a `Phase N environment` step writes to $GITHUB_ENV."""
     found = re.findall(r'echo "([A-Z_]+)=(.*?)" >> "\$GITHUB_ENV"', step.get("run", ""))
     return dict(found)
 
@@ -147,7 +146,7 @@ def test_every_step_that_can_block_carries_its_own_timeout():
 
 
 def test_the_cross_os_gemma_cache_entry_is_left_alone():
-    """Renaming this cache path on Linux alone misses the restore on all three platforms, silently."""
+    """Renaming this cache path on Linux alone silently misses the restore on all three platforms."""
     steps = _steps()
     entries = {
         str(s["with"]["path"]): str(s["with"]["key"])

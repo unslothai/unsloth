@@ -27,7 +27,6 @@ const chat = {
   },
 };
 
-// Other dependencies are empty shells so reaching one throws instead of passing quietly.
 const { isLocalModelAlreadyLoaded } = loadWithStubs<{
   isLocalModelAlreadyLoaded: (selection: Selection) => Promise<boolean>;
 }>(

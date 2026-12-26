@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installation-wide settings for the Decision API (/v1/systemone). Environment variables win."""
+"""Installation-wide Decision API (/v1/systemone) settings; environment variables win."""
 
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ MODEL_KEY = "systemone_model"
 DEVICE_KEY = "systemone_device"
 BACKEND_KEY = "systemone_backend"
 NATIVE_CTX_KEY = "systemone_native_ctx"
-# {"name": <connection>, "input_modalities": [...]}: the owner's claim, Studio cannot probe a remote server.
+# The value is the owner's claim: Studio cannot probe a remote server.
 CONNECTION_MODALITIES_KEY = "systemone_connection_modalities"
 DEFAULT_MODEL = "laya-multilingual"
 DEVICES = ("cpu", "gpu")
 BACKENDS = ("auto", "llama.cpp", "mlx", "pytorch")
 DEFAULT_NATIVE_CTX = 16384
 INPUT_MODALITIES = ("text", "image")
-# -c / -b / -ub of the llama.cpp decision server; compute memory grows with it (~0.24 MiB GPU per token).
+# llama.cpp -c / -b / -ub; GPU compute memory grows ~0.24 MiB per token.
 NATIVE_CTX_RANGE = (512, 65536)
 
 ENV_DISABLE = "UNSLOTH_SYSTEMONE_DISABLE"
@@ -32,7 +32,7 @@ ENV_DEVICE = "UNSLOTH_SYSTEMONE_DEVICE"
 
 
 def _owner_setting(key: str) -> Any:
-    # Installation-wide: a managed account's API key must see the owner's switch, not its own database.
+    # A managed account's API key must see the owner's switch, not its own database.
     from storage.studio_db import get_app_setting
     from utils.account_context import OWNER, bind_account, reset_account
 
@@ -75,7 +75,7 @@ def runtime_unavailable_reason() -> str | None:
 
 
 def llama_cpp_only(name: Any) -> bool:
-    """A catalog entry served without PyTorch: a GGUF by llama.cpp, an MLX-only entry by unsloth-zoo's MLX engine."""
+    """Served without PyTorch: GGUF by llama.cpp, MLX-only by unsloth-zoo's MLX engine."""
     from core.systemone.catalog import CHECKPOINTS
 
     entry = CHECKPOINTS.get(name)
@@ -109,13 +109,13 @@ def get_device() -> str:
         return stored
     from utils.hardware.hardware import DeviceType, get_device as detected_device
 
-    # Only where unloading gives all of Laya's memory back: its own process, or MLX.
+    # GPU only where unloading frees all of Laya's memory: its own process, or MLX.
     gpu = (DeviceType.CUDA, DeviceType.XPU, DeviceType.MLX)
     return "gpu" if detected_device() in gpu else "cpu"
 
 
 def clef_device() -> str:
-    """Where a llama.cpp Clef runs: the chosen device, else the GPU when there is one (CPU needs ~22 GB RAM)."""
+    """Defaults to the GPU when there is one, since CPU needs ~22 GB RAM."""
     if device_locked() or _owner_setting(DEVICE_KEY) in DEVICES:
         return get_device()
     return "gpu" if gpu_available() else "cpu"
@@ -259,7 +259,6 @@ _LLAMA_GPU_REFRESH = threading.Lock()
 
 
 def _llama_cpp_has_gpu() -> bool:
-    """Asks llama-server for its GPUs without torch; past 60 s, answers from cache and re-probes in the background."""
     try:
         from core.systemone.native_worker import resolve_binary
 

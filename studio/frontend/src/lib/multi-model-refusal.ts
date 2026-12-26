@@ -7,10 +7,9 @@
 
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** The same header as MEMORY_REFUSAL_HEADER; the two refusals are told apart by its value. */
 export const REFUSAL_HEADER = "x-unsloth-refusal";
 export const MULTI_MODEL_REFUSAL_KIND = "multi-model-always";
-/** Mirrors gpu_arbiter.MULTI_MODEL_REFUSAL_MARKERS: the owner copy, then the managed copy. */
+/** Mirrors gpu_arbiter.MULTI_MODEL_REFUSAL_MARKERS. */
 export const MULTI_MODEL_REFUSAL_MARKERS = [
   "is set to Always",
   "is set to keep loaded",
@@ -19,7 +18,6 @@ export const MULTI_MODEL_REFUSAL_TITLE = "Model not loaded";
 
 type HeaderBag = Headers | Record<string, string> | null | undefined;
 
-/** A failed load POST that keeps what the toast needs: the status and the refusal headers. */
 export class LoadRequestError extends Error {
   status: number;
   headers: Record<string, string>;
@@ -36,7 +34,6 @@ export class LoadRequestError extends Error {
   }
 }
 
-/** The thrown message is exactly readFastApiError's, so a load that was not refused reads as before. */
 export async function loadRequestError(
   response: Response,
 ): Promise<LoadRequestError> {
@@ -57,7 +54,6 @@ export async function parseLoadJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** The refusal headers a failure carries, when it carries any. */
 export function refusalHeadersOf(failure: unknown): HeaderBag {
   if (!failure || typeof failure !== "object") return undefined;
   const headers = (failure as { headers?: unknown }).headers;
@@ -83,10 +79,7 @@ function refusalHeaderValue(headers: HeaderBag): string | null {
   return null;
 }
 
-/**
- * A header decides when present (response headers or _deferred_error.headers), else the wording
- * does; the status is never required, since a padded body answers 200.
- */
+/** The status is never checked, since a padded body answers 200. */
 export function isMultiModelRefusal(
   _status: number | null | undefined,
   headers: HeaderBag,

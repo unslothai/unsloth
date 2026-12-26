@@ -6,6 +6,7 @@
 from dataclasses import dataclass, field
 from typing import Optional
 import os
+from types import SimpleNamespace
 
 import torch
 
@@ -80,7 +81,7 @@ def _param_bytes(params, dtype = None):
 
 
 def _device_bytes(device = None):
-    """Total memory of the GPU; 0 for CPU or non-CUDA meshes, which plan the sharded layout."""
+    """0 for CPU or non-CUDA meshes, which plan the sharded layout."""
     if device is not None and torch.device(device).type != "cuda":
         return 0
     try:
@@ -92,7 +93,6 @@ def _device_bytes(device = None):
 
 
 def _device_free_bytes(device = None):
-    """``mem_get_info`` free plus torch's unallocated cache; None off CUDA or if unreadable."""
     if device is not None and torch.device(device).type != "cuda":
         return None
     try:
@@ -157,10 +157,7 @@ def plan_fsdp2_layout(
     replicate_frozen = None,
     allow_root_only = True,
 ):
-    """Decide the layout. ``reshard_after_forward`` None = auto; an explicit bool / int is kept.
-    ``fits`` None = by device memory (``UNSLOTH_FSDP2_LAYOUT`` = fit / sharded forces it), True / False
-    forces it. ``replicate_frozen`` None = auto (``UNSLOTH_FSDP2_REPLICATE_FROZEN``), else forced.
-    ``allow_root_only`` False keeps per-unit wrapping (explicit units)."""
+    """``fits`` / ``replicate_frozen`` None = auto or env; ``allow_root_only`` False keeps per-unit wrapping."""
     params = list(model.parameters())
     frozen = [p for p in params if not p.requires_grad]
     trainable = [p for p in params if p.requires_grad]
@@ -182,7 +179,6 @@ def plan_fsdp2_layout(
     except ValueError:
         free_fraction = default_free_fraction
     model_bytes = layout.frozen_bytes + layout.trainable_bytes
-    # Fits: the model uses at most a fraction of one device; CPU offload keeps sharded layout.
     forced = os.environ.get("UNSLOTH_FSDP2_LAYOUT", "auto").strip().lower()
     if fits is None and forced in ("fit", "sharded"):
         fits = forced == "fit"
@@ -195,7 +191,7 @@ def plan_fsdp2_layout(
             and model_bytes <= fraction * layout.device_bytes
         )
         if layout.fits:
-            # Crowded GPUs shard; ranks AND their decision, so one crowded rank shards everyone.
+            # Ranks AND their decision, so one crowded rank shards everyone.
             free = _device_free_bytes(device)
             if free is not None:
                 layout.available_bytes = free + _resident_bytes(params, device)
@@ -217,7 +213,7 @@ def plan_fsdp2_layout(
     layout.replicate_frozen = bool(replicate and frozen and trainable)
 
     resolve_reshard_after_forward(layout, reshard_after_forward)
-    # Explicit prefetch is part of the fit layout; the sharded layout keeps the caller's prefetch knobs.
+    # The sharded layout keeps the caller's prefetch knobs.
     layout.prefetch = (
         layout.fits and os.environ.get("UNSLOTH_FSDP2_PREFETCH", "1").strip().lower() not in _FALSE
     )
@@ -240,9 +236,7 @@ def resolve_reshard_after_forward(
     reshard_after_forward = None,
     note = True,
 ):
-    """Set ``layout.reshard_after_forward``: the explicit config value, else the env override, else
-    derived from ``layout.fits`` (kept gathered when it fits). Call again after ``fits`` changes (the
-    ranks agreeing on one layout) so every rank derives the same value."""
+    """Call again after ``fits`` changes (ranks agreeing on one layout) so every rank derives the same value."""
     env_reshard = _env_tristate("UNSLOTH_FSDP2_RESHARD_AFTER_FORWARD")
     if reshard_after_forward is not None:
         layout.reshard_after_forward = reshard_after_forward
@@ -259,7 +253,6 @@ def resolve_reshard_after_forward(
 
 
 def unit_ignored_params(module, layout):
-    """Frozen params of `module` to pass as fully_shard(ignored_params = ...), or None."""
     if not layout.replicate_frozen:
         return None
     ignored = {p for p in module.parameters() if not p.requires_grad}
@@ -274,9 +267,14 @@ def apply_fsdp2_prefetch(
     units,
     forward_depth = 1,
     backward_depth = 1,
+    model = None,
 ):
-    """Prefetch i+1..i+forward_depth ahead, i-1..i-backward_depth behind (NeMo defaults 1 / 2)."""
+    """With a verified fixed-loop decoder in `model`, the lists follow execution order, repeated passes included."""
     units = [u for u in units if hasattr(u, "set_modules_to_forward_prefetch")]
+    loop = fixed_loop_schedule(model, units) if model is not None else None
+    if loop is not None:
+        _apply_scheduled_prefetch(units, loop[0], loop[1], forward_depth, backward_depth)
+        return len(units)
     for i, unit in enumerate(units):
         ahead = units[i + 1 : i + 1 + forward_depth]
         behind = units[max(0, i - backward_depth) : i][::-1]
@@ -288,18 +286,135 @@ def apply_fsdp2_prefetch(
     return len(units)
 
 
+# These decoders run layers [loop_layer_index_start, loop_layer_index_end) loop_num_passes times in a row.
+_FIXED_LOOP_MODEL_TYPES = ("inkling2_loop_text", "inkling2_loop")
+
+
+def fixed_loop_schedule(model, units):
+    """`order` lists unit indices in execution order: A B C D with B C looped twice give [0, 1, 2, 1, 2, 3]."""
+    found = []
+    for module in model.modules():
+        config = getattr(module, "config", None)
+        if getattr(config, "model_type", None) not in _FIXED_LOOP_MODEL_TYPES:
+            continue
+        if not hasattr(module, "message_input") or not isinstance(
+            getattr(module, "layers", None), torch.nn.ModuleList
+        ):
+            continue
+        bounds = [
+            getattr(config, k, None)
+            for k in ("loop_layer_index_start", "loop_layer_index_end", "loop_num_passes")
+        ]
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in bounds):
+            continue
+        found.append((module, *bounds))
+    if len(found) != 1:
+        return None
+    decoder, start, end, passes = found[0]
+    layers = list(decoder.layers)
+    if not (0 <= start < end <= len(layers)) or passes < 2:
+        return None
+    position = {id(u): i for i, u in enumerate(units)}
+    looped = [position.get(id(layer)) for layer in layers[start:end]]
+    if None in looped or looped != list(range(looped[0], looped[0] + len(looped))):
+        return None
+    first, last = looped[0], looped[-1] + 1
+    order = list(range(first)) + looped * passes + list(range(last, len(units)))
+    return order, decoder
+
+
+def _lookahead(order, at, depth):
+    """Stops at the unit itself or a repeat: a unit is gathered once however often it is named."""
+    seen = {order[at]}
+    out = []
+    for j in order[at + 1 :]:
+        if len(out) >= depth or j in seen:
+            break
+        seen.add(j)
+        out.append(j)
+    return out
+
+
+def _shared_prefix(lists):
+    out = []
+    for column in zip(*lists):
+        if any(c != column[0] for c in column):
+            break
+        out.append(column[0])
+    return out
+
+
+def _apply_scheduled_prefetch(units, order, decoder, forward_depth, backward_depth):
+    """Backward gets only the prefix all occurrences share; when empty, FSDP2's default order applies."""
+    rev = order[::-1]
+    occurrences = {}
+    for at, i in enumerate(order):
+        occurrences.setdefault(i, []).append(at)
+    rev_occurrences = {}
+    for at, i in enumerate(rev):
+        rev_occurrences.setdefault(i, []).append(at)
+    counters = []
+    for i, unit in enumerate(units):
+        ahead = [_lookahead(order, at, forward_depth) for at in occurrences[i]]
+        behind = _shared_prefix([_lookahead(rev, at, backward_depth) for at in rev_occurrences[i]])
+        if all(a == ahead[0] for a in ahead):
+            if ahead[0]:
+                targets = [units[j] for j in ahead[0]]
+                unit.set_modules_to_forward_prefetch(targets)
+                _skip_forward_prefetch_in_backward(unit, targets)
+        else:
+            counters.append(
+                _per_occurrence_forward_prefetch(unit, [[units[j] for j in a] for a in ahead])
+            )
+        if behind:
+            unit.set_modules_to_backward_prefetch([units[j] for j in behind])
+    if counters:
+
+        def _reset(module, args):
+            if not _in_backward():
+                for counter in counters:
+                    counter["n"] = 0
+
+        decoder.register_forward_pre_hook(_reset, prepend = True)
+
+
+def _per_occurrence_forward_prefetch(unit, lists):
+    """lists[k] applies on the k-th call per decoder forward; checkpointing recomputes in backward do not count."""
+    keep_in_backward = os.environ.get("UNSLOTH_FSDP2_RECOMPUTE_PREFETCH", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    unit.set_modules_to_forward_prefetch(lists[0])
+    unit._unsloth_occurrence_prefetch = lists
+    counter = getattr(unit, "_unsloth_occurrence_counter", None)
+    if counter is not None:  # already hooked: the hook reads the new lists
+        counter["n"] = 0
+        return counter
+    counter = unit._unsloth_occurrence_counter = {"n": 0}
+
+    def _pre_forward(module, args):
+        if _in_backward():
+            if not keep_in_backward:
+                module.set_modules_to_forward_prefetch([])
+            return
+        lists = module._unsloth_occurrence_prefetch
+        k = counter["n"] % len(lists)
+        counter["n"] += 1
+        module.set_modules_to_forward_prefetch(lists[k])
+
+    # prepend: runs before FSDP's own pre-forward hook, which issues the prefetch.
+    unit.register_forward_pre_hook(_pre_forward, prepend = True)
+    return counter
+
+
 def _in_backward():
     task = getattr(torch._C, "_current_graph_task_id", None)
     return task is not None and task() != -1
 
 
 def _skip_forward_prefetch_in_backward(unit, ahead):
-    """Gradient checkpointing re-runs a block's forward inside backward, which fires its pre-forward
-    hook and with it the explicit forward prefetch of block i+1: block i+1 has already run its backward
-    and been resharded, so it is gathered again for nothing (one wasted all-gather per block per
-    micro-batch). Clear the forward prefetch while autograd is running a backward and restore it for
-    the next real forward. Public FSDPModule API only; `UNSLOTH_FSDP2_RECOMPUTE_PREFETCH=1` keeps torch's
-    behaviour."""
+    """Checkpointing recompute would re-gather block i+1, whose backward already ran: a wasted all-gather."""
     if os.environ.get("UNSLOTH_FSDP2_RECOMPUTE_PREFETCH", "0").strip().lower() in (
         "1",
         "true",
@@ -326,15 +441,11 @@ def _skip_forward_prefetch_in_backward(unit, ahead):
     unit._unsloth_recompute_prefetch_hooked = True
 
 
-# Explicit prefetch depth of the sharded layout's current-stream gathers (fsdp2_native, untied frozen io tables
-# kept whole): two units ahead in forward and behind in backward. 2x T4, Qwen3-8B 16-bit LoRA, GA 4: 21.0 s/step
-# at one, 19.4 at two (+0.36 GiB peak).
+# Units ahead in forward and behind in backward for the sharded layout's explicit prefetch.
 SHARDED_PREFETCH_DEPTH = 2
 
 
 def sharded_prefetch_depths():
-    """(forward, backward) depths for the sharded layout's explicit prefetch: UNSLOTH_FSDP2_PREFETCH_FWD / _BWD,
-    else SHARDED_PREFETCH_DEPTH (1 restores one ahead / behind)."""
     return (
         _env_int("UNSLOTH_FSDP2_PREFETCH_FWD", SHARDED_PREFETCH_DEPTH),
         _env_int("UNSLOTH_FSDP2_PREFETCH_BWD", SHARDED_PREFETCH_DEPTH),
@@ -372,7 +483,7 @@ def _static_bytes(
 
 
 def _state_size_module():
-    """unsloth/optimizers/state_size.py by path: this module is also loaded without the unsloth package."""
+    """Loaded by path: this module is also loaded without the unsloth package."""
     import importlib.util
     import sys
 
@@ -395,13 +506,18 @@ def optimizer_state_bytes(
     model,
     optim,
     world = 1,
+    optim_args = None,
+    device = None,
 ):
     flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
+    args = None if optim_args is None else SimpleNamespace(optim = name, optim_args = optim_args)
     # None keeps the float32 AdamW charge; _static_bytes multiplies by numel, so return bytes per element.
-    total = _state_size_module().state_bytes_fn(name, model, world = world, sharded = True)
+    total = _state_size_module().state_bytes_fn(
+        name, model, args, world = world, sharded = True, device = device
+    )
     if total is None:
         return None
     return lambda p: total(p) / max(1, p.numel())
@@ -430,8 +546,9 @@ def auto_cpu_offload_units(
     prefetch = (0, 0),
     on_cpu = (),
     optim = None,
+    optim_args = None,
 ):
-    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
+    """`agree` must be a MAX over ranks."""
     ignored = set(ignored or ())
     targets = []
     for unit in [] if layout.root_only else units:
@@ -445,8 +562,10 @@ def auto_cpu_offload_units(
     whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]
-    state = optimizer_state_bytes(model, optim, world)
-    whole_state = optimizer_state_bytes(model, optim) if world > 1 else state
+    state = optimizer_state_bytes(model, optim, world, optim_args, device = device)
+    whole_state = (
+        optimizer_state_bytes(model, optim, 1, optim_args, device = device) if world > 1 else state
+    )
     fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, whole_state)
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
 
@@ -464,7 +583,7 @@ def auto_cpu_offload_units(
         )
 
     fixed += gathered(sharded)
-    # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.
+    # Mirrors shard_model_layout: root and kept units stay gathered, resharded ones peak at (1 + depth) units.
     kept, resharded = [], []
     for i, (unit, params) in enumerate(targets):
         reshard = layout.reshard_after_forward
@@ -511,16 +630,7 @@ def shard_model_layout(
     shard_kwargs = None,
     offload_units = None,
 ):
-    """fully_shard each unit then the root following `layout`. Returns the units that were wrapped.
-
-    The last unit never reshards after forward (backward starts there) unless `reshard_last_block`.
-    Units with no parameter left to manage (all frozen and replicated) are not wrapped.
-    `ignored_params`: extra parameters every fully_shard call leaves replicated (minority dtype norms,
-    float8 weights, ...). `extra_units` (large root embedding tables) are wrapped after the blocks with
-    the layout's reshard_after_forward. `unit_reshard_after_forward(i, unit)` -> bool | int | None
-    overrides one block. `forward_prefetch` / `backward_prefetch` > 0 set explicit prefetch depths;
-    0 / 0 uses the layout's (one ahead, env UNSLOTH_FSDP2_PREFETCH_FWD / _BWD) when it prefetches.
-    """
+    """The last unit never reshards after forward (backward starts there) unless `reshard_last_block`."""
     if fully_shard_fn is None:
         try:
             from torch.distributed.fsdp import fully_shard as fully_shard_fn
@@ -580,12 +690,13 @@ def shard_model_layout(
     _wrap(model, False, _ignored(model), offload = not partial)
     if len(wrapped) > 1:
         if forward_prefetch > 0 or backward_prefetch > 0:
-            apply_fsdp2_prefetch(wrapped, forward_prefetch, backward_prefetch)
+            apply_fsdp2_prefetch(wrapped, forward_prefetch, backward_prefetch, model = model)
         elif layout.prefetch:
             apply_fsdp2_prefetch(
                 wrapped,
                 forward_depth = _env_int("UNSLOTH_FSDP2_PREFETCH_FWD", 1),
                 backward_depth = _env_int("UNSLOTH_FSDP2_PREFETCH_BWD", 1),
+                model = model,
             )
     model._unsloth_fsdp2_layout = layout.as_dict()
     return wrapped

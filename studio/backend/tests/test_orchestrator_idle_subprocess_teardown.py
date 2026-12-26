@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Last unload must kill the subprocess, since empty_cache cannot return the accelerator context."""
 
 import multiprocessing as mp
 import threading
@@ -9,7 +8,6 @@ from core.inference.orchestrator import InferenceOrchestrator
 
 
 def _idle_orchestrator(models, loading = ()):
-    """An orchestrator whose unload round-trip is stubbed to succeed."""
     o = InferenceOrchestrator.__new__(InferenceOrchestrator)
     o._stop_ledger = None
     o._pending_teardowns = None
@@ -71,7 +69,6 @@ def _sleeper(cmd_queue, resp_queue):
 
 
 def _live_orchestrator(models, loading = ()):
-    """A real orchestrator with a live dummy worker; only the round-trip is stubbed."""
     ctx = mp.get_context("spawn")
     o = InferenceOrchestrator()
     o._cmd_queue, o._resp_queue = ctx.Queue(), ctx.Queue()

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""FastSentenceTransformer LoRA with gradient checkpointing must train under DDP (#4680); one GPU keeps reentrant checkpointing."""
 
 from __future__ import annotations
 
@@ -71,7 +70,7 @@ def test_lora_with_gradient_checkpointing_trains_under_ddp(tmp_path, arch):
     for p in procs:
         p.start()
     try:
-        # A rank that raised can leave the other blocked in an all-reduce, so bound the wait.
+        # A rank that raised can leave its peer blocked in an all-reduce, so bound the wait.
         results = [queue.get(timeout = 900) for _ in procs]
     finally:
         for p in procs:

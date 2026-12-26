@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_fence_for must not walk a <pre> one character at a time, and must pick the fence the walk picked."""
+"""_fence_for must pick the same fence as a per-character walk."""
 
 from __future__ import annotations
 

@@ -81,8 +81,8 @@ test("Recents ranks a kind that is not listed newest first", () => {
 
 test("the dialog keeps chat search's surface, header, rows and shortcut", () => {
   assert.match(DIALOG, /<CommandDialog[\s\S]*className="chat-search-surface /);
-  assert.ok(DIALOG.includes('className="flex items-center gap-3 border-b border-border/40 px-4 py-3"'));
-  assert.match(DIALOG, /rounded-full px-3 py-2\.5 text-sm outline-hidden data-selected:bg-muted/);
+  assert.ok(DIALOG.includes('className="flex items-center gap-3 pt-4 pr-5 pb-2 pl-7"'));
+  assert.match(DIALOG, /rounded-xl px-3 py-2\.5 text-sm outline-hidden data-selected:bg-muted/);
   assert.match(DIALOG, /useShortcut\("searchChats"/);
   assert.match(DIALOG, /role="tablist"/);
 });
@@ -185,4 +185,11 @@ test("chat search ignores accents and word order", () => {
     "café notes",
   );
   assert.equal(userHits.length, 1);
+});
+
+test("the row menu keeps its clicks and keys from reaching the row behind it", () => {
+  const menu = DIALOG.slice(DIALOG.indexOf("function RowMenu("));
+  const content = menu.slice(menu.indexOf("<DropdownMenuContent"), menu.indexOf("<DropdownMenuSeparator"));
+  assert.match(content, /onClick=\{\(e\) => e\.stopPropagation\(\)\}/);
+  assert.match(content, /onKeyDown=\{\(e\) => \{\s*e\.stopPropagation\(\);/);
 });

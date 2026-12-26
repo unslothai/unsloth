@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The message read routes dump their JSON in the threadpool, byte for byte what FastAPI sent."""
-
 import asyncio
 import base64
 import inspect
@@ -128,7 +126,6 @@ def history(tmp_path, monkeypatch):
 
 
 def _old_get_thread_messages(thread_id: str):
-    """The handler before this change: FastAPI validates and serializes the returned model."""
     if chat_history.get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     return chat_history.ChatMessageListResponse(
@@ -181,7 +178,7 @@ def _new_app(subject = True) -> FastAPI:
     return app
 
 
-# The Python 3.10+ pin (0.141.1) writes a response_model with dump_json; the Python 3.9 pin (0.128.8) uses json.dumps.
+# FastAPI 0.141.1 on Python 3.10+ serializes with dump_json; 0.128.8 on 3.9 uses json.dumps.
 FASTAPI_DUMPS_JSON = "dump_json" in inspect.signature(fastapi.routing.serialize_response).parameters
 
 REQUESTS = [
@@ -222,7 +219,7 @@ def test_responses_are_byte_identical_to_fastapi_serialization(history, subject)
             if FASTAPI_DUMPS_JSON:
                 assert after == before, (method, path, body)
             else:
-                # json.dumps spells some floats differently (1e+16 against 1e16), so only the parsed body and length-free headers match.
+                # json.dumps spells floats differently, so only the parsed body and length-free headers match.
                 assert after[0] == before[0], (method, path, body)
                 assert {**after[1], "content-length": ""} == {**before[1], "content-length": ""}
                 assert json.loads(after[2]) == json.loads(before[2]), (method, path, body)
@@ -243,7 +240,6 @@ def test_image_thread_round_trips(history):
 
 
 def test_fastapi_never_serializes_on_the_event_loop(history, monkeypatch):
-    """FastAPI's serialize_response runs on the loop; these routes hand it nothing to do."""
     calls = []
     real = fastapi.routing.serialize_response
 
@@ -277,7 +273,6 @@ def test_openapi_response_schemas_unchanged():
 
 
 def test_each_message_is_dumped_once_off_the_event_loop(history, monkeypatch):
-    """One dump per message, none of them on a running event loop, and the body is just those dumps."""
     real = chat_history._MESSAGE_JSON
     dumps = []
 

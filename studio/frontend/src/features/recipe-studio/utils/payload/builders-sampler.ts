@@ -133,7 +133,6 @@ function buildSamplerParams(
     if (!raw) {
       return {};
     }
-    // data_designer uuid is always uuid4; older UI saved it as a format.
     if (raw.toLowerCase() === "uuid4") {
       return {};
     }

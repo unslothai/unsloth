@@ -1,13 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# setup.ps1 pairs triton-windows with torch on the AMD ROCm path after the dependency stack: the stack resolves
-# unsloth's unpinned triton-windows, and 3.9 removed the block pointers torch 2.11 / 2.12's flex_decoding builds
-# (gpt-oss 4k prefill 0.1 -> 6.7 GB on gfx1151). Both the repair and the fast-path check read the venv as it is
-# (torch version, torch.version.hip, triton-windows, whether triton imports), never an earlier tag or index URL.
-# A verified install that skips the dependency pass is sent back through it while the pair is stale. The helpers and
-# the post-stack block are cut out of setup.ps1 and run against stubs. ASCII only: Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page.
-# Run: pwsh -NoProfile -File tests/studio/test_rocm_triton_windows_pairing.ps1
+# unsloth's unpinned triton-windows, and 3.9 removed the block pointers torch 2.11 / 2.12 need.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -28,7 +22,7 @@ function Check([string]$Name, [bool]$Ok) {
     if ($Ok) { Write-Host "  PASS  $Name" } else { Write-Host "  FAIL  $Name" -ForegroundColor Red; $script:failures++ }
 }
 
-# Stubs. The probe answers from the current venv state; Fast-Install moves that state to what the install left.
+# The Fast-Install stub moves the probed venv state to what the install left.
 $script:State = @{}
 $script:Installs = @()
 $script:EnvSeen = @()
@@ -40,20 +34,17 @@ $script:InstallLeaves = $null
 function Invoke-BoundedPythonProbe {
     param($PythonExe, $Code, $TimeoutSec)
     if ($script:RealProbeDir) {
-        # The real probe code against a site directory of hand-made packages only (-S: no site-packages).
+        # -S: the real probe code sees only hand-made packages, no site-packages.
         $py = Get-Command python -ErrorAction SilentlyContinue
         if (-not $py) { $py = Get-Command python3 }
         $savedPath = $env:PYTHONPATH
         $env:PYTHONPATH = $script:RealProbeDir
-        # Continue: under Stop, Windows PowerShell 5.1 turns the failing import's redirected stderr into a
-        # terminating error before the exit code is read (the probe helper in setup.ps1 reads stderr itself).
+        # Under Stop, Windows PowerShell 5.1 throws on redirected stderr before the exit code is read.
         $ErrorActionPreference = "Continue"
         try { $out = & $py.Source -S -c $Code 2>&1 | Out-String } finally { $env:PYTHONPATH = $savedPath }
         return @{ Ok = ($LASTEXITCODE -eq 0); Output = $out }
     }
     if ($Code -like "*HEALTHY=*") {
-        # The runtime probe: a failing import exits non-zero. Healthy / Paired default to what a working install of
-        # the recorded version gives; a state can override them (namespace package, API gone, a mismatched payload).
         if (-not $script:State.Imports) { return @{ Ok = $false; Output = "" } }
         $healthy = if ($script:State.ContainsKey('Healthy')) { $script:State.Healthy } else { $true }
         $paired = if ($script:State.ContainsKey('Paired')) { $script:State.Paired } else { $healthy -and $script:State.Triton -match '^3\.8(\.|$)' }
@@ -79,8 +70,7 @@ function Fast-Install {
     return ""
 }
 function Test-UvOfflineRequested { return $script:Offline }
-# "fail": the move throws; "stays": it reports success but the original remains (cross-volume copy);
-# "restore-fails": setting the manifest aside works, moving it back throws.
+# "fail": the move throws; "stays": reports success, original remains; "restore-fails": moving back throws.
 $script:MoveMode = ""
 function Move-Item {
     param([string]$LiteralPath, [string]$Destination, [switch]$Force, $ErrorAction)
@@ -104,7 +94,7 @@ $venvRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("rocm_triton_venv_" + [
 New-Item -ItemType Directory -Path $venvRoot -Force | Out-Null
 $manifestFile = Join-Path $venvRoot "unsloth_install_manifest.json"
 
-# Runs the post-stack block. $IndexUrl and $Tag are what earlier code left behind; the block must not read them.
+# $IndexUrl and $Tag are leftovers from earlier code that the block must not read.
 function Invoke-Block([string]$Torch, [string]$Triton, [string]$Hip = "", [bool]$Imports = $true, [int]$StackExit = 0,
                       [bool]$NoTorch = $false, $IndexUrl = $null, $Tag = $null, [int]$InstallExit = 0,
                       $Leaves = @{ Triton = "3.8.0.post29"; Imports = $true }, [bool]$Manifest = $true, [string]$Move = "",
@@ -149,11 +139,10 @@ Check "a missing triton-windows is installed" ((Repaired $r) -and $r.Manifest)
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.8.0.post29"
 Check "a 3.8 that imports is kept" (Untouched $r)
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.8.0.post29" -Imports $false
-# A 3.8 already satisfies the pin, so a plain install is a no-op: only a forced reinstall restores the files.
+# A plain install of a satisfied pin is a no-op; only a forced reinstall restores the files.
 Check "a 3.8 that no longer imports is force-reinstalled" ($r.Installs.Count -eq 1 -and $r.Installs[0] -eq "--force-reinstall --no-deps $pin" -and $r.Manifest)
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.8.0.post29" -Imports $false -Leaves @{ Triton = "3.8.0.post29"; Imports = $false }
 Check "a forced reinstall that still does not import warns and keeps the manifest" ($r.StackExit -eq 0 -and $r.Manifest -and $r.Pending -eq 0)
-# A post-install probe that could not read the venv verifies nothing, but nothing was broken either.
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -Leaves @{ Triton = "3.8.0.post29"; Imports = $true; Readable = $false }
 Check "an unreadable post-install probe warns and keeps the manifest" ((Repaired $r) -and $r.StackExit -eq 0 -and $r.Manifest -and $r.Pending -eq 0)
 # A manifest that cannot be set aside stays valid, so nothing is replaced.
@@ -167,17 +156,14 @@ $r = Invoke-Block -Torch "2.11.0" -Triton "3.9.0.post30" -Hip "7.2.26015"
 Check "an untagged ROCm build (torch.version.hip set) is repaired" (Repaired $r)
 $r = Invoke-Block -Torch "2.11.0" -Triton "3.9.0.post30"
 Check "an untagged build without hip is not touched" (Untouched $r)
-# A fresh install or a CPU / CUDA -> ROCm move through an opaque custom index.
 foreach ($previousTag in @($null, "cpu", "cu128")) {
     $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -IndexUrl $null -Tag $previousTag
     Check "custom-index ROCm torch is repaired after prior tag '$previousTag'" (Repaired $r)
 }
-# A ROCm index URL left behind does not make a CUDA / CPU / XPU torch ROCm.
 foreach ($currentTorch in @("2.11.0+cu128", "2.11.0+cpu", "2.11.0+xpu")) {
     $r = Invoke-Block -Torch $currentTorch -Triton "3.6.0.post25" -IndexUrl "https://mirror.example/rocm7.2/" -Tag "rocm"
     Check "a ROCm index URL does not touch resident '$currentTorch'" (Untouched $r)
 }
-# Inherited uv / pip inputs are cleared for the install and restored after.
 $envNames = @('UV_OVERRIDE', 'UV_EXCLUDE', 'UV_CONSTRAINT', 'PIP_CONSTRAINT')
 foreach ($n in $envNames) { Set-Item "Env:$n" "inherited-$n.txt" }
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30"
@@ -186,7 +172,6 @@ Check "and restored afterwards" (@($envNames | Where-Object { [Environment]::Get
 foreach ($n in $envNames) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30"
 Check "unset ones stay unset" (@($envNames | Where-Object { $null -ne [Environment]::GetEnvironmentVariable($_) }).Count -eq 0)
-# Require-hashes is relaxed for the unhashed pin like the dependency stack does, and put back after.
 $script:HashSeen = @()
 $env:UV_REQUIRE_HASHES = "1"; $env:PIP_REQUIRE_HASHES = "1"
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30"
@@ -196,10 +181,9 @@ Remove-Item Env:UV_REQUIRE_HASHES, Env:PIP_REQUIRE_HASHES -ErrorAction SilentlyC
 $script:HashSeen = @()
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30"
 Check "an unset PIP_REQUIRE_HASHES is 0 during the install and unset after" ($script:HashSeen[0] -eq "|0" -and $null -eq [Environment]::GetEnvironmentVariable('PIP_REQUIRE_HASHES'))
-# Exit 0 that leaves the old version (a uv config override) warns and keeps the manifest Desktop needs to start.
+# Exit 0 leaving 3.9 (a uv config override) keeps the manifest Desktop needs to start.
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -Leaves @{ Triton = "3.9.0.post30"; Imports = $true }
 Check "exit 0 with 3.9 still installed warns, keeps the manifest, setup continues" ((Repaired $r) -and $r.Manifest -and $r.StackExit -eq 0 -and $r.Pending -eq 0)
-# A replacement that fails part way and breaks a working triton fails setup and is never certified.
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -InstallExit 1 -Leaves @{ Triton = "3.8.0.post29"; Imports = $false }
 Check "a failed replacement that breaks triton fails setup" ((Repaired $r) -and $r.StackExit -eq 1 -and -not $r.Manifest)
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -InstallExit 0 -Leaves @{ Triton = "3.8.0.post29"; Imports = $false }
@@ -221,15 +205,12 @@ $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.8.0.post29" -Extra @{ He
 Check "a namespace-only triton.language is not certified as paired" ($r.Installs.Count -eq 1 -and $r.Installs[0] -eq "--force-reinstall --no-deps $pin")
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.8.0.post29" -Extra @{ Paired = $false } -Leaves @{ Triton = "3.8.0.post29"; Imports = $true; Healthy = $true; Paired = $false }
 Check "an install whose runtime still is not 3.8 warns and keeps the manifest" ($r.StackExit -eq 0 -and $r.Manifest -and $r.Pending -eq 0)
-# The health baseline and the escalation use the runtime check, not a bare import.
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -InstallExit 1 -Leaves @{ Triton = "3.8.0.post29"; Imports = $true; Healthy = $false; Paired = $false }
 Check "a replacement that leaves an importable triton without its API fails setup" ($r.StackExit -eq 1 -and -not $r.Manifest)
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.8.0.post29" -Extra @{ Healthy = $false; Paired = $false } -InstallExit 1 -Leaves @{ Triton = "3.8.0.post29"; Imports = $true; Healthy = $false; Paired = $false }
 Check "a namespace-only baseline is not counted as a working triton that the repair broke" ($r.StackExit -eq 0 -and $r.Manifest)
-# The post-stack repair honours UV_OFFLINE like the fast path.
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -Offline $true
 Check "UV_OFFLINE leaves the post-stack repair for the next online update" (Untouched $r)
-# A record without a version and a broken payload is force-reinstalled, as a broken 3.8 is.
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "" -Imports $false -Extra @{ Dists = 1 }
 Check "a versionless record over a broken payload is force-reinstalled" ($r.Installs.Count -eq 1 -and $r.Installs[0] -eq "--force-reinstall --no-deps $pin" -and $r.Manifest)
 $r = Invoke-Block -Torch "2.11.0+rocm7.14.0" -Triton "3.9.0.post30" -NoTorch $true
@@ -302,7 +283,6 @@ try {
     New-TritonPackage
     $pair = Get-RocmTritonPairing
     Check "the active 3.8 that imports wins over a 3.9 pip backup" ($pair.Triton -eq "3.8.0.post29" -and -not $pair.Stale)
-    # With real Python: the runtime, not the metadata, decides.
     New-TritonPackage -Version "3.9.0" -Stub
     $pair = Get-RocmTritonPairing
     Check "3.8 metadata over a 3.9 runtime is stale" ($pair.Triton -eq "3.8.0.post29" -and $pair.Stale -and $pair.Healthy)
@@ -318,19 +298,16 @@ try {
         Check "a $pre runtime is not a 3.8 release" ((Get-RocmTritonPairing).Stale)
     }
     New-TritonPackage -Version "3.8.0"
-    # A leftover or versionless record does not hide the 3.8 record.
     New-DistInfo "triton_windows-0.dist-info" "triton-windows" ""
     New-DistInfo "triton_windows-3.9.0.post30.dist-info" "triton-windows" "3.9.0.post30"
     $pair = Get-RocmTritonPairing
     Check "a versionless and a leftover 3.9 record do not hide the 3.8 record" ($pair.Triton -eq "3.8.0.post29" -and -not $pair.Stale -and $pair.Dists -eq 3)
     Remove-Item -LiteralPath (Join-Path $site "triton_windows-0.dist-info") -Recurse -Force
     Remove-Item -LiteralPath (Join-Path $site "triton_windows-3.9.0.post30.dist-info") -Recurse -Force
-    # A dist-info without Version reads as missing and keeps the torch version.
     Remove-Item -LiteralPath (Join-Path $site "triton_windows-3.8.0.post29.dist-info") -Recurse -Force
     New-DistInfo "triton_windows-3.9.0.dist-info" "triton-windows" ""
     $pair = Get-RocmTritonPairing
     Check "triton-windows without Version reads as missing, torch still read" ($pair.Torch -eq "2.11.0+rocm7.14.0" -and $pair.Triton -eq "" -and $pair.Dists -eq 1)
-    # torch.version.hip, read without importing torch.
     Remove-Item -LiteralPath (Join-Path $site "torch-2.11.0+rocm7.14.0.dist-info") -Recurse -Force
     New-DistInfo "torch-2.11.0.dist-info" "torch" "2.11.0"
     New-TorchPackage "hip: Optional[str] = '7.2.26015-abc'"
@@ -364,7 +341,7 @@ $skipAt = if ($chainAt -gt 0) { $setup.IndexOf('if ($SkipPythonDeps) {', $chainA
 $gfxAt = if ($chainAt -gt 0) { $setup.IndexOf('if ($script:ROCmGfxArch) {', $chainAt) } else { -1 }
 function Get-Depth([string]$Text) { return ($Text.ToCharArray() | Where-Object { $_ -eq '{' }).Count - ($Text.ToCharArray() | Where-Object { $_ -eq '}' }).Count }
 Check "the escape sits in the fast-path checks after the chain" ($skipAt -gt $chainAt -and $skipAt -lt $escapeAt -and (Get-Depth $setup.Substring($skipAt, $escapeAt - $skipAt)) -eq 1)
-# Outside the gfx checks: a pinned ROCm index or a hybrid host has a ROCm torch with no detected gfx.
+# A pinned ROCm index or a hybrid host has a ROCm torch with no detected gfx.
 Check "the escape is not inside the gfx-detection block" ($gfxAt -gt $skipAt -and $gfxAt -lt $escapeAt -and (Get-Depth $setup.Substring($gfxAt, $escapeAt - $gfxAt)) -eq 0)
 } finally {
     Remove-Item -LiteralPath $venvRoot -Recurse -Force -ErrorAction SilentlyContinue

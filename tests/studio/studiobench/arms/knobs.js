@@ -1,28 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * knobs.js -- runtime ablation knobs for the shipped Studio build, injected with add_init_script
- * before the app boots. Each arm removes ONE candidate mechanism:
- *   A  visibility:hidden on completed messages (paint only).
- *   B  content-visibility:auto + contain-intrinsic-size, undoing the index.css:2537 override.
- *   C  display:none (also layout geometry and sibling count).
- *   D  detach the autoscroll subtree MutationObserver (use-intent-aware-autoscroll.tsx:502).
- *   E  neutralise the inherited --aui-scroll-stabilizer write.
- *   F  freeze React's scheduler MessageChannel.
- *   G  CONTROL: identical DOM, prior turns actually in the viewport.
- *
- * Guards against two silent failures (see arms/manifest.py): an arm that changed the output
- * (digest()/counts(); A and C mutate nothing via `:nth-child(-n+K)` so they can claim EXACT) and
- * an arm that did not fire (potency counters; uninstallable patches land in unavailable[]).
- *
- * The index.css override is in `@layer utilities`, where important declarations beat unlayered
- * ones, so each CSS arm emits its sheet twice, verifies with getComputedStyle, and escalates to
- * inline !important if needed. Arms apply once over the existing prefix; no live observer.
- * D, E and F are preboot (window.__sbArmConfig.preboot) and not installed at all when unlisted.
- * potency() re-measures gauges with getComputedStyle, so call it outside the timed window.
- * digest() is FNV-1a 32-bit: compare it together with canonicalLength and rawLength.
- */
+/* A is visibility:hidden on completed messages; potency() runs outside the timed window. */
 
 (function () {
 	"use strict";
@@ -33,7 +12,7 @@
 
 	var W = window;
 
-	// Idempotence: add_init_script runs for every document including iframes.
+	// add_init_script runs for every document, iframes included.
 	if (W.__sbArmsInstalled) {
 		return;
 	}
@@ -228,8 +207,6 @@
 		return { reverted: !!reverted, reason: String(reason || "") };
 	}
 
-	// A failed query returns [] and the caller turns that into a reason, not a zero.
-
 	function toArray(nodeList) {
 		var out = [];
 		try {
@@ -274,7 +251,6 @@
 	}
 
 	function isRunning(el) {
-		// The only in-flight signal is [data-status="running"] on the root or a descendant.
 		try {
 			if (!el) {
 				return false;
@@ -383,8 +359,7 @@
 		return true;
 	}
 
-	// The `data-sb-arm` marker is a DOM change, so such an arm is EQUIVALENT, not EXACT; Python
-	// declares `attr:data-sb-arm` (plus `attr:style`) as its allowed diff.
+	// data-sb-arm changes the DOM, so such arms are EQUIVALENT; Python allows `attr:data-sb-arm` (plus `attr:style`).
 
 	function markElement(el, armId) {
 		try {
@@ -495,7 +470,7 @@
 						left = "x";
 					}
 					if (left === "") {
-						// Leaving style="" behind would be a permanent difference in every later digest.
+						// A leftover style="" would permanently change every later digest.
 						rec.el.removeAttribute("style");
 					}
 				}
@@ -506,7 +481,7 @@
 		state.inline = [];
 	}
 
-	// Emitted unlayered and inside `@layer utilities` (index.css:2536-2538 is layered); applyX() rechecks.
+	// Emit unlayered and in @layer utilities, because the index.css override is layered.
 
 	function ensureStyleSheet(armId, cssBody) {
 		try {
@@ -548,8 +523,7 @@
 		}
 	}
 
-	// Prefix path mutates nothing, so A and C can claim EXACT; `[data-message-id]` excludes spacers.
-	// Marker path is the fallback and drops the arm to EQUIVALENT.
+	// Prefix selectors mutate nothing, so A and C can claim EXACT; [data-message-id] excludes spacers.
 
 	function cssPrefixA(k) {
 		return (
@@ -594,7 +568,7 @@
 		"\tdisplay: none !important;\n" +
 		"}\n";
 
-	// `k` is a 1-based nth-child bound; `roots` are the completed roots inside it.
+	// k is a 1-based nth-child bound; roots are the completed roots inside it.
 	function prefixInfo() {
 		try {
 			var vp = viewportEl();
@@ -938,8 +912,7 @@
 		return out;
 	}
 
-	// Compares raw forms against the declared diff; keys use a stable vocabulary. Fails closed with an
-	// `__unavailable:` key that no declared diff contains.
+	// Compares raw forms against the declared diff; fails closed with an __unavailable: key.
 
 	function parseCanonical(text) {
 		var entries = {};
@@ -1139,7 +1112,6 @@
 			chars: 0,
 			domNodes: 0,
 			visibleMessages: 0,
-			// A missing viewport is a different fact from nothing on screen.
 			viewportFound: false
 		};
 		try {
@@ -1184,7 +1156,6 @@
 				var spans = queryAll("span", blocks[b]);
 				out.codeSpans += spans.length;
 				for (var s = 0; s < spans.length; s++) {
-					// Partial highlighting moves both counts; span nesting changes move only codeSpans.
 					var sp = spans[s];
 					var hasElementChild = false;
 					try {
@@ -1342,8 +1313,7 @@
 		);
 	}
 
-	// content-visibility:auto collapses offsetHeight to the placeholder once set, so read all heights
-	// in one pass and write in a second.
+	// content-visibility:auto collapses offsetHeight, so read every height before writing.
 
 	function readHeights(els) {
 		var heights = [];
@@ -1370,7 +1340,7 @@
 			);
 		}
 
-		// Only completed messages: containment on the streaming block would change its finalised output.
+		// Completed messages only: containment on a streaming block would change its finalised output.
 		var blocks = [];
 		for (var r = 0; r < roots.length; r++) {
 			var bs = codeBlocksIn(roots[r]);
@@ -1379,11 +1349,9 @@
 			}
 		}
 
-		// Read pass: every height before any write.
 		var blockHeights = readHeights(blocks);
 		var rootHeights = readHeights(roots);
 
-		// The prefix selector keeps a marker attribute off the code blocks.
 		if (info) {
 			ensureStyleSheet("B", cssPrefixB(info.k));
 		} else {
@@ -1403,7 +1371,6 @@
 
 		var cvBlocks = countComputed(blocks, "content-visibility", "auto");
 		if (blocks.length > 0 && cvBlocks === 0) {
-			// The layered copy should beat index.css:2537; inline important is the guaranteed escalation.
 			counters.inlineFallbacks += 1;
 			for (i = 0; i < blocks.length; i++) {
 				setInline(blocks[i], "content-visibility", "auto", "important");
@@ -1501,8 +1468,7 @@
 		);
 	}
 
-	// The autoscroll observer is identified by an .aui-stream-viewport target and "aria-expanded" in
-	// attributeFilter. Every other observe() passes through verbatim; the matcher cannot throw.
+	// The autoscroll observer targets .aui-stream-viewport and filters aria-expanded; never throw here.
 
 	function targetIsStreamViewport(target) {
 		try {
@@ -1613,8 +1579,6 @@
 		return true;
 	}
 
-	// Only one property by exact name; all other setProperty calls forward verbatim.
-
 	function installE() {
 		var proto = null;
 		try {
@@ -1692,9 +1656,7 @@
 		return true;
 	}
 
-	// DOM-changing: while frozen React renders nothing, so the cost is an upper bound (`<= x`).
-	// The scheduler assigns performWorkUntilDeadline to port1.onmessage, so intercept that assignment.
-	// Suppressing can wedge React: revert() posts one resume kick per suppressed channel.
+	// While frozen React renders nothing, so F's cost is an upper bound; revert() must kick it to resume.
 
 	function instrumentSchedulerPort(channel) {
 		var port = channel.port1;
@@ -1736,7 +1698,6 @@
 			}
 		});
 
-		// Some builds use addEventListener instead of onmessage.
 		try {
 			var origAdd = port.addEventListener;
 			var origRemove = port.removeEventListener;
@@ -1810,7 +1771,6 @@
 			return false;
 		}
 
-		// A port refusing a redefined onmessage must read UNAVAILABLE.
 		try {
 			var probe = new Original();
 			Object.defineProperty(probe.port1, "onmessage", {
@@ -1935,8 +1895,7 @@
 		);
 	}
 
-	// Viewport is scroll-smooth (thread.tsx:1728), so force scrollBehavior auto for the assignment.
-	// Autoscroll may pull it back, so controlVisibleMessages is re-measured as a gauge.
+	// Viewport is scroll-smooth, so force scrollBehavior auto for the assignment.
 
 	function applyG() {
 		var vp = viewportEl();
@@ -2012,7 +1971,6 @@
 		}
 		seen = visibleCounts();
 
-		// Bounded: a hang is unusable, "could not reach the target" is not.
 		while (seen.prior < target && attempts < 16) {
 			attempts += 1;
 			var before = 0;
@@ -2112,7 +2070,6 @@
 			return result(false, unavailable[id], 0);
 		}
 		if (Object.prototype.hasOwnProperty.call(state.applied, id) && id !== "F") {
-			// Arms apply once per window; a second call is a no-op.
 			return result(
 				false,
 				"arm " + id + " was already applied at " + state.applied[id].at +
@@ -2151,7 +2108,6 @@
 				out = applyG();
 			}
 		} catch (e) {
-			// Reported, not propagated: throwing mid-stream would end the run with no data.
 			return result(false, "arm " + id + " threw while applying: " + e, 0);
 		}
 

@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The checkpoint replay down projection skip on Gemma (GEGLU) decoder layers.
-
-Gemma's layer feeds its MLP output only into `residual + mlp(x)`, the layer output, so a replay of the layer
-never needs the down output. The tests NaN-fill the skipped output and check every LoRA gradient and the
-input gradient are bitwise equal to the replay that runs the down projection, eager and under block
-compile, for both GEGLU forms, with the skip counted once per layer. Gemma 2 is not covered: its post-MLP
-norm reads the projection. Cohere and Granite load through FastModel (no fused LoRA MLP) and Falcon-H1
-keeps PEFT's MLP, so none of them arms.
-
-The observer guards are shared with the Llama-style skip and run for both: no skip when an accelerate hook
-wraps the MLP or the decoder layer, or an MLP pre-hook can run the MLP itself; a compiled replay never
-reaches another thread's call; and the compile warm-up never authorises another call to skip.
-"""
-
 from __future__ import annotations
 
 import math
@@ -67,7 +53,6 @@ def _geglu_backward(approximate):
 
 
 def _family(name):
-    """(config, model class, unsloth layer forward, fused MLP kernel)."""
     from transformers import GemmaConfig, GemmaForCausalLM
 
     if name == "llama":  # the Llama-style SwiGLU skip shares every guard below
@@ -89,13 +74,10 @@ def _family(name):
 
 
 FAMILIES = ["gemma_approx", "gemma_exact"]
-# Observer guards (accelerate hooks, pre-hooks, threads, warm-up) are shared with the Llama-style skip.
 GUARD_FAMILIES = FAMILIES + ["llama"]
 
 
 class _Attention(torch.nn.Module):
-    """transformers' attention, returning the 3-tuple the fast decoder layer unpacks."""
-
     def __init__(self, attn):
         super().__init__()
         self.attn = attn
@@ -112,7 +94,6 @@ class _Attention(torch.nn.Module):
 
 @pytest.fixture(autouse = True)
 def _torch_kernels(monkeypatch):
-    # The GEGLU and norm kernels are Triton; these are the same math on any device.
     monkeypatch.setattr(fast_lora, "geglu_approx_forward_kernel", _geglu_forward("tanh"))
     monkeypatch.setattr(fast_lora, "geglu_approx_backward_kernel", _geglu_backward("tanh"))
     monkeypatch.setattr(fast_lora, "geglu_exact_forward_kernel", _geglu_forward("none"))
@@ -141,6 +122,8 @@ def _model(
 ):
     from peft import LoraConfig, get_peft_model
 
+    # CI sets it for the whole run; compiled blocks would then run eager.
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     config, model_cls, layer_forward, kernel = _family(family)
     config.hidden_size = H
     config.intermediate_size = I
@@ -186,7 +169,6 @@ def _step(
     checkpoint = True,
     seed = 0,
 ):
-    """Each layer its own Unsloth reentrant checkpoint, as LlamaModel_fast_forward runs them."""
     fast_lora._SKIP_DOWN_ENABLED = skip
     model.zero_grad(set_to_none = True)
     torch.manual_seed(seed)
@@ -231,7 +213,6 @@ def test_replay_skips_down_projection_bitwise(family, monkeypatch):
     assert all(torch.isfinite(r).all() for r in base_replays)
     head = _step(model, inner, skip = True, replay_outputs = head_replays)
     assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
-    # The replayed layer outputs carry the NaN fill, yet no gradient does.
     assert len(head_replays) == N_LAYERS and all(torch.isnan(r).all() for r in head_replays)
     _assert_bitwise(base, head)
     plain = _step(model, inner, skip = True, checkpoint = False)
@@ -293,7 +274,7 @@ def test_compiled_replay_skips_down_projection(family, monkeypatch):
         assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
         assert len(replays) == N_LAYERS and all(torch.isnan(r).all() for r in replays)
         graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
-        assert graphs >= 2  # the layer ran compiled: a no-grad and a grad-mode (replay) graph
+        assert graphs >= 2
         _step(model, inner, skip = True, seed = 1)
         assert torch._dynamo.utils.counters["stats"]["unique_graphs"] == graphs
         assert not torch._dynamo.utils.counters["recompiles"]
@@ -334,8 +315,7 @@ def test_post_norm_and_unfused_layers_stay_off():
 
 
 def _accelerate_observer(target, kind):
-    """An observer outside the layer body: an accelerate hook whose post_forward reads the output (as a
-    placement or offload hook may), or an MLP forward pre-hook that runs the MLP's forward itself."""
+    """An observer outside the layer body that can read the MLP output."""
     hooks = pytest.importorskip("accelerate.hooks")
 
     if kind == "mlp_pre_hook":
@@ -365,7 +345,6 @@ def _observed(inner, kind):
 @pytest.mark.parametrize("observer", OBSERVERS)
 @pytest.mark.parametrize("family", GUARD_FAMILIES)
 def test_observed_mlp_output_keeps_down_projection(family, observer, monkeypatch):
-    """An accelerate-wrapped MLP or decoder, or an MLP pre-hook, can read the MLP output: no skip there."""
     model, inner, _ = _model(family, monkeypatch)
     remove = _observed(inner, observer)
     try:
@@ -403,7 +382,7 @@ def _in_thread(fn):
     def target():
         try:
             box["out"] = fn()
-        except BaseException as e:  # re-raised in the caller
+        except BaseException as e:
             box["error"] = e
 
     thread = threading.Thread(target = target)
@@ -427,8 +406,7 @@ def _compiled_block(layer_cls, monkeypatch):
 )
 @pytest.mark.parametrize("family", GUARD_FAMILIES)
 def test_compiled_replay_never_reaches_another_threads_call(family, monkeypatch):
-    """While one thread runs a compiled block replay that skips, another thread's ordinary compiled MLP
-    call still runs its down projection: the skip is an argument of the replay call, not process state."""
+    """The skip must be an argument of the replay call, not process state."""
     model, inner, layer_cls = _model(family, monkeypatch)
     _compiled_block(layer_cls, monkeypatch)
     mlp = inner.layers[2].mlp
@@ -454,7 +432,7 @@ def test_compiled_replay_never_reaches_another_threads_call(family, monkeypatch)
         _step(model, inner, skip = True, replay_outputs = replays)
     finally:
         torch._dynamo.reset()
-    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS  # the replays still skipped
+    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
     assert all(torch.isnan(r).all() for r in replays)
     assert len(seen) == 1
     assert torch.isfinite(seen[0]).all()
@@ -467,8 +445,7 @@ def test_compiled_replay_never_reaches_another_threads_call(family, monkeypatch)
 )
 @pytest.mark.parametrize("family", GUARD_FAMILIES)
 def test_compile_warm_up_never_authorises_another_call(family, monkeypatch):
-    """The grad-mode trial before a block's first no-grad call may compile the skip graph, but a grad-mode
-    call of another layer from another thread while it runs is not a replay and keeps the projection."""
+    """Another thread's grad-mode call during the compile trial is not a replay and must not skip."""
     model, inner, layer_cls = _model(family, monkeypatch)
     _compiled_block(layer_cls, monkeypatch)
     torch.manual_seed(5)
@@ -483,7 +460,7 @@ def test_compile_warm_up_never_authorises_another_call(family, monkeypatch):
 
     def during_trial(layer, original):
         if not seen and layer is inner.layers[0] and torch.is_grad_enabled():
-            seen.append(None)  # inside layer 0's trial: run layer 1 from another thread
+            seen.append(None)
             seen[0] = _in_thread(lambda: inner.layers[1](x, position_embeddings = pe)[0].detach())
         return real(layer, original)
 
@@ -502,8 +479,7 @@ def test_compile_warm_up_never_authorises_another_call(family, monkeypatch):
 
 @pytest.mark.parametrize("family", GUARD_FAMILIES)
 def test_mlp_call_override_keeps_down_projection(family, monkeypatch):
-    """An MLP class that overrides __call__ can transform mlp(x) outside its forward (here: square it), so the
-    layer output, and its backward, depend on the down projection: no skip there, in eager or compiled."""
+    """An MLP __call__ override can transform mlp(x), so the output depends on the down projection."""
     model, inner, layer_cls = _model(family, monkeypatch)
     mlp = inner.layers[1].mlp
 
@@ -527,8 +503,6 @@ def test_mlp_call_override_keeps_down_projection(family, monkeypatch):
 )
 @pytest.mark.parametrize("family", FAMILIES)
 def test_compiled_replay_with_lora_dropout_counts_no_skip(family, monkeypatch):
-    """LoRA dropout takes LoRA_MLP's branch that always runs the down projection: the compiled replay must
-    neither count a skip nor be compiled as one."""
     model, inner, layer_cls = _model(family, monkeypatch, lora_dropout = 0.1)
     assert not fast_lora.block_skip_down_eligible(inner.layers[0], layer_cls.forward)
     _compiled_block(layer_cls, monkeypatch)

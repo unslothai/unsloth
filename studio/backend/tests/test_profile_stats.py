@@ -989,6 +989,76 @@ def test_tokens_follow_the_model_that_answered(stats_db):
     assert stats["models"][0]["tokens"] == 150
 
 
+def test_local_snapshot_paths_count_under_the_repo_id(stats_db):
+    """A cache snapshot path ends in a commit hash, so the row must use the repo id instead."""
+    now = datetime.now(timezone.utc).replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    snapshot = (
+        "/Users/someone/.cache/huggingface/hub/models--unsloth--Qwen3-4B/snapshots/"
+        "0123456789abcdef0123456789abcdef01234567"
+    )
+    turns = []
+    for model_id, speed in (
+        (snapshot, 90.0),
+        ("unsloth/Qwen3-4B", 40.0),
+        (
+            "C:\\Users\\someone\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-4B\\snapshots\\0123",
+            40.0,
+        ),
+        ("cache/hub/models--unsloth--Qwen3-4B/snapshots/0123/", 40.0),
+    ):
+        turn = _metadata(10, 5, speed = speed)
+        turn["contextUsage"]["modelId"] = model_id
+        turns.append((now, turn))
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "local", snapshot, turns)
+        conn.commit()
+    finally:
+        conn.close()
+    assert record_api_usage(_api_receipt("api-snapshot", now, model = snapshot))
+
+    stats = compute_profile_stats(days = 7, tz_name = "UTC", subject = "external-client")
+
+    assert stats["models"] == [
+        {"id": "unsloth/Qwen3-4B", "label": "Qwen3-4B", "messages": 5, "tokens": 110}
+    ]
+    assert stats["speed"]["bestTokensPerSecondModel"] == "Qwen3-4B"
+
+
+def test_paths_other_than_a_snapshot_folder_keep_their_id(stats_db):
+    """Files or subfolders inside a snapshot and local paths sharing a basename are different models."""
+    now = datetime.now(timezone.utc).replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    snapshot = "/hub/models--unsloth--Qwen3-4B/snapshots/0123"
+    expected = {
+        "/Users/someone/exports/test/model.gguf": "model.gguf",
+        "/Users/someone/exports/release/model.gguf": "model.gguf",
+        f"{snapshot}/Qwen3-4B-Q4_K_M.gguf": "Qwen3-4B-Q4_K_M.gguf",
+        f"{snapshot}/merged/": "merged",
+        "hf.co/unsloth/Qwen3-4B-GGUF:Q4_K_M": "Qwen3-4B-GGUF:Q4_K_M",
+        "hf.co/bartowski/Qwen3-4B-GGUF:Q4_K_M": "Qwen3-4B-GGUF:Q4_K_M",
+        "checkpoint-500/": "checkpoint-500",
+        "C:\\exports\\model.gguf": "model.gguf",
+    }
+    turns = []
+    for index, model_id in enumerate(expected):
+        turn = _metadata(index + 1, 0)
+        turn["contextUsage"]["modelId"] = model_id
+        turns.append((now, turn))
+    conn = studio_db.get_connection()
+    try:
+        _seed_thread(conn, "local", "local-models", turns)
+        conn.commit()
+    finally:
+        conn.close()
+
+    stats = compute_profile_stats(days = 7, tz_name = "UTC", subject = "external-client")
+
+    rows = {model["id"]: (model["label"], model["tokens"]) for model in stats["models"]}
+    assert rows == {
+        model_id: (label, index + 1) for index, (model_id, label) in enumerate(expected.items())
+    }
+
+
 def test_recent_run_name_prefers_the_users_rename(stats_db):
     conn = studio_db.get_connection()
     try:
@@ -1722,6 +1792,53 @@ def test_inline_media_counts_as_attachments_without_double_counting(stats_db):
     totals = compute_profile_stats(days = 7)["totals"]
 
     assert totals["attachments"] == 2
+
+
+def _count_by_hashing(monkeypatch):
+    calls = []
+    real = studio_db._chat_attachment_inventory_entries
+    monkeypatch.setattr(
+        studio_db,
+        "_chat_attachment_inventory_entries",
+        lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs),
+    )
+    return calls
+
+
+def test_saved_pictures_are_counted_without_reading_them_again(stats_db, monkeypatch):
+    now = datetime.now().replace(hour = 12, minute = 0, second = 0, microsecond = 0)
+    studio_db.upsert_chat_thread(
+        {"id": "pics", "title": "pics", "modelType": "base", "modelId": "m", "createdAt": _ms(now)}
+    )
+    for n in range(3):
+        studio_db.upsert_chat_message(
+            {
+                "id": f"pics-{n}",
+                "threadId": "pics",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "image", "image": f"data:image/png;base64,AAA{n}"}] * n,
+                "attachments": [{"id": f"up-{n}", "name": "a.txt", "type": "document"}],
+                "createdAt": _ms(now) + n,
+            }
+        )
+    calls = _count_by_hashing(monkeypatch)
+    assert compute_profile_stats(days = 7)["totals"]["attachments"] == 5
+    assert calls == []
+
+    # A row written past the inventory (an older Unsloth) is picked up first.
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_messages SET attachments_json = ? WHERE id = 'pics-0'",
+            (json.dumps([{"id": "a", "name": "a"}, {"id": "b", "name": "b"}]),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    invalidate_profile_stats_cache()
+    assert compute_profile_stats(days = 7)["totals"]["attachments"] == 6
+    assert calls
 
 
 def test_usage_csv_export_matches_profile_totals_and_scopes_api_rows(stats_db):

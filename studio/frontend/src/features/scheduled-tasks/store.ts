@@ -7,6 +7,7 @@ import { notifyChatHistoryUpdated } from "@/features/chat";
 import {
   type ScheduledTask,
   type ScheduledTaskInput,
+  type ScheduledTaskList,
   type ScheduledTaskPatch,
   createScheduledTask,
   deleteScheduledTask,
@@ -34,8 +35,10 @@ function announceChange(): void {
 
 interface ScheduledTasksState {
   tasks: ScheduledTask[];
-  /** The server's clock less this browser's, as of the last refresh. */
+  /** Server minus browser clock. */
   serverOffset: number;
+  computerUseUnavailable: string | null | undefined;
+  computerUseUnavailableCode: ScheduledTaskList["computerUseUnavailableCode"];
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
   refresh: () => Promise<void>;
@@ -51,7 +54,7 @@ let refreshesDone = 0;
 
 type LastRun = ScheduledTask["lastRun"];
 
-/** The newer of two records of a task's last run: a write's answer can predate a refresh that saw it finish. */
+/** A write's answer can be older than a refresh. */
 function newerRun(held: LastRun, incoming: LastRun): LastRun {
   if (!held || !incoming) return incoming ?? held;
   if (held.id !== incoming.id) return incoming.createdAt >= held.createdAt ? incoming : held;
@@ -67,13 +70,12 @@ function withTask(tasks: ScheduledTask[], task: ScheduledTask): ScheduledTask[] 
 }
 
 export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) => {
-  /** Applies a write's answer unless the account changed; drops a refresh that started before the write. */
   async function write<T>(request: () => Promise<T>, apply: (result: T) => void): Promise<T> {
     const epoch = getAuthSessionEpoch();
     const listedBefore = refreshesDone;
     const result = await request();
     if (getAuthSessionEpoch() === epoch) {
-      // A refresh dropped now, or one that landed while the write was out, may be newer than its answer.
+      // A refresh during the write may be newer than its answer.
       const stale = refreshesInFlight > 0 || refreshesDone !== listedBefore;
       refreshGeneration += 1;
       apply(result);
@@ -86,6 +88,8 @@ export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) =
   return {
     tasks: [],
     serverOffset: 0,
+    computerUseUnavailable: undefined,
+    computerUseUnavailableCode: null,
     status: "idle",
     error: null,
     refresh: async () => {
@@ -98,6 +102,8 @@ export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) =
         set({
           tasks: list.tasks,
           serverOffset: list.now - Date.now(),
+          computerUseUnavailable: list.computerUseUnavailable ?? null,
+          computerUseUnavailableCode: list.computerUseUnavailableCode ?? null,
           status: "ready",
           error: null,
         });
@@ -127,7 +133,7 @@ export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) =
         () => deleteScheduledTask(id),
         () => set((state) => ({ tasks: state.tasks.filter((task) => task.id !== id) })),
       );
-      // Its chat survives but the run record went with the task, so the results poll never reports it.
+      // The results poll misses deleted runs' chats.
       notifyChatHistoryUpdated();
     },
     runNow: async (id, loadModel = false) => {
@@ -149,9 +155,16 @@ if (typeof window !== "undefined") {
     const { status, refresh } = useScheduledTasksStore.getState();
     if (status !== "idle") void refresh();
   });
-  // Module state: a sign-out must drop it or the next account sees these tasks.
+  // Drop module state on sign-out, or the next account sees these tasks.
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     refreshGeneration += 1;
-    useScheduledTasksStore.setState({ tasks: [], serverOffset: 0, status: "idle", error: null });
+    useScheduledTasksStore.setState({
+      tasks: [],
+      serverOffset: 0,
+      computerUseUnavailable: undefined,
+      computerUseUnavailableCode: null,
+      status: "idle",
+      error: null,
+    });
   });
 }

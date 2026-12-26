@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training LFM3-Audio-2B (audio in, no vision tower) loads through AutoModelForMultimodalLM, like Chat;
-Gemma 3n / 4 (audio + vision) keep the default FastModel load."""
-
 from __future__ import annotations
 
 import importlib
@@ -90,6 +87,7 @@ def load(monkeypatch):
         returns = None,
         vision_known = True,
         multimodal = None,
+        **load_kwargs,
     ):
         multimodal = not vision if multimodal is None else multimodal
         monkeypatch.setattr(trainer_mod, "is_vision_model", lambda *a, **k: vision)
@@ -111,6 +109,7 @@ def load(monkeypatch):
             load_in_4bit = False,
             trust_remote_code = True,
             local_files_only = True,
+            **load_kwargs,
         )
         assert ok, [e for e in calls.get("errors", []) if e]
         assert trainer.is_audio_vlm
@@ -138,6 +137,25 @@ def test_an_inconclusive_vision_probe_keeps_the_default_load(load):
     assert "auto_model" not in kwargs
 
 
+@pytest.mark.parametrize(
+    "device_map, cards, layers, expected",
+    [
+        ("sequential", 1, 0, "unsloth"),
+        ("sequential", 1, "auto", "sequential"),
+        ("sequential", 2, 0, "sequential"),
+        ("unsloth_balanced", 2, 0, "unsloth_balanced"),
+    ],
+)
+def test_one_card_leaves_the_placement_to_core(
+    load, monkeypatch, device_map, cards, layers, expected
+):
+    monkeypatch.setattr(trainer_mod, "get_device_map", lambda gpu_ids: device_map)
+    monkeypatch.setattr(trainer_mod.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(trainer_mod.torch.cuda, "device_count", lambda: cards)
+    _, kwargs = load(vision = True, offload_layers = layers)
+    assert kwargs["device_map"] == expected
+
+
 def test_audio_without_a_multimodal_class_keeps_the_default_load(load):
     _, kwargs = load(vision = False, multimodal = False)  # AudioFlamingo3
     assert "auto_model" not in kwargs
@@ -154,7 +172,7 @@ def test_s3_manifest_selects_audio_input_for_the_downloaded_rows(monkeypatch, wi
 
     if with_audio:
         pytest.importorskip("soundfile")
-        pytest.importorskip("librosa")
+        pytest.importorskip("av")
 
     repo = "LiquidAI/LFM3-Audio-2B"
     row = {"text": "A spoken line.", "id": "episode-001.wav"}

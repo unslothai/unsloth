@@ -10,10 +10,9 @@ export type FineTuneAction = "train" | "recipes" | "export";
 export const SETTINGS_PANEL_PREFS_STORAGE_KEY = "unsloth_settings_panel_prefs";
 
 export interface SettingsPanelPrefsState {
-  // null means "follow whichever model the server has resident".
+  // null follows whichever model the server has resident.
   agentsAgent: string | null;
   agentsModel: string | null;
-  // null means "follow the shell inferred from the client / Studio host".
   agentsOs: ExampleOs | null;
   // The quant carries its model, so remembering a quant never pins a model.
   agentsVariant: string | null;
@@ -23,18 +22,15 @@ export interface SettingsPanelPrefsState {
   setAgentsOs: (os: ExampleOs) => void;
   setAgentsVariant: (model: string, variant: string) => void;
 
-  // null os means "follow the detected device type".
   apiExampleLang: string | null;
   apiExampleOs: ExampleOs | null;
   apiExampleAgent: string | null;
   setApiExampleLang: (lang: string) => void;
   setApiExampleOs: (os: ExampleOs) => void;
   setApiExampleAgent: (agent: string | null) => void;
-  // the Audio API card's tab (speak, clone, transcribe, workflows).
   apiAudioExample: string | null;
   setApiAudioExample: (tab: string) => void;
 
-  // null mcpOs follows the detected device type.
   mcpAgent: string | null;
   mcpOs: ExampleOs | null;
   setMcpAgent: (agent: string) => void;
@@ -43,7 +39,6 @@ export interface SettingsPanelPrefsState {
   resourcesLiveUpdates: boolean;
   setResourcesLiveUpdates: (enabled: boolean) => void;
 
-  // the driver version whose idle-eviction notice was dismissed, so a different bad driver shows again.
   dismissedDriverWarning: string | null;
   dismissDriverWarning: (driverVersion: string) => void;
 
@@ -54,7 +49,7 @@ export interface SettingsPanelPrefsState {
 const EXAMPLE_OS_VALUES: ExampleOs[] = ["unix", "windows"];
 const FINE_TUNE_VALUES: FineTuneAction[] = ["train", "recipes", "export"];
 
-// Whitelist: localStorage is untyped and a bad record would crash agents-tab path checks.
+// Whitelist: untyped localStorage could crash agents-tab path checks.
 function text(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
@@ -84,7 +79,6 @@ function sanitize(
       (EXAMPLE_OS_VALUES as string[]).includes(raw.agentsOs)
         ? (raw.agentsOs as ExampleOs)
         : null,
-    // a quant without its model scope cannot be applied.
     agentsVariant: agentsVariantModel ? agentsVariant : null,
     agentsVariantModel: agentsVariant ? agentsVariantModel : null,
     apiExampleLang: text(raw.apiExampleLang),
@@ -148,9 +142,8 @@ export const useSettingsPanelPrefsStore = create<SettingsPanelPrefsState>()(
     }),
     {
       name: SETTINGS_PANEL_PREFS_STORAGE_KEY,
-      // pinned so later shape changes can migrate from this version.
       version: 1,
-      // sanitize older records; drop newer versions that may reuse these field names.
+      // Drop newer versions, which may reuse field names.
       migrate: (persisted, version) =>
         (version < 1 ? persisted : {}) as SettingsPanelPrefsState,
       merge: (persisted, current) => sanitize(persisted, current),

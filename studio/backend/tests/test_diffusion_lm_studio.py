@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text-diffusion LMs (LLaDA, LLaDA-MoE, Dream, Nemotron-Labs-Diffusion, LLaDA2, SDAR, DiffusionGemma) in
-Studio: detection, LoRA targets, trainer choice, packing, export limits and chat dispatch. Every other model
-keeps its existing path."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -26,7 +22,7 @@ from utils.models.diffusion_lm import (
     export_refusal,
 )
 
-# Raw config.json fields of the published checkpoints (tiny copies carry the same ones).
+# Raw config.json fields of the published checkpoints.
 DIFFUSION_CONFIGS = {
     "llada": {"model_type": "llada", "architectures": ["LLaDAModelLM"]},
     "llada_moe": {"model_type": "llada", "architectures": ["LLaDAMoEModelLM"]},
@@ -52,7 +48,7 @@ AUTOREGRESSIVE_CONFIGS = [
     {"model_type": "qwen3_moe", "architectures": ["Qwen3MoeForCausalLM"]},
 ]
 
-# Need torch and unsloth_zoo, which the cross-platform and backend CI legs run some tests without.
+# Some cross-platform and backend CI runs lack torch and unsloth_zoo.
 _needs_torch = pytest.mark.skipif(
     any(importlib.util.find_spec(name) is None for name in ("torch", "unsloth_zoo")),
     reason = "needs torch and unsloth_zoo",
@@ -61,10 +57,7 @@ _needs_torch = pytest.mark.skipif(
 
 @pytest.fixture
 def inference_mod(monkeypatch):
-    """core.inference.inference, imported with unsloth stubbed where it cannot load (no unsloth_zoo).
-
-    These tests read helpers and source, not models. Without this they only passed when an earlier file
-    on the same worker had imported the module with its own stubs."""
+    """Stubs unsloth where it cannot load, so these tests do not depend on an earlier file's stubs."""
     import core.inference as package
 
     if (
@@ -84,7 +77,7 @@ def inference_mod(monkeypatch):
         for attr in attrs:
             setattr(stub, attr, MagicMock())
         monkeypatch.setitem(sys.modules, name, stub)
-    # Dropped again afterwards, so no later test inherits a module bound to these stubs.
+    # Dropped afterwards so no later test inherits a module bound to these stubs.
     monkeypatch.setattr(package, "inference", None, raising = False)
     try:
         yield importlib.import_module("core.inference.inference")
@@ -111,7 +104,7 @@ def test_legacy_diffusion_gemma_type_and_odd_inputs():
 
 @_needs_torch
 def test_mirror_matches_the_core_registry():
-    """Same names, same model_types / architectures, same order as Unsloth's own profile registry."""
+    """Order must match Unsloth's own profile registry too."""
     profiles_mod = pytest.importorskip("unsloth.models.diffusion_profiles")
     core = [
         (p.name, tuple(p.model_types), tuple(p.architectures))
@@ -140,7 +133,6 @@ def test_local_checkpoint_and_adapter_resolve_to_the_base(tmp_path):
     assert diffusion_lm_profile_for_model(str(adapter)) == "sdar"
     ar = _write_config(tmp_path / "ar", AUTOREGRESSIVE_CONFIGS[0])
     assert diffusion_lm_profile_for_model(str(ar)) is None
-    # An unreadable folder is "not detected", never an exception.
     assert diffusion_lm_profile_for_model(str(tmp_path / "missing")) is None
 
 
@@ -506,7 +498,7 @@ def test_load_uses_fastmodel_and_refuses_a_silent_autoregressive_load():
 def test_loaded_profile_comes_from_the_config_not_a_stamp():
     from utils.models.diffusion_lm import loaded_diffusion_profile
 
-    # The diffusion loader marks _unsloth_slow_diffusion; it does not stamp a profile name.
+    # The diffusion loader marks _unsloth_slow_diffusion but stamps no profile name.
     cfg = SimpleNamespace(**DIFFUSION_CONFIGS["dream"])
     assert (
         loaded_diffusion_profile(SimpleNamespace(_unsloth_slow_diffusion = True, config = cfg))
@@ -517,7 +509,6 @@ def test_loaded_profile_comes_from_the_config_not_a_stamp():
         loaded_diffusion_profile(SimpleNamespace(_unsloth_slow_diffusion = True, config = llada_moe))
         == "llada_moe"
     )
-    # An autoregressive load is never reported as diffusion, whatever its config says.
     assert loaded_diffusion_profile(SimpleNamespace(config = cfg)) is None
     assert loaded_diffusion_profile(None) is None
 
@@ -753,7 +744,7 @@ def test_every_remote_code_family_architecture_is_in_the_550_tier():
     from utils.models.diffusion_lm import DIFFUSION_LM_PROFILES
     from utils.transformers_version import _TRANSFORMERS_550_ARCHITECTURES
 
-    # DiffusionGemma is native transformers code, offered through the latest-transformers prompt instead.
+    # DiffusionGemma is native transformers code, offered via the latest-transformers prompt.
     remote = {
         a for name, _, archs in DIFFUSION_LM_PROFILES if name != "diffusion_gemma" for a in archs
     }
@@ -772,7 +763,7 @@ def test_autoregressive_nemotron_keeps_its_tier(tmp_path):
 
 
 def test_export_classifies_from_the_loaded_model():
-    # A Hub adapter without config.json escapes the probe; the refusals must still apply after load.
+    # A Hub adapter without config.json escapes the probe; refusals must still apply after load.
     from core.export import export as export_mod
 
     src = inspect.getsource(export_mod.ExportBackend.load_checkpoint)
@@ -812,7 +803,7 @@ def test_diffusion_gemma_gets_the_latest_transformers_prompt_when_5_5_lacks_it(m
     monkeypatch.setattr(tl, "_config_model_types", lambda tier: shipped.get(tier, frozenset()))
     assert not tl._hardcoded_tier_ships("diffusion_gemma")
     assert tl._hardcoded_tier_ships("gemma4")
-    # Fresh install, sidecar not provisioned: DiffusionGemma still prompts, other pinned types keep their routing.
+    # Fresh install, sidecar not provisioned: DiffusionGemma must still prompt.
     monkeypatch.setattr(tl, "_config_model_types", lambda tier: frozenset())
     assert not tl._hardcoded_tier_ships("diffusion_gemma")
     assert tl._hardcoded_tier_ships("gemma4")
@@ -893,7 +884,7 @@ def test_canvas_frames_reach_the_sink_rendered_with_mask_glyphs(monkeypatch):
         "text": frames[0]["text"],
     }
 
-    # No sink (a strict client, or the request did not ask): the sampler gets no callback.
+    # No sink (strict client or not requested): the sampler gets no callback.
     backend.diffusion_frame_sink = None
     _FrameSampler.calls = []
     assert list(backend.generate_stream("x", max_new_tokens = 8)) == ["The answer is 4."]
@@ -940,7 +931,7 @@ def test_frame_relay_sends_zero_based_steps_and_honours_stop_sequences(inference
     relay({"block": 0, "step": 2, "total": 2, "tokens": [1, 2, 3], "mask_id": None})
     # The canvas renders step + 1 of total: the block-end frame reads 2/2, not 3/2.
     assert [f["step"] for f in sent] == [0, 1]
-    # Nothing past a stop sequence is shown, as the final reply is cut there too.
+    # The final reply is cut at a stop sequence, so frames are too.
     assert sent[-1]["text"] == "<1>"
 
 
@@ -949,7 +940,6 @@ def test_frame_relay_cuts_frames_at_the_first_eos(inference_mod):
 
     sent = []
     relay = _diffusion_frame_relay(_CanvasTokenizer(), sent.append, interval_s = 0, eos_ids = (9,))
-    # A masked slot before the EOS stays a placeholder; nothing after the EOS is shown.
     relay({"block": 0, "step": 0, "total": 2, "tokens": [1, 0, 9, 4, 5], "mask_id": 0})
     assert sent[-1]["text"] == "<1>\u2591"
 

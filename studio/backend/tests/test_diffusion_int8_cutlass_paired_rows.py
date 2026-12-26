@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image's large-row CUTLASS races take the pair check; other image families keep their winners (CPU).
-
-Runs the real plan/race/pair check with timers replaced by a card clock model (``_Card``, L4 and RTX 6000 Ada)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -21,7 +17,7 @@ torch = pytest.importorskip("torch")
 
 
 def _cut_dicts():
-    """Every per-device ``_CUT_*`` dict diffusion_int8_gemm keeps, including ones added after this file was written."""
+    """Includes _CUT_* dicts added after this file was written."""
     return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)]
 
 
@@ -36,14 +32,13 @@ class _Power:
 POWER = {
     "l4": _Power(2040.0, 0.05, {"today": 1290.0, "cutlass": 855.0, "paired": 1171.0}),
     "rtx6000_ada": _Power(2505.0, 0.05, {"today": 1240.0, "cutlass": 1180.0, "paired": 1035.0}),
-    # clock-stable card (A100-like): sustained timings match the short ones, so the short timings decide
     "stable": _Power(1410.0, 0.05, {"today": 1410.0, "cutlass": 1410.0, "paired": 1410.0}),
 }
 # tile speed at equal clock relative to today's path, and rows per tile
 _TILE_SPEED = {0: 0.90, 1: 0.93, 2: 0.97}
 _TILE_ROWS = {0: 128, 1: 128, 2: 256}
 
-# (label, N, K, Linears, rows per call), from each model's config: H3-Image at 2048x2048, others at 1024x1024.
+# (label, N, K, Linears, rows per call); H3-Image at 2048x2048, others at 1024x1024.
 INVENTORIES = {
     "MiniMaxH3ImageTransformer2DModel": (
         ("qkv", 7168, 5376, 150, 4100),
@@ -74,8 +69,6 @@ def _is_today(name) -> bool:
 
 
 class _Card:
-    """Short bursts run at the current clock; sustained runs relax toward steady; paired calls use the pair clock."""
-
     def __init__(self, power: _Power):
         self.p = power
         self.clock = power.boost_mhz
@@ -164,8 +157,6 @@ def _run_load(
     dit: str,
     fresh: bool = True,
 ) -> dict:
-    """One int8 load of ``dit`` on the modelled card; returns route, race inputs and image-row pair count.
-    ``fresh=False``: keep the process state of earlier loads and flip the switch through ``_swap_on``, as production."""
     if fresh:
         for d in _STATE:
             d.clear()
@@ -299,7 +290,6 @@ H3I = "MiniMaxH3ImageTransformer2DModel"
 
 
 def test_ada_h3_image_2048_keeps_triton_on_image_rows(monkeypatch):
-    """Ada: H3-Image tiles win alone but lose paired, so all 300 Linears keep today's path (origin/main keeps CUTLASS)."""
     r = _run_load(monkeypatch, "rtx6000_ada", H3I)
     assert _image_rows_on_cutlass(r, H3I) == 0, r["route"]
     # 5 load races at 4096 rows + 4 live races at 4160 rows
@@ -312,7 +302,6 @@ def test_ada_h3_image_2048_keeps_triton_on_image_rows(monkeypatch):
 
 
 def test_l4_h3_image_routing_unchanged(monkeypatch):
-    """L4: tiles already lose alone, so no winner reaches the pair check."""
     r = _run_load(monkeypatch, "l4", H3I)
     assert r["image_pairs"] == 0, r
     monkeypatch.setenv(cut.PAIRED_ENV, "0")
@@ -357,7 +346,6 @@ _MAIN_ROUTES = {
 @pytest.mark.parametrize("card", ["rtx6000_ada", "l4"])
 @pytest.mark.parametrize("dit", ["Flux2Transformer2DModel", "QwenImageTransformer2DModel"])
 def test_other_image_families_unchanged(monkeypatch, card, dit):
-    """FLUX.2 klein and Qwen-Image-2.1 never pair below video rows: routing matches origin/main and pair check off."""
     r = _run_load(monkeypatch, card, dit)
     assert r["image_pairs"] == 0, r
     assert r["route"] == _MAIN_ROUTES[(card, dit)], r["route"]
@@ -383,7 +371,6 @@ def test_paired_for_rows_by_family(monkeypatch):
 
 
 def test_swap_sets_the_family_switch_first(monkeypatch):
-    """A FLUX.2 load after H3-Image on the same card races unpaired again, even on an early return."""
     cut.set_paired_rows(0, type(H3I, (), {})())
     monkeypatch.setattr(g8, "_split_cards", lambda t: [0])
     flux = type("Flux2Transformer2DModel", (torch.nn.Module,), {})()
@@ -395,7 +382,6 @@ def test_swap_sets_the_family_switch_first(monkeypatch):
 
 
 def test_race_cache_key_splits_only_the_paired_family(monkeypatch):
-    """Only the paired family gets its own cache key (H3 video shares its weight shapes but races unpaired)."""
     monkeypatch.setattr(
         torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA RTX 6000 Ada Generation"
     )
@@ -411,8 +397,6 @@ def test_race_cache_key_splits_only_the_paired_family(monkeypatch):
 
 
 def test_h3_image_after_h3_video_in_one_process(monkeypatch):
-    """H3 video (same 5 weight shapes, unpaired image-row races) then H3-Image on one card, no state reset in between:
-    the second load must race paired again, not reuse the video load's in-process plan or live races."""
     video = "MiniMaxH3VideoTransformer3DModel"
     monkeypatch.setitem(INVENTORIES, video, INVENTORIES[H3I])
     vid = _run_load(monkeypatch, "rtx6000_ada", video)
@@ -420,14 +404,11 @@ def test_h3_image_after_h3_video_in_one_process(monkeypatch):
     img = _run_load(monkeypatch, "rtx6000_ada", H3I, fresh = False)
     assert _image_rows_on_cutlass(img, H3I) == 0, img["route"]
     assert img["image_pairs"] == 9, img
-    # and back: a video load after H3-Image keeps its unpaired winners
     again = _run_load(monkeypatch, "rtx6000_ada", video, fresh = False)
     assert again["route"] == vid["route"] and again["image_pairs"] == 0
 
 
 def test_h3_image_short_timing_winners_skip_the_pair_check(monkeypatch):
-    """Below video rows the pair check needs the sustained timings to have decided: a clock-stable card keeps its
-    short-timing winners unpaired, as before this switch."""
     r = _run_load(monkeypatch, "stable", H3I)
     assert r["image_pairs"] == 0, r
     assert _image_rows_on_cutlass(r, H3I) == 300, r["route"]

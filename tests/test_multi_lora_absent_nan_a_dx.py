@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Reference path: an absent adapter's non-finite lora_A must not reach dX, or every earlier layer's
-present adapters get NaN gradients (isolation across layers)."""
-
 import pytest
 import torch
 import unsloth  # noqa: F401

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The hook is .tsx, which node's type stripping cannot import, so its shape is pinned from source.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -31,7 +29,7 @@ test("a following frame re-arms only while layout is still moving", () => {
 test("a quiet pinned frame hands the rest of the window to the settle check", () => {
   const tick = tickBody();
   assert.match(tick, /scheduleSettleCheck\(\);/);
-  // Growth that reaches neither observer (image decode, font swap, late KaTeX) must still be followed.
+  // Image decode, font swap, late KaTeX growth reach neither observer.
   assert.match(HOOK, /const SETTLE_CHECK_MS = 100;/);
   assert.match(
     HOOK,
@@ -43,7 +41,7 @@ test("a quiet pinned frame hands the rest of the window to the settle check", ()
 
 test("the settle check grants its frame one last follow pass", () => {
   const tick = tickBody();
-  // Without settleCheckDue the timer's frame lands after the window closed and goes unfollowed.
+  // Without settleCheckDue the timer's frame goes unfollowed.
   assert.match(tick, /const settling = settleCheckDue;/);
   assert.match(tick, /settleCheckDue = false;/);
   assert.match(tick, /\(settling \|\| performance\.now\(\) < followUntilRef\.current\)/);
@@ -54,7 +52,6 @@ test("detaching cancels a queued settle check", () => {
     HOOK.indexOf("const detach = (): void => {"),
     HOOK.indexOf("const requestTick = (): void => {"),
   );
-  // `following` checks userDetached first, so a queued check cannot re-pin a detached viewport.
   assert.match(detach, /clearSettleCheck\(\);/);
   assert.match(HOOK, /const clearSettleCheck = \(\): void => \{/);
   assert.match(HOOK, /settleCheckDue = false;\s*\};/);
@@ -70,7 +67,6 @@ test("every layout signal marks layout as moving", () => {
   const onLayoutChange = HOOK.slice(
     HOOK.indexOf("const onLayoutChange = (): void => {"),
   ).slice(0, 400);
-  // Single fan-in for all observers; setting the flag anywhere narrower drops mutations.
   assert.match(onLayoutChange, /layoutChanged = true;/);
   assert.match(onLayoutChange, /extendFollow\(\);/);
 });

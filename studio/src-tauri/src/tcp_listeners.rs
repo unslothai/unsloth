@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-//! A connect to a closed 127.0.0.1 port on Windows runs until the 2 s client timeout; skip ports
-//! no 127.0.0.1 connect can reach. One such port in a concurrent scan costs the whole timeout,
-//! so a listener on `::1` or a LAN address alone must not count.
+//! A ::1 or LAN-only listener must not count: a 127.0.0.1 connect there times out.
 
 use std::collections::HashSet;
 

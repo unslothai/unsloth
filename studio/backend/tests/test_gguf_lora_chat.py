@@ -455,8 +455,6 @@ def test_the_adapter_only_refusal_points_at_the_chat_picker():
 
 
 def test_the_lora_scan_names_the_adapter_gguf_of_a_lora_only_export(tmp_path, monkeypatch):
-    # Export > LoRA Only > GGUF adapter: adapter_config.json, safetensors and the adapter GGUF
-    # share one folder, which the scan lists as a "lora" export.
     outputs = tmp_path / "outputs"
     outputs.mkdir()
     exports = tmp_path / "exports"

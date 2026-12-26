@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Run install.ps1 and kill its whole process TREE partway through, like quitting the desktop app.
-# Usage:
-#   pwsh -File .github/scripts/interrupt-install.ps1 -Marker 'studio deps' `
-#        -LogPath logs/install.log -InstallArgs '--tauri --no-torch --local'
+# Kills install.ps1's process tree partway, e.g. -InstallArgs '--tauri --no-torch --local'.
 [CmdletBinding()]
 param(
   [string]$Marker = '',
@@ -16,8 +13,7 @@ $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogPath) | Out-Null
 Set-Content -Path $LogPath -Value '' -Encoding utf8
 
-# Stand in for the desktop app, which writes this marker before spawning the installer.
-# Both roots: Rust hardcodes ~/.unsloth/studio, CI overrides UNSLOTH_STUDIO_HOME. Never cleared.
+# Seed the install marker in both UNSLOTH_STUDIO_HOME and ~/.unsloth/studio, which Rust hardcodes.
 foreach ($dir in @($env:UNSLOTH_STUDIO_HOME, (Join-Path $HOME '.unsloth\studio'))) {
   if ([string]::IsNullOrWhiteSpace($dir)) { continue }
   try {
@@ -26,7 +22,7 @@ foreach ($dir in @($env:UNSLOTH_STUDIO_HOME, (Join-Path $HOME '.unsloth\studio')
   } catch { Write-Host "[interrupt] could not seed install marker in ${dir}: $_" }
 }
 
-# Windows PowerShell 5.1 with install.rs's exact flags: the only host a real desktop install uses.
+# Must match install.rs's flags: a desktop install uses only Windows PowerShell 5.1.
 $argList = @(
   '-NoLogo', '-NoProfile', '-NonInteractive',
   '-WindowStyle', 'Hidden',
@@ -39,7 +35,7 @@ $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList `
   -PassThru -NoNewWindow
 Write-Host "[interrupt] installer pid=$($proc.Id) marker='$Marker' deadline=${KillAtSeconds}s"
 
-# Proves the kill was delivered: a natural failure also exits non-zero on Windows.
+# Proves the kill landed: a natural failure also exits non-zero on Windows.
 $script:rootKilled = $false
 
 function Get-Descendants([int]$RootId) {
@@ -55,7 +51,7 @@ function Get-Descendants([int]$RootId) {
 function Stop-Tree([int]$RootId) {
   # Snapshot the tree before killing: orphaned children lose their ParentProcessId.
   $descendants = @(Get-Descendants $RootId)
-  # Kill the root before its children so it cannot react to their death or respawn them.
+  # Kill the root first so it cannot react to or respawn its children.
   try {
     Stop-Process -Id $RootId -Force -ErrorAction Stop
     Write-Host "[interrupt] killed installer pid=$RootId"
@@ -68,7 +64,6 @@ function Stop-Tree([int]$RootId) {
   }
 }
 
-# The dep pass rewrites one line with \r, so sub-steps are CR-separated segments.
 $SubRe = '\[[=-]+\]\s*\d+/\d+\s'
 
 function Get-PhaseLines([string]$Path) {
@@ -100,13 +95,12 @@ function Test-MarkedPhaseOver {
 
 $killed = $false
 $reason = ''
-# Fifth-of-a-second slices to match the POSIX driver: labels print before their work.
 for ($i = 0; $i -lt ($KillAtSeconds * 5); $i++) {
   if ($proc.HasExited) { $reason = 'exited-before-marker'; break }
   if ($Marker) {
     $hit = Select-String -Path $LogPath -Pattern $Marker -SimpleMatch:$false -ErrorAction SilentlyContinue
     if ($hit) {
-      # Signal at detection, never after a delay: labels print before the work they name.
+      # Signal at detection: labels print before the work they name.
       if ($proc.HasExited) { $reason = 'exited-before-signal'; break }
       $reason = 'marker-hit'
       $killed = $true
@@ -120,7 +114,6 @@ if (-not $killed -and -not $proc.HasExited) { if (-not $reason) { $reason = 'dea
 if ($killed) {
   Write-Host "[interrupt] killing process tree of $($proc.Id) ($reason)"
   Stop-Tree $proc.Id
-  # UNSLOTH_STUDIO_HOME may mix `/` and `\`, so separators are normalised before matching paths.
   $studioRoot = if ([string]::IsNullOrWhiteSpace($env:UNSLOTH_STUDIO_HOME)) { Join-Path $HOME '.unsloth\studio' }
                 else { $env:UNSLOTH_STUDIO_HOME }
   $homeNorm = if ([string]::IsNullOrWhiteSpace($studioRoot)) { $null }

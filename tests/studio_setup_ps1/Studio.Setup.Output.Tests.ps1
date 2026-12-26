@@ -1,9 +1,5 @@
-<#
-    Pester tests for Write-StudioLine / step / substep / Write-StudioStdoutMirror in setup.ps1.
-    Invariant: exactly one sink per line (console handle when redirected, else Write-Host),
-    so the desktop log does not print each step twice or split a label across lines.
-    Functions are extracted and dot-sourced; a missing one fails loudly.
-#>
+# SPDX-License-Identifier: AGPL-3.0-only
+<# Exactly one sink per line, so the desktop log does not print steps twice or split labels. #>
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Get-FunctionSource.ps1')
@@ -34,7 +30,7 @@ BeforeAll {
         $writer = New-Object System.IO.StringWriter
         try {
             [Console]::SetOut($writer)
-            # 6>&1 folds Write-Host into the pipeline so a stray one on the redirected path is caught.
+            # 6>&1 folds Write-Host into the pipeline, catching strays on the redirected path.
             $hostRecords = & $Body 6>&1
         } finally {
             [Console]::SetOut($previous)
@@ -46,15 +42,13 @@ BeforeAll {
         }
     }
 
-    # The leading comma is load-bearing: `return @($x)` unrolls a one-element array to a
-    # scalar string, whose [0] is its first character.
+    # The leading comma stops `return @($x)` unrolling a one-element array to a string.
     function Get-EmittedLines {
         param([string]$Text)
         if ([string]::IsNullOrEmpty($Text)) { return , @() }
         return , @($Text -split "`r?`n" | Where-Object { $_ -ne '' })
     }
 
-    # Strip comments first: the scripts under test mention -NoNewline in prose.
     function Get-CodeWithoutComments {
         param([string]$Source)
         $stripped = $Source -replace '(?m)#.*$', ''
@@ -249,7 +243,6 @@ Describe 'Source contracts that keep the fix from regressing' {
     }
 
     It 'no longer calls IsOutputRedirected from inside the mirror' {
-        # Resolved once up front, so the sink cannot disagree with the branch step/substep took.
         $src = Get-FunctionSource -Path $script:SetupPs1 -Name 'Write-StudioStdoutMirror'
         $src | Should -Not -Match 'IsOutputRedirected'
     }
@@ -274,7 +267,7 @@ Describe 'Source contracts that keep the fix from regressing' {
     }
 
     It 'defines Write-StudioLine before the first line either script prints' {
-        # A top-level call above the definition fails; comments are stripped since both name it in prose.
+        # Comments are stripped since both scripts name Write-StudioLine in prose.
         foreach ($path in @($script:SetupPs1, $script:InstallPs1)) {
             $source = Get-CodeWithoutComments (Get-Content -Raw -LiteralPath $path)
             $definition = $source.IndexOf('function Write-StudioLine')

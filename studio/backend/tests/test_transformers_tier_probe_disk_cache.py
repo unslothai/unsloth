@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tier probe verdicts for local checkpoints persist across worker processes."""
+"""Tier probe verdicts persist across worker processes."""
 
 import json
 import sys
@@ -202,12 +202,163 @@ def test_missing_sidecar_version_not_persisted(env, monkeypatch, tmp_path):
     assert len(env["calls"]) == 4
 
 
-def test_hub_id_not_persisted(env, monkeypatch):
-    assert _probe("org/not-a-local-dir") == "default"
-    _new_process(monkeypatch)
-    assert _probe("org/not-a-local-dir") == "default"
-    assert len(env["calls"]) == 2
+_HUB_ID = "org/finetune"
+_HUB_CFG = {"model_type": "llama", "transformers_version": "5.18.0"}
+
+
+def _write_hub_cache(hub_cache, repo, cfg):
+    repo_dir = Path(hub_cache) / ("models--" + repo.replace("/", "--"))
+    (repo_dir / "refs").mkdir(parents = True, exist_ok = True)
+    (repo_dir / "refs" / "main").write_text("abc", encoding = "utf-8")
+    (repo_dir / "snapshots" / "abc").mkdir(parents = True, exist_ok = True)
+    (repo_dir / "snapshots" / "abc" / "config.json").write_text(json.dumps(cfg), encoding = "utf-8")
+
+
+@pytest.fixture
+def hub(env, monkeypatch, tmp_path):
+    """A fake Hub: configs by repo id. The child downloads what it parses into the hub cache."""
+    from types import SimpleNamespace
+
+    hub_cache = tmp_path / "hub"
+    monkeypatch.setattr(tv, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = hub_cache))
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
+    monkeypatch.setattr(tv, "cache_reads_authorized", lambda *a, **k: True)
+    monkeypatch.setattr(tv, "_check_tokenizer_config_needs_v5", lambda *a, **k: False)
+    monkeypatch.setattr(tv, "_config_model_types", lambda tier: frozenset({"llama"}))
+    env["repos"] = {_HUB_ID: dict(_HUB_CFG)}
+    # What the child gets when it differs from what this process read.
+    env["child_repos"] = {}
+
+    def fake_hf_json(url, hf_token):
+        repo = next(r for r in env["repos"] if f"/{r}/resolve/" in url)
+        return json.loads(json.dumps(env["repos"][repo]))
+
+    monkeypatch.setattr(tv, "_hf_json", fake_hf_json)
+    parse = tv._probe_autoconfig
+
+    def downloading_probe(target_dir, model_name, hf_token):
+        cfg = env["child_repos"].get(model_name, env["repos"][model_name])
+        if cfg is not None:
+            _write_hub_cache(hub_cache, model_name, cfg)
+        return parse(target_dir, model_name, hf_token)
+
+    monkeypatch.setattr(tv, "_probe_autoconfig", downloading_probe)
+
+    def load(repo = _HUB_ID, hf_token = None):
+        """get_transformers_tier as a new worker process runs it."""
+        for name in (
+            "_probe_tier_cache",
+            "_config_json_cache",
+            "_config_needs_510_cache",
+            "_config_needs_550_cache",
+            "_config_needs_530_cache",
+            "_config_needs_457_cache",
+        ):
+            monkeypatch.setattr(tv, name, {})
+        return tv.get_transformers_tier(repo, hf_token)
+
+    env["load"] = load
+    return env
+
+
+def test_hub_id_second_process_reuses_verdict(hub):
+    assert [hub["load"]() for _ in range(3)] == ["default"] * 3
+    assert hub["calls"] == ["default"]
+
+
+def test_hub_id_changed_config_reprobes(hub):
+    hub["load"]()
+    hub["repos"][_HUB_ID]["rope_scaling"] = {"rope_type": "llama3"}
+    assert hub["load"]() == "default"
+    assert hub["calls"] == ["default"] * 2
+
+
+def test_hub_id_default_upgrade_reprobes(hub):
+    hub["load"]()
+    hub["set_version"]("default", "5.6.0")
+    assert hub["load"]() == "default"
+    assert hub["calls"] == ["default"] * 2
+
+
+def test_other_hub_id_with_the_same_config_probes(hub):
+    hub["load"]()
+    hub["repos"]["org/copy"] = dict(_HUB_CFG)
+    assert hub["load"]("org/copy") == "default"
+    assert hub["calls"] == ["default"] * 2
+
+
+def test_hub_config_pushed_between_our_read_and_the_child_is_not_persisted(hub):
+    hub["child_repos"][_HUB_ID] = {**_HUB_CFG, "vocab_size": 7}
+    hub["load"]()
     assert not _cache_file().exists()
+    hub["child_repos"].clear()
+    hub["load"]()
+    assert hub["calls"] == ["default"] * 2
+
+
+def test_hub_config_the_child_did_not_download_is_not_persisted(hub):
+    hub["child_repos"][_HUB_ID] = None
+    hub["load"]()
+    assert not _cache_file().exists()
+
+
+def test_hub_config_that_names_another_config_file_is_not_persisted(hub):
+    hub["repos"][_HUB_ID]["configuration_files"] = ["config.5.0.0.json"]
+    hub["load"]()
+    hub["load"]()
+    assert hub["calls"] == ["default"] * 2
+    assert not _cache_file().exists()
+
+
+def test_hub_config_unread_in_this_process_probes(hub):
+    # A hub-cache copy served during an outage is not kept in memory, so it has no verdict either.
+    hub["load"]()
+    tv._config_json_cache.clear()
+    tv._probe_tier_cache.clear()
+    assert _probe(_HUB_ID) == "default"
+    assert hub["calls"] == ["default"] * 2
+
+
+@pytest.mark.parametrize("fixed_by", ["530", "550", "510"])
+def test_hub_model_type_no_tier_knows_is_not_remembered(hub, monkeypatch, fixed_by):
+    hub["repos"][_HUB_ID]["model_type"] = "brand_new"
+    hub["results"] = {t: False for t in ("default", "530", "550", "510")}
+    assert hub["load"]() == "default"
+    assert not _cache_file().exists()
+    hub["set_version"](fixed_by, "5.99.0")
+    hub["results"][fixed_by] = True
+    assert hub["load"]() == fixed_by
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "{not json",
+        "[1, 2]",
+        "",
+        lambda e: {**e, "tier": 5},
+        lambda e: {**e, "tier": "no-such-tier"},
+        lambda e: {**e, "walked": []},
+        lambda e: {**e, "walked": [[["default"], "5.5.0"]]},
+        lambda e: {**e, "walked": "default"},
+    ],
+)
+def test_damaged_store_is_ignored_for_a_hub_id(hub, damage):
+    hub["load"]()
+    path = _cache_file()
+    if callable(damage):
+        data = json.loads(path.read_text(encoding = "utf-8"))
+        damage = json.dumps({k: damage(v) for k, v in data.items()})
+    path.write_text(damage, encoding = "utf-8")
+    assert hub["load"]() == "default"
+    assert hub["calls"] == ["default"] * 2
+    assert hub["load"]() == "default"
+    assert hub["calls"] == ["default"] * 2
+
+
+def test_store_does_not_name_the_hub_repo(hub):
+    hub["load"]()
+    assert _HUB_ID not in _cache_file().read_text(encoding = "utf-8")
 
 
 def test_config_changed_during_probe_not_persisted(env, monkeypatch, tmp_path):
@@ -262,8 +413,7 @@ def test_tier_version_reads_dist_info(tmp_path):
 
 
 def test_cached_tier_whose_sidecar_is_unavailable_walks_on(env, monkeypatch, tmp_path):
-    # A damaged sidecar that cannot be repaired now (offline, rebuild lock held, latest in a
-    # worker) keeps its dist-info; a live probe skips it and settles on the next tier.
+    # A damaged, unrepairable sidecar keeps its dist-info.
     model = _model(tmp_path)
     env["results"] = {"default": False, "530": False}
     assert _probe(model) == "550"

@@ -168,8 +168,7 @@ test("a missing navigator does not cost the folder advice", () => {
 });
 
 test("the llama runtime reasons match the ones the Python and Rust sides send", () => {
-  // installed_runtime_health() returns the first three; managed.rs substitutes the fourth.
-  // Keep both sides in sync or messages fall through to "too old".
+  // Keep in sync with the Python and managed.rs reasons.
   assert.deepEqual(LLAMA_RUNTIME_REASONS, [
     "llama_runtime_dir_missing",
     "llama_runtime_payload_incomplete",

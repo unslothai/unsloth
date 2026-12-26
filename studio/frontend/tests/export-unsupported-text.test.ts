@@ -20,7 +20,6 @@ test("a Desktop Chat only install is pointed at the full install upgrade", () =>
 });
 
 test("without the Install type row the backend's message stays", () => {
-  // Web, CLI --no-torch, a terminal-started backend, or a Mac the MLX wheels skip.
   assert.equal(exportUnsupportedText("no_torch", NO_TORCH_MESSAGE, false), NO_TORCH_MESSAGE);
 });
 
@@ -35,7 +34,7 @@ test("no backend message falls back to the generic accelerator text", () => {
 });
 
 test("a successful repair drops the cached hardware verdict before the backend restarts", async () => {
-  // Hook cannot render here; order is read from source, as in repair-single-flight.test.ts.
+  // The hook cannot render here, so order is read from source.
   const hook = await readSrcAsync("hooks/use-tauri-backend.ts");
   const body = hook.slice(hook.indexOf("async function runRepair("), hook.indexOf("async function startServer()"));
   const native = body.indexOf('invoke("start_managed_repair"');

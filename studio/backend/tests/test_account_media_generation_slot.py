@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A queued image request is not an active generation: the slot holder owns progress and cancel."""
+"""A queued image request is not active: the slot holder owns progress and cancel."""
 
 from __future__ import annotations
 
@@ -76,7 +76,10 @@ class SharedEngine:
         }
 
     def generate(self, **kwargs):
+        from core.inference.generation_ticket import bind_generation_cancel
+
         cancel = threading.Event()
+        bind_generation_cancel(cancel)
         self.entered.release()
         with self.slots._generation_slot(cancel):
             self.running.set()
@@ -122,8 +125,11 @@ def test_a_queued_request_does_not_take_progress_and_cancel_from_the_active_gene
             assert hidden["yours"] is False, hidden
             assert hidden["active"] is False and hidden["step"] == 0, hidden
             assert client.post("/api/inference/images/generate/cancel").json() == {
-                "cancelled": False
+                "cancelled": True
             }
+        bob.join(20)
+        assert results["bob"].status_code == 409
+        assert not engine.stop_all.is_set()
         with client_for(ALICE) as client:
             progress = client.get("/api/inference/images/generate-progress").json()
             assert progress["active"] is True and progress["step"] == 3
@@ -139,7 +145,7 @@ def test_a_queued_request_does_not_take_progress_and_cancel_from_the_active_gene
 
 @pytest.mark.parametrize("engine", ["diffusers", "sd_cpp"])
 def test_cancel_rechecks_the_authorized_account_under_the_lock(engine):
-    """The route authorizes on the loop and cancels on an executor; a generation that finished and a successor that took the slot in between must not receive the stale cancel."""
+    """A successor that took the slot before the executor cancels must not get a stale cancel."""
     if engine == "diffusers":
         from core.inference.diffusion import DiffusionBackend
 

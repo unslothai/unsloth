@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3's Qwen3-VL vision tower computed in float32, as the reference implementation runs it.
-
-The reference feeds float32 pixels and upcasts the bf16 weights per op; transformers rounds the pixels and computes in
-bf16. ``h3_vision_float32(text_encoder)`` scopes the reference numerics to the tower for one call: float32 pixels kept
-(``offer_float32_pixels`` swaps a caller's rounded copy back), weights upcast per op with no resident copy, no TF32
-for matmuls, the reference's bf16 position-embedding sum where transformers sums in float32, and outputs returned in
-the tower's dtype so the language model is untouched. ``UNSLOTH_H3_VISION_FP32=0`` restores the bf16 tower.
-"""
+"""Runs MiniMax-H3's Qwen3-VL vision tower in float32 like the reference; UNSLOTH_H3_VISION_FP32=0 disables it."""
 
 from __future__ import annotations
 
@@ -21,7 +14,6 @@ H3_VISION_FP32_ENV = "UNSLOTH_H3_VISION_FP32"
 _WRAPPED = ("get_image_features", "get_video_features")
 _MARK = "_unsloth_h3_vision_fp32"
 
-# Process totals: tower calls in float32, per-op weight upcasts, reference position sums, float32 pixel sources used.
 STATS = {"calls": 0, "upcasts": 0, "position_sums": 0, "sources_used": 0}
 
 _SOURCES: contextvars.ContextVar = contextvars.ContextVar(
@@ -38,17 +30,15 @@ def vision_fp32_enabled() -> bool:
 
 
 def vision_pixel_dtype(default: Any) -> Any:
-    """The dtype pixels should reach the conditioner in: float32 with the switch on, else ``default``."""
     if not vision_fp32_enabled():
         return default
     import torch
-
     return torch.float32
 
 
 @contextlib.contextmanager
 def float32_pixel_sources() -> Iterator[None]:
-    """Collect the float32 pixel tensors offered during the block, for ``h3_vision_float32`` to use."""
+    """Collects tensors passed to offer_float32_pixels for h3_vision_float32 to use."""
     token = _SOURCES.set([])
     try:
         yield
@@ -57,8 +47,7 @@ def float32_pixel_sources() -> Iterator[None]:
 
 
 def offer_float32_pixels(*tensors: Any) -> None:
-    """Record float32 pixel tensors a later step may round before the vision tower. A no-op outside
-    ``float32_pixel_sources()`` or with the switch off."""
+    """No-op outside float32_pixel_sources() or with the switch off."""
     sources = _SOURCES.get()
     if sources is None or not vision_fp32_enabled():
         return
@@ -70,7 +59,7 @@ def offer_float32_pixels(*tensors: Any) -> None:
 
 
 def _float32_source(pixels: Any) -> Any:
-    """``pixels`` as float32: its offered source when ``pixels`` is exactly that source rounded, else an upcast."""
+    """Uses the offered source when pixels is exactly that source rounded, else upcasts."""
     import torch
 
     if pixels.dtype == torch.float32:
@@ -99,7 +88,6 @@ def _tower_dtype(visual: Any) -> Any:
 
 
 def _qwen3vl_model(text_encoder: Any) -> Optional[Any]:
-    """The module whose ``get_image_features`` runs the tower (``Qwen3VLModel``), or None."""
     for candidate in (getattr(text_encoder, "model", None), text_encoder):
         if candidate is None:
             continue
@@ -112,8 +100,7 @@ def _qwen3vl_model(text_encoder: Any) -> Optional[Any]:
 
 
 def reference_position_embeddings(table: Any, grid_thw: Any, side: int, merge: int) -> Any:
-    """The reference's interpolated position embeddings, in token order: bilinear (align corners) over the
-    ``side x side`` learned grid with weights rounded to the table's dtype and the four taps summed in that dtype."""
+    """Bilinear (align corners); weights are rounded to and taps summed in the table's dtype, as in the reference."""
     import torch
     import torch.nn.functional as F
 
@@ -209,7 +196,7 @@ def _float32_mode_class() -> type:
             if ours.shape != theirs.shape:
                 return None
             ours = ours.to(device = theirs.device, dtype = theirs.dtype)
-            # the same interpolation up to the reference's rounding, else a layout this code does not know
+            # A larger gap than the reference's rounding means an unknown layout, so keep theirs.
             if not bool(
                 torch.allclose(
                     ours, theirs, rtol = 2e-2, atol = 2e-2 * float(theirs.detach().abs().max())
@@ -290,7 +277,6 @@ def _mode(
 
 
 def _cast_floats(value: Any, dtype: Any) -> Any:
-    """Every float32 tensor in ``value`` (tensor, tuple, list, dict or ModelOutput) cast to ``dtype``."""
     import torch
 
     if isinstance(value, torch.Tensor):
@@ -366,8 +352,7 @@ def _float32_features(model: Any, original: Any) -> Any:
 
 @contextlib.contextmanager
 def h3_vision_float32(text_encoder: Any) -> Iterator[Optional[Any]]:
-    """Run the Qwen3-VL vision tower of ``text_encoder`` in float32 for the block. Yields the wrapped model
-    (None when the switch is off or ``text_encoder`` has no Qwen3-VL tower); nothing stays patched afterwards."""
+    """Yields the wrapped model, or None when the switch is off or there is no Qwen3-VL tower."""
     model = _qwen3vl_model(text_encoder) if vision_fp32_enabled() else None
     if model is None or getattr(model.__dict__.get("get_image_features"), _MARK, False):
         yield None

@@ -2,9 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 # See /studio/LICENSE.AGPL-3.0
-#
-# A local npm errno gets a local hint, not "registry blocked"; an EACCES on the HTTP socket
-# (FetchError) gets the "OS refused node's connection" variant.
 
 set -euo pipefail
 
@@ -39,7 +36,7 @@ _EPERM_LOG="npm ERR! code EPERM
 npm ERR! syscall rename
 npm ERR! Error: EPERM: operation not permitted, rename 'C:\\npm-cache\\_cacache\\tmp\\x'"
 
-# Real npm 10.9 output for a deny-write cache ACL: FetchError, but with a path.
+# Real npm 10.9 cache ACL error: FetchError, but with a path.
 _CACHE_ACL_LOG="npm error code EPERM
 npm error syscall mkdir
 npm error path D:\\a\\_temp\\x\\cache\\_cacache
@@ -53,7 +50,7 @@ ${_ESC}[31mnpm${_ESC}[39m ${_ESC}[31merror${_ESC}[39m syscall rename"
 _NETWORK_LOG="npm error code ENOTFOUND
 npm error network request to https://registry.npmjs.org/oxlint failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org"
 
-# Windows npm warns about EPERM during cleanup after a genuine network failure.
+# Windows npm may warn about EPERM in cleanup after a real network failure.
 _NETWORK_CLEANUP_LOG="npm warn cleanup Failed to remove some directories [
 npm warn cleanup   [Error: EPERM: operation not permitted, rmdir 'C:\\x\\node_modules\\oxlint']
 npm warn cleanup ]
@@ -66,7 +63,6 @@ npm error 403 Forbidden - GET https://registry.npmjs.org/oxlint"
 _UNRELATED_LOG="npm error code ELIFECYCLE
 npm error oxc-validator@1.0.0 postinstall script failed"
 
-# check <name> <log> <expected hint: file|socket|registry|none>
 check() {
     printf '%s\n' "$2" > "$_log_file"
     [ -n "$2" ] || : > "$_log_file"

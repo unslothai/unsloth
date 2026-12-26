@@ -3,7 +3,6 @@
 
 import type { RecipePayload } from "@/features/recipe-studio";
 
-// Templates are fetched under a same-origin CSP; small JSON files must not become data: URLs.
 const structuredOutputsJinjaUrl = new URL(
   "./structured-outputs-jinja.json?no-inline",
   import.meta.url,
@@ -32,6 +31,11 @@ const githubSupportBotUrl = new URL(
 ).href;
 const booksAndDocumentsUrl = new URL(
   "./books-and-documents.json?no-inline",
+  import.meta.url,
+).href;
+
+const productPhotosUrl = new URL(
+  "./product-photos.json?no-inline",
   import.meta.url,
 ).href;
 
@@ -165,5 +169,12 @@ export const LEARNING_RECIPES: LearningRecipeDef[] = [
     description:
       "Extract ebooks, PDFs and Office files into a text dataset for continued pretraining.",
     loadPayload: () => loadPayloadFromUrl(booksAndDocumentsUrl),
+  },
+  {
+    id: "product-photos",
+    title: "Product Photos",
+    description:
+      "Generate a product photo per row with a local image model and sampled subjects and styles.",
+    loadPayload: () => loadPayloadFromUrl(productPhotosUrl),
   },
 ];

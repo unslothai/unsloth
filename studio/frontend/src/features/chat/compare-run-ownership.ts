@@ -8,8 +8,7 @@ export type CompareRun<Model> = {
   cleanup: Promise<void> | null;
 };
 
-/** One generalized compare send; a stopped send can unwind after a newer one begins, so late
- *  callbacks check ownership before touching shared state. */
+/** A stopped send may unwind late; check ownership. */
 export class CompareRunOwnership<Model> {
   private nextId = 1;
   private activeRun: CompareRun<Model> | null = null;
@@ -114,8 +113,7 @@ export async function loadComparePaneModel(
 ): Promise<void> {
   if (model.isActive()) return;
   signal.throwIfAborted();
-  // Stopping cancels this pane's load, as stopping a shared Send does. The load is published only
-  // after its preflight, so a stop before then watches for it until a newer pane load takes over.
+  // A load shows only after preflight; watch after an early stop until a newer pane load.
   const thisLoad = ++latestPaneLoad;
   let settled = false;
   const cancel = () => {
@@ -154,8 +152,7 @@ export function registerComparePaneRunPreparer(
   };
 }
 
-// Waits out a load in flight first: until it lands, the store still names the outgoing model.
-// The preparer is read after the wait, as the one registered before it holds the old model.
+// Await loads before reading the preparer; an earlier read holds the old model.
 export async function prepareComparePaneRun(
   pairId: string | undefined,
   pane: string | undefined,

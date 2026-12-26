@@ -10,6 +10,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Row = { id: string; title: string };
 type Module = {
+  listRecommendedFolders: () => Promise<string[]>;
   getChatThread: (
     threadId: string,
     options?: { bounded?: boolean; timeoutMs?: number; signal?: AbortSignal; share?: boolean },
@@ -93,6 +94,29 @@ function harness() {
 const row: Row = { id: "t1", title: "T" };
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test("folder suggestions share only pending reads in the same session", async () => {
+  const { module, pending, auth } = harness();
+  const first = module.listRecommendedFolders();
+  const second = module.listRecommendedFolders();
+  assert.equal(pending.length, 1);
+  auth.epoch++;
+  const third = module.listRecommendedFolders();
+  assert.equal(pending.length, 2);
+  pending[0].resolve(200, { folders: ["a"] });
+  (await first).pop();
+  assert.deepEqual(await second, ["a"]);
+  const fourth = module.listRecommendedFolders();
+  assert.equal(pending.length, 2);
+  pending[1].reject(new Error("offline"));
+  await Promise.all([third, fourth].map((p) => assert.rejects(p, /offline/)));
+  const retry = module.listRecommendedFolders();
+  pending[2].resolve(200, { folders: ["b"] });
+  assert.deepEqual(await retry, ["b"]);
+  const fresh = module.listRecommendedFolders();
+  pending[3].resolve(200, { folders: [] });
+  assert.deepEqual(await fresh, []);
+});
+
 test("concurrent shared reads of one thread make one request and share its record", async () => {
   const { module, requests } = harness();
   const reads = Array.from({ length: 6 }, () => module.getChatThread("t1", { share: true }));
@@ -126,11 +150,18 @@ test("there is no TTL: a shared read after the request settled starts a new one"
 });
 
 test("a read still pending past the join window is not joined, so one stalled socket cannot hold every later reader", async () => {
-  const { module, requests } = harness();
+  const { module, requests, pending } = harness();
   const real = performance.now.bind(performance);
   const stalled = module.getChatThread("t1", { share: true });
+  const folders = module.listRecommendedFolders();
   try {
     performance.now = () => real() + 2_500;
+    const newer = module.listRecommendedFolders();
+    assert.equal(pending.length, 3);
+    pending[2].resolve(200, { folders: ["new"] });
+    pending[1].resolve(200, { folders: ["old"] });
+    assert.deepEqual(await newer, ["new"]);
+    assert.deepEqual(await folders, ["old"]);
     const later = module.getChatThread("t1", { share: true });
     assert.equal(requests().length, 2);
     const joined = module.getChatThread("t1", { share: true });

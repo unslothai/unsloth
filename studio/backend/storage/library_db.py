@@ -260,8 +260,7 @@ def update_entry(
     move: bool = False,
     fingerprint: Optional[str] = None,
 ) -> None:
-    """Write an item's overlay. ``fingerprint`` is the file a path-derived id names right now: a
-    row kept for another file at that path is dropped before the write, not carried over."""
+    """A row kept for another file at this path (by fingerprint) is dropped, not carried over."""
     conn = get_connection()
     try:
         _lock(conn)
@@ -306,8 +305,6 @@ def update_entry(
 
 
 def mark_opened(item_id: str, fingerprint: Optional[str] = None) -> None:
-    """Record that the item was just opened, for Suggested's Last activity. ``fingerprint`` is as
-    for ``update_entry``: a row kept for another file at the path is dropped, not carried over."""
     conn = get_connection()
     try:
         _lock(conn)
@@ -342,6 +339,25 @@ def reconcile_entries(adopt: list[tuple[str, str]], stale: list[tuple[str, str]]
         conn.executemany(
             "DELETE FROM library_entries WHERE item_id = ? AND fingerprint = ?",
             stale,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def copy_entries(copies: list[tuple[str, str]]) -> None:
+    if not copies:
+        return
+    conn = get_connection()
+    try:
+        conn.executemany(
+            "INSERT INTO library_entries (item_id, name, favorite, folder_id, "
+            "updated_at, opened_at) SELECT ?, name, favorite, folder_id, updated_at, opened_at "
+            "FROM library_entries WHERE item_id = ? ON CONFLICT(item_id) DO UPDATE SET "
+            "name = COALESCE(library_entries.name, excluded.name), "
+            "favorite = MAX(library_entries.favorite, excluded.favorite), "
+            "folder_id = COALESCE(library_entries.folder_id, excluded.folder_id)",
+            [(new, old) for old, new in copies],
         )
         conn.commit()
     finally:

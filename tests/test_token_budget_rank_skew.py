@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_TOKEN_BUDGET when DDP ranks need different chunk counts: a lighter rank cuts its batch at
-exact boundaries into as many chunks as the heaviest rank, so the heavy rank still splits. Gradients
-must equal the unsplit DDP step. Two CPU ranks over gloo with a real DistributedDataParallel."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -21,11 +17,10 @@ import pytest
 torch = pytest.importorskip("torch")
 dist = pytest.importorskip("torch.distributed")
 
-if not dist.is_available() or not dist.is_gloo_available() or sys.platform != "linux":
-    pytest.skip(
-        reason = "needs torch.distributed with gloo and the fork start method (Linux only)",
-        allow_module_level = True,
-    )
+_multi_process = pytest.mark.skipif(
+    not dist.is_available() or not dist.is_gloo_available() or sys.platform != "linux",
+    reason = "needs torch.distributed with gloo and the fork start method (Linux only)",
+)
 
 _PATH = Path(__file__).resolve().parents[1] / "unsloth" / "utils" / "token_budget.py"
 _spec = importlib.util.spec_from_file_location("_unsloth_token_budget_skew", _PATH)
@@ -81,12 +76,14 @@ def _rows(rows, width, seed):
 
 
 _CASES = {
-    # rank 0 needs 2 chunks; rank 1 fits the budget but can be cut in 2 at a sequence boundary.
+    # Rank 1 fits the budget but can be cut in 2 at a sequence boundary.
     "packed": ([4096, 4096], [1024, 1024, 1024]),
-    # rank 0 needs 2 chunks of 2 rows; rank 1 has 2 rows that fit in one chunk.
+    # Rank 1's 2 rows fit in one chunk, while rank 0 needs 2 chunks.
     "rows": ((4, 2048), (2, 2048)),
-    # rank 1 is one sequence and cannot be cut, so every rank runs the step whole as before.
+    # Rank 1 is one uncuttable sequence, so every rank runs the step whole.
     "uncuttable": ([4096, 4096], [3072]),
+    # Both ranks fit, so neither looks for cut points.
+    "fits": ([2048, 2048], [1024, 1024, 1024]),
 }
 
 
@@ -109,6 +106,15 @@ def _worker(rank, init_file, case, queue):
         num_items = torch.tensor(local)
         dist.all_reduce(num_items)
         num_items = int(num_items)
+
+        atoms_calls = []
+        padding_free_atoms = tb._padding_free_atoms
+
+        def counted_atoms(*args, **kwargs):
+            atoms_calls.append(1)
+            return padding_free_atoms(*args, **kwargs)
+
+        tb._padding_free_atoms = counted_atoms
 
         def run(budget):
             model = torch.nn.parallel.DistributedDataParallel(_TinyLM())
@@ -147,7 +153,9 @@ def _worker(rank, init_file, case, queue):
             return float(loss), grads, seen, getattr(trainer, "_unsloth_token_budget_splits", 0)
 
         ref_loss, ref_grads, ref_seen, _ = run(0)
+        del atoms_calls[:]
         loss, grads, seen, splits = run(_BUDGET)
+        tb._padding_free_atoms = padding_free_atoms
         max_diff = max(float((a - b).abs().max()) for a, b in zip(ref_grads, grads))
         queue.put(
             (
@@ -159,6 +167,7 @@ def _worker(rank, init_file, case, queue):
                     "ref_seen": ref_seen,
                     "seen": seen,
                     "splits": splits,
+                    "atoms_calls": len(atoms_calls),
                 },
             )
         )
@@ -191,22 +200,21 @@ def _run(case):
     return results
 
 
+@_multi_process
 @pytest.mark.parametrize("case", ["packed", "rows"])
 def test_lighter_rank_cuts_to_the_heaviest_ranks_chunk_count(case):
     results = _run(case)
     for rank, result in results.items():
-        # Unsplit reference: one forward per rank, the heaviest holding 8192 tokens.
         assert len(result["ref_seen"]) == 1
-        # Split: both ranks run the same number of chunks, none over the budget.
         assert result["splits"] == 1, (rank, result)
         assert len(result["seen"]) == 2, (rank, result)
         assert max(result["seen"]) <= _BUDGET, (rank, result)
         assert sum(result["seen"]) == result["ref_seen"][0]
-        # Same loss and DDP-averaged gradients as the unsplit step.
         assert result["loss"] == pytest.approx(result["ref_loss"], rel = 1e-5)
         assert result["max_grad_diff"] < 1e-6, (rank, result)
 
 
+@_multi_process
 def test_ranks_that_cannot_reach_the_same_count_run_whole():
     results = _run("uncuttable")
     for result in results.values():
@@ -260,3 +268,39 @@ def test_per_token_label_vectors_cut_only_where_every_entry_is_masked():
     batch["labels"][0, 2048, 1] = 7
     chunks = tb.split_batch_by_token_budget(batch, 4096)
     assert [c["input_ids"].shape[1] for c in chunks] == [4096, 2048]
+
+
+@_multi_process
+def test_packed_batches_that_fit_on_every_rank_skip_the_cut_point_device_reads():
+    # Cut points need device reads, so no rank should pay for them when every rank fits.
+    results = _run("fits")
+    for rank, result in results.items():
+        assert result["splits"] == 0, (rank, result)
+        assert result["seen"] == result["ref_seen"]
+        assert result["atoms_calls"] == 0, (rank, result)
+
+
+def test_padding_zeros_in_position_ids_are_not_sequence_starts():
+    # Repeated position 0 padding must not become sequences, else a cut yields an all-padding chunk.
+    real = [4, 4]
+    pad = 16
+    total = sum(real) + pad
+    input_ids = torch.randint(1, 30, (1, total), generator = torch.Generator().manual_seed(0))
+    position_ids = torch.cat([torch.arange(s) for s in real] + [torch.zeros(pad, dtype = torch.long)])
+    attention_mask = torch.ones(1, total, dtype = torch.long)
+    attention_mask[0, sum(real) :] = 0
+    labels = input_ids.masked_fill(attention_mask == 0, -100)
+    labels[0, [0, 4]] = -100
+    batch = {
+        "input_ids": input_ids,
+        "labels": labels,
+        "attention_mask": attention_mask,
+        "position_ids": position_ids.unsqueeze(0),
+    }
+    plan = tb._budget_plan(batch, _BUDGET, whole = True)
+    assert len(plan[1]) == len(real)
+    chunks = tb._plan_chunks(batch, tb._equalize_plan(plan, 2))
+    assert [c["input_ids"].shape[1] for c in chunks] == [4, 20]
+    assert all(int(c["attention_mask"].sum()) > 0 for c in chunks)
+    for key in batch:
+        assert torch.equal(torch.cat([c[key] for c in chunks], dim = 1), batch[key])

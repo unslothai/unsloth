@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The Hub page changes only via the publish PATCH, so the sync step must fail if the page is stale."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ def test_the_hub_readme_describes_the_shipped_images():
         "UNSLOTH_STUDIO_PASSWORD",
     ):
         assert needle in text, f"the Hub README no longer mentions {needle!r}"
-    # old-image conventions are invalid; Studio writes generated passwords to a file
     for stale in (
         "USER_PASSWORD",
         "/workspace/work",
@@ -60,7 +57,6 @@ def test_the_hub_readme_runs_a_script_in_the_mounted_dir():
 
 
 def test_the_hub_readme_explains_the_studio_volume():
-    """the Studio volume keeps data, not code, with migration, rollback, and `docker rm` limits."""
     text = HUB_README.read_text(encoding = "utf-8")
     for needle in (
         "-v unsloth-studio:/opt/unsloth-studio",
@@ -135,7 +131,7 @@ def test_the_toolkit_installer_ends_with_the_hub_quick_start():
 
 
 def _docker_sections(text: str) -> list[str]:
-    """Returns every Docker section: the one with the run command is not always the first."""
+    """The Docker section with the run command is not always the first."""
     sections = []
     start = text.find("#### Docker")
     while start >= 0:
@@ -156,8 +152,7 @@ def test_the_repo_readme_run_command_matches_the_image():
         f"them together; a second unpinned run command is how the README goes stale."
     )
     section = running[0]
-    # The run command starts `latest` (Studio). Notebook-only users need `core`, and this
-    # section is the only place the README tells them it exists.
+    # Notebook-only users need `core`, and only this README section tells them it exists.
     assert "unsloth/unsloth:core" in section, (
         "the README Docker section that runs the image no longer names the `unsloth/unsloth:core` "
         "tag; keep a pointer to it for notebook-only users"
@@ -206,8 +201,7 @@ def _run_sync(
     (bin_dir / "curl").write_text(
         "#!/usr/bin/env bash\n"
         f"printf '%s\\n' \"$*\" >> {log}\n"
-        # The token request body is sent on stdin (--data-binary @-), so log it from there;
-        # only read stdin when that flag is present, since cat would hang.
+        # The token body arrives on stdin; read it only with that flag, since cat would hang.
         f"case \"$*\" in *'--data-binary @-'*) cat >> {log} ;; esac\n"
         'case "$*" in\n'
         f'  *auth/token*) printf \'{{"access_token": "{token}"}}\' ;;\n'
@@ -229,7 +223,7 @@ def _run_sync(
     env["PATH"] = f"{bin_dir}{os.pathsep}" + env["PATH"]
     env["REGISTRY_USERNAME"] = "unsloth"
     env["IMAGE_NAME"] = "unsloth/unsloth"
-    # Bind the step's env: too; expand only the expected secret so a wrong name fails.
+    # Expand only the expected secret, so a wrong secret name fails.
     for name, value in (step.get("env") or {}).items():
         env[name] = re.sub(r"\$\{\{\s*secrets\.DOCKER_API_KEY\s*\}\}", secret, str(value))
         assert "${{" not in env[name], (
@@ -260,7 +254,7 @@ def test_the_sync_patches_the_readme_and_confirms_it(sync_job: dict, tmp_path: P
 
 
 def test_the_sync_never_touches_the_legacy_repository_route(sync_job: dict, tmp_path: Path):
-    """Docker Hub rejects org access tokens on legacy /v2/repositories, so sync uses the namespace route."""
+    """Docker Hub rejects org access tokens on legacy /v2/repositories."""
     step = sync_job["steps"][-1]
     _, log = _run_sync(step, tmp_path, live_after_patch = HUB_README.read_text(encoding = "utf-8"))
     assert "/v2/repositories/" not in log
@@ -268,8 +262,6 @@ def test_the_sync_never_touches_the_legacy_repository_route(sync_job: dict, tmp_
 
 
 def test_the_sync_fails_when_the_page_did_not_change(sync_job: dict, tmp_path: Path):
-    """A 200 from PATCH is not proof. The page is read back and compared, so a token
-    without description rights cannot leave the job green and the page stale."""
     step = sync_job["steps"][-1]
     res, _ = _run_sync(step, tmp_path, live_after_patch = "# the old page")
     assert res.returncode != 0, "the sync reported success while the page stayed stale"
@@ -297,13 +289,12 @@ def test_the_hub_readme_matches_what_each_image_ships():
 
 
 def test_both_images_declare_both_licenses():
-    """metadata-action labels both images Apache-2.0, but they carry Studio's AGPL-3.0 code."""
     text = WORKFLOW.read_text(encoding = "utf-8")
     assert text.count("org.opencontainers.image.licenses=Apache-2.0 AND AGPL-3.0-only") == 2
 
 
 def test_the_studio_image_does_not_ship_the_uv_download_cache():
-    """install.sh's uv cache sits under the Studio home, which /root/.cache never reached: ~9 GB baked into :latest."""
+    """The uv cache sits under the Studio home, which cleaning /root/.cache never reaches."""
     body = (REPO_ROOT / "docker" / "Dockerfile.studio").read_text(encoding = "utf-8")
     assert "rm -rf" in body
     cleanup = body[body.index("rm -rf") :]

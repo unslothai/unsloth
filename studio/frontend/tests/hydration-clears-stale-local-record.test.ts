@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Hydration must be able to CLEAR a local record: a merge that comes out default IS the clear,
-// and quick select reads the record via resolveInitialConfig without opening the panel.
+// A merge that comes out default is the clear, so hydration must be able to persist it.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -117,14 +116,12 @@ test("the hydration write is not gated on the merge being non-default", () => {
 });
 
 test("a hydration write can fail, and says so in its return rather than throwing", () => {
-  // savePerModelConfig returns false (never throws) for a full store or a newer-build record.
   savePerModelConfig(MODEL, VARIANT, {
     ...DEFAULT_PER_MODEL_CONFIG,
     llamaExtraArgs: ["--flash-attn"],
   });
   const original = storage.setItem;
   storage.setItem = () => {
-    // What a browser raises at the quota, and Safari in private mode on any write.
     throw new DOMException("QuotaExceededError", "QuotaExceededError");
   };
   try {
@@ -145,7 +142,6 @@ test("a hydration write can fail, and says so in its return rather than throwing
 });
 
 test("hydration does not mark itself saved when the write failed", () => {
-  // A failed write must stay a pending change so Save and its error toast remain in reach.
   const src = readSrc("features/model-picker/components/model-config-page.tsx").replace(/\s+/g, " ");
 
   assert.match(
@@ -155,7 +151,6 @@ test("hydration does not mark itself saved when the write failed", () => {
 });
 
 test("hydration propagates what its own write evicted", () => {
-  // savePerModelConfig silently evicts to stay within 500 entries / 1 MiB; clear the evicted.
   const src = readSrc("features/model-picker/components/model-config-page.tsx").replace(/\s+/g, " ");
 
   assert.match(
@@ -182,7 +177,7 @@ test("hydration keeps a moved context pin in one field", () => {
   assert.equal(back.customContextLength, null);
   assert.equal(back.maxSeqLength, 8192);
 
-  // A row stating no pin falls back to this browser's, or opening the panel deletes it.
+  // A row with no pin uses this browser's, or opening the panel deletes it.
   const kept = fromApiOverride({}, legacy as any);
   assert.equal(kept.maxSeqLength, 8192);
 });

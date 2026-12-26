@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Install the optional S3 SDK when an S3 dataset is first requested."""
-
 import importlib
 from importlib.metadata import distributions
 import logging
@@ -20,7 +18,7 @@ from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.utils import hf_env_offline
 
 INSTALL_COMMAND = 'python -m pip install "unsloth[s3]"'
-# Studio venvs are created by uv without pip, so also name the uv spelling.
+# uv-created Studio venvs lack pip, so also name the uv spelling.
 S3_INSTALL_MESSAGE = (
     "S3 dataset loading requires boto3. Install it in the Unsloth environment with: "
     f'{INSTALL_COMMAND} (or: uv pip install --python "{sys.executable}" "unsloth[s3]")'
@@ -64,7 +62,7 @@ class S3DependencyUnavailable(RuntimeError):
 
 
 def _find_uv():
-    # Desktop GUI launches can start with a minimal PATH, and the pip fallback needs a pip the venv lacks.
+    # GUI launches may have a minimal PATH, and the venv lacks pip for the fallback.
     try:
         from utils.mlx_repair import _uv_executable
         return _uv_executable()
@@ -84,9 +82,7 @@ def _import_sdk():
 
 
 def ensure_boto3():
-    """Reuses an installed boto3 or installs it without upgrading shared packages; call from a
-    worker thread when used by an async route, as the installer runs in a subprocess targeting
-    this interpreter."""
+    """Call from a worker thread in async routes: the installer blocks."""
     sdk = _import_sdk()
     if sdk is not None:
         return sdk
@@ -107,7 +103,7 @@ def ensure_boto3():
             f"S3 SDK is not installed and offline mode is enabled. {S3_INSTALL_MESSAGE}"
         )
     try:
-        # Includes lock contention: the UI's training-start request times out at 60 s.
+        # Includes lock wait: the UI's training-start request times out at 60 s.
         deadline = time.monotonic() + 40
         with FileLock(str(Path(sys.prefix) / ".unsloth-s3-install.lock"), timeout = 40):
             importlib.invalidate_caches()

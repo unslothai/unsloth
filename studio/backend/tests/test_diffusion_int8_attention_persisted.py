@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 attention card verdicts and race floors persist across processes; sink decisions stay per load. CPU-only fakes."""
-
 from __future__ import annotations
 
 import contextlib
@@ -66,7 +64,7 @@ def test_a_second_process_reuses_the_verdict_without_probing(machine):
     assert first["ok"] and len(machine["checks"]) == 1 and not machine["warmed"]
     machine["new_process"]()
     second = _verdict()
-    assert machine["checks"] == [(8, 128, True, "cuda")]  # no second check, no second race
+    assert machine["checks"] == [(8, 128, True, "cuda")]
     assert second["persisted"] and second["min_tokens"] == 0
     assert second["ms"] == PASS["ms"]
     assert (0, 128, "torch.bfloat16", "cuda") in I._VERIFIED
@@ -149,11 +147,11 @@ def test_the_switch_turns_persistence_off(machine, monkeypatch):
 def test_long_and_mid_races_persist_but_an_out_of_memory_loss_does_not(machine, monkeypatch):
     timed = []
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         timed.append(1)
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
@@ -161,36 +159,34 @@ def test_long_and_mid_races_persist_but_an_out_of_memory_loss_does_not(machine, 
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
     assert len(timed) == 1
 
-    def oom(fns, rounds = 5):
+    def oom(fns, burst = True):
         raise torch.OutOfMemoryError("CUDA out of memory")
 
-    monkeypatch.setattr(I, "_median_ms", oom)
+    monkeypatch.setattr(I, "_race_ms", oom)
     assert not D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 8192)
     machine["new_process"]()
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 8192)
     assert len(timed) == 2
 
 
 def test_a_transient_out_of_memory_race_is_retried_and_never_cached(machine, monkeypatch):
-    # the family race (H3 at 16384 tokens): one OOM, then memory is back
     timed = []
     script = {"ooms": 1}
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         if script["ooms"]:
             script["ooms"] -= 1
             raise torch.OutOfMemoryError("CUDA out of memory")
         timed.append(1)
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
-    # retried within the call: the second probe wins
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
     assert len(timed) == 1
-    # two OOMs in a row lose this call only: the same process races again on the next load
+    # Two OOMs in a row lose only this call; the next load races again.
     script["ooms"] = 2
     assert not D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 8192)
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 8192)
@@ -215,7 +211,6 @@ def _plan(decision):
 
 
 def test_a_sink_decision_is_raced_again_for_every_load(machine, monkeypatch):
-    """Sink race verdicts are per load: never reused across processes or after forget_plans."""
     monkeypatch.setattr(I, "_outside_capture", lambda: contextlib.nullcontext(True))
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(I, "_GRAPHED", [False])
@@ -251,8 +246,6 @@ def test_a_sink_decision_is_raced_again_for_every_load(machine, monkeypatch):
 
 
 def test_a_load_that_kept_the_sink_path_for_its_first_render_persists_nothing(machine, monkeypatch):
-    """The first-render rule keeps the sink path where a used call clipped, yet the verdict stays per load: nothing
-    reaches the probe cache, and the next load (and the next process) races again."""
     monkeypatch.setattr(I, "_outside_capture", lambda: contextlib.nullcontext(True))
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(I, "_GRAPHED", [False])
@@ -347,9 +340,7 @@ def test_a_strided_cudnn_incumbent_has_its_own_verdict(machine):
     I.verdict("cuda:0", torch.bfloat16, 8, 128, None, plain)
     machine["new_process"]()
     I.verdict("cuda:0", torch.bfloat16, 8, 128, None, strided)
-    assert (
-        len(machine["checks"]) == 2
-    )  # the plain cuDNN verdict is not reused for the strided incumbent
+    assert len(machine["checks"]) == 2
 
 
 def test_the_strided_incumbent_source_is_part_of_the_key():
@@ -416,12 +407,11 @@ def test_an_entry_under_another_fingerprint_is_not_reused(machine):
 
 
 def test_a_long_race_is_keyed_by_the_implementation_that_served_it(machine, monkeypatch):
-    """Race floors are keyed by the serving implementation (CUDA vs its Triton fallback)."""
     timed = []
     serving = {"impl": "triton"}
     monkeypatch.setattr(I, "implementation", lambda index, hd: serving["impl"])
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         timed.append(serving["impl"])
         return (
             {"incumbent": 10.0, "int8": 5.0}
@@ -429,7 +419,7 @@ def test_a_long_race_is_keyed_by_the_implementation_that_served_it(machine, monk
             else {"incumbent": 5.0, "int8": 10.0}
         )
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     assert not D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)

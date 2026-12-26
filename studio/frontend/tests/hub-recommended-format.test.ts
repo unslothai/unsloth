@@ -73,7 +73,7 @@ test("Recommended browsing needs 10 likes on Unsloth's own checkpoints and none 
   assert.equal(hasRecommendedCheckpointLikes(fp8), false);
   assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 9 }), false);
   assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 10 }), true);
-  // Safetensors repo cross-tagged "gguf" for a stray .gguf file (Nemotron-3.5-Bolt-74B-A9B).
+  // A safetensors repo may be cross-tagged "gguf" for a stray .gguf file.
   const crossTagged = {
     id: "unsloth/NVIDIA-Nemotron-3.5-Bolt-74B-A9B",
     isGguf: true,
@@ -108,7 +108,6 @@ test("Recommended browsing needs 10 likes on Unsloth's own checkpoints and none 
 });
 
 test("image and video models skip the likes rules and list full-precision checkpoints", async () => {
-  // FLUX.3 klein: a 23-like GGUF with no provider logo, and its BF16 diffusers repo.
   const fluxBf16 = { id: "unsloth/flux-3-image-klein", isGguf: false };
   assert.equal(matchesRecommendedDiffusion(fluxBf16, []), true);
   assert.equal(matchesRecommended(fluxBf16, []), false);
@@ -187,7 +186,6 @@ test("the chat picker lists FP8 / NVFP4 checkpoints the GPU runs, whatever their
   const picker = await readSrcAsync(
     "features/model-picker/components/model-selector/pickers.tsx",
   );
-  // Past the runtime gate, the GGUF-only rule, the FP8 name filter and the fit filter.
   assert.match(picker, /matchesTask: chatSupportedCheckpointQuant\(r\)/);
   // Only the quant-method check is waived: an FP8 image model is still not a chat model.
   assert.match(
@@ -206,7 +204,6 @@ test("the chat picker lists FP8 / NVFP4 checkpoints the GPU runs, whatever their
     picker.match(/runsCheckpointQuant\(\{ id \}\) \|\| !\/-FP8/g)?.length,
     2,
   );
-  // The curated-search fit gate waives size for them too.
   assert.match(
     picker,
     /cachedIdFor\(id\) !== null \|\|\s*runsCheckpointQuant\(\{ id \}\) \|\|[\s\S]{0,120}?searchRowFits\(\{\s*id\b/,
@@ -380,11 +377,28 @@ test("the picker's MLX filter lists MLX where it cannot run, and picking one dow
   );
   assert.match(
     picker,
-    /requestStart\(\{\s*kind: "model",\s*repoId: row\.id,\s*variant: null,[\s\S]{0,120}callerToast: \{ title: `Downloading \$\{row\.label\}`, description: note \}/,
+    /requestStart\(\{\s*kind: "model",\s*repoId: row\.id,\s*variant: null,[\s\S]{0,120}callerToast: \{\s*title: t\("composerModelPicker\.toasts\.downloading", \{ model: row\.label \}\),\s*description: note,\s*\}/,
   );
   assert.doesNotMatch(picker, /This model needs a Mac/);
   assert.match(
     picker,
     /const downloads =\s*\(row\.kind === "hub" && !row\.onDevice\) \|\|\s*\(row\.kind === "cached" && row\.partial === true\);\s*if \(!downloads\) \{\s*toast\.info/,
   );
+});
+
+test("Recommended's like thresholds weigh ModelScope's lower counts up to Hugging Face's", async () => {
+  const { setHfEndpoints, resetHfEndpoints } = await import("../src/lib/hf-endpoint.ts");
+  const { recommendedLikes } = await import("../src/features/hub/lib/format-filters.ts");
+  const checkpoint = { id: "unsloth/Qwen3.6-27B-FP8", isGguf: false, likes: 6 };
+  try {
+    assert.equal(recommendedLikes(6), 6);
+    assert.equal(hasRecommendedCheckpointLikes(checkpoint), false);
+    setHfEndpoints("http://127.0.0.1:1/api/hub/modelscope", null, "modelscope");
+    assert.equal(recommendedLikes(6), 48);
+    assert.equal(recommendedLikes(undefined), 0);
+    assert.equal(hasRecommendedCheckpointLikes(checkpoint), true);
+    assert.equal(hasRecommendedCheckpointLikes({ ...checkpoint, likes: 1 }), false);
+  } finally {
+    resetHfEndpoints();
+  }
 });

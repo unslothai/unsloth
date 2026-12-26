@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The grad-layout wrapper must skip DTensor outputs (context_parallel), else the backward copy
-raises "aten.copy_.default got mixed torch.Tensor and DTensor"."""
+"""The grad-layout wrapper must skip DTensor outputs, else the backward copy raises."""
 
 import json
 import os
@@ -12,7 +11,7 @@ import textwrap
 
 import pytest
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
 
@@ -92,5 +91,4 @@ def test_context_parallel_sdpa_backward_with_the_grad_layout_wrapper():
     line = [x for x in r.stdout.splitlines() if x.startswith("PROBE_RESULT ")]
     assert line, f"probe crashed (rc {r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}"
     res = json.loads(line[-1][len("PROBE_RESULT ") :])
-    # One rank: context parallel attention is the plain attention, gradients equal.
     assert all(isinstance(v, float) and v == 0.0 for v in res.values()), res

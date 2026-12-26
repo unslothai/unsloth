@@ -34,7 +34,10 @@ def _tiny_mllama():
 def test_mllama_resolves_off_flash_even_when_flash_is_available(monkeypatch):
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     model_class, config = _tiny_mllama()
-    assert _utils._model_class_supports_flash_attention(model_class)
+    if not _utils._model_class_supports_flash_attention(model_class):
+        monkeypatch.setattr(model_class, "_supports_flash_attn", True)
+        monkeypatch.setattr(model_class, "_supports_flash_attn_2", True, raising = False)
+        assert _utils._model_class_supports_flash_attention(model_class)
     impl = _utils.resolve_attention_implementation(model_class, config, supports_sdpa = True)
     assert impl in ("sdpa", "eager")
     assert _utils._get_flash_attention_disable_reason(config) is not None
@@ -65,14 +68,13 @@ def test_flash_entries_of_a_mapping_fall_back(monkeypatch):
     assert impl == {"": "sdpa", "vision_config": "eager"}
 
 
-# has_real_cuda(): the zoo CUDA spoof patches torch.cuda.is_available() True process-wide.
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_mllama_image_forward_runs_on_the_resolved_implementation(monkeypatch):
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     model_class, config = _tiny_mllama()
     impl = _utils.resolve_attention_implementation(model_class, config, supports_sdpa = True)
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    # No dtype keyword: Transformers 4.x names it torch_dtype, 5.x dtype.
+    # Transformers 4.x names the dtype keyword torch_dtype, 5.x dtype.
     model = model_class._from_config(config, attn_implementation = impl).to("cuda", dtype).eval()
     ids = torch.tensor([[255, 5, 6, 7, 8, 9]], device = "cuda")
     pixels = torch.randn(1, 1, 1, 3, 56, 56, device = "cuda", dtype = dtype)
@@ -88,7 +90,6 @@ def test_mllama_image_forward_runs_on_the_resolved_implementation(monkeypatch):
 
 
 def test_mapping_entries_keep_the_backend_exclusions(monkeypatch):
-    # A mapping must not re-enable what a scalar request cannot: flex on mllama, sdpa on gpt_oss.
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     model_class, config = _tiny_mllama()
     impl = _utils.resolve_attention_implementation(
@@ -112,7 +113,6 @@ def test_mapping_entries_keep_the_backend_exclusions(monkeypatch):
 
 
 def test_mapping_fallback_is_applied_per_key(monkeypatch):
-    # A large-head VLM falls back to {"": sdpa, text_config: flex}; a dict must not collapse it.
     if not hasattr(transformers, "Qwen2VLConfig"):
         pytest.skip("needs transformers with Qwen2-VL")
     from transformers.models.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration

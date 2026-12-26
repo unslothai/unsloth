@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No app deps so it stays testable; the request lives in diffusion-gguf-filename.ts.
-
-/** Loose so an older response still resolves. */
 export interface GgufFilenameCandidate {
   filename?: unknown;
   quant?: unknown;
@@ -17,7 +14,6 @@ function asName(value: unknown): string | null {
 export const isGgufName = (value: string): boolean =>
   value.toLowerCase().endsWith(".gguf");
 
-/** A label is not a filename. Null when ambiguous, so the caller keeps its prompt. */
 export function pickGgufFilename(
   variants: readonly GgufFilenameCandidate[],
   quant?: string | null,
@@ -36,14 +32,13 @@ export function pickGgufFilename(
   });
   const wanted = quant?.trim() || null;
 
-  // Honour an unlisted filename: a failed listing must not lose the caller's.
   if (wanted && isGgufName(wanted)) {
     const match = listed.find(
       (v) => v.filename.toLowerCase() === wanted.toLowerCase(),
     );
     return match?.filename ?? wanted;
   }
-  // Downloaded first (a remote sibling can share the label), and before fallbacks so a stale label prompts.
+  // Labels can repeat; a stale label must return null, not reach the fallbacks.
   if (wanted) {
     const byLabel = listed.filter(
       (v) => v.quant?.toLowerCase() === wanted.toLowerCase(),

@@ -80,8 +80,7 @@ export async function showRunResult({
   "refreshGallery" | "selectClip" | "setFallbackClip" | "setSelectedId"
 >): Promise<void> {
   warnIgnoredOptions(response.ignored_options, response.model);
-  // An edit whose output was not saved returns only its source clip: play the inline audio.
-  // Other runs name their clips by role (variation, edit, a stem): the first one is the result.
+  // An unsaved edit returns only its source clip, so play the inline audio.
   const clip =
     response.clips.find((item) => item.role === "output") ??
     (workflow === "edit" ? undefined : response.clips[0]);
@@ -93,7 +92,7 @@ export async function showRunResult({
       selectClip(listed.id);
       return;
     }
-    // Saved, but this refresh missed it: play the saved file until a later refresh lists it.
+    // Saved but missed by this refresh: play the saved file.
     try {
       const blob = await fetchAudioBlob(clip.url);
       setFallbackClip({
@@ -121,7 +120,6 @@ export async function showRunResult({
   }
 }
 
-/** Mirrors useSpeechGeneration's flow so Stop, phases and errors behave the same. */
 export function useCloneGeneration({
   status,
   busy,
@@ -167,7 +165,7 @@ export function useCloneGeneration({
     sttRepo: string | null;
     /** The STT model is on disk, so transcribing never starts a download. */
     sttReady: boolean;
-    /** Audio is the visible tab and Clone its page: auto-transcribe runs only then. */
+    /** True only while Audio is the visible tab and Clone its page; auto-transcribe runs only then. */
     onClonePage: boolean;
   }) {
   const reference = useAudioCloneStore((state) => state.reference);
@@ -194,7 +192,7 @@ export function useCloneGeneration({
     onText: (next, source) =>
       useAudioCloneStore.getState().applyTranscript(source, next),
   });
-  // Holds the page busy like the Transcribe page does, so Generate and model swaps wait for the STT run.
+  // Marks the page busy so Generate and model swaps wait for STT.
   const transcribeReference = useCallback(
     async (source: AudioSourceSelection | null) => {
       if (!source || busyRef.current) return;
@@ -272,7 +270,6 @@ export function useCloneGeneration({
     [audioOptionSpecs, claimedOptions],
   );
   const transcriptField = referenceTextField(toolContext, toolRequest.patch);
-  // Strict models that read no language (F5, CosyVoice3) get none.
   const languageShown = readsRequestInput(toolContext, "language");
 
   const [now, setNow] = useState(() => Date.now());
@@ -289,14 +286,13 @@ export function useCloneGeneration({
   const referenceBusy =
     referenceStatus.phase === "uploading" ||
     referenceStatus.phase === "recording";
-  // A model that needs the clip's words transcribes each new reference once by itself.
   const autoTranscribed = useRef<string | null>(null);
   const transcribeOnce = transcriber.transcribe;
   useEffect(() => {
     if (
       !onClonePage ||
       !reference ||
-      // A busy page would refuse the run; try again once it settles.
+      // A busy page would refuse the run; retry once it settles.
       busy !== null ||
       !shouldAutoTranscribeReference({
         mode: transcriptField,
@@ -339,7 +335,7 @@ export function useCloneGeneration({
     label: "Add reference audio",
     onClick: () => referenceHandle.current?.focus(),
   };
-  // Model blockers (none loaded, cannot clone) are the host's and come first.
+  // Model blockers are the host's and come first.
   const blockerActions: Record<string, GenerateBlocker["actions"]> = {
     reference: [addReference],
     "reference-error": [addReference],
@@ -434,7 +430,7 @@ export function useCloneGeneration({
         setFallbackClip,
         setSelectedId,
       });
-      // The run can restart audio.cpp under another task (Chatterbox: clon after vc).
+      // The run can restart audio.cpp under another task.
       await refreshStatus();
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -444,7 +440,7 @@ export function useCloneGeneration({
           error instanceof AudioApiError &&
           error.status === 404 &&
           state.reference.kind === "input" &&
-          // With an emotion clip too, the 404 may be that clip's: keep the server's message.
+          // With an emotion clip, the 404 may be for that clip.
           !patch.inputs?.emotion;
         if (expired) {
           setExpiredReferenceId(state.reference.id);
@@ -455,11 +451,10 @@ export function useCloneGeneration({
           : error instanceof Error
             ? error.message
             : "Voice cloning failed.";
-        // Kept under Generate so the reason outlives the toast; expiry is already on the card.
         setGenerationError(message);
         if (!expired) toast.error(message);
       }
-      // Also after Stop: the run may already have restarted audio.cpp under another task.
+      // After Stop too: the run may already have restarted audio.cpp.
       await refreshStatus();
     } finally {
       generateAbort.current = null;

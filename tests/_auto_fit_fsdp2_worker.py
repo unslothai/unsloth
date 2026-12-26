@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One gloo rank for test_auto_fit_fsdp2_gloo.py: the in-backward optimizer step on a fully_shard model."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STEPS = 5
 LR = 1e-2
-MAX_NORM = 0.05  # well under this model's gradient norm: clipping engages on every step
+MAX_NORM = 0.05  # Small enough that clipping engages on every step.
 LAYERS = 3
 
 
@@ -26,7 +25,6 @@ def load_auto_fit():
 
 
 def fsdp_group_sizes(model):
-    """Parameters per fully_shard group, read from FSDP2's own state."""
     sizes = []
     for module in model.modules():
         get_state = getattr(module, "_get_fsdp_state", None)
@@ -59,7 +57,7 @@ def tiny_llama():
 
 
 def batches(world, micro = 1):
-    """STEPS x micro micro-batches per rank: [rank][step][micro] -> input ids (2 x 8)."""
+    """[rank][step][micro] -> input ids (2 x 8)."""
     import torch
 
     g = torch.Generator().manual_seed(1)
@@ -79,7 +77,7 @@ def shard(model, mp = False):
         )
     for layer in model.model.layers:
         fully_shard(layer, **kwargs)
-    fully_shard(model, **kwargs)  # root group: embeddings, final norm, lm_head
+    fully_shard(model, **kwargs)
     return model
 
 
@@ -96,7 +94,6 @@ def full_state(model):
 
 
 def _group_of(name):
-    """The FSDP2 group a parameter is reduced with, in reduce order (last layer first, the root group last)."""
     for i in range(LAYERS):
         if f"layers.{i}." in name:
             return LAYERS - 1 - i
@@ -104,9 +101,7 @@ def _group_of(name):
 
 
 def reference(data, ga, clip, calibrate):
-    """Single process over the whole global batch (FSDP2 averages over ranks, each rank's loss a mean over the same
-    number of tokens). Clipping applies auto_fit's rule per FSDP2 group, in reduce order, in float64: S = this step's
-    squares so far, P = the previous step's squares of the same tensors, T = the previous total."""
+    """Clips per FSDP2 group in reduce order with auto_fit's rule, in float64."""
     import torch
 
     model = tiny_llama()
@@ -160,11 +155,7 @@ def fsdp_arm(
     sync = "no_sync",
     mp = False,
 ):
-    """mode 'standard' (FSDP2 + optimizer.step(), exact global clip), 'in_backward', 'in_backward_unarmed' (hooks
-    inactive, as when FSDP2 skips them under compiled autograd) or 'in_backward_swap' (the optimizer is built over the
-    unsharded model and its parameters swapped for the shards afterwards, as accelerate's FSDP2 prepare does). sync
-    'no_sync' sets set_requires_gradient_sync(False) on all but the last micro-batch (accelerate / HF Trainer);
-    'every' reduces every micro-batch and gates the step with sync_gate (Unsloth's native GA mode 'each')."""
+    """in_backward_unarmed: hooks inactive, as FSDP2 skips them under compiled autograd."""
     import torch
 
     if mode == "in_backward_swap":
@@ -187,8 +178,7 @@ def fsdp_arm(
             **kwargs,
         )
         if ga > 1 and clip and clip != "per_tensor":
-            # As the trainer path: a multi-micro-batch step cannot be measured twice, so the first step (every
-            # step for exact) is stepped at optimizer.step() with the exact norm.
+            # GA cannot measure twice: the first step (all for exact) uses the exact norm at step().
             opt.calibrate = False
             opt.defer = "all" if clip == "exact" else "first"
         if mode == "in_backward_swap":
@@ -216,11 +206,9 @@ def fsdp_arm(
     hooked = False
     for s in range(STEPS):
         if mode.startswith("in_backward") and not hooked and mode != "in_backward_unarmed":
-            opt._refresh()  # the swapped parameters get their hooks (armed() does this too)
+            opt._refresh()
             params = list(model.parameters())
-            for (
-                p
-            ) in params:  # registered after the optimizer's hooks: sees the state after each flush
+            for p in params:  # Registered after the optimizer's hooks, so it sees post-flush state.
                 p.register_post_accumulate_grad_hook(observe)
             hooked = True
         total = 0.0
@@ -253,9 +241,7 @@ def fsdp_arm(
             stats["measured_steps"] = opt.measured_steps
         opt.zero_grad(set_to_none = True)
         if s == 0:
-            first = full_state(
-                model
-            )  # after one update, before any forward has run on updated weights
+            first = full_state(model)
         t = torch.tensor(total)
         torch.distributed.all_reduce(t)
         stats["losses"].append(float(t) / torch.distributed.get_world_size())
@@ -293,9 +279,7 @@ def run_rank(rank, port, queue, cases):
     out = {}
     af = load_auto_fit()
     try:
-        # The planner's whole-weight budget read from FSDP2's state: the root group stays whole (never resharded
-        # after the forward), a block that reshards is whole one at a time (+ the prefetched one), one that does
-        # not reshard stays whole too.
+        # Root group stays whole; resharding blocks are whole one at a time, plus the prefetched.
         from torch.distributed.fsdp import fully_shard
 
         model = tiny_llama()
@@ -312,9 +296,8 @@ def run_rank(rank, port, queue, cases):
     except AttributeError as exc:
         if "record_event" not in str(exc):
             raise
-    # Every rank plans with the smallest free memory of any rank, so all pick the same tier.
     out["_min_over_ranks"] = af._min_over_ranks(1000 + 500 * rank, torch.device("cpu"))
-    # A failed agreement raises on the rank that saw it, never falls back to that rank's own budget.
+    # A failed agreement must raise, never fall back to that rank's own budget.
     dist = torch.distributed
     real_all_reduce = dist.all_reduce
 
@@ -332,9 +315,7 @@ def run_rank(rank, port, queue, cases):
     for name, (ga, clip, sync, mp, arm) in cases.items():
         try:
             data = batches(2, ga)
-            calibrate = (
-                True  # measured (GA = 1) or stepped at optimizer.step() (GA > 1): exact first step
-            )
+            calibrate = True
             std, std_stats = fsdp_arm(
                 af, data, rank, "standard", ga, clip if clip == "exact" else None, sync, mp
             )
@@ -375,7 +356,7 @@ def run_rank(rank, port, queue, cases):
             if "record_event" not in str(exc):
                 out[name] = {"error": traceback.format_exc()}
                 continue
-            # Older torch's FSDP2 needs accelerator streams (no CPU support): the standard arm fails alike.
+            # Older torch's FSDP2 needs accelerator streams, so CPU fails in the standard arm too.
             out = {"skip": f"FSDP2 on CPU unsupported by torch {torch.__version__}"}
             break
         except Exception:

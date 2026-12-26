@@ -1,22 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 starts every rank from the same trainable weights, on a gloo CPU world of 2.
-
-DDP broadcasts rank 0's parameters when it wraps the model. fully_shard keeps each rank's own slice,
-so an adapter initialised without a common seed on each rank (FastSentenceTransformer.get_peft_model
-ignored random_state) was sharded as a mix of both ranks' values: rank 0 held its half of the LoRA
-matrices, rank 1 its own, and the step-0 gradient norm under FSDP2 was 12% off one process (DDP: 2%).
-shard_model now checks a checksum per trainable tensor and broadcasts the first rank's values of the
-ones that differ."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -49,22 +40,20 @@ def _worker(rank, world, port, out, case):
     )
     try:
         native = _load_native()
-        # Same base weights everywhere; the adapters differ per rank unless the case says otherwise.
         seed = 1 + rank if case == "differ" else 1
         model = _lora(seed)
-        first = _lora(1)  # rank 0's starting adapters, built locally for the comparison
+        first = _lora(1)
         if case == "nan":
-            # Identical non-finite weights on every rank (tiny Llama4 ships some) are not a mismatch.
+            # Identical non-finite weights on all ranks are not a mismatch.
             for m in (model, first):
                 next(p for n, p in m.named_parameters() if p.requires_grad).data.view(-1)[0] = (
                     float("nan")
                 )
         if case in ("permuted", "nan_elsewhere") and rank == 1:
-            # Same sum and L1 norm as rank 0, different contents: the elements reversed.
+            # Same sum and L1 norm as rank 0, different contents.
             w = next(p for n, p in model.named_parameters() if p.requires_grad).data.view(-1)
             w.copy_(w.flip(0))
         if case == "nan_elsewhere":
-            # A shared NaN must not hide a difference in the other elements.
             for m in (model, first):
                 next(p for n, p in m.named_parameters() if p.requires_grad).data.view(-1)[0] = (
                     float("nan")
@@ -112,8 +101,8 @@ def test_ranks_with_different_adapters_start_from_the_first_ranks():
     results = _run("differ")
     for rank, r in results.items():
         assert r["n"] > 0, r
-        assert r["max_diff"] == 0.0, (rank, r)  # rank 0's adapters, bit for bit, on both ranks
-    assert results[0]["message"] and not results[1]["message"], results  # said once, on rank 0
+        assert r["max_diff"] == 0.0, (rank, r)
+    assert results[0]["message"] and not results[1]["message"], results
 
 
 def test_ranks_that_already_agree_are_left_alone():

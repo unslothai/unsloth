@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CUDA major of an sd.cpp build is the libcudart it links (DT_NEEDED), not the first one a string names.
-
-The CUDA 13 prebuilt's ``libggml-cuda.so`` names "libcudart.so.12" in a dlopen fallback list too; read by string
-alone it looked like a CUDA 12 build and was paired with the cu12 cuDNN, which aborts the process on a CUDA 13-only
-host ("Invalid handle. Cannot load symbol cublasLtGetVersion", seen on a Colab L4)."""
+"""libggml-cuda also names libcudart.so.12 for dlopen, so the major comes from DT_NEEDED."""
 
 from __future__ import annotations
 
@@ -20,7 +16,6 @@ def _elf_with_needed(
     needed: list[str],
     extra: bytes = b"",
 ) -> str:
-    """A minimal ELF64 LE: a .dynstr, a .dynamic with DT_NEEDED entries, and ``extra`` bytes (rodata strings)."""
     dynstr = b"\0"
     offsets = []
     for name in needed:

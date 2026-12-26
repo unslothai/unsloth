@@ -141,8 +141,7 @@ def check_actions(page):
     expect(behavior).to_have_text("steer")
     expect(page.get_by_text("Paused", exact = True)).to_be_visible()
     order(["q2", "q0", "q1"])
-    menu(1)
-    action("Resume queue")
+    page.get_by_role("button", name = "Resume queue", exact = True).click()
     expect(page.get_by_text("Paused", exact = True)).to_have_count(0)
     expect(behavior).to_have_text("steer")
     page.get_by_role("button", name = "Simulate dispatch race").click()
@@ -168,7 +167,8 @@ def check_actions(page):
     ).to_be_focused()
     page.get_by_role("button", name = "Reset fixture", exact = True).click()
     page.get_by_role("button", name = "Simulate paused queue", exact = True).click()
-    page.get_by_role("button", name = "Steer with queued prompt 2", exact = True).click()
+    expect(page.get_by_role("button", name = re.compile(r"^Steer"))).to_have_count(0)
+    page.get_by_role("button", name = "Send queued prompt 2 now", exact = True).click()
     order(["q0", "q2"])
     expect(page.get_by_label("Steered prompt", exact = True)).to_have_text("Second prompt")
     expect(page.get_by_text("Paused", exact = True)).to_have_count(0)
@@ -183,6 +183,37 @@ def check_actions(page):
         "PASS: compact menu, persistent queueing preference, steer, edit, keyboard, mouse drag, file drop, resume, races and locked states",
         flush = True,
     )
+
+
+def check_header(page):
+    header = page.locator("[data-queue-header]")
+    rows = page.locator("[data-queue-item-id]")
+
+    def press(name):
+        page.get_by_role("button", name = name, exact = True).click()
+
+    press("Reset fixture")
+    for dismiss in (lambda: press("Cancel"), lambda: page.keyboard.press("Escape")):
+        press("Clear all")
+        expect(header).to_contain_text("Clear all queued prompts?")
+        expect(header.get_by_role("button", name = "Cancel")).to_be_focused()
+        dismiss()
+        expect(header).to_have_text("3 queuedClear all")
+    header.get_by_role("button", name = "Clear all").dblclick()
+    expect(rows).to_have_count(3)
+    press("Clear all")
+    press("Dispatch first")
+    expect(header).to_contain_text("2 queued")
+    press("Dispatch first")
+    expect(header).to_have_count(0)
+    press("Simulate paused queue")
+    expect(header).to_contain_text("1 queued · Paused")
+    press("Reset fixture")
+    press("Clear all")
+    press("Clear all")
+    expect(rows).to_have_count(0)
+    expect(page.get_by_label("Composer submissions", exact = True)).to_have_text("0")
+    print("PASS: queue header count, paused state and Clear all", flush = True)
 
 
 def check_motion(page, reduced = False):
@@ -383,6 +414,7 @@ def main():
                 check_form_actions(page)
                 page.get_by_role("button", name = "Reset fixture", exact = True).click()
                 check_actions(page)
+                check_header(page)
                 check_motion(page)
                 from _prompt_queue_edge_cases import check_edge_cases
 

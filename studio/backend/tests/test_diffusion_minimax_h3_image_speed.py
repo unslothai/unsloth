@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image speed levers on a tiny random H3-Image DiT (CPU)."""
-
 from __future__ import annotations
 
 import copy
@@ -29,8 +27,7 @@ from core.inference import video_minimax_h3_attn as A  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _picture_one_at_its_own_size(monkeypatch):
-    """Picture 1 keeps its own size here (the reference edit workflow's 4 MP rescale would make every CPU edit render
-    a 4 MP reference); the tests of that rescale turn it back on."""
+    """Off here, or every CPU edit would render a 4 MP reference."""
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
 
 
@@ -233,9 +230,7 @@ def test_install_is_off_off_cuda_and_under_the_umbrella_switch(monkeypatch):
 def test_the_streamed_tier_installs_the_int8_gemm_with_the_device(
     monkeypatch, placement, env, streamer, want
 ):
-    """The streamed tier asks the int8 GEMM for its call-time (device) mode, only behind the pinned streamer (the
-    pageable one swaps in new parameters per call, so the GEMM could never serve and the row pads must stay); the
-    resident tiers keep the resident install; UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 skips it."""
+    """The pageable streamer swaps parameters per call, so the streamed int8 GEMM needs the pinned one."""
     from core.inference import diffusion_int8_gemm as G
     from core.inference.diffusion_minimax_h3_image import ModuleListStreamer
 
@@ -285,8 +280,7 @@ def test_the_streamed_tier_installs_the_int8_gemm_with_the_device(
 def test_the_fused_swiglu_installs_on_every_int8_gemm_route(
     monkeypatch, placement, streamer, gemm_env, ffn_env, want
 ):
-    """The fused SwiGLU follows the int8 GEMM: resident and streamed (the pinned streamer keeps the swapped Linears'
-    parameters); no GEMM, the pageable streamer or UNSLOTH_H3_FUSED_SWIGLU=0 keep the stock MLP."""
+    """The fused SwiGLU needs the int8 GEMM and a streamer, if any, that keeps the swapped parameters."""
     from core.inference import diffusion_attention as D
     from core.inference import diffusion_int8_gemm as G
     from core.inference import video_minimax_h3_ffn as F
@@ -361,8 +355,7 @@ def test_fp8_row_quant_installs_after_the_qkv_merge_and_never_under_compile(
 
 @pytest.mark.parametrize("env, want", [("1", True), (None, False), ("0", False)])
 def test_forced_int8_attention_installs_over_a_default_sdpa_pick(monkeypatch, env, want):
-    """sm75 / gfx1151 keep default SDPA (no cuDNN / flash pick): the INT8 env switch still installs the strided
-    processors (stock q/k norm + RoPE) and engages the kernel on them; without the switch nothing changes there."""
+    """sm75 / gfx1151 keep default SDPA; only the INT8 env switch installs the strided processors."""
     from core.inference import diffusion_attention as D
     from core.inference import diffusion_int8_attention as I
 
@@ -423,8 +416,7 @@ def test_the_loader_installs_the_levers_once_and_reports_them():
     "env, want", [(None, "once"), ("once", "once"), ("eager", "eager"), ("bogus", "once")]
 )
 def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want):
-    """The image denoiser's fused q/k norm + RoPE takes the same rotation rounding as the video one (the reference
-    kernel's single rounding); UNSLOTH_H3_QK_ROPE_ROUNDING=eager restores diffusers' chain on both."""
+    """The image and video denoisers must round the fused q/k norm + RoPE rotation alike."""
     from core.inference import diffusion_attention as D
     from core.inference import video_minimax_h3_qknorm as Q
 
@@ -451,3 +443,87 @@ def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want)
     assert len(procs) == 4 and all(p._unsloth_qk_rope for p in procs)
     assert all(p._unsloth_qk_rope_once is (want == "once") for p in procs)
     assert "h3_qk_rope" in levers and ("h3_qk_rope_once" in levers) == (want == "once")
+
+
+def test_int8_qkv_fusion_frees_each_block_before_the_next():
+    import gc
+    import weakref
+
+    model = _quantized_padded(_model())
+    sources = []
+    for block in model.transformer_blocks:
+        attn = block.attn
+        sources.append(
+            [
+                weakref.ref(getattr(attn, n)._modules["inner"].weight)
+                for n in ("to_q", "to_k", "to_v")
+            ]
+        )
+    alive = []
+    orig = A._self_check
+
+    def check(parts, fused):
+        alive.append(sum(1 for refs in sources if any(r() is not None for r in refs)))
+        return orig(parts, fused)
+
+    # refcounting alone: torchao's bound extra_repr cycle would otherwise wait for a full GC
+    gc.disable()
+    A._self_check = check
+    try:
+        assert S._fuse_qkv(model, None) == 2
+    finally:
+        A._self_check = orig
+        gc.enable()
+    del check
+    assert alive == [2, 1]
+    assert all(r() is None for refs in sources for r in refs)
+
+
+def test_a_block_left_unfused_keeps_its_row_pads(monkeypatch):
+    model = _quantized_padded(_model())
+    calls = []
+    orig = A._self_check
+
+    def refuse_first(parts, fused):
+        calls.append(1)
+        return False if len(calls) == 1 else orig(parts, fused)
+
+    monkeypatch.setattr(A, "_self_check", refuse_first)
+    assert S._fuse_qkv(model, None) == 1
+    first, second = (b.attn for b in model.transformer_blocks)
+    assert not first.fused_projections
+    for n in ("to_q", "to_k", "to_v"):
+        pad = getattr(first, n)
+        assert type(pad).__name__ == "H3ImageRowPad" and "inner" in pad._modules
+    assert second.fused_projections and type(second.to_qkv).__name__ == "H3ImageRowPad"
+
+
+def test_int8_qkv_fusion_returns_each_blocks_cache(monkeypatch):
+    model = _quantized_padded(_model())
+    calls = []
+    monkeypatch.setattr(A, "_empty_cuda_cache", lambda: calls.append(1))
+    assert S._fuse_qkv(model, None) == 2
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("error, fused", [("oom", 2), ("other", 1)])
+def test_a_fuse_oom_is_retried_once(monkeypatch, error, fused):
+    model = _quantized_padded(_model())
+    calls, emptied = [], []
+    orig = A._fuse_parts
+
+    def fail_first(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise (
+                torch.OutOfMemoryError("CUDA out of memory")
+                if error == "oom"
+                else ValueError("bad")
+            )
+        return orig(*args)
+
+    monkeypatch.setattr(A, "_fuse_parts", fail_first)
+    monkeypatch.setattr(A, "_empty_cuda_cache", lambda: emptied.append(1))
+    assert S._fuse_qkv(model, None) == fused
+    assert len(calls) == (3 if error == "oom" else 2)
+    assert len(emptied) == (4 if error == "oom" else 2)

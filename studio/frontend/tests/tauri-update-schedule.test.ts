@@ -30,7 +30,7 @@ interface HookHarnessOptions {
   failCheckAt?: number;
   noUpdateAt?: number;
   tauri?: boolean;
-  backendUpdate?: "completes" | "fails";
+  backendUpdate?: "completes" | "completes-silently" | "fails";
   updateConfirmed?: boolean | (() => boolean);
   engineUpdateInFlight?: () => boolean;
   bundleStates?: BundleState[];
@@ -278,6 +278,7 @@ function hookHarness(
   }>(new URL("../src/hooks/use-tauri-update.ts", import.meta.url), {
     react: host.react,
     "@/lib/api-base": { isTauri: tauri },
+    "@/lib/desktop-update-progress": { BACKEND_NOT_STARTED: {}, advanceBackend: () => ({}) },
     "@/lib/desktop-update-activity": { engineUpdateInFlight },
     "@/lib/tauri-diagnostics": {
       copySupportDiagnostics: async () => ({ copied: true }),
@@ -334,7 +335,8 @@ function hookHarness(
           backendUpdates += 1;
           if (backendUpdate === "fails")
             throw new Error("backend update failed");
-          queueMicrotask(() => emit("update-complete"));
+          if (backendUpdate === "completes")
+            queueMicrotask(() => emit("update-complete"));
           return undefined;
         }
         if (command === "set_renderer_activity") return undefined;
@@ -541,6 +543,22 @@ test("a bundle download the update did not start reports its progress", async (t
   assert.equal(hook.download.released, 1);
   assert.ok(hook.progressUpdates.includes(40));
   assert.equal(hook.progressUpdates.at(-1), 100);
+  assert.equal(hook.relaunches(), 1);
+});
+
+test("a finished backend update moves on even if its completion event is missed", async (t) => {
+  const hook = hookHarness(t, {
+    backendUpdate: "completes-silently",
+    bundleStates: [{ version: "2.0.0", downloaded: true, downloading: false }],
+  });
+  hook.browser.fireTimeouts(STARTUP_DELAY_MS);
+  await settle();
+
+  await hook.controller.installUpdate();
+  await settle();
+
+  assert.equal(hook.backendUpdates(), 1);
+  assert.ok(!hook.statusUpdates.includes("error"));
   assert.equal(hook.relaunches(), 1);
 });
 

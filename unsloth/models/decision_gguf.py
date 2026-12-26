@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Decision model (Clef, Laya) GGUF export for llama.cpp's /v1/systemone: the upstream converter writes
-# the graph, then the temperatures PyTorch serving applies are written, which the Clef converter drops.
+# The upstream Clef converter drops the temperatures PyTorch serving applies, so they are written after it.
 
 __all__ = [
     "DECISION_GGUF_QUANTIZATIONS",
@@ -194,9 +193,7 @@ def _positive(value, name: str) -> float:
 
 
 def effective_temperatures(config: dict, layout: str) -> dict:
-    """The temperature PyTorch serving divides each question type's logits by
-    (decision._served_temperatures), keyed as llama.cpp reads them after
-    "<arch>.decision.temperature.": "<type>" and "<type>.<option-count bucket>"."""
+    """Must match decision._served_temperatures; keyed as llama.cpp reads them."""
     from . import _decision_common as common
 
     clamp = common._laya().common.clamp_temperature
@@ -285,9 +282,7 @@ def write_decision_temperatures(
     gguf_py = None,
     max_head_tokens: Optional[int] = None,
 ) -> bool:
-    """Replaces every <arch>.decision.temperature.* key with `temperatures` (and
-    <arch>.decision.max_head_tokens when given); everything else is copied unchanged. Atomic
-    (temp file in the same folder, then os.replace). False if the file already held these values."""
+    """Atomic; returns False if the file already held these values."""
     gguf, MetadataDetails, copy_with_new_metadata = _import_gguf(gguf_py)
     gguf_file = Path(gguf_file)
     wanted = {name: _positive(value, f"temperature {name}") for name, value in temperatures.items()}
@@ -444,8 +439,7 @@ def _convert(
     env["PYTHONPATH"] = os.pathsep.join(
         [str(converter / "gguf-py")] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
     )
-    # Decision backbones are built-in classes; the converter loads some tokenizers with
-    # trust_remote_code=True, so give it no modules cache to import a folder's auto_map code from.
+    # The converter loads some tokenizers with trust_remote_code=True; this blocks a folder's auto_map code.
     env["HF_MODULES_CACHE"] = os.path.join(os.path.abspath(__file__), "no_remote_code")
     command = [
         sys.executable,
@@ -533,8 +527,7 @@ def _temp_prefix(prefix: str) -> str:
 
 @contextlib.contextmanager
 def _exit_on_sigterm():
-    """SIGTERM (Studio's cancel, `kill`) raises SystemExit, so temp folders and child processes are
-    cleaned up; only where no handler is installed and only on the main thread."""
+    """SIGTERM raises SystemExit so cleanup runs; only on the main thread and where no handler is installed."""
     sigterm = getattr(signal, "SIGTERM", None)
     if (
         sigterm is None
@@ -764,9 +757,6 @@ def save_pretrained_gguf(
     print_output = False,
     **kwargs,
 ) -> dict:
-    """GGUF for llama.cpp's decision server in <save_directory>/gguf: merges into a temporary
-    folder, converts, and writes the calibrated temperatures. quantization_method is one of
-    DECISION_GGUF_QUANTIZATIONS or a list of them. token: for the base weights the merge reads."""
     with _exit_on_sigterm():
         return _save_pretrained_gguf(
             self,

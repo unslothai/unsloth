@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm stubs torchao, and the prequant planner asked torchao whether it can read a safetensors file, so the
-hosted int8 ConvRot DiT (read by the native ROCm reader with plain safetensors) was never found there: every Windows
-ROCm int8 load quantised the dense shards at load. Inside ``native_convrot_read`` (a ROCm int8 seed) that file is
-readable; every other consumer, scheme, file and host keeps the torchao answer. ROCm and the stub are faked."""
+"""Windows ROCm stubs torchao, but the native reader still reads ConvRot files with plain safetensors."""
 
 from __future__ import annotations
 
@@ -28,7 +25,7 @@ from core.inference import diffusion_native_hosted as NH  # noqa: E402
 from core.inference import diffusion_prequant as pq  # noqa: E402
 from core.inference import diffusion_rocm_hosted_int8 as RH  # noqa: E402
 from core.inference import diffusion_transformer_quant as tq  # noqa: E402
-from core.inference import rocm_bf16  # noqa: E402
+from core.inference import prequant_legacy_int8, rocm_bf16  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 from core.inference.diffusion_memory import OFFLOAD_NONE  # noqa: E402
 
@@ -53,8 +50,9 @@ def _stub_torchao(monkeypatch):
 
 @pytest.fixture
 def win_rocm(monkeypatch):
-    """Windows ROCm: torchao is the stub, gfx1151, the compiled RDNA int8 tier ready; no header probe (no network)."""
     _stub_torchao(monkeypatch)
+    # Cached per process: an earlier test may have asked with the real torchao.
+    monkeypatch.setattr(prequant_legacy_int8, "_SUPPORTED", None)
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1151")
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: True)
@@ -71,14 +69,9 @@ def win_rocm(monkeypatch):
         monkeypatch.delenv(env, raising = False)
 
 
-# --- the readable rule -------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("scheme", ["int8", None])
 def test_stubbed_torchao_reads_a_convrot_file_only_inside_the_native_scope(win_rocm, scheme):
-    assert (
-        pq.restricted_prequant_load_supported(scheme, CONVROT) is False
-    )  # the old answer, outside the scope
+    assert pq.restricted_prequant_load_supported(scheme, CONVROT) is False
     with pq.native_convrot_read():
         assert pq.restricted_prequant_load_supported(scheme, CONVROT) is True
     assert pq.restricted_prequant_load_supported(scheme, CONVROT) is False
@@ -114,15 +107,11 @@ def test_an_inactive_scope_changes_nothing(win_rocm):
     "name", [CONVROT, "x-INT8.safetensors", "x-INT8-ConvRot.pt", "x-FP8-ConvRot.safetensors"]
 )
 def test_a_real_torchao_answers_the_same_in_and_out_of_the_scope(monkeypatch, scheme, name):
-    # Linux, NVIDIA, macOS: torchao is not the stub, so the scope never changes an answer.
     if _torchao_stub.is_stubbed("torchao"):
         monkeypatch.delitem(sys.modules, "torchao")
     outside = pq.restricted_prequant_load_supported(scheme, name)
     with pq.native_convrot_read():
         assert pq.restricted_prequant_load_supported(scheme, name) == outside
-
-
-# --- which consumers open the scope ------------------------------------------------------------------------------
 
 
 def _scope_active(target, scheme) -> bool:
@@ -151,7 +140,7 @@ def test_scope_stays_shut_on_nvidia(monkeypatch):
 @pytest.mark.parametrize("pair", [KLEIN, QWEN21])
 def test_denoiser_source_is_found_on_windows_rocm_inside_the_scope(win_rocm, pair):
     fam = _fam(pair)
-    assert DP.denoiser_prequant_source(fam, "int8", base_repo = pair[0]) is None  # outside: as before
+    assert DP.denoiser_prequant_source(fam, "int8", base_repo = pair[0]) is None
     with RH.rocm_native_read_scope(GPU_BF16, "int8"):
         source = DP.denoiser_prequant_source(fam, "int8", base_repo = pair[0])
     assert source is not None and source.kind == "repo"
@@ -223,7 +212,6 @@ LISTING = (
 
 
 def test_download_plan_stages_the_convrot_file_on_windows_rocm(win_rocm, monkeypatch):
-    # Staged in place of the dense shards: the planner no longer asks the stub whether it can read it.
     assert _plan_entry(monkeypatch, GPU_BF16, LISTING) == "Qwen-Image-2.1-INT8-ConvRot.safetensors"
 
 

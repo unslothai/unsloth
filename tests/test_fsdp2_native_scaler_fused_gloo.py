@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 float16 swaps the Trainer's GradScaler for a ShardedGradScaler, and swaps adamw_8bit for
-adamw_torch_fused. With gradient clipping (unscale_ before step) the stock ShardedGradScaler hands the
-fused optimizer a found_inf of shape [1], and its in-place step-count update fails on the first step.
-On a gloo CPU world of 2: fused AdamW steps through the swapped scaler, an inf on one rank skips the step
-on both ranks, and the result matches the foreach optimizer."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import types  # noqa: E402
@@ -54,7 +48,7 @@ def _run(
         loss = model(torch.randn(4, 8)).pow(2).mean()
         scaler.scale(loss).backward()
         if step == 1 and (both or rank == 1):
-            model.weight.grad[0, 0] = float("inf")  # one rank (or every rank) overflows: all skip
+            model.weight.grad[0, 0] = float("inf")
         if unscale:
             scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -83,7 +77,6 @@ class _DisabledHandler:
 
 
 def _disabled():
-    # GradScalerKwargs(enabled=False): unscale_ returns before any optimizer state exists.
     native = _load_native()
     old = torch.amp.GradScaler("cpu")
     trainer = types.SimpleNamespace(
@@ -109,7 +102,7 @@ def _worker(rank, world, port, out):
             for both in (False, True):
                 try:
                     res[fused, both] = _run(fused, both)
-                except Exception as e:  # recorded, asserted in the parent
+                except Exception as e:
                     res[fused, both] = repr(e)
                 try:
                     res[fused, both, "no_unscale"] = _run(fused, both, unscale = False)
@@ -139,16 +132,14 @@ def test_swapped_scaler_keeps_the_device(ranks):
 
 @pytest.mark.parametrize("both", [False, True], ids = ["one_rank_inf", "every_rank_inf"])
 def test_fused_adamw_steps_through_the_native_fp16_scaler(ranks, both):
-    # every_rank_inf: the all-reduced found_inf is the number of ranks that overflowed (2 here). The
-    # fused AdamW kernel skips only on found_inf == 1, so a 2 stepped on inf / NaN gradients and wrote
-    # NaN weights (Qwen2.5-VL on Kaggle T4x2: loss NaN from step 4 under FSDP2, finite under DDP).
+    # The fused AdamW kernel skips only on found_inf == 1, so a summed 2 would write NaN weights.
     for res in ranks:
         for fused in (False, True):
             out = res[fused, both]
             assert not isinstance(out, str), f"fused={fused}: {out}"
             steps, scale, params = out
-            assert steps == 2.0, (fused, steps)  # 3 steps, the overflow one skipped on every rank
-            # user init_scale is kept, not divided by the ranks
+            assert steps == 2.0, (fused, steps)
+            # init_scale is not divided by the ranks
             assert scale == 2.0**7, (fused, scale)
             assert all(torch.isfinite(p).all() for p in params), fused
         for a, b in zip(res[False, both][2], res[True, both][2]):
@@ -157,7 +148,6 @@ def test_fused_adamw_steps_through_the_native_fp16_scaler(ranks, both):
 
 @pytest.mark.parametrize("both", [False, True], ids = ["one_rank_inf", "every_rank_inf"])
 def test_overflow_skips_on_every_rank_without_explicit_unscale(ranks, both):
-    # Fused step() without unscale_; before the fix one_rank_inf left ranks at 3 vs 2 steps.
     for res in ranks:
         for fused in (False, True):
             out = res[fused, both, "no_unscale"]

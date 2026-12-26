@@ -242,7 +242,34 @@ export function describeUnacceptedStart(state: DownloadStartState): string {
   }
 }
 
+const GATED_REPO =
+  /access (?:to )?(model|dataset) (\S+) is (?:restricted|awaiting a review)/i;
+const GATED_ADVICE =
+  /^(?:\S+ is gated(?: and this Hugging Face account is not on its access list)?\. Request access at |The access request for \S+ is still awaiting review)/;
+
+function gatedAccessMessage(raw: string): string | null {
+  const match = GATED_REPO.exec(raw);
+  if (!match) return null;
+  const [, kind, repo] = match;
+  const prefix = kind.toLowerCase() === "dataset" ? "datasets/" : "";
+  const page = `https://huggingface.co/${prefix}${repo}`;
+  const lower = raw.toLowerCase();
+  if (lower.includes("awaiting a review")) {
+    return `The access request for ${repo} is still awaiting review by its authors on Hugging Face. Retry the download once it is approved.`;
+  }
+  if (lower.includes("not in the authorized list")) {
+    return `${repo} is gated and this Hugging Face account is not on its access list. Request access at ${page}, then retry the download.`;
+  }
+  if (lower.includes("authenticated")) {
+    return `${repo} is gated. Request access at ${page}, then add a Hugging Face token in Settings and retry the download.`;
+  }
+  return null;
+}
+
 export function accessErrorMessage(raw: string): string | null {
+  if (GATED_ADVICE.test(raw)) return raw;
+  const gated = gatedAccessMessage(raw);
+  if (gated) return gated;
   const lower = raw.toLowerCase();
   const hasAccessSignal =
     lower.includes("unauthorized") ||

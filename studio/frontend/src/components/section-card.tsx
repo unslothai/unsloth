@@ -80,7 +80,7 @@ export function SectionCard({
               </span>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">{description}</p>
+          <p className="break-words text-xs text-muted-foreground">{description}</p>
         </div>
         {headerAction && <div className="shrink-0">{headerAction}</div>}
       </div>

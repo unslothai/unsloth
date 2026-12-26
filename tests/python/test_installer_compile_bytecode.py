@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Setup precompiles the Studio environment's bytecode after a dependency pass, and it can never
-fail an install.
-
-uv installs without .pyc, so the first launch paid for compiling every module `import main`
-loads. studio/precompile_bytecode.py runs compileall over site-packages (and an editable checkout)
-after setup.sh / setup.ps1 changed the venv. uv itself is left alone: no installer sets
-UV_COMPILE_BYTECODE, because a uv compile failure or timeout fails the install command (#5983).
-
-Opt-in on every OS (UNSLOTH_STUDIO_COMPILE_BYTECODE=1): a whole-venv compile per update cost more
-than Python's lazy compile on first import.
-"""
+"""Bytecode precompile is opt-in and never fails an install; a uv compile failure would (#5983)."""
 
 from __future__ import annotations
 
@@ -87,8 +77,7 @@ def _pycs(root: Path) -> list[Path]:
 
 
 def _snapshot(root: Path) -> dict:
-    """Every path under root, and each file's size and mtime: equal snapshots = nothing changed.
-    A directory is compared by its entries, not its mtime, which any create-then-delete moves."""
+    """Directories compare by entries, since any create-then-delete moves their mtime."""
     return {
         str(p.relative_to(root)): ("dir",)
         if p.is_dir()
@@ -100,8 +89,7 @@ def _snapshot(root: Path) -> dict:
 def test_setup_sh_marks_the_deps_pass_and_compiles_before_the_footer():
     lines = _lines(SETUP_SH)
     stack = _index(lines, r"^    install_python_stack$")
-    # The handoff stays directly behind the dependency pass (tests/sh/test_setup_rerun_after_replace.sh);
-    # the flag follows it inside the same branch, and a replaced copy compiles on UNSLOTH_SETUP_RERUN.
+    # The flag follows the rerun handoff, which must stay directly behind the dependency pass.
     assert lines[stack + 1] == "    _setup_rerun_if_replaced"
     flag = _index(lines, r"^    _SETUP_VENV_CHANGED=true$", stack)
     assert flag <= stack + 3 and lines[flag - 1].lstrip().startswith(
@@ -113,7 +101,6 @@ def test_setup_sh_marks_the_deps_pass_and_compiles_before_the_footer():
     assert lines[call].rstrip().endswith("|| true")
     assert "UNSLOTH_SETUP_RERUN" in lines[block]
     assert '"${_COLAB_NO_VENV:-false}" != true' in lines[block + 1]
-    # After every install phase and the frontend join, before the footer.
     assert _index(lines, r"^_frontend_bg_join$", stack) < block
     assert call < next(i for i, line in enumerate(lines) if line.startswith("# ── Footer ──"))
     assert block > _index(lines, r"install_audio_cpp_prebuilt\.py")
@@ -244,7 +231,7 @@ def test_setup_ps1_block_never_fails(tmp_path, switches, expect_call):
     studio = tmp_path / "studio"
     studio.mkdir()
     if os.name == "nt":
-        # Windows runs only real executables: a real venv python, and a helper that marks, is noisy and exits 7.
+        # Windows runs only real executables, so this needs a real venv python.
         import venv as venv_module
         venv_module.EnvBuilder(with_pip = False).create(venv)
         (studio / "precompile_bytecode.py").write_text(
@@ -271,7 +258,7 @@ def test_setup_ps1_block_never_fails(tmp_path, switches, expect_call):
         ]
     )
     if os.name == "nt":
-        # PowerShell on Windows needs SystemRoot and friends; only the switches under test are cleared.
+        # PowerShell needs SystemRoot and friends, so only the switches under test are cleared.
         env = {
             k: v
             for k, v in os.environ.items()
@@ -288,7 +275,7 @@ def test_setup_ps1_block_never_fails(tmp_path, switches, expect_call):
         text = True,
     )
     assert result.returncode == 0, result.stderr
-    # $LASTEXITCODE is left as the step found it, whatever the helper returned (the fake exits 7).
+    # The step must leave $LASTEXITCODE as it found it; the fake helper exits 7.
     expected = (["python precompiling bytecode..."] if expect_call else []) + [
         "reached-the-footer exit=5"
     ]
@@ -336,7 +323,6 @@ def test_helper_compiles_a_tree_and_is_idempotent(tmp_path, monkeypatch):
     time.sleep(0.05)
     assert _helper().main([str(tmp_path)]) == 0
     assert _snapshot(tmp_path) == before, "a re-run over a compiled tree must write nothing"
-    # The installed interpreter's view: the .pyc are current, so an import writes nothing either.
     subprocess.run([sys.executable, "-c", "import pkg.mod"], cwd = tmp_path, check = True)
     assert _snapshot(tmp_path) == before
 
@@ -396,7 +382,7 @@ def test_helper_succeeds_when_compileall_exits_1(tmp_path, monkeypatch):
         env = {**os.environ, "UNSLOTH_VERBOSE": "1"},
     )
     assert result.returncode == 0
-    # Silent in verbose mode too: setup's progress line is the only output.
+    # Setup's progress line must be the only output, even in verbose mode.
     assert result.stdout == "" and result.stderr == ""
     assert len(_pycs(pkg)) == 3
 
@@ -416,8 +402,6 @@ def test_helper_survives_a_failing_or_missing_command(tmp_path, monkeypatch):
 
 
 def _slow_compile(tree: Path, pidfile: Path) -> str:
-    """Writes what a compile cut short leaves behind (a finished .pyc, a temp file, a new
-    __pycache__ dir), then hangs."""
     target = importlib.util.cache_from_source(str(tree / "pkg" / "mod.py"))
     fresh = importlib.util.cache_from_source(str(tree / "other" / "x.py"))
     return (
@@ -464,8 +448,7 @@ def test_helper_timeout_bounds_the_compile_and_leaves_the_tree_as_it_was(tmp_pat
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX signal semantics")
 @pytest.mark.parametrize("signame", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_a_stop_signal_kills_the_compile_and_undoes_it(tmp_path, signame):
-    """bash only stops on a child's Ctrl+C when the child dies of SIGINT, so the helper must; the
-    desktop's Stop sends SIGTERM to setup's group, which the compile's own session does not get."""
+    """bash stops on Ctrl+C only if the child dies of SIGINT; Stop's SIGTERM misses the compile's session."""
     signum = getattr(__import__("signal"), signame)
     tree = tmp_path / "site"
     _tree(tree)
@@ -516,8 +499,7 @@ def test_helper_skips_when_disk_is_low(tmp_path, monkeypatch):
 
 
 def test_default_timeout_stays_under_the_desktop_silence_report():
-    """install_watchdog.rs reports "still waiting" after REPORT_INTERVAL of silence: the one
-    progress line must stay the only output, so the default bound has to end the step first."""
+    """The default timeout must end the step before install_watchdog.rs reports silence."""
     rust = (REPO_ROOT / "studio" / "src-tauri" / "src" / "install_watchdog.rs").read_text(
         encoding = "utf-8"
     )
@@ -584,7 +566,6 @@ def test_helper_default_dirs_add_an_editable_checkout_once(tmp_path, monkeypatch
 
 
 def test_helper_ignores_pythonpath_and_namespace_dirs(tmp_path, monkeypatch):
-    """A PYTHONPATH tree or a bare namespace dir is not the app's code; a .pth-added checkout is."""
     helper = _helper()
     site = tmp_path / "site-packages"
     site.mkdir()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Train tab's upgrade preflight must catch a model_type the installed transformers lacks."""
-
 import asyncio
 import sys
 from pathlib import Path
@@ -36,7 +34,6 @@ def _stub(
     tokenizer_only_remote_code = False,
     inspected = None,
 ):
-    """Answers only the three preflights; inspected records each target, to check which copy was read."""
     inf_mod = _route()
     import utils.transformers_latest as latest_mod
     import utils.transformers_version as tv
@@ -95,13 +92,11 @@ def test_installable_upgrade_is_reported_with_its_version(monkeypatch):
     assert response.requires_transformers_upgrade is True
     assert response.transformers_upgrade.model_type == "muse_glimmer"
     assert response.transformers_upgrade.pypi_version == "5.15.0"
-    # The install lands the model on the latest sidecar, and that sidecar trains 16-bit.
     assert response.forces_16bit is True
     assert response.latest_tier_active is False
 
 
 def test_main_installable_upgrade_claims_16bit(monkeypatch):
-    # Installing transformers main lands the model on the same 16-bit sidecar.
     inf_mod = _stub(
         monkeypatch,
         upgrade = {**UPGRADE, "supported_in_pypi": False, "main_version": "5.16.0.dev0"},
@@ -110,7 +105,6 @@ def test_main_installable_upgrade_claims_16bit(monkeypatch):
 
 
 def test_dev_only_upgrade_does_not_claim_16bit(monkeypatch):
-    # Main's version unknown: nothing can be installed, so nothing about the run changes.
     inf_mod = _stub(
         monkeypatch,
         upgrade = {**UPGRADE, "supported_in_pypi": False},
@@ -121,7 +115,6 @@ def test_dev_only_upgrade_does_not_claim_16bit(monkeypatch):
 
 
 def test_already_routed_model_reports_16bit_without_an_upgrade(monkeypatch):
-    # Provisioned sidecar: still no 4-bit, or the preview understates VRAM.
     inf_mod = _stub(monkeypatch, upgrade = None, latest_tier = True)
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is False
@@ -218,8 +211,7 @@ def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
 
 
 def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkeypatch):
-    # "Continue with custom code" installs nothing and loads bnb 4-bit; /validate exempts
-    # these too.
+    # "Continue with custom code" installs nothing and loads bnb 4-bit.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is True
@@ -227,13 +219,11 @@ def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkey
 
 
 def test_an_active_sidecar_forces_16bit_even_with_custom_code(monkeypatch):
-    # An active sidecar already routes the model and trains 16-bit, whatever the repo ships.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True, latest_tier = True)
     assert _call(inf_mod).forces_16bit is True
 
 
 def test_a_failing_preflight_never_fails_the_start(monkeypatch):
-    # This gate is additive. If it raised, it would block starts that work today.
     inf_mod = _stub(monkeypatch)
     import utils.transformers_latest as latest_mod
     import utils.transformers_version as tv
@@ -256,7 +246,7 @@ def _cached_snapshot(
     repo_id = "org/model",
     commit = "commit-a",
 ):
-    """A real HF-layout cache entry: the pin resolvers validate the layout AND the root."""
+    """The pin resolvers validate both the HF cache layout and the root."""
     from hub.utils import hf_cache_state
 
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **kwargs: [root])
@@ -268,7 +258,7 @@ def _cached_snapshot(
 
 
 def test_a_pinned_snapshot_is_what_gets_inspected(monkeypatch, tmp_path):
-    # The worker loads the pinned snapshot, so inspect that, not the Hub's current config.
+    # The worker loads the pinned snapshot, so that is what must be inspected.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -287,7 +277,6 @@ def test_a_pinned_snapshot_is_what_gets_inspected(monkeypatch, tmp_path):
 
 
 def test_a_selected_cache_directory_resolves_to_its_snapshot(monkeypatch, tmp_path):
-    # With prefer_local_cache and no exact pin, a cache directory resolves to its snapshot.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -303,8 +292,7 @@ def test_a_selected_cache_directory_resolves_to_its_snapshot(monkeypatch, tmp_pa
 
 
 def test_the_lora_base_is_resolved_from_the_pinned_snapshot(monkeypatch, tmp_path):
-    # Resolve a LoRA's base from the load target, as the worker does, not the Hub's
-    # current adapter_config.json.
+    # Resolve a LoRA's base from the load target, as the worker does.
     resolved_from: list = []
     inf_mod = _stub(monkeypatch, upgrade = None)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -327,7 +315,7 @@ def test_the_lora_base_is_resolved_from_the_pinned_snapshot(monkeypatch, tmp_pat
 
 
 def test_a_known_cached_model_with_no_path_still_resolves_its_snapshot(monkeypatch, tmp_path):
-    # A cached row can carry a null cachePath; _resolve_model_snapshot searches every root.
+    # A cached row can carry a null cachePath.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -350,7 +338,6 @@ def test_an_unpinned_model_is_still_checked_by_identifier(monkeypatch):
 
 
 def test_an_unresolvable_pin_falls_back_to_the_identifier(monkeypatch, tmp_path):
-    # A gone snapshot 404s; the preflight is additive, so answer about the identifier.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
 
@@ -383,8 +370,7 @@ def test_an_exact_4bit_resume_is_flagged_before_the_install_is_offered(monkeypat
 
 
 def test_an_already_active_sidecar_is_not_blamed_on_the_install(monkeypatch):
-    # The overlay is already installed, so the resume is refused (or 16-bit) whatever
-    # this route answers; suppressing the dialog would change nothing for the better.
+    # With the overlay already installed, suppressing the upgrade dialog would not help the resume.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, latest_tier = True)
     monkeypatch.setattr(
         "storage.studio_db.get_run", lambda run_id: {"config_json": {"load_in_4bit": True}}
@@ -398,7 +384,7 @@ def test_an_already_active_sidecar_is_not_blamed_on_the_install(monkeypatch):
 
 
 def test_route_is_off_the_openai_compatible_mount():
-    # /v1 is the OpenAI-compatible surface; an Unsloth preflight has no business there.
+    # /v1 is the OpenAI-compatible surface; this Unsloth preflight must stay off it.
     inf_mod = _route()
     paths = {route.path for route in inf_mod.studio_router.routes}
     assert "/transformers-upgrade-check" in paths
@@ -429,11 +415,11 @@ def test_a_minimal_response_reads_as_the_pre_gate_behaviour():
 @pytest.mark.parametrize(
     "latest_tier,installable,custom_code,expected",
     [
-        (False, False, False, False),  # nothing to do at all
-        (False, False, True, False),  # custom code only: loads today, in 4-bit
-        (False, True, False, True),  # install-only upgrade: the install forces 16-bit
-        (False, True, True, False),  # the fallback keeps 4-bit, so 16-bit is not claimed
-        (True, False, False, True),  # already on the sidecar
+        (False, False, False, False),
+        (False, False, True, False),
+        (False, True, False, True),
+        (False, True, True, False),
+        (True, False, False, True),
         (True, False, True, True),
         (True, True, False, True),
         (True, True, True, True),
@@ -442,7 +428,6 @@ def test_a_minimal_response_reads_as_the_pre_gate_behaviour():
 def test_forces_16bit_over_every_combination(
     monkeypatch, latest_tier, installable, custom_code, expected
 ):
-    # The preview's VRAM figure reads this field, so every combination is tested exhaustively.
     upgrade = None
     if installable or custom_code:
         upgrade = {
@@ -466,7 +451,6 @@ def test_forces_16bit_over_every_combination(
     ],
 )
 def test_a_failing_preflight_never_escapes_the_route(monkeypatch, failure):
-    # This route runs before every start, so it must never raise.
     inf_mod = _route()
     import utils.transformers_latest as latest_mod
     import utils.transformers_version as tv
@@ -490,7 +474,7 @@ def test_a_failing_preflight_never_escapes_the_route(monkeypatch, failure):
 
 
 def test_the_route_is_behind_authentication():
-    # Otherwise this is a new way to make the server fetch an arbitrary repo id.
+    # Without auth, anyone could make the server fetch an arbitrary repo id.
     import inspect
 
     inf_mod = _route()

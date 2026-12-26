@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""PP keep_replica: kept layers' packed expert scales move with the codes and count in the replica size."""
 
 import types
 
@@ -56,7 +55,7 @@ def test_move_takes_packed_scales(fmt):
     pp_env._move(holder, torch.device("meta"), set())
     assert holder.gate_up_proj is p
     assert all(t.device.type == "meta" for t in _scales(p)), [t.device for t in _scales(p)]
-    assert pp_env._kept_bytes(stage) == 0  # nothing of it left on the CPU
+    assert pp_env._kept_bytes(stage) == 0
 
 
 def test_skipped_stack_keeps_its_scales():

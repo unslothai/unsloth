@@ -12,7 +12,7 @@ export interface ExportSizeState {
 
 const EMPTY: ExportSizeState = { data: null, loading: false, fp16Bytes: null };
 
-// Em dash U+2014 "no model" sentinel; char code keeps this file ASCII.
+// "No model" sentinel; keeps the file ASCII.
 const EMPTY_MODEL_SENTINEL = String.fromCharCode(0x2014);
 
 function normalizeModelId(modelId: string | null | undefined): string {

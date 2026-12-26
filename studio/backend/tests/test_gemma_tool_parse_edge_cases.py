@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemma-native tool-call parsing edge cases: commas inside bare string values,
-and markers inside another call's argument data staying data."""
-
 from __future__ import annotations
 
 import json
@@ -594,3 +591,30 @@ def test_streaming_hold_lasts_only_while_an_inline_run_is_open_on_the_last_line(
     assert promotable_gemma_call_pos(shorter_run, en, streaming = True) == -1
     closed = 'See `code` then call:web_search{query:"x"}'
     assert promotable_gemma_call_pos(closed, en, streaming = True) == closed.index("call:")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            '<|tool_call>call:search{limit:5, <|"|>query<|"|>:<|"|>hello<|"|>}<tool_call|>',
+            {"limit": 5, "query": "hello"},
+        ),
+        (
+            '<|tool_call>call:search{limit:5, "query":"hello", active:true, "tag":"v1"}<tool_call|>',
+            {"limit": 5, "query": "hello", "active": True, "tag": "v1"},
+        ),
+        (
+            '<|tool_call>call:weather{city:New York, NY, "unit":"celsius"}<tool_call|>',
+            {"city": "New York, NY", "unit": "celsius"},
+        ),
+        (
+            '<|tool_call>call:f{outer:{n:1, <|"|>inner<|"|>:<|"|>v<|"|>}, tail:x}<tool_call|>',
+            {"outer": {"n": 1, "inner": "v"}, "tail": "x"},
+        ),
+    ],
+)
+def test_gemma_bare_value_followed_by_quoted_key_preserves_all_arguments(raw, expected):
+    calls = parse_tool_calls_from_text(raw)
+    assert len(calls) == 1
+    assert _args(calls[0]) == expected

@@ -189,8 +189,8 @@ A host shutdown is not covered: the daemon stops every container under its own `
 
 On the `latest` image:
 
-- `unsloth-studio-update` upgrades Unsloth Studio and Unsloth in place, leaving the torch and CUDA stack pinned. It survives `docker restart`, not `docker rm`.
-- `unsloth-llama-update` fetches the newest prebuilt llama.cpp.
+- `unsloth-studio-update` upgrades Unsloth Studio and Unsloth in place, leaving the torch and CUDA stack pinned, and brings llama.cpp to the newest prebuilt first (`--no-llama` skips that). It survives `docker restart`, not `docker rm`.
+- `unsloth-llama-update` updates only llama.cpp to the newest prebuilt.
 - `unsloth-jupyter-tunnel --force` opens a Cloudflare quick tunnel to JupyterLab. Without `--force` or `UNSLOTH_JUPYTER_CLOUDFLARE=1` it prints that it is disabled and exits.
 
 Both images refresh the notebooks from GitHub on each start, which costs 10 to 20 seconds, so a one-shot `docker run --rm ... python script.py` is worth running with `UNSLOTH_SKIP_NOTEBOOK_SYNC=1`. Pull a new image tag to update everything else.

@@ -11,9 +11,8 @@ export type TrainingPhase =
   | "loading_dataset"
   | "configuring"
   | "training"
-  // Steps done, worker still saving. Non-terminal: 100% is not success.
+  // Non-terminal: the worker is still saving, so 100% is not success.
   | "finalizing"
-  // SFT saved; training the speculative-decoding drafter. Non-terminal.
   | "training_drafter"
   | "completed"
   | "error"
@@ -37,7 +36,6 @@ export interface TrainingStatusResponse {
   message: string;
   error: string | null;
   warnings?: string[];
-  /** Multi-GPU layout of the run; null for legacy and single-process runs. */
   parallel?: unknown;
   details?: {
     epoch?: number;
@@ -58,7 +56,32 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
+    rl?: RlMetricPoint[];
   } | null;
+}
+
+export interface RlMetrics {
+  reward?: number;
+  reward_std?: number;
+  kl?: number;
+  completion_length?: number;
+  clipped_ratio?: number;
+  rewards?: Record<string, number>;
+  eval_reward?: number;
+  eval_reward_std?: number;
+  eval_kl?: number;
+  eval_completion_length?: number;
+  eval_rewards?: Record<string, number>;
+  chosen_reward?: number;
+  rejected_reward?: number;
+  reward_margin?: number;
+  reward_accuracy?: number;
+  log_odds_ratio?: number;
+  nll_loss?: number;
+}
+
+export interface RlMetricPoint extends RlMetrics {
+  step: number;
 }
 
 export interface TrainingMetricsResponse {
@@ -87,6 +110,7 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
+  rl_metrics?: RlMetrics | null;
 }
 
 export interface TrainingSeriesPoint {
@@ -135,6 +159,7 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  rlHistory: RlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;
   configureRequest: number;
@@ -186,9 +211,9 @@ export interface TrainingViewData {
   currentEpoch: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
-  // A newer run reused this output_dir (resume), so its on-disk contents differ.
+  // A resumed run reused this output_dir, so its disk contents differ.
   resumedLater?: boolean;
-  // False once a past run's output folder is gone. Unset for the live run.
+  // False once a past run's output folder is gone; unset if live.
   artifactsAvailable?: boolean;
   progressPercent: number;
   elapsedSeconds: number | null;

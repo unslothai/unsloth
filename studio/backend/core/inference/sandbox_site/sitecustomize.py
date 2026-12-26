@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remaps invented paths like /mnt/data onto CWD; reads heal only if the target exists; all wrapped
-in try/except so a failure never breaks the interpreter; no redirect onto existing CWD file"""
+"""Remaps invented paths like /mnt/data onto the CWD."""
 
 import _thread
 import builtins
@@ -10,7 +9,7 @@ import io
 import os
 import sys
 
-# Hook registers before any failure; host checks miss DNS aliases, so connects are checked.
+# Host checks miss DNS aliases, so connects are checked.
 _METADATA_NAMES = frozenset(
     (
         "metadata",
@@ -64,7 +63,6 @@ def _metadata_connect_hook(event, args):
     address = args[1] if len(args) > 1 else None
     if not (isinstance(address, tuple) and address and isinstance(address[0], str)):
         return
-    # The event carries the caller's address, so a raw connect to a name is resolved here.
     if _metadata_address(address[0]) or _resolves_to_metadata(address[0]):
         raise PermissionError(f"Blocked: cloud-metadata host ({address[0]})")
 
@@ -76,19 +74,15 @@ if os.environ.get("_UNSLOTH_SANDBOX_BLOCK_METADATA") == "1" and not getattr(
     sys._unsloth_metadata_hook = True
 
 
-# Prefixes remapped only when ABSENT (see _remap), so a real host mount is never shadowed.
 _PREFIXES = ("/mnt/data", "/mnt/outputs", "/home/sandbox", "/workspace")
-# /tmp exists on the host; separate only to note that. The absence gate applies alike.
 _CONDITIONAL_PREFIXES = ("/tmp/outputs",)
 _notified = False
-# Invented path -> healed target, so rewrites re-serve it instead of tripping anti-clobber.
 _remapped_writes: dict = {}
-# Each tool call is a fresh process, so this sidecar carries healed mappings across runs; only fallback-healed sources, never unrelated same-basename files.
+# Each tool call is a fresh process, so healed mappings persist here.
 _REMAP_SIDECAR = ".unsloth_sandbox_remap.json"
 
 
 def _note(subject, original, mapped):
-    """Prints once per process so the model learns the real location, not on every remap."""
     global _notified
     if _notified:
         return
@@ -101,7 +95,6 @@ def _note(subject, original, mapped):
 
 
 def _contained_join(cwd, rel):
-    """Drops ``..`` components so a path cannot climb out of the sandbox cwd."""
     parts = []
     for part in rel.split("/"):
         if part == "" or part == ".":
@@ -119,7 +112,6 @@ def _map_onto_cwd(
     text,
     notify = True,
 ):
-    """Maps prefix/rest onto ./rest under the CWD, contained against .. escapes; notify False for reads so the notice is not spent on a remap that never happens."""
     rel = text[len(prefix) :].lstrip("/")
     mapped = _contained_join(os.getcwd(), rel)
     if notify:
@@ -132,17 +124,15 @@ def _sidecar_path(cwd):
 
 
 def _stdlib_json():
-    """Lazily imported stdlib json, or None if sys.modules holds a non-stdlib (chat-planted) json."""
+    """None if sys.modules holds a non-stdlib (chat-planted) json."""
     module = sys.modules.get("json")
     if module is None:
-        import json as module  # _StdlibLazyFinder serves the stdlib copy
+        import json as module
     origin = getattr(module, "__file__", None) or ""
     return module if origin and _is_stdlib_file(origin) else None
 
 
 def _load_sidecar(cwd):
-    """Return the persisted ``source -> healed target`` map, or {} on any error
-    (missing/corrupt/foreign sidecar degrades to in-process-only behaviour)."""
     try:
         json = _stdlib_json()
         if json is None:
@@ -155,7 +145,6 @@ def _load_sidecar(cwd):
 
 
 def _record_sidecar(cwd, source, target):
-    """Writes atomically and never raises; the path sits in the CWD so the patched open leaves it alone."""
     try:
         data = _load_sidecar(cwd)
         if data.get(source) == target:
@@ -178,14 +167,11 @@ def _is_creating_mode(mode):
 
 
 def _remap_open(file, mode):
-    """A read heals only if the target exists, so a missing input fails instead of reading a stray file."""
+    """A read heals only if the target exists, so a missing input still fails."""
     creating = _is_creating_mode(mode)
-    # notify=False: emit the notice only once we commit to the mapping below.
     mapped = _remap(file, notify = False)
     if mapped is not file:
-        # Reads heal only when the target exists, so a missing input stays truthful.
         if creating or os.path.exists(mapped):
-            # Commit: emit the notice now (the notify=False peek above deferred it).
             _remap(file, notify = True)
             return mapped
         return file
@@ -195,23 +181,19 @@ def _remap_open(file, mode):
         text = os.fspath(file)
     except TypeError:
         return file
-    # bytes paths left untouched (str-only, matching the prefix remaps).
     if not isinstance(text, str) or not os.path.isabs(text):
         return file
     cwd = os.getcwd()
-    # Already inside the CWD: a real target the model meant; leave it alone.
     if text == cwd or text.startswith(cwd + os.sep):
         return file
     parent = os.path.dirname(text)
-    # Only when the parent is missing; an existing external dir is a deliberate target.
     if parent and os.path.exists(parent):
         return file
     base = os.path.basename(text)
-    # A trailing sep or '.'/'..' basename would redirect onto the CWD or its parent; refuse and let open raise.
     if base in ("", ".", ".."):
         return file
     remapped = os.path.join(cwd, base)
-    # Never clobber an unrelated same-basename file (lexists also catches dangling symlinks), but re-serve one this fallback healed.
+    # Never clobber an unrelated same-named file or dangling symlink; re-serve one this fallback healed.
     if os.path.lexists(remapped) and remapped not in (
         _remapped_writes.get(text),
         _load_sidecar(cwd).get(text),
@@ -224,15 +206,13 @@ def _remap_open(file, mode):
 
 
 def _remap(path, notify = True):
-    """``_remap_open`` passes notify False, so a read that keeps its original path emits no false notice."""
     try:
         text = os.fspath(path)
     except TypeError:
         return path
     if not isinstance(text, str):
         return path
-    # Windows renders Path("/mnt/data/x") as "\\mnt\\data\\x": compare both sides with forward slashes. A drive or UNC
-    # path still cannot match a rooted prefix like "/mnt/data".
+    # Windows renders Path("/mnt/data/x") with backslashes.
     windows = os.sep == "\\"
     if windows:
         text = text.replace("\\", "/")
@@ -268,7 +248,7 @@ def _install():
     ):
         return original_io_open(_remap_open(file, mode), mode, *args, **kwargs)
 
-    # mkdir gets only the prefix remap: arbitrary absolute dirs may legitimately succeed.
+    # mkdir gets only the prefix remap: other absolute dirs may legitimately succeed.
     def _makedirs(name, *args, **kwargs):
         return original_makedirs(_remap(name), *args, **kwargs)
 
@@ -282,7 +262,6 @@ def _install():
         *,
         dir_fd = None,
     ):
-        # Only O_CREAT creates; O_TRUNC/O_APPEND alone behave as a read.
         logical_mode = "w" if (flags & os.O_CREAT) else "r"
         mapped = _remap_open(path, logical_mode)
         if dir_fd is None:
@@ -298,11 +277,11 @@ def _install():
             target = self if mapped is self else self.__class__(mapped)
             return original_path_mkdir(target, *args, **kwargs)
 
-        # Python < 3.11: pathlib's _NormalAccessor captured the original io.open; repoint it.
+        # Python < 3.11: pathlib's _NormalAccessor captured the original io.open.
         accessor = getattr(pathlib, "_NormalAccessor", None)
         if accessor is not None and hasattr(accessor, "open"):
             accessor.open = staticmethod(_io_open)
-            # Imported after the os patches, it captured the patched ones; restore the originals.
+            # Imported after the os patches, the accessor captured the patched ones.
             originals = {
                 _mkdir: original_mkdir,
                 _makedirs: original_makedirs,
@@ -311,20 +290,19 @@ def _install():
             for name, value in list(vars(accessor).items()):
                 if value in originals:
                     setattr(accessor, name, staticmethod(originals[value]))
-        # Path.mkdir calls os.mkdir per part; patch both, since exist_ok/parents need Path.mkdir.
         pathlib.Path.mkdir = _path_mkdir
 
     builtins.open = _open
-    # pathlib.Path.open / write_text / read_text call io.open directly, so patch both.
+    # pathlib calls io.open directly.
     io.open = _io_open
-    # Path.touch() and other low-level opens call os.open directly, so patch it too.
+    # Path.touch() calls os.open directly.
     os.open = _os_open
     os.makedirs = _makedirs
     os.mkdir = _mkdir
     if "pathlib" in sys.modules:
         _patch_pathlib(sys.modules["pathlib"])
     else:
-        # Deferred to pathlib's first import (_StdlibLazyFinder): it costs 2-8 ms per launch.
+        # Importing pathlib here would slow every launch.
         global _pending_pathlib_patch
         _pending_pathlib_patch = _patch_pathlib
 
@@ -354,7 +332,7 @@ class _HostPackagesFinder:
         target = None,
     ):
         if "." not in name:
-            # Appended last, it would otherwise supply a stdlib name this platform lacks (msvcrt on Linux).
+            # Must not supply a stdlib name this platform lacks (msvcrt on Linux).
             if path is not None or name in self._skip or name in _stdlib_names():
                 return None
             return _PathFinder.find_spec(name, self._folders)
@@ -363,7 +341,7 @@ class _HostPackagesFinder:
         spec = getattr(module, "__spec__", None)
         if spec is None or spec.submodule_search_locations is None:
             return None
-        # Only namespace packages: a regular package's submodules come from its own __path__ alone.
+        # A regular package's submodules come from its own __path__ alone.
         pkgutil_style = spec.origin not in (None, "namespace")
         if pkgutil_style and not self._extends_path(spec.origin):
             return None
@@ -373,7 +351,6 @@ class _HostPackagesFinder:
             return None
         found = _PathFinder.find_spec(name, portions)
         if found is not None:
-            # The portions extend_path / PEP 420 would have collected; a _NamespacePath drops them on sys.path changes.
             search = getattr(module, "__path__", None)
             if search is not None and hasattr(search, "append"):
                 for portion in portions:
@@ -385,8 +362,7 @@ class _HostPackagesFinder:
 
     @classmethod
     def _extends_path(cls, origin):
-        # Open only if __init__ declares extend_path / declare_namespace at module level (try body / else /
-        # finally count, an except handler may not have run); text, imports or calls under if/def do not.
+        # Only module-level declarations count; an except handler may not have run.
         if origin not in cls._extends:
             try:
                 import ast
@@ -425,7 +401,6 @@ class _HostPackagesFinder:
 
     def find_distributions(self, context = None):
         name = getattr(context, "name", None)
-        # An explicit path is the caller's scope, already served by the stock path finder.
         if not name or "path" in getattr(context, "__dict__", {}):
             return iter(())
         import importlib.metadata
@@ -435,7 +410,6 @@ class _HostPackagesFinder:
         )
 
 
-# Shortest unambiguous optparse prefixes; --python hands the install to another interpreter.
 _PIP_LOCATION_FLAGS = (
     ("--target", 4),
     ("--prefix", 6),
@@ -444,7 +418,6 @@ _PIP_LOCATION_FLAGS = (
 )
 
 
-# pip options that take a value (pip 26 install + general options, plus older pip's): their operand is no option.
 _PIP_VALUE_OPTIONS = (
     "--abi --all-releases --build --build-constraint --build-option --cache-dir --cert --client-cert "
     "--config-settings --constraint --default-timeout --download --editable --exists-action "
@@ -463,7 +436,7 @@ _PIP_PREFIX_FLAGS = ("--pre", "--upgrade")
 
 
 def _pip_words():
-    # (argv index, word, is option) over pip's command line; operands of value options (-C --prefix=x) skipped.
+    # (argv index, word, is option), skipping operands of value options.
     args, i, command = sys.argv, 1, False
     while i < len(args):
         arg, at = args[i], i
@@ -471,7 +444,6 @@ def _pip_words():
         if arg == "--":
             if command or i >= len(args):
                 return
-            # pip --isolated -- install x: the word after a leading -- is still the subcommand.
             command = True
             yield at, arg, True
             yield i, args[i], False
@@ -490,7 +462,7 @@ def _pip_words():
             yield at, arg, True
             for j, flag in enumerate(arg[1:], 1):
                 if flag in _PIP_VALUE_SHORTS:
-                    i += j == len(arg) - 1  # -C VALUE; -CVALUE carries it
+                    i += j == len(arg) - 1
                     break
         else:
             command = True
@@ -502,7 +474,7 @@ def _pip_options():
 
 
 def _cli_locations():
-    # Last occurrence wins, even empty: pip tests truthiness, so --target= chooses nothing.
+    # Last occurrence wins, even empty: pip tests truthiness.
     found, argv, command = {}, sys.argv + [""], False
     for at, arg, option in _pip_words():
         if not option:
@@ -511,7 +483,7 @@ def _cli_locations():
         name, eq, value = arg.partition("=")
         if name.startswith("--"):
             for full, n in _PIP_LOCATION_FLAGS:
-                # --python is the main parser's: only before the subcommand does it re-run pip elsewhere.
+                # Only before the subcommand does --python re-run pip elsewhere.
                 if (
                     full.startswith(name)
                     and len(name) >= n
@@ -519,7 +491,7 @@ def _cli_locations():
                 ):
                     found[full[2:]] = value if eq else argv[at + 1]
             continue
-        # -t DIR, -tDIR, or clustered after no-operand flags (-qt DIR, -Ut).
+        # -t DIR, -tDIR, or clustered after no-operand flags (-qt DIR).
         for j, flag in enumerate(arg[1:], 1):
             if flag == "t":
                 found["target"] = arg[j + 1 :] or argv[at + 1]
@@ -529,19 +501,17 @@ def _cli_locations():
 
 
 def _cli_user():
-    # --user / --no-user share one option, the last one given wins; None when neither is on the command line.
     chosen = None
     for arg in _pip_options():
         name = arg.split("=", 1)[0]
         if len(name) >= 6 and "--user".startswith(name):
             chosen = True
         elif len(name) >= 6 and "--no-user".startswith(name):
-            chosen = False  # pip accepts unambiguous abbreviations (--no-u)
+            chosen = False
     return chosen
 
 
 def _is_pip_script(path):
-    # pip, pip3, pip3.12, pip.exe, pip3-script.py: the console scripts, not any script whose name starts with pip.
     name = os.path.basename(path).lower()
     for suffix in (".exe", "-script.py"):
         if name.endswith(suffix):
@@ -566,7 +536,6 @@ def _is_pip_launch():
             continue
         if not arg.startswith("-") or arg.startswith("--") or arg == "-":
             break
-        # Short options cluster (-um pip, -Bm pip); -m, -c, -W and -X take the rest or the next word.
         for j, flag in enumerate(arg[1:], 1):
             rest = arg[j + 1 :]
             if flag == "m":
@@ -579,18 +548,18 @@ def _is_pip_launch():
                 break
         if module:
             break
-    # Python < 3.10 has no orig_argv, so a -m launch cannot be told apart (venv --upgrade-deps): only pip scripts.
+    # Python < 3.10 has no orig_argv, so only pip scripts are recognised.
     return module in ("pip", "pip.__main__") or (not module and _is_pip_script(sys.argv[0]))
 
 
 def _within(path, root):
-    # root ends in a separator; the prefix folder itself (where --target installs land) counts too.
+    # root must end in a separator.
     path = os.path.join(os.path.normcase(os.path.abspath(path)), "")
     return path.startswith(root)
 
 
 def _stdlib_paths():
-    # The standard library alone: no session dir, .pth source, cwd or script dir can answer the shim's imports.
+    # No session dir, .pth source, cwd or script dir may answer the shim's imports.
     base = os.path.join(os.path.normcase(os.path.realpath(sys.base_prefix)), "")
     return [
         e
@@ -603,11 +572,11 @@ def _stdlib_paths():
 
 
 _saved_path = sys.path[:]
-# Computed once: realpath per sys.path entry is slow on Windows, more so inside the container.
+# Computed once: realpath per sys.path entry is slow on Windows.
 _STARTUP_STDLIB_PATHS = _stdlib_paths()
 sys.path[:] = _STARTUP_STDLIB_PATHS
 try:
-    # The stdlib copy, never an importlib/ the chat put on PYTHONPATH (this runs before any import of it).
+    # Never an importlib/ the chat put on PYTHONPATH.
     from importlib.machinery import PathFinder as _PathFinder
 finally:
     sys.path[:] = _saved_path
@@ -620,14 +589,12 @@ def _is_stdlib_file(path):
 
 
 class _StdlibLazyFinder:
-    """Serves the first import of json / pathlib from the stdlib (as the old eager import did, so a cwd json.py
-    never wins), patching pathlib after load. Installed once at startup and never removed: importlib walks the live
-    sys.meta_path, so editing it while another thread imports could make that thread skip a finder."""
+    """Never removed: editing sys.meta_path while another thread imports could make it skip a finder."""
 
     def __init__(self, names):
         self._names = set(names)
         self._paths = _STARTUP_STDLIB_PATHS
-        self._loading = _thread._local()  # builtin; importing threading costs ~1 ms per launch
+        self._loading = _thread._local()
 
     def find_spec(
         self,
@@ -642,7 +609,7 @@ class _StdlibLazyFinder:
             patch = _pending_pathlib_patch if name == "pathlib" else None
             spec.loader = _StdlibLoader(spec.loader, patch, self, name)
             return spec
-        # While this thread runs json / pathlib, their own top-level imports (re, enum, ...) resolve stdlib-first.
+        # While this thread loads json / pathlib, their own imports resolve stdlib-first.
         if getattr(self._loading, "depth", 0) and path is None and "." not in name:
             return _PathFinder.find_spec(name, self._paths)
         return None
@@ -681,13 +648,155 @@ class _StdlibLoader:
         return getattr(self._loader, name)
 
 
+class _PyplotFinder:
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
+        if name != "matplotlib.pyplot":
+            return None
+        spec = _PathFinder.find_spec(name, path, target)
+        loader = getattr(spec, "loader", None)
+        if loader is None or not hasattr(loader, "exec_module"):
+            return spec
+        run = loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            try:
+                _save_shown_charts(module)
+            except Exception:  # noqa: BLE001 - a broken shim must never break user code
+                pass
+
+        loader.exec_module = exec_module
+        return spec
+
+
+_CARD_PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")  # tools.py _IMAGE_EXTS
+
+
+def _save_shown_charts(plt):
+    import atexit
+    import functools
+    import weakref
+
+    from matplotlib.backend_bases import FigureManagerBase
+    from matplotlib.figure import Figure
+
+    # Agg has no window: show() saves into HOME, the tool folder the chat lists, also after a cd.
+    home = os.path.realpath(os.environ.get("HOME") or os.getcwd())
+    # figure -> (chart path, stamp), or ("", None) once the code saved it.
+    charts = weakref.WeakKeyDictionary()
+    made, last = [], []
+    stand_ins = weakref.WeakSet()
+    show, gcf, savefig = plt.show, plt.gcf, Figure.savefig
+
+    def _blank(figure):
+        return figure.get_children() == [figure.patch]
+
+    def _stamp(path):
+        try:
+            info = os.stat(path)
+        except OSError:
+            return None
+        return info.st_mtime_ns, info.st_size
+
+    def _manager_show(self):
+        figure = self.canvas.figure
+        if _blank(figure):
+            return
+        last[:] = [figure]
+        (chart, stamp), number = charts.get(figure, (None, None)), 0
+        if chart == "" and not figure.stale:
+            return
+        if chart and _stamp(chart) != stamp:
+            chart = None
+        try:
+            picture = io.BytesIO()
+            figure.savefig(picture, format = "png", bbox_inches = "tight")
+            while not chart:
+                number += 1
+                free = os.path.join(home, f"chart-{number}.png")
+                try:
+                    open(free, "xb").close()
+                    made.append(free)
+                    chart = free
+                except FileExistsError:
+                    pass
+            with open(chart, "wb") as fh:
+                fh.write(picture.getvalue())
+            charts[figure] = chart, _stamp(chart)
+            figure.stale = False
+        except Exception as exc:  # noqa: BLE001
+            print(f"plt.show() could not save the chart: {exc}", file = sys.stderr)
+
+    def _saved_by_code(figure, path, unchanged):
+        path = os.path.realpath(_remapped_writes.get(path) or _remap(path, notify = False))
+        in_chat = _within(path, os.path.join(os.path.normcase(home), ""))
+        if not in_chat or os.path.splitext(path)[1].lower() not in _CARD_PICTURES:
+            return
+        chart, stamp = charts.get(figure, ("", None))
+        charts[figure] = "", None
+        figure.stale = False
+        if unchanged and chart not in ("", path) and _stamp(chart) == stamp:
+            os.unlink(chart)
+
+    @functools.wraps(gcf)
+    def _gcf():
+        implicit = last and not plt.get_fignums()
+        figure = gcf()
+        if implicit:
+            stand_ins.add(figure)
+        return figure
+
+    @functools.wraps(savefig)
+    def _savefig(self, fname, *args, **kwargs):
+        # show() closed the chart, so plt.savefig() after it made a new, empty figure.
+        if self in stand_ins and _blank(self):
+            self = last[0]
+        unchanged = not self.stale
+        result = savefig(self, fname, *args, **kwargs)
+        if isinstance(fname, (str, os.PathLike)):
+            try:
+                path = os.fspath(fname)
+                if not (kwargs.get("format") or os.path.splitext(path)[1].strip(".")):
+                    # as matplotlib does
+                    path = f"{path.rstrip('.')}.{self.canvas.get_default_filetype()}"
+                _saved_by_code(self, path, unchanged)
+            except Exception:  # noqa: BLE001
+                pass
+        return result
+
+    @functools.wraps(show)
+    def _show(*args, **kwargs):
+        result = show(*args, **kwargs)
+        if kwargs.get("block", not plt.isinteractive()) and plt.get_backend().lower() == "agg":
+            plt.close("all")
+        return result
+
+    def _name_charts():
+        names = [os.path.basename(chart) for chart in made if os.path.exists(chart)]
+        if names:
+            print(f"plt.show() saved {', '.join(names)}", file = sys.stderr)
+
+    FigureManagerBase.show, Figure.savefig = _manager_show, _savefig
+    plt.show, plt.gcf = _show, _gcf
+    atexit.register(_name_charts)
+
+
+if os.environ.get("MPLBACKEND", "").lower() == "agg":
+    sys.meta_path.insert(0, _PyplotFinder())
+
+
 _lazy = [n for n in ("json", "pathlib") if n not in sys.modules]
 if _lazy:
     sys.meta_path.insert(0, _StdlibLazyFinder(_lazy))
 
 
 def _win_folder(csidl, name, env, default):
-    # pip's platformdirs asks the shell, not %APPDATA% / %ProgramData%, which the sandbox repoints.
+    # pip asks the shell, not %APPDATA% / %ProgramData%, which the sandbox repoints.
     override = os.environ.get(f"WIN_PD_OVERRIDE_{name}", "").strip()
     if os.path.isabs(override):
         return override
@@ -710,8 +819,6 @@ def _config_chooses_location(
     use_user = True,
     skip = (),
 ):
-    # pip's config files can set install.target / prefix / root / user too; PIP_PREFIX would then conflict.
-    # Same files as pip's Configuration.iter_config_files: --isolated or an existing PIP_CONFIG_FILE drops the user ones.
     env_file = os.environ.get("PIP_CONFIG_FILE")
     if env_file == os.devnull:
         return False  # pip then loads no configuration file at all
@@ -754,11 +861,10 @@ def _config_chooses_location(
         import locale
     finally:
         sys.path[:] = saved
-    # pip's Configuration._construct_parser: UTF-8 only in UTF-8 mode, else the locale's encoding.
     encoding = "utf-8" if sys.flags.utf8_mode else locale.getpreferredencoding(False)
 
     def load(files):
-        # One parser per file: [DEFAULT] applies in its file only; keys normalised like pip.
+        # One parser per file: [DEFAULT] applies in its file only.
         merged = {}
         for path in files:
             parser = configparser.RawConfigParser()
@@ -773,12 +879,11 @@ def _config_chooses_location(
 
     try:
         merged = load(config_files(isolated))
-        # The main parser picks --python up before the install command is isolated: from the full set.
+        # The main parser reads --python before the install command is isolated.
         full = load(config_files(False)) if isolated else merged
     except (configparser.Error, UnicodeDecodeError):
         return False
 
-    # [global], [install], then PIP_ env vars (ignored under --isolated); empty ones skipped.
     def value(key):
         env = "" if isolated else os.environ.get("PIP_" + key.upper(), "")
         if env.strip() and env != os.environ.get("_UNSLOTH_PIP_PREFIX"):
@@ -791,7 +896,7 @@ def _config_chooses_location(
 
     if any(value(k).strip() for k in ("target", "prefix", "root") if k not in skip):
         return True
-    # Only [global] python counts: pip re-runs in that interpreter, as --python does.
+    # Only [global] python counts: pip re-runs in that interpreter.
     if "python" not in skip and full.get("global", {}).get("python", "").strip():
         return True
     items = []
@@ -801,7 +906,6 @@ def _config_chooses_location(
 
 
 def _user_site(items = (), isolated = False):
-    # The last non-empty of [global], [install], PIP_USER/PIP_NO_USER sets user and no-user.
     if not isolated:
         items = list(items) + [
             (k[4:].lower().replace("_", "-"), v)
@@ -819,7 +923,7 @@ _chat_prefix = None
 
 
 class _LatePipFinder:
-    # Python < 3.10 without orig_argv: a -m launch is pip only once runpy asks for pip.__main__.
+    # Python < 3.10: a -m launch is pip only once runpy asks for pip.__main__.
     def find_spec(
         self,
         name,
@@ -830,7 +934,7 @@ class _LatePipFinder:
             sys.meta_path[:] = [f for f in sys.meta_path if f is not self]
             try:
                 if os.environ.get("PIP_PREFIX"):
-                    _track_pip()  # a prefix set before start (OS-isolated launches): cleanup already began
+                    _track_pip()
                 else:
                     _route_pip(True)
                     if os.environ.get("PIP_PREFIX"):
@@ -841,7 +945,6 @@ class _LatePipFinder:
 
 
 def _late_pip_launch():
-    # Python < 3.10 has no orig_argv: a -m launch is told apart only when runpy asks for pip.__main__.
     if hasattr(sys, "orig_argv") or sys.argv[:1] != ["-m"]:
         return False
     if not any(isinstance(f, _LatePipFinder) for f in sys.meta_path):
@@ -860,30 +963,28 @@ def _route_pip(is_pip = None):
             return os.path.normcase(os.path.realpath(path))
 
         version = "%d.%d" % sys.version_info[:2]
-        # Another minor version sharing the prefix (/usr/local) would install into a lib/pythonX.Y never exposed.
+        # Another minor version would install into a lib/pythonX.Y that is never exposed.
         if (
             key(sys.prefix) == key(owner)
             and os.environ.get("_UNSLOTH_PIP_PREFIX_PY", version) == version
         ):
             global _chat_prefix
             _chat_prefix = prefix
-            # Only a pip process gets PIP_PREFIX: anything else it spawns (venv --upgrade-deps) must not inherit it.
+            # Only pip gets PIP_PREFIX: children of other processes (venv --upgrade-deps) must not inherit it.
             if is_pip is None:
                 is_pip = _is_pip_launch()
                 if not is_pip:
                     _late_pip_launch()
-            # pip --target/--prefix/--user/... already chose a location; PIP_PREFIX would conflict with it.
+            # PIP_PREFIX would conflict with a location pip was already given.
             cli_user = _cli_user()
             options = _pip_options()
-            # A command-line value overrides the same option's variable and config entry.
             cli = _cli_locations()
             placed = cli_user is True or any(cli.values())
-            # pip's main parser picks PIP_PYTHON up even under --isolated and re-runs pip in that interpreter.
+            # pip honours PIP_PYTHON even under --isolated.
             placed = placed or ("python" not in cli and bool(os.environ.get("PIP_PYTHON")))
-            # pip's own trigger is the raw word anywhere after the subcommand, even as an operand (--log --isolated).
+            # pip matches the raw word anywhere after the subcommand, even as an operand.
             isolated = "--isolated" in options or "--isolated" in sys.argv[1:]
             if not isolated:
-                # --isolated makes pip ignore these, so then they choose nothing.
                 placed = placed or any(
                     os.environ.get("PIP_" + k.upper()) for k in ("target", "root") if k not in cli
                 )
@@ -899,18 +1000,16 @@ def _route_pip(is_pip = None):
                 words = list(_pip_words())
                 command = next((at for at, arg, option in words if not option), None)
                 if isolated and command and sys.argv[command] == "install":
-                    # Only a terminator -- (not one a value option took as its operand, --log --).
+                    # Only a terminator --, not one a value option took as its operand.
                     if (command - 1, "--", True) in words:
-                        # Else pip hands install the -- too and takes what follows for requirements.
                         del sys.argv[command - 1]
                         command -= 1
-                    # --isolated ignores PIP_* variables: pass the same options on the command line.
                     sys.argv[command + 1 : command + 1] = ["--prefix", prefix, "--ignore-installed"]
             elif os.environ.get("PIP_PREFIX") == prefix:
                 os.environ.pop("PIP_PREFIX", None)
                 os.environ.pop("PIP_IGNORE_INSTALLED", None)
         else:
-            # Another venv neither installs into nor sees the chat folder: its pip would count those packages as installed.
+            # Another venv's pip would count the chat packages as installed.
             if os.environ.get("PIP_PREFIX") == prefix:
                 os.environ.pop("PIP_PREFIX", None)
                 os.environ.pop("PIP_IGNORE_INSTALLED", None)
@@ -942,7 +1041,7 @@ def _session_entries():
 def _literal(path, names):
     import ast
 
-    # Decoded here as UTF-8: parsing bytes would honour a coding cookie, i.e. import a codec module.
+    # Parsing bytes would honour a coding cookie, i.e. import a codec module.
     with open(path, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     found = {}
@@ -973,17 +1072,13 @@ def _install_editable_finder(
     namespaces,
     finder_file = None,
 ):
-    # setuptools' editable finder, built from the template of the setuptools in Studio's own site-packages (never
-    # one the chat folder could shadow) with the chat file's literal MAPPING / NAMESPACES: the chat-written module
-    # never runs. Read as text: importing setuptools is slow. Without setuptools there (torch ships it from 3.12)
-    # such installs import only from their project folder, as under OS isolation.
+    # The chat-written finder never runs: only its literals fill setuptools' own template.
     if not _finder_template:
         import sysconfig
         source = os.path.join(
             sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
         )
         _finder_template.append(_literal(source, {"_FINDER_TEMPLATE"})["_FINDER_TEMPLATE"])
-    # The finder registers on its own behind PathFinder: a stdlib name (msvcrt on Linux) is never mapped.
     stdlib = _stdlib_names()
     mapping = {k: v for k, v in sorted(mapping.items()) if k.partition(".")[0] not in stdlib}
     namespaces = {k: v for k, v in namespaces.items() if k.partition(".")[0] not in stdlib}
@@ -994,7 +1089,7 @@ def _install_editable_finder(
     exec(compile(code, "<" + module + ">", "exec"), finder_module.__dict__)
     finder = finder_module._EditableFinder
     if finder_file:
-        # Retired once its finder file is gone (the editable was replaced or uninstalled mid-process).
+        # Retired once its finder file is gone (replaced or uninstalled mid-process).
         lookup = finder.find_spec
 
         def find_spec(
@@ -1010,10 +1105,9 @@ def _install_editable_finder(
     return finder
 
 
-# PYTHONPATH skips .pth files: take their path lines and setuptools' editable finders, never run their imports.
-# Paths go right after the session dirs, so a chat's editable fork wins over Studio's copy like its other installs.
+# PYTHONPATH skips .pth files: take their paths and editable finders, never run their imports.
 def _read_pth(path):
-    # As site.addpackage: UTF-8 first, else the locale's encoding (setuptools wrote it in that one before 3.13).
+    # As site.addpackage: UTF-8 first, else the locale's encoding.
     with open(path, "rb") as f:
         data = f.read()
     try:
@@ -1057,11 +1151,11 @@ def _read_pth_files(entries, on_sys_path = True):
                 continue
     installed = []
     if finders and on_sys_path:
-        # The helpers they import (ast, sysconfig, pathlib, ...) come from the stdlib, never a chat-planted copy.
+        # The helpers' imports must never resolve to a chat-planted copy.
         saved = sys.path[:]
         sys.path[:] = _stdlib_paths()
         try:
-            # Every finder file is read before any finder is registered, so none can answer the others' imports.
+            # Read every file before registering any finder, so none answers the others' imports.
             parsed = []
             for entry, module in finders:
                 try:
@@ -1078,7 +1172,6 @@ def _read_pth_files(entries, on_sys_path = True):
         finally:
             sys.path[:] = saved + [e for e in sys.path if e not in saved]
     if added and on_sys_path:
-        # After the stdlib too (the session dirs ride PYTHONPATH ahead of it), still ahead of site-packages.
         stdlib = set(_stdlib_paths())
         at = max(i for i, e in enumerate(sys.path) if e in entries or e in stdlib) + 1
         sys.path[at:at] = added
@@ -1089,12 +1182,10 @@ _stdlib = None
 
 
 def _stdlib_names():
-    # sys.stdlib_module_names is 3.10+; before that, what the interpreter's own stdlib dirs hold.
     global _stdlib
     if _stdlib is None:
         _stdlib = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names)
         if not hasattr(sys, "stdlib_module_names"):
-            # Modules only some platforms build (no file here to list): what 3.10's inventory names.
             _stdlib.update(
                 "msvcrt winreg winsound _winapi _overlapped nt _msi msilib posix pwd grp fcntl termios "
                 "resource _posixsubprocess _posixshmem spwd crypt _crypt nis syslog ossaudiodev readline "
@@ -1114,7 +1205,6 @@ def _pkgutil_namespace(origin):
     if not origin or not origin.endswith("__init__.py"):
         return False
     if "ast" not in sys.modules:
-        # _extends_path imports ast: the stdlib one, never a chat-planted copy.
         saved = sys.path[:]
         sys.path[:] = _stdlib_paths()
         try:
@@ -1124,9 +1214,6 @@ def _pkgutil_namespace(origin):
     return _HostPackagesFinder._extends_path(origin)
 
 
-# First on meta_path: a session dir pip creates mid-process is cached as missing, a namespace imported before an
-# install lacks the new portion, and an editable fork's concrete module wins over Studio's copy (namespaces are
-# left to the normal aggregation, which the editable finders still join from their usual place).
 class _SessionPackagesFinder:
     _path_finder = _PathFinder
 
@@ -1152,7 +1239,7 @@ class _SessionPackagesFinder:
             if entry in cache and cache[entry] is None and os.path.isdir(entry):
                 del cache[entry]
         if path is None and self._added and name in _stdlib_names():
-            # A path-line editable root must not supply a stdlib name either (msvcrt.py on Linux).
+            # An editable root must not supply a stdlib name (msvcrt.py on Linux).
             rest = [e for e in sys.path if e not in self._added]
             spec = self._path_finder.find_spec(name, rest, target)
             if spec is None:
@@ -1183,27 +1270,25 @@ class _SessionPackagesFinder:
         parent = getattr(sys.modules.get(name.rpartition(".")[0]), "__spec__", None)
         if parent is None or not hasattr(path, "append"):
             return None
-        # Only a package the chat installed into: parsing every parent __init__ would tax all imports.
         parts = parent.name.split(".")
-        roots = [*self._entries, *self._added]  # path-line editable roots hold portions too
+        roots = [*self._entries, *self._added]
         chat = [p for p in (os.path.join(e, *parts) for e in roots) if os.path.isdir(p)]
         if not chat:
             return None
         listed = {os.path.abspath(p) for p in path}
         portions = [p for p in chat if os.path.abspath(p) not in listed]
-        # A regular package keeps its own __path__ order (it may prepend a preferred dir): pkgutil ones only.
         if parent.origin not in (None, "namespace") and not _pkgutil_namespace(parent.origin):
             return None
         for portion in portions:
             path.append(portion)
-        # A late portion sits last in __path__: search it in sys.path order, as a fresh start would, for every child.
+        # A late portion is last in __path__: search in sys.path order, as a fresh start would.
         rank = {}
         for i, e in enumerate(sys.path):
             rank.setdefault(os.path.abspath(os.path.join(e, *parts)), i)
         ordered = sorted(path, key = lambda p: rank.get(os.path.abspath(p), len(rank)))
         if ordered != list(path):
             try:
-                path[:] = ordered  # the stored __path__ too: importlib.resources reads it
+                path[:] = ordered
             except Exception:  # noqa: BLE001
                 pass
         return self._path_finder.find_spec(name, ordered, target)
@@ -1214,7 +1299,7 @@ if _entries and not any(isinstance(f, _SessionPackagesFinder) for f in sys.meta_
     try:
         _added, _editable = _read_pth_files(_entries)
         _finder = _SessionPackagesFinder(_entries, _editable, _added)
-        # Behind the built-in and frozen importers, so an editable mapping can never replace those modules.
+        # Behind the built-in and frozen importers, so an editable never replaces those modules.
         _at = next(
             (i for i, f in enumerate(sys.meta_path) if getattr(f, "__name__", "") == "PathFinder"),
             len(sys.meta_path),
@@ -1224,8 +1309,7 @@ if _entries and not any(isinstance(f, _SessionPackagesFinder) for f in sys.meta_
         pass
 
 
-# --ignore-installed never uninstalls, so a reinstall leaves stale dist-info importlib.metadata may pick;
-# RECORD is written last, so the newest RECORD per project is the finished install.
+# --ignore-installed leaves stale dist-info; the newest RECORD per project is the finished install.
 _record_cache = {}
 _real_dirs = {}
 
@@ -1244,7 +1328,7 @@ def _recorded_files(
     if key in _record_cache:
         return _record_cache[key]
     files = set()
-    # Resolved too: a recorded folder that is a symlink must not lead the cleanup outside the prefix.
+    # A symlinked folder must not lead the cleanup outside the prefix.
     real_root = os.path.join(os.path.normcase(os.path.realpath(root)), "")
     if "csv" not in sys.modules:
         saved = sys.path[:]
@@ -1255,7 +1339,6 @@ def _recorded_files(
             sys.path[:] = saved
     try:
         with open(record, encoding = "utf-8", newline = "") as f:
-            # RECORD is CSV: a quoted name ("a""b") must name that file, not a neighbour.
             for row in sys.modules["csv"].reader(f):
                 path = row[0] if row else ""
                 in_meta = path.startswith(dist_info + "/")
@@ -1280,7 +1363,6 @@ _incomplete = []
 
 
 def _failed_installs():
-    # (site dir, dist-info, RECORD mtime) a failed pip run left behind, kept beside the prefix's site dirs.
     if not _incomplete:
         found = set()
         try:
@@ -1299,7 +1381,7 @@ def _failed_installs():
 _PENDING = ".unsloth-installing-"
 
 
-# Per run, not pid: bwrap --unshare-pid makes each tool call PID 2; flocks span pid namespaces.
+# Not pid alone: bwrap --unshare-pid makes each tool call PID 2.
 _RUN_ID = "%d-%s" % (os.getpid(), os.urandom(6).hex())
 _held = []
 
@@ -1319,10 +1401,10 @@ def _fcntl():
 
 
 def _write_held(path, lines):
-    # Written and locked under a temporary name, then renamed: no other process ever sees it unlocked.
+    # Locked under a temporary name, then renamed: no process ever sees it unlocked.
     fcntl = _fcntl()
     if fcntl is None:
-        # Windows: an open CRT handle blocks the rename, and there is no flock to hold anyway.
+        # Windows: an open CRT handle blocks the rename.
         with open(path, "w", encoding = "utf-8") as f:
             f.writelines(lines)
         return None
@@ -1351,7 +1433,6 @@ def _release(fd, path):
 
 
 def _alive(path):
-    # Windows has no flock here; a concurrent pip in one chat folder is not expected there.
     fcntl = _fcntl()
     if fcntl is None:
         return False
@@ -1370,7 +1451,7 @@ def _alive(path):
 
 
 def _killed_installs():
-    # Killed mid-wheel, pip runs no handler; its note's RECORD mtimes show half-written state.
+    # Killed mid-wheel, pip runs no handler; RECORD mtimes show what was half-written.
     prefix = os.environ.get("PIP_PREFIX", "")
     found = set()
     try:
@@ -1382,7 +1463,6 @@ def _killed_installs():
         if not run or run == _RUN_ID or run.endswith(".tmp"):
             continue
         path = os.path.join(prefix, name)
-        # A live one is another pip mid-wheel: what it changed is unfinished for now, its note stays.
         live = _alive(path)
         try:
             with open(path, encoding = "utf-8") as f:
@@ -1399,7 +1479,6 @@ def _killed_installs():
             os.remove(path)
         except (OSError, ValueError):
             pass
-    # Dead run's pre-install lists await the next retirement; untouched dists repeat RECORD.
     for name in os.listdir(prefix):
         run = name[len(_SAVED) + 1 :] if name.startswith(_SAVED + "-") else ""
         if (
@@ -1420,14 +1499,14 @@ def _killed_installs():
 
 
 def _finished(entry, dist_info):
-    # pip and uv write INSTALLER last; RECORD copied mid-install lacks it, so no replacement.
+    # pip and uv write INSTALLER last.
     record = os.path.join(entry, dist_info, "RECORD")
     try:
         stamp = str(os.stat(record).st_mtime_ns)
     except OSError:
         return False
     if (os.path.abspath(entry), dist_info, stamp) in _failed_installs():
-        return False  # a wheel that ships INSTALLER itself, from a pip run that failed
+        return False  # A wheel may ship INSTALLER itself, so a RECORD left by a failed pip run does not count.
     try:
         with open(record, encoding = "utf-8") as f:
             return any(line.startswith(f"{dist_info}/INSTALLER,") for line in f)
@@ -1436,7 +1515,6 @@ def _finished(entry, dist_info):
 
 
 def _site_dirs(root):
-    # The prefix's site dirs on sys.path, once per real folder (lib64 -> lib) and only those really inside it.
     real = os.path.join(os.path.normcase(os.path.realpath(root)), "")
     found, seen = [], set()
     for entry in sys.path:
@@ -1450,7 +1528,7 @@ def _site_dirs(root):
 
 
 def _claimed(root, skip):
-    # Every site dir of the prefix (purelib and platlib can differ): a companion's RECORD may sit in the other.
+    # purelib and platlib can differ, so a companion's RECORD may sit in the other.
     claimed = set()
     for entry in _site_dirs(root):
         try:
@@ -1464,13 +1542,12 @@ def _claimed(root, skip):
 
 
 def _remove_files(paths, entry):
-    # As pip's uninstall: the files, then any folder they leave empty, never above the site dir.
     stop = os.path.normcase(os.path.abspath(entry))
     real = os.path.join(
         os.path.normcase(os.path.realpath(os.environ.get("PIP_PREFIX") or entry)), ""
     )
     for path in paths:
-        # Re-resolved now: a folder replaced by a symlink since the list was taken leads nowhere outside.
+        # Re-resolved: a folder may have become a symlink since the list was taken.
         folder = os.path.join(os.path.normcase(os.path.realpath(os.path.dirname(path))), "")
         if not folder.startswith(real):
             continue
@@ -1488,14 +1565,13 @@ def _remove_files(paths, entry):
 
 
 def _prune_stale_dist_info():
-    _incomplete.clear()  # live pending notes are re-read on every pass
+    _incomplete.clear()
     try:
         prefix = os.environ.get("PIP_PREFIX")
         if not prefix:
             return
         root = os.path.join(os.path.normcase(os.path.abspath(prefix)), "")
         real = os.path.join(os.path.normcase(os.path.realpath(prefix)), "")
-        # Grouped across every site dir of the prefix: purelib and platlib can hold two versions apart.
         projects = {}
         for entry in _site_dirs(root):
             try:
@@ -1532,12 +1608,10 @@ def _prune_stale_dist_info():
             stale = ordered[: ordered.index(newest)]
             if not stale:
                 continue
-            # A copy: _recorded_files hands out its cached sets.
+            # _recorded_files hands out its cached sets.
             keep = set(_recorded_files(newest[0], newest[1], root))
-            # Files another surviving distribution now ships stay too.
             keep |= _claimed(root, set(stale))
             for entry, name in stale:
-                # Also old-only files, and failed rewrites' saved lists (RECORD dropped them).
                 old = _recorded_files(entry, name, root) | saved.pop(
                     (os.path.abspath(entry), name), set()
                 )
@@ -1554,7 +1628,7 @@ _SAVED = ".unsloth-old-files"
 
 
 def _saved_inventory():
-    # Old file lists of same-version reinstalls that failed after rewriting RECORD: (site dir, dist-info) -> files.
+    # (site dir, dist-info) -> old files of same-version reinstalls that failed after rewriting RECORD.
     saved = {}
     try:
         prefix = os.environ["PIP_PREFIX"]
@@ -1563,7 +1637,6 @@ def _saved_inventory():
         with open(os.path.join(prefix, _SAVED), encoding = "utf-8") as f:
             for line in f:
                 row = line.rstrip("\n").split("\t")
-                # Re-checked now, as _recorded_files does: a folder since replaced by a symlink leads nowhere outside.
                 folder = os.path.join(
                     os.path.normcase(os.path.realpath(os.path.dirname(row[-1]))), ""
                 )
@@ -1590,7 +1663,6 @@ def _write_saved(saved):
 
 
 def _record_snapshot():
-    # Pre-run RECORD of each chat-local dist: a same-version reinstall rewrites it in place.
     snapshot = {}
     try:
         root = os.path.join(os.path.normcase(os.path.abspath(os.environ["PIP_PREFIX"])), "")
@@ -1627,7 +1699,7 @@ def _retire_rewritten(snapshot, skip = ()):
             continue
         _remove_files(files - _claimed(root, ()), entry)
         saved.pop((os.path.abspath(entry), name), None)
-    # A failed rewrite keeps the pre-run list, so a successful retry still retires what only the old one had.
+    # Kept so a successful retry still retires files only the old version had.
     for key in skip:
         if key in snapshot:
             saved.setdefault((os.path.abspath(key[0]), key[1]), set()).update(snapshot[key][1])
@@ -1641,7 +1713,6 @@ _failed_wheels = []
 
 
 def _dist_stamps():
-    # RECORD mtime of every dist-info in the prefix's site dirs.
     root = os.path.join(os.path.normcase(os.path.abspath(os.environ["PIP_PREFIX"])), "")
     stamps = {}
     for entry in _site_dirs(root):
@@ -1672,13 +1743,12 @@ def _track_status(entry):
 
 
 def _track_wheel(entry):
-    # The dist-info one wheel left half-written when its install raised: other wheels of the run are finished.
     def wrapped(*args, **kwargs):
         before = _dist_stamps()
         prefix = os.environ["PIP_PREFIX"]
         pending, held, written = os.path.join(prefix, f"{_PENDING}{_RUN_ID}"), None, False
         try:
-            # Only for an existing prefix: a missing one's writes would be remapped to the CWD.
+            # A missing prefix's writes would be remapped to the CWD.
             if before and os.path.isdir(prefix):
                 rows = [f"{os.path.abspath(e)}\t{n}\t{v}\n" for (e, n), v in before.items()]
                 held, written = _write_held(pending, rows), True
@@ -1697,11 +1767,9 @@ def _track_wheel(entry):
 
 
 class _PipStatusFinder:
-    # Records what pip's main returns and which wheel failed, so a failed install retires nothing: its RECORD
-    # alone cannot tell (a wheel may ship INSTALLER itself). Wraps attributes after pip's modules load.
     _path_finder = _PathFinder
 
-    # cli: console scripts and python -m pip (pip >= 25.1); main: older pip. install_wheel: one wheel.
+    # cli: pip >= 25.1 entry points; main: older pip.
     _patches = {
         "pip._internal.cli.main": (("cli", "main"), _track_status),
         "pip._internal.operations.install.wheel": (("install_wheel",), _track_wheel),
@@ -1739,8 +1807,7 @@ def _after_pip(snapshot):
 
 
 def _after_pip_run(snapshot):
-    # Only once pip's main() returned 0: an install that failed halfway leaves the old version's files alone,
-    # and what it wrote is remembered so a later process does not take it for a finished replacement.
+    # An install that failed halfway must leave the old version's files alone.
     if not _pip_status:
         return
     if all(s == 0 for s in _pip_status):
@@ -1751,7 +1818,6 @@ def _after_pip_run(snapshot):
         if _failed_wheels:
             failed = {k: v for found in _failed_wheels for k, v in found.items()}
         else:
-            # A pip without install_wheel to wrap: everything this run rewrote.
             failed = {k: v for k, v in _dist_stamps().items() if snapshot.get(k, (None,))[0] != v}
         lines = [f"{os.path.abspath(e)}\t{n}\t{stamp}\n" for (e, n), stamp in failed.items()]
         if lines:
@@ -1761,7 +1827,6 @@ def _after_pip_run(snapshot):
                 f.writelines(lines)
         _failed_installs().update((os.path.abspath(e), n, str(v)) for (e, n), v in failed.items())
         if _failed_wheels:
-            # Wheels that finished before the failing one are retired / pruned as on success.
             _retire_rewritten(snapshot, set(failed))
             _prune_stale_dist_info()
     except Exception:  # noqa: BLE001
@@ -1769,11 +1834,11 @@ def _after_pip_run(snapshot):
 
 
 def _start_cleanup(is_pip):
-    # Chat-writable bookkeeping: whatever it holds, it must not stop this file before the audit hook below.
+    # Chat-writable data must not stop this file before the audit hook below.
     try:
         import atexit
 
-        _failed_installs()  # a killed pip's note is read before anything else changes the prefix
+        _failed_installs()  # Read a killed pip's note before anything else changes the prefix.
         _prune_stale_dist_info()
         if is_pip:
             _track_pip()
@@ -1794,7 +1859,7 @@ def _track_pip():
     _pip_tracked.append(True)
     sys.meta_path.insert(0, _PipStatusFinder())
     snapshot = _record_snapshot()
-    # The file lists on disk too: a SIGKILL mid-reinstall leaves only what is written down.
+    # Write the file lists to disk too: a SIGKILL mid-reinstall leaves only what is on disk.
     prefix = os.environ["PIP_PREFIX"]
     inventory = os.path.join(prefix, f"{_SAVED}-{_RUN_ID}")
     if snapshot and os.path.isdir(prefix):
@@ -1818,16 +1883,14 @@ _host_packages = os.environ.get("_UNSLOTH_HOST_SESSION_PACKAGES")
 if _host_packages and not any(isinstance(f, _HostPackagesFinder) for f in sys.meta_path):
     _folders = [f for f in _host_packages.split(os.pathsep) if f]
     try:
-        # Path-line editables there too, behind the host finder's own boundaries; setuptools' finders would
-        # register outside them, so those stay unsupported in host-access calls.
+        # Path-line editables only: setuptools' finders would register outside the host finder's boundaries.
         _folders += _read_pth_files(_folders, on_sys_path = False)[0]
     except Exception:  # noqa: BLE001
         pass
     sys.meta_path.append(_HostPackagesFinder(os.pathsep.join(_folders)))
 
 
-# Helpers come from the chat folder via a last-resort finder, not sys.path, since site imports
-# usercustomize after this file and an earlier sandboxed call must not plant a module there.
+# Not sys.path: site imports usercustomize after this file, and a chat could plant one.
 class _HostWorkdirFinder:
     _skip = frozenset(("sitecustomize", "usercustomize"))
 
@@ -1845,7 +1908,6 @@ class _HostWorkdirFinder:
             return None
         spec = _PathFinder.find_spec(name, [self._workdir])
         if spec is not None and spec.origin and spec.origin.endswith(".py"):
-            # A requested helper's own absolute imports come from the chat folder too, as before.
             try:
                 import ast
 
@@ -1871,3 +1933,86 @@ if (
     and not any(isinstance(f, _HostWorkdirFinder) for f in sys.meta_path)
 ):
     sys.meta_path.append(_HostWorkdirFinder(_host_workdir, _host_modules))
+
+
+# matplotlib's own font has no Chinese, Japanese or Korean; the one inside PyMuPDF does. Added once a text needs it.
+_CJK = chr(0x2E80)  # where those scripts start
+
+
+class _ChartTextFinder:
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
+        if name != "matplotlib.text":
+            return None
+        spec = _PathFinder.find_spec(name, path, target)
+        loader = getattr(spec, "loader", None)
+        if loader is None or not hasattr(loader, "exec_module"):
+            return spec
+        run = loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            set_text = module.Text.set_text
+
+            def _set_text(self, s):
+                set_text(self, s)
+                if max(self.get_text(), default = "") >= _CJK:
+                    module.Text.set_text = set_text
+                    try:
+                        _add_cjk_font()
+                    except Exception:  # noqa: BLE001 - a broken shim must never break user code
+                        pass
+
+            module.Text.set_text = _set_text
+
+        loader.exec_module = exec_module
+        return spec
+
+
+def _add_cjk_font():
+    import tempfile
+
+    from matplotlib import _mathtext, font_manager
+
+    # In a dot folder: the temporary folder can sit in the chat's own, whose other files are listed.
+    folder = os.path.join(tempfile.gettempdir(), ".fonts")
+    path = os.path.join(folder, "DroidSansFallback.ttf")
+    if not os.path.exists(path):
+        import pymupdf
+
+        os.makedirs(folder, exist_ok = True)
+        part = f"{path}.{_RUN_ID}"
+        with open(part, "wb") as fh:
+            fh.write(pymupdf.Font("cjk").buffer)
+        os.replace(part, path)
+    find = font_manager.FontManager._find_fonts_by_props
+    get_glyph = _mathtext.UnicodeFonts._get_glyph
+
+    def _find(
+        self,
+        prop,
+        fontext = "ttf",
+        *args,
+        **kwargs,
+    ):
+        paths = find(self, prop, fontext, *args, **kwargs)
+        return [*paths, path] if fontext == "ttf" else paths
+
+    # A label with $math$ in it takes one font per character here, not a list.
+    def _get_glyph(self, fontname, font_class, sym):
+        if len(sym) == 1 and sym >= _CJK:
+            own = self._get_font(fontname)  # None for a name like bb, which has no font of its own
+            font = font_manager.get_font(path)
+            if not (own and own.get_char_index(ord(sym))) and font.get_char_index(ord(sym)):
+                return font, ord(sym), False
+        return get_glyph(self, fontname, font_class, sym)
+
+    font_manager.FontManager._find_fonts_by_props = _find
+    _mathtext.UnicodeFonts._get_glyph = _get_glyph
+
+
+sys.meta_path.insert(1, _ChartTextFinder())

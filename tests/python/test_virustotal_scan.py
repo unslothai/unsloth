@@ -1,15 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bundles over the 32 MB cap must upload via `GET /files/upload_url`; a missing key must skip."""
-
 from __future__ import annotations
 
-import fnmatch
 import importlib.util
-import itertools
 import pathlib
-import shlex
 import sys
 import time
 
@@ -33,7 +28,7 @@ vt = _load_module()
 
 
 class FakeTransport:
-    """Records every call and replays a queued (status, body) per URL fragment."""
+    """Replays a queued (status, body) per URL fragment."""
 
     def __init__(self, routes: dict[str, tuple[int, bytes]]):
         self.routes = routes
@@ -210,7 +205,7 @@ class TestHashLookupFirst:
                 ),
             }
         )
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "known to VirusTotal (no upload)"
         assert report.stats.malicious == 1
         assert report.detections == ["AlphaAV (X)"]
@@ -231,7 +226,7 @@ class TestHashLookupFirst:
                 "/files/": (404, b"{}"),
             }
         )
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "uploaded"
         assert report.stats.malicious == 0
 
@@ -241,7 +236,7 @@ class TestFailureDegradation:
         bundle = tmp_path / "a.exe"
         bundle.write_bytes(b"payload")
         client, _transport = _client({"/files/": (500, b"")})
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "unavailable"
         assert report.note
         assert report.stats is None
@@ -251,8 +246,7 @@ class TestFailureDegradation:
 
 
 class TestSignedUrlMasking:
-    """The signed upload URL is a credential and is NOT a registered GitHub secret,
-    so the runner will not mask it unless we register it with ::add-mask::."""
+    """The signed upload URL is a credential the runner masks only after ::add-mask::."""
 
     def test_upload_registers_the_signed_url_with_add_mask(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -290,8 +284,7 @@ class TestSignedUrlMasking:
 
 
 class TestSingleUseUploadUrl:
-    """A signed upload URL is single use, so replaying one can only ever be
-    rejected. A failed upload must go back for a fresh URL instead."""
+    """A signed upload URL is single use, so a failed upload must fetch a fresh one."""
 
     def test_upload_post_is_not_retried_on_the_same_url(self, tmp_path):
         bundle = tmp_path / "big.exe"
@@ -349,8 +342,7 @@ class TestSingleUseUploadUrl:
 
 
 class TestDeadlineEnforcement:
-    """One attempt can block for the full socket timeout, so the deadline must be checked before
-    each request, or the step timeout kills the process before any summary is written."""
+    """The deadline is checked before each request, or the step timeout kills the run before the summary."""
 
     def test_request_checks_deadline_before_issuing(self):
         calls = []
@@ -376,7 +368,7 @@ class TestDeadlineEnforcement:
             client.request("GET", "https://api.example/x", deadline = 999.0)
         assert calls == []
 
-    def test_wait_for_analysis_stops_at_the_deadline(self):
+    def test_polling_an_analysis_stops_at_the_deadline(self):
         def transport(
             method,
             url,
@@ -396,9 +388,10 @@ class TestDeadlineEnforcement:
         )
         with pytest.raises(TimeoutError):
             now[0] = 100.0
-            client.wait_for_analysis("an-1", deadline = 50.0)
+            client.poll_analysis("an-1", deadline = 50.0)
 
-    def test_scan_file_reports_a_timeout_row_rather_than_raising(self, tmp_path):
+    def test_a_bundle_past_the_deadline_is_skipped_unread(self, tmp_path, monkeypatch):
+        monkeypatch.delattr(vt, "sha256_of")
         bundle = tmp_path / "a.exe"
         bundle.write_bytes(b"payload")
         client = vt.VirusTotalClient(
@@ -408,8 +401,8 @@ class TestDeadlineEnforcement:
             sleep = lambda _s: None,
             clock = lambda: 1000.0,
         )
-        report = vt.scan_file(client, bundle, deadline = 0.0)
-        assert report.source == "timed out"
+        report = next(vt.scan_files(client, [bundle], deadline = 0.0))
+        assert report.source == "skipped"
         assert report.note
 
     def test_summary_is_still_written_when_every_asset_times_out(self, tmp_path, monkeypatch):
@@ -510,7 +503,7 @@ class TestFailClosedOnMalformedLookup:
                 "/files/": (200, b"<html>proxy error page</html>"),
             }
         )
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "unavailable"
         assert "malformed" in report.note
         assert not any("up.example" in url for _m, url, _h, _n in transport.calls)
@@ -596,8 +589,6 @@ class TestSocketBudgetIsClampedToTheDeadline:
 
 
 class TestMalformedUploadAcknowledgement:
-    """An unparsable ack after an accepted upload is a failed attempt to retry, not an immediate error."""
-
     def test_malformed_ack_retries_with_a_fresh_signed_url(self, tmp_path):
         bundle = tmp_path / "big.exe"
         bundle.write_bytes(b"payload")
@@ -646,8 +637,7 @@ class TestMalformedUploadAcknowledgement:
 
 
 class TestNoCompletedAnalysis:
-    """A known hash with no finished analysis must not read as clean. Reporting
-    zero detections when no engine ran is the worst outcome available here."""
+    """A known hash with no finished analysis must not read as clean."""
 
     def _report(
         self,
@@ -694,8 +684,7 @@ class TestNoCompletedAnalysis:
 
 
 class TestMarkdownEscaping:
-    """The summary is a second sink for third-party text, appended to
-    $GITHUB_STEP_SUMMARY and rendered as Markdown."""
+    """$GITHUB_STEP_SUMMARY renders third-party text as Markdown."""
 
     def _summary(self, report):
         return vt.render_markdown([report], 0)
@@ -732,8 +721,7 @@ class TestMarkdownEscaping:
 
 
 class TestAnnotationEscaping:
-    """Engine names, detection labels and error strings are third-party data; Actions truncates an
-    annotation at its first newline, dropping the engine list."""
+    """Actions truncates an annotation at its first newline, dropping the engine list."""
 
     def test_percent_is_escaped_before_the_newlines(self):
         # Escaping % last would double-encode %0A into %250A.
@@ -766,9 +754,6 @@ class TestAnnotationEscaping:
 
 
 class TestRetryBackoffRespectsTheDeadline:
-    """Retry sleeps grow exponentially, so a late 429 could otherwise sleep well
-    past --timeout-seconds before the loop notices and writes its summary."""
-
     def _client(self, status, now, slept, interval):
         def transport(
             method,
@@ -812,9 +797,6 @@ class TestRetryBackoffRespectsTheDeadline:
 
 
 class TestWorkflowOrdering:
-    """A dropped `needs`, a dead `if:` or a `|| true` would leave releases unscanned while CI stays
-    green."""
-
     def _workflow(self):
         yaml = pytest.importorskip("yaml")
         workflow = REPO_ROOT / ".github" / "workflows" / "release-desktop.yml"
@@ -828,114 +810,6 @@ class TestWorkflowOrdering:
 
     def _publish_step_map(self):
         return {step.get("name"): step for step in self._publish_step_list()}
-
-    def _scan_job(self):
-        jobs = self._workflow()["jobs"]
-        assert "virustotal-scan" in jobs, (
-            "the virustotal-scan job is gone; the release would ship unscanned by "
-            "anything but Defender"
-        )
-        return jobs["virustotal-scan"]
-
-    def _scan_step_map(self):
-        return {step.get("name"): step for step in self._scan_job()["steps"]}
-
-    def _scan_step_names(self):
-        return [step.get("name") for step in self._scan_job()["steps"]]
-
-    @staticmethod
-    def _runner_temp(path):
-        """Maps the runner temp dir spellings to one token, since `with:` and `run:` use different ones."""
-        normalised = " ".join(str(path).split())
-        for spelling in ("${{ runner.temp }}", "${RUNNER_TEMP}", "$RUNNER_TEMP"):
-            normalised = normalised.replace(spelling, "<RUNNER_TEMP>")
-        return normalised.rstrip("/")
-
-    def _scan_script_argv(self):
-        """The argv the `VirusTotal scan` step hands to virustotal_scan.py."""
-        run = self._scan_step_map()["VirusTotal scan"]["run"]
-        command = run.replace("\\\n", " ")
-        line = next(
-            text for text in command.split("\n") if "python3 scripts/virustotal_scan.py" in text
-        )
-        argv = shlex.split(line)
-        return argv[argv.index("scripts/virustotal_scan.py") + 1 :]
-
-    def test_the_scan_is_its_own_job_gated_on_publish_release(self):
-        job = self._scan_job()
-        assert job["needs"] == ["publish-release"]
-
-    def test_the_scan_job_is_not_conditioned_away(self):
-        # The job must carry no `if:`; only `needs:` may gate it, since any condition can either
-        # leak artifacts after a failed publish or silently skip the scan after a good one.
-        job = self._scan_job()
-        assert "if" not in job, (
-            f"virustotal-scan carries `if: {job.get('if')}`; a job-level condition "
-            "either runs the scan without a successful publish-release or skips it "
-            "after one, and `needs:` already gates it correctly"
-        )
-
-        # Only the named evidence steps may use `if: always()`, so the packet survives a failed scan.
-        evidence_steps = {
-            "Publish VirusTotal summary",
-            "Preserve the VirusTotal summary and submission packet",
-        }
-        for step in job["steps"]:
-            condition = step.get("if")
-            if step.get("name") in evidence_steps:
-                assert condition == "always()", (
-                    f"{step.get('name')!r} must be `if: always()`: it exists to keep the evidence, and a "
-                    f"failed scan is the run whose evidence matters most"
-                )
-            else:
-                assert condition is None, step.get("name")
-
-    def test_the_scan_scans_the_bundles_that_were_published(self):
-        build = self._workflow()["jobs"]["build"]
-        upload_names = {
-            step.get("with", {}).get("name")
-            for step in build["steps"]
-            if step.get("uses", "").startswith("actions/upload-artifact@")
-        }
-        assert "desktop-release-${{ matrix.artifact }}" in upload_names
-
-        download = self._scan_step_map()["Download published assets"]
-        assert download["uses"].startswith("actions/download-artifact@")
-        assert download["with"]["merge-multiple"] is True
-
-        # Tie the scan input to publish-release's own download so the two cannot drift apart.
-        publish_download = next(
-            step
-            for step in self._publish_step_list()
-            if step.get("uses", "").startswith("actions/download-artifact@")
-        )
-        for key in ("pattern", "merge-multiple"):
-            assert download["with"][key] == publish_download["with"][key], (
-                key,
-                download["with"].get(key),
-                publish_download["with"].get(key),
-            )
-        assert self._runner_temp(download["with"]["path"]) == self._runner_temp(
-            publish_download["with"]["path"]
-        ), (download["with"]["path"], publish_download["with"]["path"])
-
-        argv = self._scan_script_argv()
-        scan_paths = list(itertools.takewhile(lambda argument: not argument.startswith("-"), argv))
-        assert scan_paths, argv
-        assert [self._runner_temp(path) for path in scan_paths] == [
-            self._runner_temp(download["with"]["path"])
-        ], (argv, download["with"]["path"])
-
-        template = "desktop-release-${{ matrix.artifact }}"
-        for entry in build["strategy"]["matrix"]["include"]:
-            artifact = template.replace("${{ matrix.artifact }}", entry["artifact"])
-            assert fnmatch.fnmatch(artifact, download["with"]["pattern"]), (
-                artifact,
-                download["with"]["pattern"],
-            )
-
-        names = self._scan_step_names()
-        assert names.index("Download published assets") < names.index("VirusTotal scan")
 
     def test_the_publish_job_no_longer_runs_the_scan(self):
         for step in self._publish_step_list():
@@ -973,76 +847,28 @@ class TestWorkflowOrdering:
         for name in ("Publish release assets", "Publish versioned updater metadata"):
             assert by_name[name]["if"] == "${{ !inputs.draft }}"
 
-    def test_the_scan_step_does_not_swallow_its_own_failure(self):
-        # continue-on-error lives on the job; the step must still surface its exit status.
-        step = self._scan_step_map()["VirusTotal scan"]
-        assert "continue-on-error" not in step
-
-        run = step["run"]
-        assert "set -euo pipefail" in run
-
-        invocation = run.split("python3 scripts/virustotal_scan.py", 1)[1]
-        for swallow in ("|| true", "|| :", "exit 0", "; true"):
-            assert swallow not in invocation, swallow
-
-        # No threshold passed, so the script's advisory default stays in force.
-        assert "--fail-threshold" not in run
-
-    def test_the_advisory_escape_hatch_is_confined_to_the_scan_job(self):
+    def test_only_the_machines_that_can_hang_may_fail(self):
         # continue-on-error elsewhere would let a real release failure pass as success.
         jobs = self._workflow()["jobs"]
-        assert self._scan_job()["continue-on-error"] is True
-
         tolerant_jobs = [name for name, job in jobs.items() if "continue-on-error" in job]
-        assert tolerant_jobs == ["virustotal-scan"]
+        assert tolerant_jobs == ["smart-app-control-windows"]
 
-        # free-capacity only asks CI to release runners and may fail.
+        # Only free-capacity and a step repeated after its failure may fail.
+        def repeated(step, later):
+            failed = f"steps.{step.get('id')}.outcome == 'failure'"
+            return "uses" in step and any(
+                other.get("uses") == step["uses"]
+                and other.get("with") == step.get("with")
+                and other.get("if") in (failed, f"always() && {failed}")
+                and "continue-on-error" not in other
+                for other in later
+            )
+
         tolerant_steps = [
             (name, step.get("name"))
             for name, job in jobs.items()
             if name != "free-capacity"
-            for step in job.get("steps", [])
-            if "continue-on-error" in step
+            for index, step in enumerate(job.get("steps", []))
+            if "continue-on-error" in step and not repeated(step, job["steps"][index + 1 :])
         ]
         assert tolerant_steps == []
-
-    def test_the_scan_job_makes_the_scan_script_available(self):
-        checkouts = [
-            step
-            for step in self._scan_job()["steps"]
-            if step.get("uses", "").startswith("actions/checkout@")
-        ]
-        assert len(checkouts) == 1
-        checkout = checkouts[0]
-        assert checkout["with"]["sparse-checkout"] == "scripts/virustotal_scan.py"
-        assert checkout["with"]["persist-credentials"] is False
-
-        names = self._scan_step_names()
-        assert names.index(checkout["name"]) < names.index("VirusTotal scan")
-
-        guard = self._scan_step_map()["VirusTotal scan"]["run"]
-        assert "if [ ! -f scripts/virustotal_scan.py ]; then" in guard
-        assert "exit 1" in guard.split("if [ ! -f scripts/virustotal_scan.py ]; then", 1)[1]
-
-    def test_the_scan_verdict_is_always_reported(self):
-        summary = self._scan_step_map()["Publish VirusTotal summary"]
-        assert summary["if"] == "always()"
-        assert "$GITHUB_STEP_SUMMARY" in summary["run"]
-        assert "virustotal-summary.md" in summary["run"]
-
-    def test_the_placeholder_summary_matches_the_real_one(self):
-        summary = self._scan_step_map()["Publish VirusTotal summary"]
-        assert vt.SUMMARY_HEADING in summary["run"], summary["run"]
-
-    def test_the_summary_heading_holds_for_a_validation_only_run_too(self):
-        # inputs.draft defaults to true, so the heading must cover the no-publish case too.
-        workflow = self._workflow()
-        draft = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]["draft"]
-        assert draft["default"] is True
-
-        upload = self._publish_step_map()["Publish release assets"]
-        assert upload["if"] == "${{ !inputs.draft }}"
-
-        heading = vt.SUMMARY_HEADING.lower()
-        for claim in ("post-publish", "published", "pre-flight"):
-            assert claim not in heading, (vt.SUMMARY_HEADING, claim)

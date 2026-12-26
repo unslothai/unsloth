@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reasoning items must be replayed in order, since a reasoning item with nothing after it is a 400."""
+"""A reasoning item with nothing after it is a 400, so replay order matters."""
 
 import asyncio
 import json
 
 import httpx
+import pytest
 
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
@@ -90,10 +91,11 @@ def _terminal_delta(lines):
     raise AssertionError("no terminal chunk in the stream")
 
 
-def test_a_tool_call_turn_hands_its_reasoning_items_to_the_caller(monkeypatch):
-    """A tool-call turn must hand its reasoning items to the caller, or the loop has nothing to replay."""
+@pytest.mark.parametrize("end_event", [b"response.completed", b"response.incomplete"])
+def test_a_tool_call_turn_hands_its_reasoning_items_to_the_caller(monkeypatch, end_event):
     captured: dict = {}
-    lines = _run(_client(monkeypatch, captured), [{"role": "user", "content": "search"}])
+    stream = _TOOL_CALL_STREAM.replace(b"response.completed", end_event)
+    lines = _run(_client(monkeypatch, captured, stream), [{"role": "user", "content": "search"}])
 
     items = _terminal_delta(lines)["extra_content"]["openai_responses_reasoning"]
     assert [item["id"] for item in items] == ["rs_1"]
@@ -102,7 +104,7 @@ def test_a_tool_call_turn_hands_its_reasoning_items_to_the_caller(monkeypatch):
 
 
 def test_a_plain_prose_turn_hands_back_nothing(monkeypatch):
-    """Reasoning round-trips only across a tool call; a prose turn would only grow later bodies."""
+    """Reasoning round-trips only across a tool call; prose turns would only grow later bodies."""
     captured: dict = {}
     stream = _sse(
         (
@@ -165,7 +167,6 @@ def test_the_follow_up_turn_replays_reasoning_before_its_function_call(monkeypat
 
 
 def test_assistant_text_still_precedes_the_function_call(monkeypatch):
-    """The reasoning item leads, but the existing text/call order is unchanged."""
     captured: dict = {}
     _run(
         _client(monkeypatch, captured),
@@ -201,7 +202,7 @@ def test_assistant_text_still_precedes_the_function_call(monkeypatch):
 
 
 def test_reasoning_is_dropped_when_the_turn_had_only_server_builtins(monkeypatch):
-    """A trailing reasoning item is a hard 400, so reasoning is dropped when only server builtins ran."""
+    """A trailing reasoning item is a hard 400."""
     captured: dict = {}
     _run(
         _client(monkeypatch, captured),
@@ -234,7 +235,6 @@ def test_reasoning_is_dropped_when_the_turn_had_only_server_builtins(monkeypatch
 
 
 def test_a_conversation_without_reasoning_is_unchanged(monkeypatch):
-    """The pre-existing shape has to survive: most turns carry no extra_content."""
     captured: dict = {}
     _run(
         _client(monkeypatch, captured),

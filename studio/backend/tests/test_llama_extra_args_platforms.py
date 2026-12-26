@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Extra-args pass-through across every platform and accelerator: an empty box yields the old command."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -26,7 +24,6 @@ PLATFORMS = [
     ("macos", "darwin", "posix", None),
 ]
 
-# (label, vulkan, memory); memory [] means no device to place on.
 ACCELERATORS = [
     ("nvidia-single", False, [(0, 20_000, 24_000)]),
     ("nvidia-multi", False, [(0, 20_000, 24_000), (1, 20_000, 24_000)]),
@@ -38,7 +35,7 @@ MATRIX = [pytest.param(p, a, id = f"{p[0]}-{a[0]}") for p in PLATFORMS for a in 
 
 
 def _apply_platform(monkeypatch, platform) -> None:
-    """Patch only sys.platform and WSL markers; patching os.name too breaks pathlib mid-run."""
+    """Don't patch os.name: it breaks pathlib mid-run."""
     _label, sys_platform, _os_name, wsl_release = platform
     import platform as _platform
     import sys as _sys
@@ -52,7 +49,6 @@ def _apply_platform(monkeypatch, platform) -> None:
 
 
 def _stable(cmd: list[str]) -> list[str]:
-    """The command with the per-launch values masked (port, model path, API key file)."""
     masked = list(cmd)
     for index, token in enumerate(masked):
         if index and masked[index - 1] == "--port":
@@ -65,7 +61,6 @@ def _stable(cmd: list[str]) -> list[str]:
 
 
 def _launch_with_slot_dir(tmp_path, monkeypatch, platform, slot_dir: Path):
-    """Capture the real launch command with llama.cpp slot persistence advertised."""
     _apply_platform(monkeypatch, platform)
     from utils.paths import storage_roots
 
@@ -81,7 +76,6 @@ def _without_flag_value(cmd: list[str], flag: str) -> list[str]:
 
 
 def test_windows_unicode_slot_path_only_drops_optional_persistence(tmp_path, monkeypatch):
-    """A/B: all launch arguments survive; only the broken optional pair is absent."""
     windows = PLATFORMS[2]
     # Relative path: tmp_path under a non-ASCII profile would make both arms drop the flag.
     monkeypatch.chdir(tmp_path)
@@ -127,7 +121,6 @@ def test_an_empty_box_changes_nothing_anywhere(tmp_path, monkeypatch, platform, 
 def test_an_extra_arg_lands_last_and_changes_nothing_before_it(
     tmp_path, monkeypatch, platform, accelerator
 ):
-    # Appended, never interleaved: llama.cpp is last-wins.
     _apply_platform(monkeypatch, platform)
     _label, vulkan, memory = accelerator
 
@@ -227,7 +220,6 @@ def test_the_denied_env_twins_are_scrubbed_on_every_platform(tmp_path, monkeypat
 
 @pytest.mark.parametrize("platform", PLATFORMS, ids = [p[0] for p in PLATFORMS])
 def test_the_size_cap_leaves_room_for_the_rest_of_a_windows_command(monkeypatch, platform):
-    # Windows CreateProcess caps the whole command line at 32767 chars.
     import sys as _sys
 
     from core.inference import llama_server_args as lsa

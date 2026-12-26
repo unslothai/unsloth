@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /v1/images/generations pins the adapter set an omitted ``loras`` was resolved from.
-
-A same-model reload keeps repo / base / family, so the identity pin alone admits it. A load thread here
-commits such a reload between the route's status() read and the engine's generation slot, as a real
-load can, and the request must be refused as replaced and retried with the new load's adapters.
-Backend faked (its slot check mirrors DiffusionBackend.generate), so no GPU."""
+"""A same-model reload keeps the identity pin, so the adapter set must be pinned too."""
 
 from __future__ import annotations
 
@@ -35,9 +30,6 @@ PIXEL = [{"id": "pixel-lora", "weight": 1.0}]
 
 
 class _ReloadingEngine:
-    """Its first status() read starts a load that rebakes after; generate() waits for that load to
-    commit before its slot check, which compares pins with the live load."""
-
     def __init__(
         self,
         before,
@@ -76,7 +68,7 @@ class _ReloadingEngine:
         return out
 
     def _reload(self):
-        # The same model loaded again with other adapters: LoadIdentity is unchanged.
+        # LoadIdentity is unchanged by this reload.
         self.baked = list(self.after)
         self.committed.set()
 
@@ -107,7 +99,6 @@ class _ReloadingEngine:
             live = {spec["id"] for spec in self.baked}
             stale = [lora_id for lora_id, _ in loras if lora_id not in live]
             if stale:
-                # What the engine does with a baked load asked for an adapter it never baked.
                 from core.inference.diffusion_lora import LoraSelectionError
                 raise LoraSelectionError(f"LoRA {stale[0]} is not baked into this load.")
         self.seen.append(loras)
@@ -143,7 +134,7 @@ def test_a_reload_that_bakes_adapters_retries_with_them(monkeypatch):
 
 
 def test_a_reload_with_other_adapters_retries_with_its_own_set(monkeypatch):
-    """Unpinned, a stale tarot set is refused with a 400 though no adapter was named."""
+    """Unpinned, a stale tarot set is refused with a 400."""
     engine = _ReloadingEngine(before = TAROT, after = PIXEL)
     cli, store = _client(monkeypatch, engine)
     resp = _post(cli, seed = 7)
@@ -153,7 +144,6 @@ def test_a_reload_with_other_adapters_retries_with_its_own_set(monkeypatch):
 
 
 def test_explicit_loras_are_not_pinned_to_the_load(monkeypatch):
-    """A request that names its adapters does not depend on the load's set (same rule as /images/generate)."""
     engine = _ReloadingEngine(before = TAROT, after = TAROT + PIXEL)
     cli, _store = _client(monkeypatch, engine)
     resp = _post(cli, seed = 7, loras = [{"id": "tarot-lora", "weight": 0.5}])
@@ -172,7 +162,6 @@ def test_an_unchanged_load_is_not_refused(monkeypatch):
 
 
 def test_a_batch_waiting_through_a_reload_carries_the_pin(monkeypatch):
-    """Queued requests wait longest, so reloads land there; the batch pin lets members retry."""
     monkeypatch.setattr(batching, "batch_max", lambda: 8)
     engine = _ReloadingEngine(before = [], after = TAROT, holder = True, auto = False)
     cli, store = _client(monkeypatch, engine)
@@ -193,7 +182,7 @@ def test_a_batch_waiting_through_a_reload_carries_the_pin(monkeypatch):
             while sum(len(b.members) for b in batching._OPEN.values()) < 2:
                 assert asyncio.get_running_loop().time() < deadline, "the batch never formed"
                 await asyncio.sleep(0.01)
-            # Both resolved to none on the plain load; the rebake commits while they wait.
+            # The rebake commits while both wait.
             await asyncio.to_thread(engine._reload)
             engine.rendering = False
             return await asyncio.gather(*sent)
@@ -210,7 +199,6 @@ class _RenderReached(Exception):
 
 
 def test_the_real_diffusers_slot_refuses_a_rebake_that_landed_after_the_read(monkeypatch):
-    """Same interleave on DiffusionBackend.generate: its slot check decides; the render is stubbed."""
     import types
 
     engine = diffusion_module.DiffusionBackend()
@@ -228,7 +216,6 @@ def test_the_real_diffusers_slot_refuses_a_rebake_that_landed_after_the_read(mon
     reads = []
 
     def reload_with_tarot():
-        # What a quantized load that baked tarot leaves on the pipe.
         pipe._unsloth_loras_baked = True
         diffusion_module._record_baked_lora_specs(pipe, [("tarot-lora", 0.8)])
         committed.set()
@@ -271,5 +258,5 @@ def test_the_real_diffusers_slot_refuses_a_rebake_that_landed_after_the_read(mon
     cli, _store = _client(monkeypatch, engine)
     resp = _post(cli, seed = 7)
     assert resp.status_code == 200, resp.text
-    # Unpinned, the engine renders the new bake with no selection, which sets tarot's weight to 0.
+    # Unpinned, the engine renders with no selection, setting tarot's weight to 0.
     assert seen == [[("tarot-lora", 0.8)]]

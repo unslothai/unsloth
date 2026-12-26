@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""FastLanguageModel LoRA installs the per-block compile, with its own kill switch."""
-
 import ast
 import pathlib
 
@@ -57,7 +55,7 @@ def test_legacy_gate(llama, monkeypatch, env, traceable, installed):
 
 
 def test_packed_calls_keep_the_unsloth_layer_forward(monkeypatch):
-    # FastLanguageModel's layer forwards read packed lengths on the host: packed calls stay eager.
+    # Unsloth's layer forwards read packed lengths on the host.
     import importlib.util
     import sys
 
@@ -78,8 +76,7 @@ def test_packed_calls_keep_the_unsloth_layer_forward(monkeypatch):
         return compiled
 
     monkeypatch.setattr(torch, "compile", fake_compile)
-    # Other test modules set UNSLOTH_COMPILE_DISABLE=1 at import, which xdist workers collect
-    # before this runs; any of these keeps every call on the stock forward.
+    # Other test modules set UNSLOTH_COMPILE_DISABLE=1 at import; any of these keeps the stock forward.
     for name in ("UNSLOTH_COMPILE_DISABLE", "UNSLOTH_BLOCK_COMPILE", "UNSLOTH_FORCE_FLOAT32"):
         monkeypatch.delenv(name, raising = False)
 

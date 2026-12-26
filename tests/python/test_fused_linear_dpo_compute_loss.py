@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL 0.29 - 1.14 DPO ``_compute_loss`` scored from hidden states by unsloth_zoo's fused linear op: the rewritten
-TRL body against TRL's own body on the same tiny model (loss, gradients and every logged metric), plus the legacy
-(TRL 1.1 - 1.14) ``_ChunkedLogProbFunction`` signature for the fused-head adapter."""
 
 from __future__ import annotations
 
@@ -26,7 +23,7 @@ H, V = 16, 37
 
 
 def _trl_compute_loss_source():
-    """TRL's own ``DPOTrainer._compute_loss`` read from its file (importing unsloth rebinds DPOTrainer)."""
+    """TRL's own method, read from its file because importing unsloth rebinds DPOTrainer."""
     pytest.importorskip("trl")
     spec = importlib.util.find_spec("trl.trainer.dpo_trainer")
     text = open(spec.origin, encoding = "utf-8").read()
@@ -39,7 +36,7 @@ def _trl_compute_loss_source():
 
 
 class _TinyLM(torch.nn.Module):
-    """Honours ``UNSLOTH_RETURN_HIDDEN_STATES`` like an Unsloth-compiled forward: ``.logits`` holds the hidden states."""
+    """.logits holds the hidden states when UNSLOTH_RETURN_HIDDEN_STATES is set."""
 
     is_gradient_checkpointing = False
 
@@ -122,7 +119,7 @@ def _inputs():
     completion_mask = torch.zeros_like(input_ids)
     for row, (start, end) in enumerate(((5, 13), (4, 10), (6, 12), (3, 13))):
         completion_mask[row, start:end] = 1
-    # Every other next token is the policy's argmax (the model is per-position), so token accuracy is not 0.
+    # Every other next token is the policy's argmax, so token accuracy is not 0.
     policy = _TinyLM(0)
     with torch.no_grad():
         for t in range(0, input_ids.shape[1] - 1, 2):
@@ -166,7 +163,6 @@ def test_compute_loss_is_rewritten_once():
     compile(new, "<dpo>", "exec")
     assert rl.dpo_trainer_compute_loss_chunked("_compute_loss", new) == new
     assert rl.dpo_trainer_compute_loss_chunked("compute_loss", source) == source
-    # Another full-logits reader the rewrite does not know leaves TRL's body alone.
     extra = source.replace(
         "    return (loss, outputs)",
         "    _ = shift_logits.sum()\n    return (loss, outputs)",
@@ -284,8 +280,7 @@ def _run_wpo(
     return torch.stack(losses).mean(), grads, metrics, trainer, max(counter.sizes, default = 0)
 
 
-# Not "sft" / "hinge": TRL's own body raises there (in-place ``per_sequence_loss *= weights``),
-# with or without the rewrite.
+# Not "sft" / "hinge": TRL's own body raises there, with or without the rewrite.
 @pytest.mark.parametrize("grad_accum", [1, 2])
 @pytest.mark.parametrize("loss_types", [["sigmoid"], ["ipo"]])
 def test_rewritten_compute_loss_wpo_matches_trl(loss_types, grad_accum):
@@ -351,8 +346,7 @@ def _trainable_ref(trainer):
     "setup", [_shared_head, _trainable_ref], ids = ["shared_head", "trainable_ref"]
 )
 def test_reference_pass_gets_no_gradient(setup):
-    """TRL scores the reference under no_grad: neither a trainable reference head nor the policy's own head (adapter
-    disabled reference) may get a gradient from it."""
+    """TRL scores the reference under no_grad, so it must get no gradient."""
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
     want_loss, want = _run_with(source, setup)
@@ -367,7 +361,6 @@ def test_reference_pass_gets_no_gradient(setup):
 
 
 def test_hooked_head_keeps_trl_path():
-    """The fused op reads the head's weight directly: a forward hook on it would be skipped."""
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
 
@@ -384,8 +377,6 @@ def test_hooked_head_keeps_trl_path():
 
 
 class _LegacyKernel:
-    """TRL 1.1 - 1.14's ``_ChunkedLogProbFunction``: no ``outputs`` argument, returns ``(log_probs, entropy)``."""
-
     @staticmethod
     def forward(
         ctx,
@@ -428,7 +419,6 @@ def test_adapter_keeps_the_legacy_kernel_contract():
     )
     (logps.sum() + entropy.sum()).backward()
     assert hidden.grad is not None and hidden.grad.isfinite().all()
-    # A call it cannot reproduce still reaches TRL with TRL's 8 arguments.
     assert adapter.apply(hidden, weight, None, targets, 1.0, 4096, None, 0.0) == (
         "trl_logps",
         "trl_entropy",

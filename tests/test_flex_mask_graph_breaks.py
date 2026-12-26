@@ -21,6 +21,21 @@ import inspect  # noqa: E402
 NEW_SIGNATURE = "q_length" in inspect.signature(masking_utils.flex_attention_mask).parameters
 needs_new_signature = pytest.mark.skipif(not NEW_SIGNATURE, reason = "old flex mask signature")
 
+
+def _stock_flex_mask():
+    builder = masking_utils.ALL_MASK_ATTENTION_FUNCTIONS["flex_attention"]
+    while getattr(builder, "__wrapped__", None) is not None:
+        builder = builder.__wrapped__
+    return builder
+
+
+STOCK_READS_PADDING = NEW_SIGNATURE and _flex_mask_reads_padding_values(
+    masking_utils, _stock_flex_mask()
+)
+needs_value_branching = pytest.mark.skipif(
+    not STOCK_READS_PADDING, reason = "this flex mask builder never reads the padding values"
+)
+
 create_causal_mask = getattr(
     masking_utils, "_unsloth_original_create_causal_mask", masking_utils.create_causal_mask
 )
@@ -84,9 +99,9 @@ def test_compiled_flex_mask_has_no_graph_breaks_and_matches_eager():
 
 
 @needs_new_signature
+@needs_value_branching
 def test_a_wrapper_forwarding_by_position_keeps_the_compiled_path():
-    """unsloth_zoo wraps the registered flex mask builder above this one and forwards `bound.args`,
-    i.e. by position; the patch must still drop the `fast_all` branch, or fullgraph tracing breaks."""
+    """unsloth_zoo wraps this builder and forwards arguments by position."""
     fix_transformers_flex_mask_graph_breaks()
     interface = masking_utils.ALL_MASK_ATTENTION_FUNCTIONS
     registered = interface["flex_attention"]
@@ -167,3 +182,43 @@ def test_old_flex_mask_builder_is_left_alone():
     original = masking_utils.ALL_MASK_ATTENTION_FUNCTIONS["flex_attention"]
     fix_transformers_flex_mask_graph_breaks()
     assert masking_utils.ALL_MASK_ATTENTION_FUNCTIONS["flex_attention"] is original
+
+
+@needs_new_signature
+@needs_value_branching
+def test_patch_installs_from_the_stock_builder():
+    fix_transformers_flex_mask_graph_breaks()
+    interface = masking_utils.ALL_MASK_ATTENTION_FUNCTIONS
+    registered = interface["flex_attention"]
+    original = registered
+    while getattr(original, _FLEX_MASK_PATCH_FLAG, False):
+        original = original.__wrapped__
+    interface.register("flex_attention", original)
+    try:
+        fix_transformers_flex_mask_graph_breaks()
+        assert getattr(interface["flex_attention"], _FLEX_MASK_PATCH_FLAG, False)
+    finally:
+        interface.register("flex_attention", registered)
+
+
+def test_only_a_large_mask_compiles_its_builder(monkeypatch):
+    compiled = []
+    real = torch.compile
+    monkeypatch.setattr(
+        torch, "compile", lambda fn, **k: compiled.append(fn) or real(fn, backend = "eager")
+    )
+    fix_transformers_flex_mask_graph_breaks()
+    window = masking_utils.sliding_window_causal_mask_function(8)
+
+    def build(length):
+        return masking_utils.create_block_mask(
+            mask_mod = window, B = 1, H = None, Q_LEN = length, KV_LEN = length, device = "cpu", _compile = True
+        )
+
+    small = build(300)
+    assert not compiled
+    monkeypatch.setattr("unsloth.import_fixes._UNCOMPILED_BLOCK_MASK", 299 * 300)
+    large = build(300)
+    assert compiled
+    assert torch.equal(small.to_dense(), large.to_dense())
+    assert torch.equal(_elements(small, 300), _elements(large, 300))

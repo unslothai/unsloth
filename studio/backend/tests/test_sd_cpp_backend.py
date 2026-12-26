@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the native sd.cpp diffusion backend (the no-GPU engine)."""
-
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import threading
@@ -27,6 +26,12 @@ from core.inference.sd_cpp_backend import (
     ensure_sd_cpp_binary,
 )
 from core.inference.sd_cpp_engine import SdCppCancelled
+
+# A sibling test may import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
 
 
 def _shared_setup_1(b, fake, monkeypatch):
@@ -73,8 +78,6 @@ def _shared_setup_4(monkeypatch):
 
 
 class _FakeEngine:
-    """Stands in for SdCppEngine: writes a 1x1 PNG and records the args."""
-
     def __init__(
         self,
         *,
@@ -133,7 +136,7 @@ def _loaded_backend(fam_name = "z-image", engine = None):
 
 
 def test_loaded_repo_ids_includes_native_companions():
-    # The one-shot engine re-reads companion files, so the delete guard must list VAE + encoder repos.
+    # The one-shot engine re-reads companion files, so the delete guard must list them.
     b = _loaded_backend("flux.1")
     ids = set(b.loaded_repo_ids())
     fam = detect_family("flux.1")
@@ -141,7 +144,7 @@ def test_loaded_repo_ids_includes_native_companions():
     assert fam.base_repo in ids
     assert fam.sd_cpp_vae[0] in ids
     for terepo, _f, _k in fam.sd_cpp_text_encoders:
-        assert terepo in ids  # black-forest-labs/FLUX.1-schnell (CLIP-L + sharded T5-XXL)
+        assert terepo in ids
     b._state = None
     assert b.loaded_repo_ids() == ()
 
@@ -182,14 +185,11 @@ def test_loaded_repo_ids_tracks_variant_encoder_by_gguf_filename():
     nine_b = _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS[0][0]
     four_b = fam.sd_cpp_text_encoders[0][0]
     assert nine_b != four_b
-    assert nine_b in ids  # the 8B encoder this load pulled (unsloth/Qwen3-8B-GGUF)
-    # The 4B default must not be protected instead.
+    assert nine_b in ids
     assert four_b not in ids
 
 
 class _FakeServer:
-    """Stands in for SdCppServer: records the spawn + one img_gen per whole batch."""
-
     def __init__(self, binary):
         self.binary = binary
         self.started = None
@@ -212,6 +212,7 @@ class _FakeServer:
         native_speed = None,
         threads = None,
         extra_args = None,
+        metal_vae_conv_direct = False,
         env = None,
     ):
         self.env = env
@@ -258,7 +259,7 @@ class _FakeServer:
 @pytest.mark.parametrize(
     "fam_name,expect_kinds",
     [
-        # The T5-XXL is sharded: the index is the t5xxl input, its shards ride along as t5xxl_shard.
+        # The sharded T5-XXL index is the t5xxl input; its shards are t5xxl_shard.
         ("flux.1", {"diffusion_model", "vae", "clip_l", "t5xxl", "t5xxl_shard"}),
         ("z-image", {"diffusion_model", "vae", "llm"}),
         ("qwen-image", {"diffusion_model", "vae", "qwen2vl"}),
@@ -278,7 +279,7 @@ def test_asset_specs_cover_required_files(fam_name, expect_kinds):
 
 @pytest.fixture(autouse = True)
 def _plan_sees_an_empty_cache(monkeypatch):
-    """Plan tests describe their cache state, so a developer's real one cannot drop an entry."""
+    """A developer's real cache must not drop a plan entry."""
     from core.inference.diffusion import DiffusionBackend
     monkeypatch.setattr(
         DiffusionBackend,
@@ -291,8 +292,6 @@ _Z_IMAGE_KIND_BYTES = {"diffusion_model": 4_000, "vae": 300, "llm": 8_000}
 
 
 def _z_image_native_assets(monkeypatch, b):
-    """kind -> (fetch repo, file) and (fetch repo, file) -> size for a z-image GGUF pick, read off the family table
-    and the same fetch map the plan uses, so the test follows the table instead of naming its repos."""
     monkeypatch.setattr(
         "core.inference.diffusion_families._upstream_is_cached",
         lambda repo_id, files = None, **kwargs: False,
@@ -308,7 +307,7 @@ def _z_image_native_assets(monkeypatch, b):
 
 
 def test_download_plan_skips_assets_already_in_the_cache(monkeypatch):
-    # _fetch_assets resolves either cache root, so staging a readable file re-downloads it for nothing.
+    # _fetch_assets resolves either cache root.
     from core.inference.diffusion import DiffusionBackend
 
     b = SdCppDiffusionBackend(engine = _FakeEngine())
@@ -341,9 +340,8 @@ def test_download_plan_skips_assets_already_in_the_cache(monkeypatch):
     )
 
     vae_repo, llm_repo = by_kind["vae"][0], by_kind["llm"][0]
-    assert vae_repo != llm_repo  # the VAE and the encoder now come from separate repos
+    assert vae_repo != llm_repo
     assert [e["repo_id"] for e in plan["entries"]] == [vae_repo, llm_repo]
-    # Once the VAE is cached its repo has nothing left to stage; the encoder entry is unchanged.
     assert [e["repo_id"] for e in warming["entries"]] == [llm_repo]
     assert plan["entries"][1]["files"] == warming["entries"][0]["files"]
     assert plan["total_bytes"] == 8_300
@@ -388,7 +386,7 @@ def test_download_plan_does_not_label_same_repo_companions_as_checkpoint(monkeyp
 
 
 def test_download_plan_restages_a_native_asset_a_stale_live_copy_shadows(monkeypatch):
-    # reuse_other_cache_root switches only when the live lookup misses, so a stale live copy shadows.
+    # reuse_other_cache_root switches only on a live miss, so a stale live copy shadows.
     from core.inference.diffusion import DiffusionBackend
 
     shadowed = "split_files/vae/ae.safetensors"
@@ -483,13 +481,12 @@ def test_download_plan_stages_exactly_what_sd_cli_opens(monkeypatch):
         memory_mode = "low_vram",
     )
 
-    expected = set(by_kind.values())  # every asset spec, under the repo the fetch pulls it from
+    expected = set(by_kind.values())
     listed = {(e["repo_id"], f) for e in plan["entries"] for f in e["files"]}
     assert listed == expected
     assert plan["total_bytes"] == 12_300
     assert plan["required_bytes"] == 12_300
     assert plan["checkpoint_bytes"] == 4_000
-    # The transformer entry is the only one carrying the GGUF filename; the VAE and the encoder get one entry each.
     tr = [e for e in plan["entries"] if e["gguf_filename"]]
     assert len(tr) == 1 and tr[0]["repo_id"] == "unsloth/Z-Image-Turbo-GGUF"
     for kind in ("vae", "llm"):
@@ -497,7 +494,7 @@ def test_download_plan_stages_exactly_what_sd_cli_opens(monkeypatch):
 
 
 def test_download_plan_merges_asset_repos_that_share_one_fetch_repo(monkeypatch):
-    # Two upstream repos can resolve to one fetch repo; keying by it drops whichever landed first.
+    # Two upstream repos can resolve to one fetch repo.
     import core.inference.sd_cpp_backend as S
 
     b = SdCppDiffusionBackend(engine = _FakeEngine())
@@ -559,12 +556,11 @@ def test_download_plan_skips_a_local_transformer_but_still_stages_the_assets(mon
     by_kind, _sizes = _z_image_native_assets(monkeypatch, b)
     assert str(tmp_path) not in {e["repo_id"] for e in plan["entries"]}
     assert {e["repo_id"] for e in plan["entries"]} == {by_kind["vae"][0], by_kind["llm"][0]}
-    # An unreadable size understates the total; it must never fail the plan.
+    # An unreadable size must never fail the plan.
     assert plan["total_bytes"] == 0
 
 
 def _no_cache(monkeypatch):
-    """Report every upstream as uncached, so a local cache cannot mask the mirror decision."""
     monkeypatch.setattr(
         "core.inference.diffusion_families._upstream_is_cached",
         lambda repo_id, files = None, **kwargs: False,
@@ -573,8 +569,7 @@ def _no_cache(monkeypatch):
 
 
 def test_download_plan_stages_the_mirrored_asset_repo(monkeypatch):
-    """STAGED before the load runs, so a gated asset repo left here 401s an anonymous user and
-    _fetch_assets' swap is never reached. FLUX.1's VAE lives in the gated FLUX.1-schnell."""
+    """A gated repo staged before the load 401s anonymous users, before _fetch_assets can swap it."""
     _no_cache(monkeypatch)
     b = _shared_setup_4(monkeypatch)
 
@@ -590,8 +585,6 @@ def test_download_plan_stages_the_mirrored_asset_repo(monkeypatch):
 
 
 def test_download_plan_and_fetch_assets_pick_the_same_repo(monkeypatch, tmp_path):
-    """Staging one repo and then downloading from the other is the failure this feature removes,
-    so both sides take the decision from the same per-repo file list."""
     import json
 
     _no_cache(monkeypatch)
@@ -599,7 +592,7 @@ def test_download_plan_and_fetch_assets_pick_the_same_repo(monkeypatch, tmp_path
     pulled: list = []
 
     def fake_download(repo, fn, tok, **k):
-        # Real files in one snapshot dir per repo: the load checks the T5-XXL index's shards sit beside it.
+        # The load checks that the T5-XXL index's shards sit beside it.
         pulled.append((repo, fn))
         path = tmp_path / repo.replace("/", "--") / fn
         path.parent.mkdir(parents = True, exist_ok = True)
@@ -623,8 +616,7 @@ def test_download_plan_and_fetch_assets_pick_the_same_repo(monkeypatch, tmp_path
 
 
 def test_delete_guard_covers_the_mirrored_asset_repos(monkeypatch):
-    """The bytes land under whichever of the pair was fetched, so guarding only the upstream leaves
-    the mirror cache deletable under a one-shot sd-cli that re-reads it."""
+    """Either repo of the pair may hold the bytes a one-shot sd-cli re-reads."""
     b = _loaded_backend("flux.1")
     ids = set(b.loaded_repo_ids())
     assert "black-forest-labs/FLUX.1-schnell" in ids
@@ -652,7 +644,6 @@ def test_download_plan_refuses_a_pick_native_cannot_serve():
 
 
 def test_asset_specs_flux2_klein_selects_encoder_by_variant():
-    # FLUX.2-klein 4B pairs with Qwen3-4B, 9B with Qwen3-8B, so the encoder must come from the load identity, not the family default.
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("flux.2-klein")
 
@@ -690,8 +681,7 @@ def test_no_sd_cpp_asset_comes_from_a_community_repack():
 
 
 def test_the_moved_sd_cpp_assets_keep_their_upstream_relative_paths():
-    # Image sd-cli assets are upstream files at their upstream path on the mirror, or an unsloth
-    # GGUF; a reorganised mirror would 404 sd-cli.
+    # Assets keep upstream paths or are unsloth GGUFs; a reorganised mirror would 404 sd-cli.
     from core.inference.diffusion_families import _FLUX1_SD_CPP_TEXT_ENCODERS, mirror_repo
 
     flux1 = [(r, f) for r, f, _k in _FLUX1_SD_CPP_TEXT_ENCODERS]
@@ -713,7 +703,6 @@ def test_the_moved_sd_cpp_assets_keep_their_upstream_relative_paths():
             "black-forest-labs/FLUX.1-schnell",
             "ae.safetensors",
         )
-    # Klein 4B and Z-Image share one Qwen3-4B GGUF; FLUX.2-dev reads the Mistral-Small-3.2 GGUF.
     for name in ("flux.2-klein", "z-image"):
         [(repo, fn, kind)] = detect_family(name).sd_cpp_text_encoders
         assert (repo, kind) == ("unsloth/Qwen3-4B-GGUF", "llm"), name
@@ -727,7 +716,6 @@ def test_the_moved_sd_cpp_assets_keep_their_upstream_relative_paths():
             "Qwen/Qwen-Image",
             "vae/diffusion_pytorch_model.safetensors",
         ), name
-    # Z-Image decodes with the FLUX.1 autoencoder.
     assert detect_family("z-image").sd_cpp_vae == (
         "black-forest-labs/FLUX.1-schnell",
         "ae.safetensors",
@@ -737,7 +725,6 @@ def test_the_moved_sd_cpp_assets_keep_their_upstream_relative_paths():
             "black-forest-labs/FLUX.2-dev",
             "vae/diffusion_pytorch_model.safetensors",
         ), name
-    # Each vendor VAE / encoder repo is reached through an unsloth mirror holding the same path.
     for upstream in (
         "black-forest-labs/FLUX.1-schnell",
         "black-forest-labs/FLUX.2-dev",
@@ -747,7 +734,7 @@ def test_the_moved_sd_cpp_assets_keep_their_upstream_relative_paths():
 
 
 def test_map_guidance_flux_uses_distilled_guidance():
-    # cfg must be explicit: unset, sd.cpp applies its default 7.0 and FLUX.1 renders dark or burnt.
+    # cfg must be explicit: sd.cpp's default 7.0 renders FLUX.1 dark or burnt.
     assert _map_guidance(detect_family("flux.1"), 3.5) == (1.0, 3.5)
     assert _map_guidance(detect_family("flux.1"), 0.0) == (1.0, 0.0)
     assert _map_guidance(detect_family("flux.1-kontext"), 2.5) == (1.0, 2.5)
@@ -774,7 +761,6 @@ _FLUX_DEFAULT_GUIDANCE_CASES = [
 
 
 def _edit_source(fam_name):
-    """Kontext is edit-only on both engines: it renders from a source image, never from text alone."""
     if detect_family(fam_name).edit:
         import base64
         import io
@@ -825,7 +811,7 @@ def test_map_guidance_cfg_family_off_when_distilled():
 
 
 def test_map_guidance_z_image_converts_diffusers_g_to_standard_cfg():
-    # The shared default is diffusers' g = 3 (ComfyUI cfg 4); sd.cpp's standard CFG must get 4, Turbo's 0 stays off.
+    # The default is diffusers' g=3; sd.cpp's standard CFG needs 4, and Turbo's 0 stays off.
     assert _map_guidance(detect_family("Tongyi-MAI/Z-Image"), 3.0) == (4.0, None)
     assert _map_guidance(detect_family("Tongyi-MAI/Z-Image-Turbo"), 0.0) == (1.0, None)
 
@@ -850,11 +836,11 @@ def test_status_loaded_shape():
 
 
 def test_status_names_why_a_native_family_has_no_lora():
-    st = _loaded_backend(fam_name = "qwen-image").status()
+    st = _loaded_backend(fam_name = "qwen-image-layered").status()
     assert st["supports_lora"] is False
     assert (
         st["lora_unavailable_reason"]
-        == "The native sd.cpp engine cannot apply LoRAs to qwen-image."
+        == "The native sd.cpp engine cannot apply LoRAs to qwen-image-layered."
     )
 
 
@@ -879,6 +865,88 @@ def test_generate_qwen_passes_sampling_args():
     _, params, _, kw = eng.calls[0]
     assert params.sampling_method == "euler"
     assert "--flow-shift" in (kw.get("extra_args") or [])
+
+
+# Edit-only families need an input image: see test_native_qwen_nfc_edit_families.
+QWEN_TOKENIZER_FAMILIES = [
+    "qwen-image",
+    "qwen-image-2.1",
+    "flux.2-klein",
+    "flux.3-klein",
+    "flux.3-klein-base",
+    "krea-2",
+    "z-image",
+    "minimax-h3-image",
+]
+
+
+@pytest.mark.parametrize("family", QWEN_TOKENIZER_FAMILIES)
+def test_native_qwen_nfc_oneshot(monkeypatch, family):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    prompt = "(cafe\u0301:1.2) ①"
+    negative = "ne\u0301on"
+    result = backend.generate(prompt = prompt, negative_prompt = negative, guidance = 3, seed = 7)
+    params = engine.calls[-1][1]
+    assert params.prompt == "(café:1.2) ①"
+    assert params.negative_prompt == "néon"
+    assert result["negative_prompt"] == negative
+
+
+def test_native_qwen_nfc_server_and_override(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    prompt = "\u1109\u1165\u110b\u116e\u11af"
+    backend.generate(prompt = prompt, seed = 7)
+    assert servers[0].payloads[-1]["prompt"] == "서울"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_QWEN_NFC", "0")
+    backend.generate(prompt = prompt, seed = 7)
+    assert servers[0].payloads[-1]["prompt"] == prompt
+
+
+@pytest.mark.parametrize(
+    "family,external",
+    [("flux.1", False), ("flux.2-dev", False), ("z-image", True)],
+)
+def test_native_qwen_nfc_leaves_other_encoders_alone(family, external):
+    from dataclasses import replace
+
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    if external:
+        files = replace(backend._state.files, tokenizer = "/m/tokenizer.json")
+        backend._state = replace(backend._state, files = files)
+    prompt = "cafe\u0301"
+    backend.generate(prompt = prompt, seed = 7)
+    assert engine.calls[-1][1].prompt == prompt
+
+
+@pytest.mark.parametrize("family", ["qwen-image-edit", "qwen-image-layered"])
+def test_native_qwen_nfc_edit_families(family):
+    state = _loaded_backend(family)._state
+    assert bk._qwen_nfc_prompt(state, "cafe\u0301") == "café"
+    assert bk._qwen_nfc_prompt(state, "café") == "café"
+
+
+@pytest.mark.parametrize("family", QWEN_TOKENIZER_FAMILIES)
+def test_native_qwen_nfc_keeps_composed_prompts_byte_identical(family):
+    import unicodedata
+
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    prompts = [
+        "A poster for a blue train",
+        "(café:1.2) in Montréal, [soft] BREAK night",
+        "Tiệm bánh mì ở Hà Nội, 서울의 밤, さくらとりんご, ① ﬁ",
+        "emoji 🚂 and C:\\Temp \\(literal\\)",
+    ]
+    for prompt in prompts:
+        assert unicodedata.is_normalized("NFC", prompt)
+        backend.generate(prompt = prompt, seed = 7)
+        assert engine.calls[-1][1].prompt.encode() == prompt.encode()
 
 
 def test_generate_refuses_a_snapshot_naming_another_model():
@@ -911,7 +979,6 @@ def test_generate_passes_vae_format_for_flux2():
 
 
 def test_oneshot_generate_refuses_a_binary_swapped_for_another_accelerator(monkeypatch):
-    # The one-shot path re-resolves sd-cli per image; a build for another accelerator must be refused.
     import dataclasses
 
     b = _loaded_backend()
@@ -922,7 +989,6 @@ def test_oneshot_generate_refuses_a_binary_swapped_for_another_accelerator(monke
 
 
 def test_oneshot_generate_accepts_a_binary_for_the_same_accelerator(monkeypatch):
-    # Control: the guard must not fire when the re-resolved binary is the committed build.
     import dataclasses
 
     eng = _FakeEngine()
@@ -993,8 +1059,18 @@ def test_generate_progress_tracks_parsed_steps():
     assert b.generate_progress()["step"] == 4
 
 
+def test_a_log_line_with_the_same_total_is_not_a_step():
+    b = _loaded_backend()
+    b._gen = bk._SdGen(total_steps = 4)
+    b._on_log("[V] conditioning cache stored (1/4) --- conditioning_cache.h:134")
+    b._on_log("[I] generating image: 2/4 - seed 7 --- image.cpp:1029")
+    assert b.generate_progress()["step"] == 0 and b._gen.first_step_at == 0.0
+    b._on_log("  |======>        | 1/4 -  64.64s/it - ETA 03:13")
+    assert b.generate_progress()["step"] == 1
+
+
 def test_generate_publishes_progress_before_lora_resolution(monkeypatch):
-    # LoRA resolution runs during pre-generate setup while _generate_lock is held, so a progress probe then must read ACTIVE.
+    # A progress probe during LoRA resolution must read active.
     from core.inference import diffusion_lora
 
     eng = _FakeEngine()
@@ -1042,7 +1118,7 @@ def test_begin_load_resolves_family_from_filename_only(monkeypatch):
 
 
 def test_each_load_owns_its_cancel_event(monkeypatch):
-    # A fresh Event per load: clearing one shared event would un-cancel the superseded worker.
+    # Clearing one shared cancel event would un-cancel the superseded worker.
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     started = threading.Event()
     seen: list[threading.Event] = []
@@ -1086,7 +1162,7 @@ def test_ensure_binary_install_disabled_returns_none(monkeypatch):
 
 # Only the H3-only --ref-video separates a pre-H3 build from an H3 one.
 _PRE_H3_HELP = (
-    # The banner separates a pre-H3 sd.cpp build from a program that is not sd.cpp.
+    # The banner separates sd.cpp from a program that is not sd.cpp.
     "stable-diffusion.cpp version unknown, commit unknown\n"
     "  -M, --mode                    run mode, one of [img_gen, vid_gen, upscale, convert]\n"
     "  --audio-vae <string>          path to standalone LTX audio vae model\n"
@@ -1139,7 +1215,6 @@ def test_h3_binary_gate_defers_while_a_generation_holds_the_tree(monkeypatch, tm
 
 
 def test_h3_binary_gate_refuses_but_keeps_a_user_supplied_build(monkeypatch, tmp_path):
-    # The user's own build is not ours to delete, so the load fails naming the binary.
     own = tmp_path / "sd-cli"
     own.write_text("binary")
     excinfo = _shared_setup_3(monkeypatch, own)
@@ -1162,12 +1237,12 @@ def test_h3_binary_gate_offers_to_clear_an_unmarked_install_directory(monkeypatc
 
 
 def test_h3_binary_gate_never_offers_to_delete_the_in_tree_developer_build(monkeypatch, tmp_path):
-    # <repo_root>/stable-diffusion.cpp may be the user's git clone, so deletion is never offered.
+    # The in-tree directory may be the user's git clone.
     root = tmp_path / "repo" / "stable-diffusion.cpp"
     own = root / "build" / "bin" / "sd-cli"
     own.parent.mkdir(parents = True)
     own.write_text("binary")
-    # raising=False: the hint does not import it; the patch makes this a regression guard.
+    # raising=False: the hint does not import it.
     monkeypatch.setattr(bk, "in_tree_install_root", lambda: root, raising = False)
     excinfo = _shared_setup_3(monkeypatch, own)
     assert "remove" not in str(excinfo.value)
@@ -1184,7 +1259,7 @@ def test_h3_binary_gate_logs_the_real_fault_for_a_managed_non_sd_cpp_binary(
     monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: "sd 1.0.0\nFind & replace CLI\n")
 
     assert bk.ensure_h3_sd_cpp_binary(allow_install = False) is None
-    # capsys, not caplog: the backend logs through structlog, which writes to stdout.
+    # structlog writes to stdout, so caplog would miss it.
     logged = capsys.readouterr().out
     assert "is not stable-diffusion.cpp" in logged
     assert "MiniMax-H3" not in logged
@@ -1192,7 +1267,7 @@ def test_h3_binary_gate_logs_the_real_fault_for_a_managed_non_sd_cpp_binary(
 
 
 def test_h3_binary_gate_names_a_binary_that_is_not_sd_cpp_at_all(monkeypatch, tmp_path):
-    # #8507: SD_CLI_PATH pointed at Debian's `sd` find-and-replace tool; identity is not capability.
+    # #8507: SD_CLI_PATH pointed at Debian's `sd` find-and-replace tool.
     own = tmp_path / "sd"
     own.write_text("binary")
     monkeypatch.setattr(bk, "ensure_sd_cpp_binary", lambda **_kwargs: str(own))
@@ -1225,7 +1300,7 @@ def test_h3_binary_gate_requires_identity_not_just_the_h3_marker(monkeypatch, tm
 
 
 def test_h3_binary_gate_probes_help_once_for_both_questions(monkeypatch, tmp_path):
-    # Identity is read off the capability probe's output; a second spawn could read another build.
+    # A second probe spawn could read another build.
     own = tmp_path / "sd-cli"
     own.write_text("binary")
     calls: list[tuple] = []
@@ -1251,8 +1326,6 @@ def test_h3_binary_gate_keeps_a_binary_it_cannot_probe(monkeypatch):
 
 
 def test_lists_accelerator_device_reads_the_ggml_device_list(monkeypatch):
-    # --list-devices is the only way to tell a reused CPU prebuilt from an accelerator build after
-    # the fact: the finder returns whichever binary is installed, whatever accelerator was asked for.
     monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_a: "CPU\tIntel(R) Xeon(R) Platinum\n")
     assert bk.sd_cpp_lists_accelerator_device("/existing/sd-cli") is False
 
@@ -1269,7 +1342,6 @@ def test_lists_accelerator_device_reads_the_ggml_device_list(monkeypatch):
 
 
 def test_graph_cut_options_support_legacy_and_current_builds_and_fail_closed(monkeypatch):
-    # unknown flags fail closed because sd-cli rejects them.
     monkeypatch.setattr(
         bk,
         "_sd_cpp_probe_output",
@@ -1281,7 +1353,7 @@ def test_graph_cut_options_support_legacy_and_current_builds_and_fail_closed(mon
     monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_a: "  --max-vram budget\n")
     assert bk.sd_cpp_graph_cut_options("/existing/sd-cli") == {"--max-vram"}
 
-    # --stream-layers requires --max-vram, so a partial advertisement emits neither.
+    # --stream-layers requires --max-vram.
     monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_a: "  --stream-layers    residency\n")
     assert bk.sd_cpp_graph_cut_options("/existing/sd-cli") == frozenset()
 
@@ -1326,7 +1398,7 @@ def test_device_name_for_ordinal_reads_the_ggml_device_list(monkeypatch):
     monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_a: "ROCm1\tRadeon RX 7900\n")
     assert bk.sd_cpp_device_name_for_ordinal("/existing/sd-cli", 1) == "ROCm1"
 
-    # Vulkan ordinals are another namespace, so they never match: pinning one would name a card the user did not choose.
+    # Vulkan ordinals are another namespace.
     monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_a: "Vulkan1\tRTX 5060 Ti\n")
     assert bk.sd_cpp_device_name_for_ordinal("/existing/sd-cli", 1) is None
 
@@ -1335,7 +1407,7 @@ def test_device_name_for_ordinal_reads_the_ggml_device_list(monkeypatch):
 
 
 def test_offload_device_pin_is_probed_against_the_binary_it_is_given(monkeypatch):
-    # A deferred install swaps the build after the offload policy, so probe the binary given.
+    # A deferred install swaps the build after the offload policy.
     seen: list = []
 
     def _probe(binary, *_args):
@@ -1384,7 +1456,6 @@ def test_status_reports_offload_when_flags_active():
 
 
 def test_run_load_cancels_and_waits_for_inflight_generation(monkeypatch):
-    # _run_load must cancel an in-flight generation and wait on _generate_lock before committing.
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("z-image")
     monkeypatch.setattr(b, "_asset_specs", lambda *a, **k: [])
@@ -1394,7 +1465,7 @@ def test_run_load_cancels_and_waits_for_inflight_generation(monkeypatch):
         "_fetch_assets",
         lambda *a, **k: {"diffusion_model": "/m/z.gguf", "vae": "/m/vae.sft", "llm": "/m/llm.sft"},
     )
-    # Avoid importing torch from the worker thread (its first import deadlocks off the main thread); the device only needs to be CPU.
+    # Torch's first import deadlocks off the main thread, so avoid it in the worker.
     monkeypatch.setattr(
         bk, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cpu")
     )
@@ -1451,7 +1522,6 @@ def test_resolve_backend_falls_back_to_oneshot_without_server(monkeypatch):
 
 
 def test_resolve_backend_cached_fallback_engine_does_not_pin_oneshot(monkeypatch):
-    # A lazily cached fallback engine (NOT an explicit injection) must not force one-shot: a later load can use a server again.
     b = SdCppDiffusionBackend()
     b._engine = _FakeEngine()
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
@@ -1509,7 +1579,6 @@ def _run_server_load(
 
 
 def test_paravirtual_mac_load_records_the_cpu_device(monkeypatch):
-    # The command builders force --backend cpu on a paravirtual Metal GPU, so state/status must say cpu, not mps.
     import core.inference.sd_cpp_args as sd_cpp_args
 
     monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: True)
@@ -1517,7 +1586,6 @@ def test_paravirtual_mac_load_records_the_cpu_device(monkeypatch):
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
     assert b._state.device == "cpu" and b.status()["device"] == "cpu"
-    # A CPU-backend abort is then not retried as a GPU-placement problem.
     assert (
         b._restart_server_on_cpu_backend(
             b._state, "unsupported op 'MUL_MAT' ggml_abort", threading.Event()
@@ -1533,7 +1601,7 @@ def test_paravirtual_mac_load_records_the_cpu_device(monkeypatch):
 
 @pytest.mark.parametrize("accelerator", ["vulkan", "auto"])
 def test_cpu_torch_on_the_vulkan_build_offloads_by_default(monkeypatch, accelerator):
-    # #13666: the card's VRAM was never measured, so auto streams weights instead of assuming they fit.
+    # #13666: the card's VRAM was never measured, so auto streams weights.
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: accelerator)
     b = SdCppDiffusionBackend()
     _run_server_load(monkeypatch, b, [], device = "cpu")
@@ -1553,7 +1621,6 @@ def _mint_host(
     card_free_mib,
     card = "AMD Radeon RX 9060 XT (RADV GFX1200)",
 ):
-    # Linux Mint, RX 9060 XT 16 GB, 15 GB RAM, CPU torch, Vulkan sd.cpp: MiniMax-H3-Image Q4_K_M as cached there.
     import core.inference.diffusion_small_host as small_host
     import core.inference.video_minimax_h3 as h3
 
@@ -1561,7 +1628,7 @@ def _mint_host(
     for name, mib in (("diffusion_model", 12132), ("llm", 17375), ("vae", 2229)):
         f = tmp_path / f"{name}.bin"
         with open(f, "wb") as fh:
-            fh.truncate(mib << 20)
+            extend_sparse(fh, mib << 20)
         paths[name] = str(f)
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: "vulkan")
     monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda *_a, **_k: ("vulkan", card))
@@ -1579,17 +1646,13 @@ def _mint_host(
 @pytest.mark.parametrize(
     "ram_mib,card_free_mib,card,load_kw,offloads",
     [
-        # RAM cannot hold the 31.0 GiB offload, the 16 GB card holds the 11.8 GiB DiT: auto-fit places the rest.
         (12 * 1024, 15_800, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, False),
-        # Room in RAM: streaming stays the default for an unmeasured card (#13666).
         (60 * 1024, 15_800, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, True),
-        # Even the DiT does not fit the card (just under it with the reserve, or an 8 GB card), or it cannot be read.
         (12 * 1024, 13_600, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, True),
         (12 * 1024, 7_800, "AMD Radeon RX 7600 (RADV NAVI33)", {}, True),
         (12 * 1024, None, "AMD Radeon RX 9060 XT (RADV GFX1200)", {}, True),
         # sysfs only answers for amdgpu, so another vendor's Vulkan device keeps the offload.
         (12 * 1024, 15_800, "Intel(R) Arc(tm) A770 Graphics (DG2)", {}, True),
-        # An explicit offload ask is never overridden.
         (12 * 1024, 15_800, "AMD Radeon RX 9060 XT (RADV GFX1200)", {"cpu_offload": True}, True),
         (
             12 * 1024,
@@ -1617,7 +1680,7 @@ def test_cpu_torch_vulkan_offload_respects_host_ram(
 def test_cpu_torch_offload_drop_keeps_the_vram_budget_reserve(
     monkeypatch, tmp_path, fraction, offloads
 ):
-    # sd.cpp's auto-fit takes no VRAM cap, so any lowered VRAM Budget keeps the offload.
+    # sd.cpp's auto-fit takes no VRAM cap, so a lowered VRAM Budget keeps the offload.
     import core.inference.diffusion_memory as dm
 
     paths = _mint_host(monkeypatch, tmp_path, ram_mib = 12 * 1024, card_free_mib = 15_800)
@@ -1631,7 +1694,6 @@ def test_cpu_torch_offload_drop_keeps_the_vram_budget_reserve(
 def test_cpu_torch_cuda_offload_probes_the_pinned_card(
     monkeypatch, tmp_path, gpu_ordinal, offloads
 ):
-    # Card 0 holds the DiT, card 1 does not: the probe reads the card the load pins, not always card 0.
     import core.inference.diffusion_device as dd
 
     paths = _mint_host(monkeypatch, tmp_path, ram_mib = 12 * 1024, card_free_mib = None)
@@ -1649,7 +1711,6 @@ def test_cpu_torch_cuda_offload_probes_the_pinned_card(
 
 @pytest.mark.parametrize("lands", [True, False])
 def test_cpu_torch_placement_follows_a_deferred_vulkan_install(monkeypatch, lands):
-    # The deferred upgrade may land the Vulkan build or keep the resident CPU one; place for what runs.
     installed = {"accelerator": "cpu"}
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: installed["accelerator"])
 
@@ -1671,7 +1732,7 @@ def test_cpu_torch_placement_follows_a_deferred_vulkan_install(monkeypatch, land
 
 @pytest.mark.parametrize("listed,expected", [("vulkan", "vulkan"), (None, "cpu")])
 def test_an_unowned_build_on_cpu_torch_places_by_its_device_listing(monkeypatch, listed, expected):
-    # SD_SERVER_PATH builds carry no install record; their --list-devices says what they render on.
+    # SD_SERVER_PATH builds carry no install record, so --list-devices says what they render on.
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: None)
     monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda binary, *a, **k: (listed, None))
     monkeypatch.setattr(
@@ -1684,7 +1745,7 @@ def test_an_unowned_build_on_cpu_torch_places_by_its_device_listing(monkeypatch,
 
 @pytest.mark.parametrize("device,expected", [("cuda", "cpu"), ("xpu", "cpu"), ("mps", "mps")])
 def test_the_cpu_build_on_a_gpu_torch_places_on_cpu(monkeypatch, device, expected):
-    # CUDA or XPU torch can land on the CPU build; macOS is recorded cpu but renders on Metal.
+    # macOS builds are recorded cpu but render on Metal.
     monkeypatch.setattr(bk, "_installed_accelerator_of", lambda binary: "cpu")
     b = SdCppDiffusionBackend()
     _run_server_load(monkeypatch, b, [], device = device)
@@ -1701,6 +1762,20 @@ def test_server_load_spawns_once_and_status_reports_mode(monkeypatch):
     assert servers[0].started is not None
     assert b._state is not None and b._state.mode == "server" and b._state.server is servers[0]
     assert b.status()["native_mode"] == "server"
+
+
+@pytest.mark.parametrize(
+    "help_text,weights",
+    [("LLM text encoders read it as typed", False), ("the prompt to render", True), (None, True)],
+)
+def test_status_never_runs_the_binary_for_prompt_weighting(monkeypatch, help_text, weights):
+    # Failed --help results are not cached; asking on every status poll would respawn the binary.
+    b = SdCppDiffusionBackend()
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: help_text)
+    _run_server_load(monkeypatch, b, [])
+    monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *_args: pytest.fail("probed"))
+    assert b.status()["parses_prompt_attention"] is weights
+    assert b.parses_prompt_attention is weights
 
 
 def test_server_status_preserves_explicit_family_provenance(monkeypatch):
@@ -1735,6 +1810,53 @@ def test_server_generate_uses_one_request_for_whole_batch(monkeypatch):
     assert b._gen is None
 
 
+def test_server_batch_progress_counts_every_image_in_one_bar(monkeypatch):
+    # sd-server samples a batch serially and prints 1..steps for each image (#24588).
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers)
+    server = servers[0]
+    real = server.img_gen
+    seen: list = []
+
+    def img_gen(
+        payload,
+        *,
+        on_step = None,
+        **kw,
+    ):
+        steps = payload["sample_params"]["sample_steps"]
+        for _ in range(payload["batch_count"]):
+            for k in range(1, steps + 1):
+                on_step(f"|====| {k}/{steps} - 1.0s/it")
+                p = b.generate_progress()
+                seen.append((p["step"], p["total_steps"]))
+        return real(payload, on_step = on_step, **kw)
+
+    server.img_gen = img_gen
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 7, batch_size = 3)
+    assert seen == [(k, 12) for k in range(1, 13)]
+
+
+def test_batch_gen_keeps_a_single_render_unchanged():
+    assert bk._batch_gen((8,), 1) == bk._SdGen(total_steps = 8)
+    hires2 = bk._batch_gen((20, 14), 2)
+    assert hires2.total_steps == 68 and hires2.passes == (20, 14, 20, 14)
+    b = SdCppDiffusionBackend()
+    b._gen = hires2
+    for _ in range(2):
+        for n in (20, 14):
+            for k in range(1, n + 1):
+                b._on_log(f"|=| {k}/{n} - 1.0s/it")
+    assert b._gen.step == 68
+    one_step = bk._batch_gen((1,), 3)
+    assert one_step == bk._SdGen(total_steps = 1)
+    b._gen = one_step
+    for _ in range(3):
+        b._on_log("|=| 1/1 - 1.0s/it")
+        assert b.generate_progress()["fraction"] == 1.0
+
+
 _GGML_ABORT = (
     "sd-server connection lost during img_gen poll (process exited, code -6)\n"
     "Last output:\n"
@@ -1744,8 +1866,13 @@ _GGML_ABORT = (
 )
 
 
+def _off_a_physical_mac(monkeypatch):
+    import core.inference.sd_cpp_args as sd_cpp_args
+    monkeypatch.setattr(sd_cpp_args, "metal_te_on_gpu", lambda: False)
+
+
 def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkeypatch):
-    # ggml aborts on an unimplemented op with no CPU fallback, so the load restarts on --backend cpu.
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
@@ -1761,7 +1888,37 @@ def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkey
     assert b._state is not None and b._state.server is servers[1]
 
 
+def test_the_cpu_backend_restart_drops_the_card_sized_vae_tile(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(bk.sd_cpp_args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda binary: True)
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "cuda")
+    b._state = dataclasses.replace(
+        b._state,
+        offload_flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024"),
+    )
+    sent: list = []
+    build = bk.build_img_gen_request
+
+    def _build(**kwargs):
+        sent.append(build(**kwargs))
+        return sent[-1]
+
+    monkeypatch.setattr(bk, "build_img_gen_request", _build)
+    ask = dict(prompt = "a fox", width = 1536, height = 640, steps = 4, seed = 3)
+    b.generate(**ask)
+    assert sent[0]["vae_tiling_params"]["tile_size_w"] == 1536
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(**ask)
+    b.generate(**ask)
+    assert servers[1].started["extra_args"] == ["--backend", "cpu"]
+    assert len(sent) == 3 and not any("vae_tiling_params" in req for req in sent[1:])
+
+
 def test_cpu_backend_restart_happens_once_per_load(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers, device = "mps")
@@ -1783,7 +1940,7 @@ def _on_physical_mac(monkeypatch):
     monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr(sd_cpp_args, "_metal_te_cpu_latched", False, raising = False)
     monkeypatch.setattr("sys.platform", "darwin")
-    # The fake server takes no Metal VAE kwarg; that default is not what these tests check.
+    # The fake server takes no Metal VAE kwarg.
     monkeypatch.setattr(bk, "_family_metal_vae_conv_direct", lambda _fam: False)
     return sd_cpp_args
 
@@ -1881,7 +2038,6 @@ def test_server_generate_splits_batches_above_server_limit(monkeypatch):
     assert len(out["images"]) == 10
     counts = [p["batch_count"] for p in servers[0].payloads]
     assert counts == [bk._MAX_SERVER_BATCH, 10 - bk._MAX_SERVER_BATCH]
-    # Chunks share one request deadline; the server only splits because it caps images per job.
     assert servers[0].timeouts[0] <= bk.NATIVE_GENERATION_TIMEOUT_S
     assert servers[0].timeouts[1] <= servers[0].timeouts[0]
     assert servers[0].timeouts[-1] > 1800.0
@@ -1890,7 +2046,7 @@ def test_server_generate_splits_batches_above_server_limit(monkeypatch):
 
 
 def test_server_generate_masks_large_seed(monkeypatch):
-    # sd.cpp's image seed is signed int64, so a larger explicit seed must be masked before it reaches the server.
+    # sd.cpp's image seed is signed int64, so a larger explicit seed must be masked.
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers)
@@ -1959,9 +2115,14 @@ def test_server_unload_stops_server(monkeypatch):
 
 
 def test_server_reload_stops_old_server_before_new(monkeypatch):
+    from core.inference import sd_cpp_torch_vae
+
+    released: list = []
+    monkeypatch.setattr(sd_cpp_torch_vae, "release", lambda: released.append(servers[0].stopped))
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers)
+    assert not released
     b._load_token = 2
     fam = detect_family("z-image")
     b._run_load(
@@ -1974,11 +2135,12 @@ def test_server_reload_stops_old_server_before_new(monkeypatch):
     )
     assert len(servers) == 2
     assert servers[0].stopped is True
+    assert released == [True], "the old model's torch VAE decoder goes with it"
     assert b._state.server is servers[1] and servers[1].stopped is False
 
 
 def test_a_cancel_during_server_revalidation_stops_before_the_process_spawns(monkeypatch):
-    # An unload during the ~20s binary probe must be seen under the same lock that publishes.
+    # An unload during the binary probe must be seen under the same lock that publishes.
     b = SdCppDiffusionBackend()
     cancel = threading.Event()
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
@@ -2043,7 +2205,6 @@ def test_server_start_failure_falls_back_to_oneshot(monkeypatch):
     b._load_token = 1
     _shared_setup_2(b, fam)
     assert b._state is not None and b._state.mode == "oneshot" and b._state.server is None
-    # A stale _pending_server would suppress every later accelerator install.
     assert b._pending_server is None
     assert bk._tree_in_use(b) is False
     out = b.generate(prompt = "x", steps = 4, seed = 1)
@@ -2051,7 +2212,6 @@ def test_server_start_failure_falls_back_to_oneshot(monkeypatch):
 
 
 def test_server_start_failure_keeps_the_engine_the_fallback_resolved(monkeypatch):
-    # The fallback must record the accelerator of the sd-cli it resolved, not of None.
     b = SdCppDiffusionBackend()
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
     monkeypatch.setattr(bk, "_server_binary_runnable", lambda *_a, **_k: True)
@@ -2084,11 +2244,9 @@ def test_server_start_failure_keeps_the_engine_the_fallback_resolved(monkeypatch
 
 
 def test_server_unusable_after_the_download_keeps_the_engine_the_fallback_resolved(monkeypatch):
-    # Server to one-shot fallback after the download: the pin must not be taken off an engine of None.
     b = SdCppDiffusionBackend()
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
-    # Runnable up front so the pre-download fallback is not the path under test; unusable by the
-    # time the claim re-checks it, which is what sends the load to sd-cli after the download.
+    # Runnable only up front, so the load falls back to sd-cli after the download, not before.
     runnable = [True]
 
     def _runnable(*_a, **_k):
@@ -2114,7 +2272,6 @@ def test_server_unusable_after_the_download_keeps_the_engine_the_fallback_resolv
 
 
 def test_a_oneshot_load_refuses_a_cli_swapped_during_the_asset_download(monkeypatch):
-    # The one-shot accelerator is pinned when the engine is vetted, not after the long download.
     b = SdCppDiffusionBackend()
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: None)
     monkeypatch.setattr(bk, "_install_allowed", lambda: False)
@@ -2180,9 +2337,6 @@ def test_run_load_redacts_paths_in_progress_error(monkeypatch):
 
 
 def _fake_materialize(resolved, dest, **kwargs):
-    """Stand-in for diffusion_lora.materialize_native_dir: write a stub file per adapter
-    into ``dest`` and return the resolved list pointing at the written paths (mirroring the
-    real helper's contract without touching the Hub / real weights)."""
     from pathlib import Path as _P
 
     from core.inference import diffusion_lora as dl
@@ -2223,7 +2377,7 @@ def test_generate_oneshot_applies_loras_via_prompt_tags(monkeypatch):
 
 
 def test_generate_server_stages_loras_and_sends_structured_field(monkeypatch, tmp_path):
-    # Server-mode LoRA rides the structured `lora` field (the sdcpp API ignores prompt tags): staged into --lora-model-dir and referenced by relative path.
+    # The sdcpp API ignores prompt tags, so server LoRAs use the `lora` field and --lora-model-dir.
     from pathlib import Path as _P
 
     from core.inference import diffusion_lora as dl
@@ -2245,8 +2399,7 @@ def test_generate_server_stages_loras_and_sends_structured_field(monkeypatch, tm
 
 
 def test_generate_server_stages_loras_as_real_files_inside_the_lora_dir(monkeypatch, tmp_path):
-    # sd-server (master-982+) canonicalizes every file under --lora-model-dir and skips one resolving outside it
-    # (examples/server/runtime.cpp refresh_lora_cache / get_lora_full_path), so a symlink into the cache is dropped.
+    # sd-server master-982+ drops files resolving outside --lora-model-dir, so symlinks into the cache fail.
     import os
 
     from core.inference import diffusion_lora as dl
@@ -2305,7 +2458,6 @@ def _server_lora_run(monkeypatch, tmp_path, *, fail_first):
             self.lora_dir, self.fail = str(lora_dir), fail
 
         def img_gen(self, payload, **kw):
-            # What sd-server would resolve: every payload path must exist under THIS server's lora dir.
             seen.append(
                 (
                     self.lora_dir,
@@ -2336,7 +2488,7 @@ def _server_lora_run(monkeypatch, tmp_path, *, fail_first):
         "_restart_server_on_cpu_backend",
         lambda state, text, cancel, **kw: _Server(new_dir, False),
     )
-    # Published like a real load: a restart hands over only while _state still holds the server it replaces.
+    # A restart hands over only while _state still holds the server it replaces.
     b._state = _State(family = detect_family("flux.1"), server = _Server(old_dir, fail_first))
     b._generate_server(
         b._state,
@@ -2388,7 +2540,7 @@ def test_generate_rejects_loras_on_unsupported_family(monkeypatch):
 
 
 def test_generate_zero_weight_loras_are_noop(monkeypatch):
-    # weight-0 rows are dropped BEFORE the support gate, so an only-disabled request stays a no-op even where native LoRA is unsupported.
+    # Weight-0 rows are dropped before the support gate, so they stay a no-op without native LoRA.
     eng = _FakeEngine()
     b = _loaded_backend(engine = eng)
     _patch_lora(monkeypatch, [], supported = False)
@@ -2417,7 +2569,6 @@ def test_generate_treats_zero_strength_controlnet_as_disabled(cn_strength):
 
 
 def test_generate_rejects_image_conditioned_on_native_engine():
-    # image-conditioned generation is diffusers-only; native calls must fail, not use txt2img.
     b = _loaded_backend(engine = _FakeEngine())
     with pytest.raises(ValueError, match = "not yet supported on the native"):
         b.generate(prompt = "x", steps = 4, seed = 1, init_image = "data:image/png;base64,AAAA")
@@ -2447,7 +2598,6 @@ def test_native_negative_prompt_reaches_sd_cli_only_when_cfg_runs():
 
 
 def _synthetic_legacy_row(monkeypatch):
-    """(repack, mirror) after adding a made-up mirror -> community repack row to the legacy table."""
     from core.inference import diffusion_families
 
     repack, mirror = "some-org/example-repack", "unsloth/example-repack-mirror"
@@ -2458,7 +2608,6 @@ def _synthetic_legacy_row(monkeypatch):
 def test_a_cached_community_repack_is_reused_instead_of_re_downloading_the_mirror(
     monkeypatch, tmp_path
 ):
-    """Legacy repo-id caches are reused, so a cached community repack avoids redownloads."""
     from core.inference.diffusion_families import prefer_cached_legacy_source
     from core.inference.sd_cpp_backend import _fetch_repo_map
 
@@ -2482,14 +2631,12 @@ def test_a_cached_community_repack_is_reused_instead_of_re_downloading_the_mirro
         raising = False,
     )
     assert _fetch_repo_map(assets, None)[mirror] == mirror
-    # And a repo that mirrors nothing is returned unchanged.
     assert prefer_cached_legacy_source("unsloth/Qwen-Image", ["x"]) == "unsloth/Qwen-Image"
 
 
 def test_a_repack_left_in_the_pre_change_cache_root_still_wins_over_the_mirror(
     monkeypatch, tmp_path
 ):
-    """A repack left in the old cache root must win over the mirror, or its bytes become unreachable."""
     from core.inference.sd_cpp_backend import _fetch_repo_map
 
     repack, mirror = _synthetic_legacy_row(monkeypatch)
@@ -2512,20 +2659,17 @@ def test_a_repack_left_in_the_pre_change_cache_root_still_wins_over_the_mirror(
 
 
 def test_the_delete_guard_names_the_repack_as_well_as_the_mirror(monkeypatch):
-    """The bytes land in whichever of the three the load chose, and that is re-decided per load, so
-    a guard naming only one of them can delete a repo the next load needs."""
+    """The load re-decides which repo gets the bytes, so the delete guard must name every candidate."""
     from core.inference.sd_cpp_backend import _with_mirrors
 
     repack, mirror = _synthetic_legacy_row(monkeypatch)
     protected = _with_mirrors([mirror])
     assert mirror in protected
     assert repack in protected
-    # No real row is left: the Wan GGUF no longer drags its old QuantStack repack along.
     assert "QuantStack/Wan2.2-TI2V-5B-GGUF" not in _with_mirrors(["unsloth/Wan2.2-TI2V-5B-GGUF"])
 
 
 def test_begin_load_answers_without_waiting_on_the_header_probe(monkeypatch):
-    """begin_load must not wait on the network probe, which the worker repeats before any fetch."""
     import time as _time
 
     from core.inference import diffusion_compat
@@ -2560,7 +2704,7 @@ def test_begin_load_answers_without_waiting_on_the_header_probe(monkeypatch):
 
 
 def test_the_worker_publishes_the_real_encoder_repos_before_fetching(monkeypatch):
-    # The delete-cached guard reads _loading.asset_repos, so it must be refreshed for FLUX.2 9B.
+    # The delete-cached guard reads _loading.asset_repos, so it must be refreshed.
     from core.inference import diffusion_compat
 
     diffusion_compat._reset_inner_dim_cache()
@@ -2637,7 +2781,6 @@ def test_generate_reports_the_build_the_recipe_persists():
 
 
 def test_a_completed_native_generation_stops_advertising_itself_as_cancellable(monkeypatch):
-    # Final check and deregistration share cancel_generate's lock: no Stop is true for a finished run.
     b = _loaded_backend()
     seen: list[bool] = []
     real_oneshot = b._generate_oneshot
@@ -2664,10 +2807,7 @@ def _pinned_state(
     policy_flags = (),
     device = "cuda",
 ):
-    """A resident native load whose argv carries the --backend device pin on top of `policy_flags`,
-    exactly as _run_load builds it once a card has been selected."""
     from core.inference.sd_cpp_args import device_backend_flags
-
     s = b._state
     return bk._SdState(
         repo_id = s.repo_id,
@@ -2688,7 +2828,7 @@ def _pinned_state(
 
 
 def test_a_card_pick_is_not_reported_as_an_offload():
-    # The device pin shares the offload flag tuple; it must not make a "fast" load look offloaded.
+    # The device pin shares the offload flag tuple but must not count as offload.
     b = _loaded_backend()
     b._state = _pinned_state(b, policy_flags = ())
     assert b._state.offload_flags, "the fixture must actually carry the pin"
@@ -2739,7 +2879,6 @@ def test_the_cpu_backend_restart_drops_the_device_pin(monkeypatch):
 
 
 def test_the_native_engine_resolves_a_bare_gpu_selection_itself(monkeypatch):
-    # A direct caller passes gpu_ids alone; native must re-rank like diffusers and video.
     import core.inference.sd_cpp_backend as backend_module
 
     seen: dict = {}
@@ -2839,7 +2978,6 @@ def test_the_marker_is_found_even_when_it_straddles_a_read_boundary(tmp_path):
 
 
 def test_an_unreadable_binary_and_an_unmarked_family_both_leave_the_route_alone(tmp_path):
-    # No marker, or an unreadable path, is no evidence, so neither may refuse.
     present = tmp_path / "sd-cli"
     present.write_bytes(b"nothing interesting")
     assert bk.binary_carries_marker(str(present), None) is True
@@ -2859,7 +2997,6 @@ def test_the_scan_is_redone_when_the_binary_on_that_path_changes(tmp_path):
 
 
 def test_a_cached_engine_is_re_checked_against_the_family_now_loading(tmp_path):
-    # _engine is cached across loads, so it must be re-gated for the new family.
     old = tmp_path / "sd-cli-old"
     old.write_bytes(b"a build from before the family landed")
     backend = SdCppDiffusionBackend.__new__(SdCppDiffusionBackend)
@@ -2875,7 +3012,7 @@ def test_a_cached_engine_is_re_checked_against_the_family_now_loading(tmp_path):
 
 
 def test_a_rejected_concurrent_load_cannot_move_the_family_the_worker_validates_against():
-    # Take _lock before assigning the family, or a refused load replaces the family the worker checks.
+    # Take _lock before assigning the family, or a refused load replaces the one the worker checks.
     backend = SdCppDiffusionBackend.__new__(SdCppDiffusionBackend)
     worker_family = detect_family("qwen-image-2.1")
     backend._loading_family = worker_family
@@ -2895,8 +3032,7 @@ def test_a_rejected_concurrent_load_cannot_move_the_family_the_worker_validates_
 
 
 def test_server_failure_drops_a_cached_sd_cli_of_the_failed_build(monkeypatch):
-    # An earlier one-shot load cached the Vulkan sd-cli; the Vulkan server now fails and the
-    # recorded failure moves the preferred build to CPU, so the fallback must not reuse the cache.
+    # The failed Vulkan server moves the preferred build to CPU, so the cached sd-cli must not be reused.
     b = SdCppDiffusionBackend()
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
     monkeypatch.setattr(bk, "_server_binary_runnable", lambda *_a, **_k: True)
@@ -2944,8 +3080,6 @@ def test_server_failure_drops_a_cached_sd_cli_of_the_failed_build(monkeypatch):
 
 
 def test_a_deferred_cuda_upgrade_keeps_the_selected_card(monkeypatch):
-    # A CUDA load starts on the resident CPU bundle (placed on the CPU) and the deferred upgrade then
-    # lands the CUDA build: the server must still be pinned to the card the route selected.
     b = SdCppDiffusionBackend()
     monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/x/sd-server")
     monkeypatch.setattr(bk, "_server_binary_runnable", lambda *_a, **_k: True)
@@ -3031,8 +3165,7 @@ def test_only_managed_cpu_binaries_count_as_cpu_only(monkeypatch):
 
 
 def test_a_t5_index_from_the_old_cache_root_gets_its_shards_beside_it(monkeypatch, tmp_path):
-    """After a cache move the T5 index resolves from the old root; its shards are linked beside it,
-    since sd-cli reads them there rather than refusing a cache holding every file."""
+    """sd-cli reads T5 shards beside the index, so they are linked there after a cache move."""
     import json
     from pathlib import Path
 
@@ -3064,13 +3197,12 @@ def test_a_t5_index_from_the_old_cache_root_gets_its_shards_beside_it(monkeypatc
     for fn in shard_files:
         beside = index.parent / fn.rsplit("/", 1)[-1]
         assert beside.read_bytes() == b"shard:" + fn.encode()
-        # Never a symlink into the other root: deleting or unmounting either root must not break the other.
+        # No symlinks into the other root: deleting or unmounting either root must not break the other.
         assert not beside.is_symlink()
 
 
 def test_a_cross_device_shard_copy_never_leaves_a_truncated_shard(monkeypatch, tmp_path):
-    """A cut-off copy (full disk) must not leave a short file at the final name, since the existence
-    check accepts it; an earlier short file is replaced on next load."""
+    """The existence check accepts a short file, so a cut-off copy must not reach the final name."""
     import json
     import os
     import shutil
@@ -3100,7 +3232,6 @@ def test_a_cross_device_shard_copy_never_leaves_a_truncated_shard(monkeypatch, t
     assert not target.exists()
     assert os.listdir(index.parent) == [index.name]
 
-    # A short shard from an earlier, cut-off copy is replaced by a complete one.
     target.write_bytes(b"x" * 100)
     monkeypatch.setattr(mod.shutil, "copyfile", real_copyfile)
     mod._colocate_shards(str(index), {src.name: str(src)})
@@ -3109,9 +3240,6 @@ def test_a_cross_device_shard_copy_never_leaves_a_truncated_shard(monkeypatch, t
 
 
 def test_the_native_fetch_keeps_an_upstream_cached_only_in_the_pre_change_root(monkeypatch):
-    """_fetch_assets resolves each file through either cache root, so FLUX.1's CLIP / T5 left in the previous root
-    serve the load. Deciding the mirror swap off the live root alone rewrote them to unsloth/FLUX.1-schnell, which a
-    cache-only load then could not find and an online one re-pulled (~10 GB)."""
     monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
     monkeypatch.setattr(
         "core.inference.diffusion_families._upstream_is_cached",
@@ -3127,8 +3255,7 @@ def test_the_native_fetch_keeps_an_upstream_cached_only_in_the_pre_change_root(m
 
 
 def test_the_native_progress_total_is_sized_where_the_assets_are_fetched(monkeypatch):
-    """An anonymous user gets nothing back from a gated vendor id, so sizing FLUX.1's CLIP / T5 there left them at 0
-    bytes and the bar finalizing while they downloaded. The total asks the repo _fetch_assets pulls from."""
+    """An anonymous user gets nothing from a gated vendor id, so size the repo _fetch_assets pulls from."""
     from types import SimpleNamespace
 
     from huggingface_hub import HfApi
@@ -3166,8 +3293,6 @@ def _png_bytes():
 
 @pytest.mark.parametrize("losses, recovers", [(1, True), (2, False)])
 def test_a_lost_vulkan_device_restarts_the_resident_server(monkeypatch, losses, recovers):
-    # After VK_ERROR_DEVICE_LOST, restart the server on a fresh device and retry once; a second loss
-    # surfaces only where no CPU rung applies; no strike.
     monkeypatch.setattr(bk, "_vulkan_cpu_rung_applies", lambda: False)
     events: list = []
     remaining = {"losses": losses}
@@ -3214,7 +3339,6 @@ def test_a_lost_vulkan_device_restarts_the_resident_server(monkeypatch, losses, 
     else:
         with pytest.raises(RuntimeError, match = "ErrorDeviceLost"):
             b._generate_server(b._state, **kwargs)
-    # The same build, with the load's own flags (device pin included), not the CPU backend.
     assert ("new", "/bin/sd-server-vulkan") in events[1:]
     assert ("start", b._state.offload_flags) in events or any(
         e[0] == "start" and "--offload-to-cpu" in (e[1] or ()) for e in events
@@ -3228,7 +3352,6 @@ def _repeated_device_loss_backend(
     losses,
     gpu_explicit = False,
 ):
-    """A CPU-torch Vulkan load whose first ``losses`` jobs lose the device, on whichever server runs them."""
     events: list = []
     remaining = {"losses": losses}
     persisted: list = []
@@ -3274,33 +3397,92 @@ def _repeated_device_loss_backend(
 
 
 def test_a_vulkan_device_lost_again_after_the_respawn_renders_this_load_on_cpu(monkeypatch):
-    # A driver that resets the card on every render (Windows TDR) must not fail every request; if
-    # the respawn also loses the device, only this load moves to CPU; nothing is persisted.
+    # A driver resetting every render (Windows TDR) moves only this load to CPU; nothing is persisted.
     b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 2)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
     assert len(images) == 1
     starts = [e for e in events if e[0] == "start"]
-    # First the same-build respawn on Vulkan, then the CPU backend.
     assert [s[2] for s in starts] == [(), ("--backend", "cpu")]
     assert b._cpu_backend_forced is True
-    # The published state follows the server to CPU: status() no longer reports a Vulkan renderer, and the flags are
-    # the ones the CPU server got (the Vulkan device pin dropped).
     assert b._state.device == "cpu"
     assert b._state.physical_gpu_id is None
     assert "--backend" not in b._state.offload_flags
     assert b._state.offload_flags == ("--offload-to-cpu",)
     assert b.status()["device"] == "cpu"
     assert not persisted and not bk._accelerator_runtime_failures
-    # The failure text is not a strike either, and the next load still prefers Vulkan.
     bk.note_accelerator_failure_from_output(
         "/bin/sd-server-vulkan", "sd-server job failed: vk::Queue::submit: ErrorDeviceLost"
     )
     assert not persisted and not bk._accelerator_runtime_failures
     assert bk.preferred_accelerator("vulkan") == "vulkan"
-    # Later requests on this load keep the CPU server without another restart.
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
     assert len(images) == 1
     assert len([e for e in events if e[0] == "start"]) == 2
+
+
+@pytest.mark.parametrize("te_flags", [(), ("--clip-on-cpu",)])
+def test_a_lost_vulkan_device_moves_the_prompt_and_the_decode_off_the_card(monkeypatch, te_flags):
+    # One device loss keeps the steps on the card; a second does not.
+    b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    offloads: list = []
+    real_start = bk.SdCppServer.start
+
+    def start(self, files, **kwargs):
+        offloads.append(list(kwargs.get("offload") or ()))
+        return real_start(self, files, **kwargs)
+
+    monkeypatch.setattr(bk.SdCppServer, "start", start)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    flags = ("--offload-to-cpu", *te_flags, "--vae-tiling", "--vae-tile-size", "1024", "--mmap")
+    object.__setattr__(b._state, "offload_flags", flags)
+    images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert len(images) == 1
+    want = ["--offload-to-cpu", "--clip-on-cpu", "--vae-on-cpu", "--vae-tiling", "--vae-tile-size"]
+    assert offloads == [[*want, "768", "--mmap"]]
+    assert b._state.device == "vulkan" and b._state.offload_flags == tuple(offloads[0])
+    assert b._cpu_backend_forced is False and not persisted
+
+
+@pytest.mark.parametrize("step, moves", [(0, True), (2, False), (4, True)])
+def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, step, moves):
+    b, events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+    object.__setattr__(b._state, "offload_flags", flags)
+    b._gen = bk._SdGen(total_steps = 4, step = step)
+    images, _seeds = b._generate_server(b._state, **_gen_kwargs())
+    assert len(images) == 1 and len([e for e in events if e[0] == "start"]) == 1
+    assert ("--vae-on-cpu" in b._state.offload_flags) is moves
+    assert moves or b._state.offload_flags == flags
+
+
+def test_the_retry_after_a_lost_device_asks_for_the_tile_of_the_new_flags(monkeypatch):
+    b, _events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
+    monkeypatch.setattr(
+        bk,
+        "_vae_tile",
+        lambda state, *_a: (640, 640, 0.25)
+        if "--vae-on-cpu" in state.offload_flags
+        else (1536, 640, None),
+    )
+    flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+    object.__setattr__(b._state, "offload_flags", flags)
+    sent: list = []
+    real = bk.SdCppServer.img_gen
+    monkeypatch.setattr(
+        bk.SdCppServer,
+        "img_gen",
+        lambda self, payload, **kw: (
+            sent.append(payload.get("vae_tiling_params")),
+            real(self, payload, **kw),
+        )[1],
+    )
+    b._generate_server(b._state, **_gen_kwargs())
+    assert sent == [
+        {"enabled": True, "tile_size_w": 1536, "tile_size_h": 640},
+        {"enabled": True, "tile_size_w": 640, "tile_size_h": 640, "target_overlap": 0.25},
+    ]
 
 
 def test_a_single_vulkan_device_loss_stays_on_vulkan(monkeypatch):
@@ -3346,8 +3528,6 @@ def _vram_refusal_backend(
     policy_flags = (),
     device = "cuda",
 ):
-    """CUDA load pinned to CUDA1 whose first ``refusals`` jobs fail with ``error``; ``restarted_plans`` are the
-    free-VRAM plans each replacement server reads in turn."""
     events: list = []
     remaining = {"refusals": refusals}
     planned = {"CUDA1": 6666} if planned_free_mib is None else planned_free_mib
@@ -3431,7 +3611,6 @@ def test_a_second_vram_refusal_in_the_same_request_is_surfaced(monkeypatch):
 
 
 def test_a_load_recovers_once_another_application_frees_the_card(monkeypatch):
-    # The restart planned while the card was busy (466 MiB); the next request restarts under the first plan's budget.
     b, events = _vram_refusal_backend(
         monkeypatch,
         refusals = 3,
@@ -3501,8 +3680,7 @@ def test_a_device_loss_respawn_keeps_the_reduced_vram_budget(monkeypatch):
 
 @pytest.mark.parametrize("why", ["explicit_gpu", "no_cpu_rung", "fallback_disabled"])
 def test_a_repeated_vulkan_device_loss_without_a_cpu_rung_errors_with_a_hint(monkeypatch, why):
-    # A user-picked GPU is never moved to CPU behind their back, and an Arc / ROCm host (no CPU rung) or a disabled
-    # Vulkan fallback keeps Vulkan: the second loss surfaces, with what to try.
+    # A user-picked GPU is never moved to CPU.
     b, events, persisted = _repeated_device_loss_backend(
         monkeypatch, losses = 2, gpu_explicit = why == "explicit_gpu"
     )
@@ -3523,9 +3701,7 @@ def test_a_repeated_vulkan_device_loss_without_a_cpu_rung_errors_with_a_hint(mon
 def test_a_device_loss_replacement_restages_the_hires_upscaler(
     monkeypatch, tmp_path, losses, device
 ):
-    # Every replacement server (the same-build respawn after one lost device, the CPU backend after a second) has its
-    # own scratch dir, and the old server's stop removed the upscaler staged in its own: the retry must stage the model
-    # upscaler again under the server that runs it, or sd.cpp cannot find the hires upscaler file.
+    # Each replacement server has its own scratch dir, so the retry must stage the upscaler again.
     from core.inference import diffusion_hires as hires
 
     b, events, persisted = _repeated_device_loss_backend(monkeypatch, losses = losses)
@@ -3572,7 +3748,6 @@ def test_a_device_loss_replacement_restages_the_hires_upscaler(
     assert len(images) == 1
     assert b._state.device == device
     assert not persisted
-    # One server per attempt, each sent the upscaler staged in its own dir.
     assert len(seen) == losses + 1
     assert len({d for d, _ in seen}) == losses + 1
     assert all(h["upscaler"] == "hires_x" for _, h in seen)
@@ -3604,7 +3779,6 @@ def _device_loss_backend(
     *,
     on_start = None,
 ):
-    """A loaded backend whose first job loses its Vulkan device; each server gets its own lora dir."""
     servers: list = []
     payloads: list = []
 
@@ -3659,7 +3833,7 @@ def _gen_kwargs(lora_resolved = ()):
 
 
 def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch, tmp_path):
-    # The old server's stop removes its scratch dir and the staged adapters: the retry must stage them again.
+    # The old server's stop removes the staged adapters, so the retry must stage them again.
     from core.inference import diffusion_lora
 
     def _materialize(
@@ -3667,6 +3841,7 @@ def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch
         stage,
         real_files = False,
         family = None,
+        kept = None,
     ):
         os.makedirs(stage, exist_ok = True)
         (Path(stage) / "adapter.gguf").write_bytes(b"x")
@@ -3679,13 +3854,11 @@ def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch
     retry_server, retry_payload = payloads[-1]
     assert retry_server is servers[1]
     (entry,) = retry_payload["lora"]
-    # Staged under the replacement's own lora dir (the file exists there when the retry runs).
     assert entry["path"] != payloads[0][1]["lora"][0]["path"]
     assert entry["multiplier"] == 0.8
 
 
 def test_an_unload_during_the_respawn_leaves_no_live_server(monkeypatch, tmp_path):
-    # unload() racing the restart must find the replacement (pending) or the handover must stop it.
     holder: dict = {}
 
     def _unload_mid_start(server):
@@ -3702,8 +3875,7 @@ def test_an_unload_during_the_respawn_leaves_no_live_server(monkeypatch, tmp_pat
 
 
 def test_a_status_poll_during_the_respawn_keeps_the_replacement(monkeypatch, tmp_path):
-    # The UI polls /images/status while the respawn runs. The old server is already stopped then, and the idle-crash
-    # reap used to clear _state, so the handover read an unload and killed the healthy replacement.
+    # Idle-crash reaping during a respawn once cleared _state and got the healthy replacement killed.
     holder: dict = {}
     polls: list = []
 
@@ -3717,7 +3889,6 @@ def test_a_status_poll_during_the_respawn_keeps_the_replacement(monkeypatch, tmp
     assert polls == [True]
     assert b._state is not None and b._state.server is servers[1]
     assert not servers[1].stopped and b._replacing_server is None
-    # Once the generation is done, a server that really died is reaped again.
     servers[1].stopped = True
     assert b.status()["loaded"] is False
 
@@ -3758,8 +3929,6 @@ def test_a_status_poll_during_the_cpu_backend_restart_keeps_the_load(monkeypatch
 
 
 def test_a_superseding_load_during_the_respawn_is_not_overwritten(monkeypatch, tmp_path):
-    # A newer load that commits while the replacement starts owns _state: the handover must not publish the old
-    # model's replacement over it, and the replacement must not be left running untracked.
     import dataclasses
 
     holder: dict = {}
@@ -3789,14 +3958,13 @@ def test_a_superseding_load_during_the_respawn_is_not_overwritten(monkeypatch, t
     monkeypatch.setattr(b, "status", lambda: {})
     with pytest.raises(SdCppCancelled):
         b._generate_server(b._state, **_gen_kwargs())
-    assert len(servers) == 2 and servers[1].stopped  # the stale replacement is stopped
+    assert len(servers) == 2 and servers[1].stopped
     assert b._state.server is holder["newer"] and not holder["newer"].stopped
     assert len(payloads) == 1 and b._pending_server is None
 
 
 def test_a_cancel_during_the_respawn_stops_the_replacement_start(monkeypatch, tmp_path):
-    # cancel_generate() (or a superseding load) only sets the generation's event; the replacement start blocks for the
-    # model load while _generate_lock is held, so it must notice and bail instead of loading for the full timeout.
+    # The replacement start holds _generate_lock, so it must notice cancel and bail.
     kwargs = _gen_kwargs()
     cancel = kwargs["cancel"]
 
@@ -3815,12 +3983,11 @@ def test_a_cancel_during_the_respawn_stops_the_replacement_start(monkeypatch, tm
         b._generate_server(b._state, **kwargs)
     assert time.monotonic() - started < 4.0
     assert len(servers) == 2 and all(s.stopped for s in servers)
-    assert len(payloads) == 1  # no retry job was posted
+    assert len(payloads) == 1
     assert b._pending_server is None and b._replacing_server is None
 
 
 def test_an_unload_before_the_respawn_starts_skips_it(monkeypatch, tmp_path):
-    # unload() wins outright when it lands first: no replacement is started at all.
     b, servers, _payloads = _device_loss_backend(monkeypatch, tmp_path)
     state = b._state
     monkeypatch.setattr(b, "status", lambda: {})
@@ -3890,7 +4057,6 @@ def test_a_k_quant_diffusion_gguf_keeps_mmq(monkeypatch, weight_types):
 def test_a_q8_0_diffusion_gguf_takes_the_route_whatever_its_companions_hold(
     monkeypatch, companions
 ):
-    # The route follows the diffusion GGUF: a k-quant / unreadable encoder or VAE GGUF no longer keeps it on MMQ.
     monkeypatch.delenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", raising = False)
     monkeypatch.setattr(bk, "_torch_cuda_capabilities", lambda ordinal: [(10, 0)])
     types_by_path = {"/m/z.gguf": frozenset({"Q8_0"})}
@@ -3941,7 +4107,6 @@ def test_the_capability_probe_is_bounded_when_the_driver_stalls(monkeypatch):
 
 
 def test_the_cublas_route_follows_a_deferred_install_onto_cuda(monkeypatch):
-    # Placed on the CPU bundle first; the deferred upgrade lands the CUDA build, so the committed env must follow.
     monkeypatch.delenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", raising = False)
     monkeypatch.setattr(bk, "_torch_cuda_capabilities", lambda ordinal: [(10, 0)])
     monkeypatch.setattr(
@@ -3971,7 +4136,7 @@ def test_the_cublas_route_follows_a_deferred_install_onto_cuda(monkeypatch):
     "resolved,expected", [("CUDA1", {"GGML_CUDA_QUANT_CUBLAS_MIN_BATCH": "1024"}), (None, None)]
 )
 def test_an_unresolved_pin_judges_every_visible_card(monkeypatch, resolved, expected):
-    # Card 1 is an A100, card 0 (sd.cpp's default) an Ada card. Without the pin sd.cpp runs on card 0.
+    # Card 1 is an A100, card 0 (sd.cpp's default) an Ada card.
     monkeypatch.delenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", raising = False)
     caps = {None: [(8, 9), (8, 0)], 0: [(8, 9)], 1: [(8, 0)]}
     monkeypatch.setattr(bk, "_torch_cuda_capabilities", lambda ordinal: list(caps[ordinal]))
@@ -4001,7 +4166,7 @@ def test_an_unresolved_pin_judges_every_visible_card(monkeypatch, resolved, expe
 def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     monkeypatch, tmp_path, smi_rows, mask, offloads
 ):
-    # A CPU torch lists no CUDA devices, so the torch-ordered probe reads nothing; nvidia-smi answers for a sole card.
+    # A CPU torch lists no CUDA devices; nvidia-smi answers for a sole card.
     import core.inference.diffusion_device as dd
 
     paths = _mint_host(monkeypatch, tmp_path, ram_mib = 12 * 1024, card_free_mib = None)
@@ -4012,9 +4177,16 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     monkeypatch.setattr(dd, "smi_free_total_mib", lambda ordinal: (None, None))
     bindir = tmp_path / "smi-bin"
     bindir.mkdir()
-    smi = bindir / "nvidia-smi"
-    smi.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n")
-    smi.chmod(0o755)
+    if os.name == "nt":  # Windows cannot run a shell script
+        smi = bindir / "nvidia-smi.bat"
+        smi.write_text("@echo off\n" + "".join(f"echo {r}\n" for r in smi_rows), encoding = "utf-8")
+    else:
+        smi = bindir / "nvidia-smi"
+        smi.write_text(
+            "#!/bin/sh\nprintf '%s\\n' " + " ".join(repr(r) for r in smi_rows) + "\n",
+            encoding = "utf-8",
+        )
+        smi.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
     if mask is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
@@ -4023,3 +4195,41 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     b = SdCppDiffusionBackend()
     _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths)
     assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
+
+
+def test_stopped_ticket_leaves_native_wait_before_the_holder_finishes(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    monkeypatch.setenv("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1")
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    bound = threading.Event()
+
+    class WaitingTicket(GenerationTicket):
+        def bind(self, event):
+            super().bind(event)
+            bound.set()
+
+    ticket = WaitingTicket()
+
+    def waiting_request():
+        with generation_ticket(ticket):
+            backend.generate(prompt = "stopped", steps = 8, seed = 123)
+
+    with ThreadPoolExecutor(max_workers = 1) as workers, backend._generate_lock:
+        backend._gen = holder = bk._batch_gen((8,), 3)
+        waiting = workers.submit(waiting_request)
+        assert bound.wait(5)
+        assert ticket.stop()
+        with pytest.raises(RuntimeError) as exc:
+            waiting.result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert backend._generate_lock.locked()
+        assert not servers[0].payloads
+        assert backend._gen is holder and holder.total_steps == 24
+    assert backend.generate(prompt = "retry", steps = 8, seed = 123)["seeds"] == [123]
+    assert len(servers[0].payloads) == 1

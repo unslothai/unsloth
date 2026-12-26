@@ -27,7 +27,7 @@ export const API_EXAMPLE_LANGUAGES: {
 export const API_EXAMPLE_KEY = "sk-unsloth-YOUR_KEY";
 const PROMPT = "Hello!";
 
-// The OpenAI client takes these as kwargs; the Unsloth extensions only go through extra_body.
+// Unsloth extensions only go through the OpenAI client's extra_body.
 const CLIENT_FIELDS = ["temperature", "top_p", "presence_penalty"] as const;
 const EXTRA_FIELDS = ["top_k", "min_p", "repetition_penalty"] as const;
 const ALL_FIELDS = [...CLIENT_FIELDS, ...EXTRA_FIELDS];
@@ -39,7 +39,6 @@ export function apiExampleModelName(
   return ggufVariant && !id.includes(":") ? `${id}:${ggufVariant}` : id;
 }
 
-/** The language prefix of the API tab's stored pick ("pythonTools" -> "python"). */
 export const LANGUAGE_PREFIX_RE = /^(curl|python|javascript)/;
 
 export function apiExampleLanguage(
@@ -51,7 +50,7 @@ export function apiExampleLanguage(
 }
 
 interface ApiExampleInput {
-  /** Ends in /v1, as the OpenAI clients take it. */
+  /** Ends in /v1. */
   baseUrl: string;
   model: string;
   sampling: ApiSamplingDefaults;
@@ -103,7 +102,7 @@ function javascriptExample({
   sampling,
   apiKey = API_EXAMPLE_KEY,
 }: ApiExampleInput): string {
-  // The JS SDK forwards unknown options into the body, so the Unsloth fields sit at the top level.
+  // The JS SDK forwards unknown options into the body.
   const options = Object.entries(samplingBody(sampling)).map(
     ([field, value]) => `  ${field}: ${value},`,
   );
@@ -124,7 +123,6 @@ function javascriptExample({
   ].join("\n");
 }
 
-/** One field per line, the messages kept on one, as the API tab's curl prints them. */
 function requestBody(
   model: string,
   sampling: ApiSamplingDefaults,
@@ -145,7 +143,7 @@ function curlExample(
   os: ApiExampleOs,
 ): string {
   if (os === "windows") {
-    // PowerShell mangles inline JSON quotes on the way to curl.exe, so the body goes through a file.
+    // PowerShell mangles curl.exe's inline JSON quotes, so use a file.
     return `$body = '${psSingle(requestBody(model, sampling, ""))}'
 Set-Content -Path body.json -Value $body -Encoding ascii
 curl.exe ${baseUrl}/chat/completions \`
@@ -167,7 +165,6 @@ export function buildApiExample(
   return curlExample(input, input.os);
 }
 
-/** Shiki's name for each example language. */
 export function apiExampleShikiLanguage(
   language: ApiExampleLanguage,
   os: ApiExampleOs,

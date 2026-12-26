@@ -1,17 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Tensor / expert parallel and native FSDP2 on a PRE-QUANTIZED bitsandbytes 4-bit Inkling-2-Mini (gloo CPU, 2 ranks, fp32).
-
-The fake is saved as unsloth/Inkling-2-Mini-unsloth-bnb-4bit is: quantized on load (attention Linear4bit, the
-3-D routed expert stacks as bare Params4bit), then save_pretrained under Unsloth's save fixes, so the
-projections are in the original `model.llm.*` layout and the fused expert stacks in model layout (packed [n, 1]
-bytes + QuantState entries). Ranks reload it with zoo's pre-quantized expert loaders.
-
-- tp=2, full load + LoRA + apply_tensor_parallel: the 4-bit experts shard by expert index; losses / LoRA grads
-  match one process.
-- tp=2 under sharded_loading: each rank's 4-bit tensors bitwise equal to the full load + apply, same losses.
-- native FSDP2, full load + shard_model, and fsdp2_sharded_loading: same 4-bit chunks bitwise, same losses.
-- ep=2 under expert_parallel_loading: each rank keeps only its 4-bit experts, bitwise the full load + apply."""
 
 import functools
 import importlib.util
@@ -24,7 +12,6 @@ import tempfile
 
 
 def test_pp_prequantized_inkling_sharded_load(ckpt):
-    """Each rank keeps its stages' 4-bit tensors, bitwise as in a full load, with placeholders."""
     results = _run("_case_pp", ckpt)
     for r in results:
         assert os.path.realpath(r["pp_load"]).startswith(os.path.realpath(REPO) + os.sep), r[
@@ -58,7 +45,7 @@ sys.path.insert(0, HERE)
 import test_tp_inkling2_gloo as ink  # noqa: E402
 import test_tp_inkling2_qlora_experts_gloo as q  # noqa: E402
 
-# The released checkpoint's llm_int8_skip_modules (vision, router, message gates stay 16-bit).
+# The released checkpoint's llm_int8_skip_modules.
 SKIP = [
     "lm_head",
     "multi_modal_projector",
@@ -84,7 +71,7 @@ _ZOO_PATCHES = (
 
 
 def _make_checkpoint(directory):
-    """Run in a fresh process (imports the unsloth package): a 16-bit fake, quantized on load, saved pre-quantized."""
+    """Run in a fresh process: it imports the unsloth package."""
     import unsloth
     from unsloth.import_fixes import fix_transformers_bnb_prequantized_save
     from unsloth.save import _save_bare_params4bit_quant_state
@@ -107,7 +94,7 @@ def _make_checkpoint(directory):
 @pytest.fixture(scope = "module")
 def ckpt(tmp_path_factory):
     directory = str(tmp_path_factory.mktemp("ink_prequant"))
-    # conftest disables the CPU fallback for the test process; the checkpoint writer trains nothing.
+    # conftest disables the CPU fallback, which the checkpoint writer needs.
     env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", UNSLOTH_DISABLE_CPU_FALLBACK = "0")
     env["PYTHONPATH"] = os.pathsep.join(
         [REPO] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
@@ -127,7 +114,7 @@ def ckpt(tmp_path_factory):
 
     with safe_open(os.path.join(path, "model.safetensors"), "pt") as f:
         keys = set(f.keys())
-        # The released layout: original names for projections, model layout for the fused 4-bit stacks.
+        # Released layout: original names for projections, model layout for the fused 4-bit stacks.
         assert "model.llm.layers.0.attn.wq_du.weight.quant_state.bitsandbytes__nf4" in keys
         stack = "model.llm.layers.0.mlp.experts.gate_up_proj"
         assert stack in keys and f.get_slice(stack).get_shape()[1] == 1
@@ -136,7 +123,6 @@ def ckpt(tmp_path_factory):
 
 
 def _zoo():
-    """zoo's pre-quantized bnb 4-bit loaders, as Unsloth installs them (CPU ranks: zoo's CPU fallback allowed)."""
     os.environ["UNSLOTH_IS_PRESENT"] = "1"
     os.environ["UNSLOTH_DISABLE_CPU_FALLBACK"] = "0"
     import unsloth_zoo.temporary_patches.moe_utils_bnb4bit as m
@@ -234,7 +220,6 @@ def _case_ep(rank, world, tmp, path):
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     out = {"ep_native": epn.__file__}
 
-    # (a) full load + LoRA + apply_expert_parallel against one process.
     out["ref"] = epi._ref(q._lora(_load(path)), world)
     model = _load(path)
     out["full_bytes"] = q._held_4bit(model)
@@ -243,7 +228,6 @@ def _case_ep(rank, world, tmp, path):
     want = q._snapshot(model)
     out["full"] = epi._ep_train(epn, model, rank, world)
 
-    # (b) expert_parallel_loading of the pre-quantized checkpoint.
     with epn.expert_parallel_loading(mesh) as state:
         model = _load(path)
     out["models"] = len(state["models"])
@@ -348,7 +332,7 @@ def _run(case, path):
             p.join(900)
             if p.is_alive():
                 p.terminate()
-                p.join()  # before reading its result file and removing the directory
+                p.join()
         results = [
             torch.load(f, weights_only = False) if os.path.exists(f) else None
             for f in (os.path.join(tmp, f"result_{r}.pt") for r in range(2))
@@ -368,14 +352,12 @@ def test_tp_prequantized_inkling_full_and_sharded_load(ckpt):
         assert os.path.realpath(r["tp_native"]).startswith(os.path.realpath(REPO) + os.sep), r[
             "tp_native"
         ]
-        # (a) the reloaded stacks are 4-bit; 12 MoE blocks shard 2 of 4 experts per rank, bitwise slices.
         assert r["stacks_4bit"]
         assert r["moe_sharded"] == 12 and r["per_rank"] == 2 and r["sliced_equal"], r
         ink._check(r["ref"], r["full"], 1e-4)
-        # (b) sharded_loading: bitwise the full load + apply, same losses.
         assert "sharded_error" not in r, r["sharded_error"]
         assert r["sharded_stacks_4bit"]
-        # Inkling's converted tensors: transformers' own load keeps each rank's shards as they are set.
+        # transformers' own load keeps each rank's Inkling shards as they are set.
         assert r["stats"].get("prequantized") and r["stats"].get("sharded_expert_stacks") == 24, r[
             "stats"
         ]
@@ -392,7 +374,6 @@ def test_ep_prequantized_inkling_sharded_load_keeps_only_local_experts(ckpt):
             "ep_native"
         ]
         epi._check(r["ref"], r["full"], 5e-4)
-        # Each rank reads only its 4-bit experts (12 blocks x 2 stacks); attention and the rest load whole.
         assert r["models"] == 1, r
         assert r["stats"].get("prequantized") and r["stats"]["sharded_expert_stacks"] == 24, r[
             "stats"

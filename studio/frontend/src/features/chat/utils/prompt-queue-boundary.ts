@@ -9,7 +9,7 @@ import {
   type ModelLifecycleLease,
 } from "./model-lifecycle-gate";
 
-// Module-scope readers should import ./prompt-queue-events directly to avoid the import cycle.
+// Module-scope readers must import ./prompt-queue-events directly: import cycle.
 export {
   PROMPT_QUEUE_RUN_FAILED_EVENT,
   PROMPT_QUEUE_STOP_EVENT,
@@ -60,8 +60,7 @@ export function requestLocalPromptQueueStop(
   );
 }
 
-/** The same local stop for the chats on one model of several: holds their unsent prompts without
- *  advancing the boundary, which would also void queue starts on the models left loaded. */
+/** Advancing the boundary would void queue starts on loaded models. */
 export function requestScopedLocalPromptQueueStop(threadIds: string[]) {
   if (typeof window === "undefined" || threadIds.length === 0) {
     return;

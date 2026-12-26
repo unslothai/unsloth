@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batch-size graphs on a real card: a size-2 graph recorded next to the size-1 one replays with no host sync
-(torch.cuda.set_sync_debug_mode("error") after the warm-ups), in the batched graphs' own pool, matching the eager
-step."""
-
 from __future__ import annotations
 
 import pytest

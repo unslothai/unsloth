@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Entry point; heavy imports are lazy, so --help and --doctor work with nothing installed."""
-
 from __future__ import annotations
 
 import argparse
@@ -14,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-# Bump whenever what an instrument MEASURES changes; it is the only key field separating such runs.
+# Bump whenever what an instrument measures changes.
 TOOL_VERSION = "0.2.0"
 TIERS = ("fast", "quick", "standard", "full")
 TIER_RUNGS = {
@@ -24,7 +22,6 @@ TIER_RUNGS = {
     "standard": ["1K", "10K", "100K"],
     "full": ["1K", "10K", "100K", "500K", "1M"],
 }
-# The deficit-scheduled pacer makes a slow machine miss slots rather than overrun the tier.
 TIER_BUDGET_S = {"fast": 5 * 60, "quick": 5 * 60, "standard": 20 * 60, "full": 60 * 60}
 
 
@@ -33,7 +30,7 @@ def _log(msg: str = "") -> None:
 
 
 def engines_installed(probe_text: str) -> list:
-    """Engines the doctor's probe reports present; a name with a parenthesised note is not installed."""
+    """A name with a parenthesised note is not installed."""
     out = []
     for part in str(probe_text).split(","):
         name = part.strip()
@@ -43,7 +40,6 @@ def engines_installed(probe_text: str) -> list:
 
 
 def doctor(args) -> int:
-    """What is here, what is missing, and what each missing thing costs. Never raises."""
     ok = True
     _log(f"studiobench {TOOL_VERSION}")
     _log(f"  python      {sys.version.split()[0]} on {platform.system()} " f"{platform.machine()}")
@@ -73,7 +69,7 @@ def doctor(args) -> int:
         import subprocess
         import playwright  # noqa: F401
 
-        # In a subprocess: starting Playwright's driver here leaves a TargetClosedError traceback.
+        # Subprocess: starting Playwright's driver here leaves a TargetClosedError traceback.
         probe = (
             "from playwright.sync_api import sync_playwright\n"
             "with sync_playwright() as pw:\n"
@@ -93,7 +89,6 @@ def doctor(args) -> int:
         if got.returncode != 0:
             raise RuntimeError((got.stderr or "the engine probe failed").strip().splitlines()[-1])
         text = got.stdout.strip()
-        # The package is not the engine: `playwright install` is a separate step. Reported, not fatal.
         if not engines_installed(text):
             return (
                 f"{text}; no engine is downloaded. Run `playwright install webkit` "
@@ -177,7 +172,7 @@ def doctor(args) -> int:
 
 
 def _windowed_arms(spec: str, labels: list) -> set:
-    """Checks --windowed-arm names before anything starts, so a typo cannot leak running Unsloth servers."""
+    """Checked first so a typo cannot leak a running Unsloth server."""
     names = {name.strip() for name in (spec or "").split(",") if name.strip()}
     unknown = names - set(labels)
     if unknown:
@@ -189,14 +184,13 @@ def _windowed_arms(spec: str, labels: list) -> set:
 
 
 def side_home(explicit, out, label: str, *, ab: bool) -> Path:
-    """A/B sides never share UNSLOTH_STUDIO_HOME: a shared one lets the treatment overwrite the base."""
+    """A/B sides must not share a home, or treatment overwrites base."""
     if not explicit:
         return Path(out) / f"studio_home_{label}"
     return Path(explicit) / label if ab else Path(explicit)
 
 
 def side_specs(args, ab_ref) -> list:
-    """Each A/B side has its own password (--password, --password-b); Unsloth mints one per home."""
     specs = [("base", args.branch, args.attach, args.port, args.password)]
     if ab_ref:
         specs.append(
@@ -212,10 +206,8 @@ def side_specs(args, ab_ref) -> list:
 
 
 def planned_rungs(args) -> list:
-    """Checks --rungs before install; unknown labels fail, whitespace and lowercase suffixes pass."""
     if not args.rungs:
         return list(TIER_RUNGS[args.tier])
-    # Imported here so `--help` works on a machine with nothing installed.
     from .fixture.corpus import RUNGS
 
     rungs = [label.strip().upper() for label in args.rungs.split(",")]
@@ -230,11 +222,9 @@ def planned_rungs(args) -> list:
     return rungs
 
 
-# Per-cell cost besides the film (seeding, navigation, calibration, drain, censuses).
 CELL_OVERHEAD_S = 60
 SURFACE_SWEEP_S = 120
 WATCHDOG_MARGIN = 3
-# Absolute cap so `--reps 1000` cannot arm a deadline measured in months.
 WATCHDOG_MAX_MEASUREMENT_S = 24 * 60 * 60
 
 
@@ -245,7 +235,6 @@ def planned_work_s(
     arms: int,
     surfaces: bool = False,
 ) -> float:
-    """Measurement wall clock from the plan: fixed scene duration times one cell per rung, rep and arm."""
     from .scene import schedule as scene_schedule
 
     scene = scene_schedule.SCENES.get(tier, scene_schedule.QUICK)
@@ -263,7 +252,6 @@ def watchdog_deadline_s(
     reps: int = 1,
     surfaces: bool = False,
 ) -> float:
-    """3x the larger of tier and planned measurement time, capped, plus install budget per owned side."""
     from .runtime.lifecycle import INSTALL_TIMEOUT_S
 
     owned = sum(1 for spec in specs if not spec[2])
@@ -276,7 +264,6 @@ def watchdog_deadline_s(
 
 
 def completion_exit_code(rows: list, resumed: int = 0) -> int:
-    """Exit 0 when every cell is complete, resumed or new; an empty run with nothing resumed fails."""
     completed = sum(1 for r in rows if r.get("completed"))
     if not rows and not resumed:
         return 1
@@ -284,7 +271,6 @@ def completion_exit_code(rows: list, resumed: int = 0) -> int:
 
 
 def is_null_control(sides: list) -> bool:
-    """Same URL is a null control; owned sides are null when their commits match, not their ref names."""
     if len(sides) < 2:
         return False
     base, treatment = sides[0], sides[1]
@@ -302,7 +288,6 @@ def is_null_control(sides: list) -> bool:
 
 
 def _ab_label(sides: list, is_null: bool) -> str:
-    """A/B table title; names both commits when two installs of one ref resolved to different builds."""
     if len(sides) < 2:
         return sides[0]["ref"] if sides else ""
     base_commit = str(sides[0].get("commit") or "")
@@ -316,7 +301,6 @@ def _ab_label(sides: list, is_null: bool) -> str:
 
 
 def arm_origins(specs: list) -> list:
-    """Each side's browser origin; spellings like http://studio:80 and http://studio are one origin."""
     from .runtime.ab import browser_origin
     return [
         (browser_origin(attach) if attach else f"http://127.0.0.1:{port}")
@@ -325,7 +309,6 @@ def arm_origins(specs: list) -> list:
 
 
 def stream_cost_injection_problem(specs: list, inject_ms) -> str | None:
-    """Refuses --inject-stream-cost-ms when both arms resolve to one origin; the difference reads zero."""
     if not inject_ms or len(specs) < 2:
         return None
     origins = arm_origins(specs)
@@ -352,7 +335,6 @@ def stop_owned_sides(
     *,
     keep: bool = False,
 ) -> None:
-    """Stops only this run's own Unsloth instances; attached ones stay up, and --keep-studio stops none."""
     if keep:
         return
     for side_install, side_owns in installs:
@@ -361,10 +343,8 @@ def stop_owned_sides(
 
 
 def run(args, ab_ref = None) -> int:
-    """Takes the OutDirLock before any clone, build or launch, so a busy --out is refused untouched."""
     from .runtime.types import OutDirLock, Paths
 
-    # Check arm names before any process or directory exists. Pinned by test_studiobench_windowed_arm_names.
     specs = side_specs(args, ab_ref)
     arm_labels = [label for label, _ref, _attach, _port, _password in specs]
     windowed = _windowed_arms(getattr(args, "windowed_arm", ""), arm_labels)
@@ -405,7 +385,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
     corpus = Corpus.load()
     _log(f"  corpus_hash {corpus.corpus_hash}")
 
-    # Read before anything starts: raising after launch would leave a detached server on its port.
+    # Read before launch: raising later would leave a detached server on its port.
     extra_init = os.environ.get("SBENCH_EXTRA_INIT_SCRIPT")
     extra_init_source = ""
     if extra_init:
@@ -418,7 +398,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             )
             return 2
 
-    # Every A/B argument check precedes `prepare_payload`, or a refusal costs the previous payload's path.
+    # A/B argument checks must precede `prepare_payload`, which archives the old payload.
     if ab_ref:
         if args.attach and not args.attach_b:
             _log("  --ab with --attach needs --attach-b URL: the second build has to be somewhere.")
@@ -429,11 +409,8 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
         if injection_problem:
             _log(f"  {injection_problem}")
             return 2
-        # ONE HOME CANNOT HOLD TWO BUILDS: `install_studio` derives the checkout from the home, so two
-        # arms sharing a home share one checkout: the second install overwrites the first and both
-        # arms then serve whichever build was installed last, so the A/B compares a build with itself.
-        # Measured: two runs of the same pair, equal within each and 3.6x apart between them.
-        # The pair read 716 ms and 718 ms within one run.
+        # ONE HOME CANNOT HOLD TWO BUILDS: the second install overwrites the first, so the A/B compares a build with itself.
+        # Measured: the pair read 716 ms and 718 ms within one run, 3.6x apart between runs.
         if not args.attach and args.home:
             _log(
                 "  --home cannot be used with --ab: both arms would install into that one "
@@ -443,15 +420,12 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             )
             return 2
 
-    # Before the first install, so a refusal costs milliseconds, not two builds.
     archived = prepare_payload(
         paths, requested_identity(args, ab_ref, corpus.corpus_hash), resume = bool(args.resume)
     )
 
-    # Stale reports the archive left behind are invalidated here on every output dir reuse.
     invalidate_stale_reports(paths.out, archived = archived, extra_init = extra_init)
 
-    # Armed after the sides are known; the budget is `watchdog_deadline_s`.
     watchdog = browser_mod.install_wall_clock_watchdog(
         watchdog_deadline_s(
             args.tier,
@@ -468,8 +442,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
 
     installs = []
     sides = []
-    # Stop every launched side if setup fails or returns: a stale server would answer the next run's
-    # `wait_for_healthz` from the wrong build.
+    # A stale server would answer the next run's `wait_for_healthz` from the wrong build.
     setup_complete = False
     try:
         for label, ref, attach, port, password in specs:
@@ -496,7 +469,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
                 }
             )
 
-        # `checkout_ref` is the only place a ref becomes a commit.
         if args.resume:
             resolved = resolved_commits(sides)
             commit_issues: list = []
@@ -523,7 +495,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
                 _log(f"  FATAL: {side['base_url']}/healthz did not answer 200")
                 return 2
 
-        # THE GATE, on both sides: a development build on one arm inflates it ~3.2x.
         verdict = None
         for side in sides:
             side_verdict = check_bundle(side["base_url"])
@@ -551,8 +522,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
         from .runtime.ab import origin_scoped
 
         init_scripts = []
-        # One provider per origin: `register_provider` is idempotent by display name, so registering per side
-        # on one Unsloth would delete the id the first side's seed captured. See `is_null_control`.
+        # One provider per origin: re-registering by name deletes the id the first side's seed captured.
         registered: dict = {}
         for index, side in enumerate(sides):
             side_install = installs[index][0]
@@ -563,13 +533,11 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             )
             _log(f"  {side['label']}: authenticated as {side_auth.username}")
 
-            # Both sides register the same pacer, so wire bytes are identical by construction.
             side_origin = side["base_url"].rstrip("/")
             shared = registered.get(side_origin)
             if shared is None:
                 side_provider = pacer_provider(pacer.base_url, [model_id])
-                # Must be registered in the backend: a localStorage-only provider throws
-                # `Connection not found`.
+                # Register in the backend: a localStorage-only provider throws `Connection not found`.
                 register_provider(side["base_url"], side_auth, side_provider)
                 side_checkpoint = external_checkpoint_id(side_provider, model_id)
                 registered[side_origin] = (side_provider, side_checkpoint)
@@ -593,19 +561,16 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
                         auth_now,
                         [provider],
                         extra_local_storage = {
-                            # See lifecycle.external_checkpoint_id.
                             "unsloth_chat_last_external_checkpoint": cp,
                             "unsloth_chat_connections_enabled": "true",
                         },
                     ),
                 )
 
-            # Origin-gated even single-target, so the gate cannot rot while unused.
             side["seed_script"] = _side_seed
             init_scripts.append(_side_seed(side_auth))
 
             if getattr(args, "inject_stream_cost_ms", None) and side is not sides[0]:
-                # Validation only: known per-chunk main-thread cost on the treatment side. Origin-gated.
                 from .instruments.selfcheck import stream_cost_injection_init_script
                 init_scripts.append(
                     origin_scoped(
@@ -620,12 +585,11 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
 
         auth = sides[0]["auth"]
 
-        # One `add_init_script` per scene script: a parse error in a concatenation stops all three.
+        # One script per `add_init_script`: a parse error in a concatenation stops all three.
         init_scripts.append(resources.read_text("scene/dom.js"))
         init_scripts.append(resources.read_text("scene/parity.js"))
         init_scripts.append(resources.read_text("scene/surfaces.js"))
 
-        # External probe or ablation arm; with it unset nothing is appended. Script order is undefined.
         if extra_init:
             init_scripts.extend(_probe_init_scripts(extra_init, extra_init_source))
             _log(
@@ -643,7 +607,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
         bundle = browser_mod.launch(
             args.engine, headless = not args.headed, init_scripts = init_scripts, log = _log
         )
-        # Unsloth's `connect-src 'self'` CSP blocks beacons, so probes report via a console prefix.
+        # Unsloth's `connect-src 'self'` CSP blocks beacons, so probes report via console.
         console_prefix = os.environ.get("SBENCH_PAGE_CONSOLE")
         if console_prefix:
             bundle.page.on(
@@ -651,7 +615,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
                 lambda m: _log(f"  [page] {m.text}") if m.text.startswith(console_prefix) else None,
             )
         if extra_init:
-            # A wrapper's `console.error` is not a page error, so listen on both channels.
             bundle.page.on("pageerror", lambda err: _log(f"  [page error] {err}"))
             bundle.page.on(
                 "console",
@@ -665,13 +628,11 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             time.sleep(1.0)
             procs = new_roots(os.getpid(), procs_before)
 
-        # Init scripts carry the token and re-run per navigation; seed defers to later `exp`.
         for side in sides:
             side["auth"].on_rotate = lambda auth_now, side = side: bundle.context.add_init_script(
                 side["seed_script"](auth_now)
             )
 
-        # The ladder-ratio check must be able to restore the payload to this mark.
         mark = payload_mark(paths.payload_jsonl)
         ctx, session = make_context(
             bundle,
@@ -681,11 +642,9 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             paths,
             _log,
             procs,
-            # Adopted: `run()` already holds this directory's lock.
             out_lock = out_lock,
         )
         rec = ctx.recorder
-        # Recorded, not re-derived: `--report` reads it to decide which rungs a payload owes.
         rungs = planned_rungs(args)
         meta_row = {
             "row_type": "run_meta",
@@ -693,13 +652,11 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             "tool_version": TOOL_VERSION,
             "corpus_hash": corpus.corpus_hash,
             "studio_ref": args.branch if owns_studio else f"attached:{base_url}",
-            # Lets `--resume` tell a continuation from a moved branch. See `commit_problems`.
             "studio_commit": sides[0].get("commit") or "",
             "bundle": verdict.as_dict(),
             "platform": {
                 "system": platform.system(),
                 "machine": platform.machine(),
-                # `platform.machine()` is the architecture; `platform.node()` is what tells machines apart.
                 "node": platform.node(),
                 "python": sys.version.split()[0],
                 "engine": bundle.engine,
@@ -715,19 +672,14 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             "stream_tail_chars": args.stream_tail_chars,
             "corpus_dollars": bool(args.corpus_dollars),
             "probe_init_script": extra_init or None,
-            # Changes what the cell measures without moving its id, so `--resume` must refuse a toggle.
             "click_probe": bool(getattr(args, "click_probe", False)),
-            # Marks an arm the harness perturbed; `--resume` reads it as an identity axis.
             "inject_stream_cost_ms": getattr(args, "inject_stream_cost_ms", None),
-            # Since Playwright 1.57 headed is `chrome` and headless is `chrome-headless-shell`, which renders
-            # 2-3x slower and in software, so record which.
             "headed": bool(getattr(args, "headed", False)),
         }
         rec.emit(meta_row)
 
         from .scoring import payload_rules
 
-        # The comparability key, keyed on the computed corpus hash. `floor_table.load` is the refusal.
         rec.emit(
             {
                 "row_type": "comparability",
@@ -745,7 +697,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
         rec.gate("production_build", verdict.production, verdict.as_dict())
 
         if args.tier == "fast":
-            # A fast-tier reading is a direction, not a number, so analysis must refuse to pool it.
+            # A fast-tier reading is a direction, not a number.
             _log("")
             _log("  FAST TIER: for iteration while you are changing something, not for reporting.")
             _log(
@@ -767,7 +719,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
                 else "standard measurement protocol",
             },
         )
-        # A probe perturbs the payload, so it is gated rather than left to convention.
         rec.gate(
             "probe_free",
             not extra_init,
@@ -787,7 +738,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             _log("")
 
         image_path = ensure_probe_image(paths)
-        # Windowed readiness is per side, never global.
         for side in sides:
             side["readiness_mode"] = MODE_WINDOWED if side["label"] in windowed else MODE_FULL
             if side["readiness_mode"] == MODE_WINDOWED:
@@ -837,7 +787,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
         if args.surfaces:
             _sweep_surfaces(sides, ctx, paths)
 
-        # Sized by the measured ratio, before cells are built: rungs in tokens are planned in characters.
+        # Build cells after the ratio is measured: token rungs are planned in characters.
         cells = build_cells(
             rungs,
             corpus,
@@ -869,7 +819,7 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
                         if problem not in ratio_issues:
                             ratio_issues.append(problem)
                 if ratio_issues:
-                    # Runs after the Recorder opened the payload, so the refusal must roll back this session's rows.
+                    # Recorder already opened the payload, so roll back this session's rows.
                     rec.close()
                     rollback_session_rows(paths.payload_jsonl, mark)
                     raise SystemExit(
@@ -901,7 +851,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             ]
             work = interleave(cells, targets)
             if not order_is_balanced(work):
-                # With odd reps one side always runs first, so monotonic drift lands on the other.
                 _log(
                     "  WARNING: the run order is not balanced (use an even --reps). Linear drift "
                     "within the session is charged to whichever side runs second."
@@ -911,8 +860,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
                     "row_type": "ab_plan",
                     "base_ref": sides[0]["ref"],
                     "treatment_ref": sides[1]["ref"],
-                    # Identifies an attached treatment server; empty when this run installed it.
-                    # See `requested_identity`.
                     "treatment_url": "" if sides[1]["owns"] else sides[1]["base_url"],
                     "treatment_commit": sides[1].get("commit") or "",
                     "balanced": order_is_balanced(work),
@@ -923,7 +870,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
             work = [(None, cell, plan) for cell, plan in cells]
 
         if done:
-            # A resumed A/B re-runs incomplete pairs whole.
             from .runtime.ab import skippable_cells
             done = skippable_cells(work, done)
             _log(f"  resuming: {len(done)} cells already in {paths.payload_jsonl.name}")
@@ -957,7 +903,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
         rec.close()
 
     if ab_ref:
-        # Cells this session was asked to measure: all planned cells or none, which _render_ab checks.
         _render_ab(
             paths,
             sides,
@@ -977,7 +922,6 @@ def _run_holding_out_dir(args, ab_ref, specs, arm_labels, windowed, paths, out_l
 
 
 def _sweep_surfaces(sides: list, ctx, paths) -> None:
-    """Runs before the cells on an empty chat, so surface digests never include the film's messages."""
     from .scene.surface_sweep import render_manifest, sweep
     for side in sides:
         label = side["label"]
@@ -991,7 +935,6 @@ def _sweep_surfaces(sides: list, ctx, paths) -> None:
                 recorder = ctx.recorder,
             )
         except Exception as exc:  # noqa: BLE001
-            # A raising sweep is recorded as a failed gate: rows alone make it look the same as an empty sweep.
             _log(f"  the surface sweep failed: {type(exc).__name__}: {exc}")
             ctx.recorder.gate(
                 f"surface_sweep:{label}", False, {"error": f"{type(exc).__name__}: {exc}"}
@@ -1004,13 +947,12 @@ def _sweep_surfaces(sides: list, ctx, paths) -> None:
         out = paths.out / f"surfaces_{label}.md"
         out.write_text(text, encoding = "utf-8")
         _log(f"surface coverage manifest written to {out}")
-        # Passes only if every non-conditional surface was reached and the digests are scoped.
         passed = manifest["not_reached_hard"] == 0 and manifest["digests_scoped"]
         ctx.recorder.gate(f"surface_sweep:{label}", passed, manifest)
 
 
 def _probe_init_scripts(path: str, source: str) -> list[str]:
-    """Not eval'd (WebKit's CSP refuses it); the stamp goes after the source to keep 'use strict' live."""
+    """No eval (WebKit CSP refuses it); stamp after the source so 'use strict' stays live."""
     where = json.dumps(path)
     return [
         f"{source}\n;\nwindow.__sbExtraInitScript = {where};\n",
@@ -1040,7 +982,6 @@ def _render_ab(
     corpus_hash: str,
     planned = (),
 ) -> None:
-    """Renders the A/B table from the payload on disk; no verdict while any planned cell is unmeasured."""
     from .report.render import render_ab_table
     from .runtime.ab import compare_arms, unmeasured_planned_cells
 
@@ -1054,7 +995,6 @@ def _render_ab(
 
     out = paths.out / "ab.md"
 
-    # No table at all for a probe run; a warning would scroll off when ab.md is pasted.
     from .scoring.from_payload import probe_scripts
 
     probes = probe_scripts(records)
@@ -1066,7 +1006,7 @@ def _render_ab(
         )
         _log("")
         _log(reason)
-        # Overwritten: `--resume` reuses the directory, so an old clean ab.md would read as this run's.
+        # Overwrite: `--resume` reuses the directory, so an old ab.md would read as this run's.
         stale = paths.out / "ab.md"
         if stale.exists():
             stale.write_text(f"# No A/B table\n\n{reason}\n", encoding = "utf-8")
@@ -1080,7 +1020,6 @@ def _render_ab(
             _log(f"\nno cell ran in this session; keeping the A/B table already at {out}")
             return
 
-    # Detected, not declared: `--ab main` is a null control either way.
     is_null = is_null_control(sides)
     label = _ab_label(sides, is_null)
 
@@ -1131,35 +1070,28 @@ def _render_ab(
         )
 
 
-# Payload identity: `cell_id` is only `r{rung}.{arm}.rep{rep}`, so these axes decide whether a
-# recorded cell matches. `rungs`/`reps` only add cells.
+# `cell_id` omits these axes, so they decide whether a recorded cell matches.
 IDENTITY_AXES = (
     "tier",
     "cadence",
     "engine",
-    # `TOOL_VERSION` moves only when an instrument's measurement changes.
     "tool_version",
     "instrument_level",
     "corpus_hash",
     "studio_ref",
     "treatment_ref",
     "treatment_url",
-    # Both change the streamed reply without moving the id.
     "stream_tail_chars",
     "corpus_dollars",
-    # `--click-probe` makes timings incomparable.
     "click_probe",
-    # Treatment-only perturbation; otherwise a resume could answer the recovery gate from uninjected cells.
     "inject_stream_cost_ms",
-    # An env var survives in a shell; a probed resume would make prior clean cells unscorable.
     "probe_init_script",
-    # Headed and headless are different executables with different rendering.
     "headed",
 )
 
 TREATMENT_AXES = ("treatment_ref", "treatment_url")
 
-# Absence is a reading for these: older payloads ran under the default by construction.
+# Payloads lacking these axes ran under the default by construction.
 HISTORICAL_DEFAULTS = {
     "stream_tail_chars": None,
     "corpus_dollars": False,
@@ -1169,21 +1101,19 @@ HISTORICAL_DEFAULTS = {
     "headed": False,
 }
 
-# Not an identity axis: unknown until `build_cells` measures the corpus; see `ladder_ratio_problems`.
+# Not an identity axis: unknown until `build_cells` measures the corpus.
 LADDER_RATIO_AXIS = "ladder_chars_per_token"
 
-# Half a step of the 0.001 grid separates a re-read from a different measurement.
+# Half a step of the 0.001 grid.
 LADDER_RATIO_TOLERANCE = 5e-4
 
-# `Cell.arm` in `runtime.types`.
 SINGLE_ARM = "A0"
 
-# A ref resolves afresh on every install, so `commit_problems` checks these after launch.
 COMMIT_AXES = ("studio_commit", "treatment_commit")
 
 
 def requested_identity(args, ab_ref, corpus_hash: str) -> dict:
-    """studio_ref spelling must match run_meta so requested and recorded identities compare."""
+    """`studio_ref` spelling must match run_meta so identities compare."""
     from .runtime.browser import default_engine
 
     base_ref = f"attached:{args.attach.rstrip('/')}" if args.attach else args.branch
@@ -1192,13 +1122,11 @@ def requested_identity(args, ab_ref, corpus_hash: str) -> dict:
         "tier": args.tier,
         "cadence": args.cadence,
         "tool_version": TOOL_VERSION,
-        # The engine that will render, resolved as `browser.launch` does via `default_engine`.
         "engine": getattr(args, "engine", "") or default_engine()[0],
         "instrument_level": args.instrument_level,
         "corpus_hash": corpus_hash,
         "studio_ref": base_ref,
         "treatment_ref": ab_ref or "",
-        # The attached treatment is identified by server URL, not its free-form label.
         "treatment_url": attach_b if (ab_ref and attach_b) else "",
         "stream_tail_chars": args.stream_tail_chars,
         "corpus_dollars": bool(args.corpus_dollars),
@@ -1206,13 +1134,11 @@ def requested_identity(args, ab_ref, corpus_hash: str) -> dict:
         "inject_stream_cost_ms": getattr(args, "inject_stream_cost_ms", None),
         # Through `bool`, as `run_meta` records it, or every resume refuses itself.
         "headed": bool(getattr(args, "headed", False)),
-        # From the environment: the probe hook is a variable, not a flag.
         "probe_init_script": os.environ.get("SBENCH_EXTRA_INIT_SCRIPT") or None,
     }
 
 
 def recorded_identities(payload_path) -> list:
-    """Identity per recorded session, read from existing rows; axes a row never declared are skipped."""
     by_session: dict = {}
     order: list = []
     path = Path(payload_path)
@@ -1232,11 +1158,9 @@ def recorded_identities(payload_path) -> list:
                 by_session[session] = {}
                 order.append(session)
             if row_type == "cell":
-                # Declared by the cells a session wrote; a run that died before `ab_plan` declares no mode.
                 arm = str((row.get("cell") or {}).get("arm") or row.get("arm") or "")
                 if arm:
                     by_session[session].setdefault("mode", "single" if arm == SINGLE_ARM else "ab")
-                # Ratio the session's rungs were sized by, read off a cell it wrote; see ladder_ratio_problems.
                 sized = ((row.get("cell") or {}).get("meta") or {}).get("ladder_chars_per_token")
                 if isinstance(sized, dict) and sized.get("chars_per_token") is not None:
                     by_session[session].setdefault(
@@ -1246,7 +1170,6 @@ def recorded_identities(payload_path) -> list:
             for axis in IDENTITY_AXES + COMMIT_AXES:
                 if axis in row:
                     by_session[session][axis] = row[axis]
-            # The engine is nested under `run_meta.platform`; a session that never launched declares none.
             if row_type == "run_meta":
                 engine = str((row.get("platform") or {}).get("engine") or "")
                 if engine:
@@ -1257,7 +1180,6 @@ def recorded_identities(payload_path) -> list:
 
 
 def identity_problems(recorded: dict, requested: dict) -> list:
-    """Every axis on which a recorded session and this invocation disagree."""
     problems = []
     # An A/B and a single run may not share a payload: reports keep the first reading per rung.
     requested_mode = "ab" if requested.get("treatment_ref") else "single"
@@ -1274,7 +1196,6 @@ def identity_problems(recorded: dict, requested: dict) -> list:
         if declared:
             got = recorded[axis]
         elif axis in HISTORICAL_DEFAULTS:
-            # This axis postdates the payload, so it ran under the default. See `HISTORICAL_DEFAULTS`.
             got = HISTORICAL_DEFAULTS[axis]
         else:
             continue
@@ -1292,7 +1213,6 @@ def identity_problems(recorded: dict, requested: dict) -> list:
 
 
 def resolved_commits(sides: list) -> dict:
-    """Commits this run installed from; empty for attached sides, whose build the harness cannot see."""
     out = {axis: "" for axis in COMMIT_AXES}
     for axis, side in zip(COMMIT_AXES, sides):
         if side.get("owns"):
@@ -1301,7 +1221,6 @@ def resolved_commits(sides: list) -> dict:
 
 
 def commit_problems(recorded: dict, resolved: dict) -> list:
-    """Resume must not mix builds: an empty commit on either side is not a difference."""
     problems = []
     for axis in COMMIT_AXES:
         want, got = str(resolved.get(axis) or ""), str(recorded.get(axis) or "")
@@ -1315,7 +1234,6 @@ def commit_problems(recorded: dict, resolved: dict) -> list:
 
 
 def ladder_ratio_problems(recorded: dict, measured: float) -> list:
-    """Refuses a resume when chars-per-token differs from the payload's, so each rung keeps its load."""
     got = recorded.get(LADDER_RATIO_AXIS)
     if got is None or measured is None:
         return []
@@ -1328,7 +1246,7 @@ def ladder_ratio_problems(recorded: dict, measured: float) -> list:
 
 
 def archive_payload(paths, log = _log):
-    """Moves a non-empty payload aside, never truncates it: append mode is for validated resumes only."""
+    """Never truncate: move aside; append mode is for validated resumes only."""
     src = Path(paths.payload_jsonl)
     try:
         if not src.exists() or src.stat().st_size == 0:
@@ -1348,7 +1266,6 @@ def archive_payload(paths, log = _log):
 
 
 def payload_mark(payload_path) -> int:
-    """Byte length of the payload before this session appends; pairs with rollback_session_rows."""
     try:
         return Path(payload_path).stat().st_size
     except OSError:
@@ -1360,7 +1277,6 @@ def rollback_session_rows(
     mark: int,
     log = _log,
 ) -> int:
-    """Truncates to mark: a refused resume's rows would otherwise leave the payload scored incomplete."""
     path = Path(payload_path)
     try:
         size = path.stat().st_size
@@ -1385,7 +1301,6 @@ def invalidate_stale_reports(
     extra_init,
     log = _log,
 ) -> list:
-    """Overwrites summary.md and ab.md when their payload was archived or a probe ran."""
     if not archived and not extra_init:
         return []
     if extra_init:
@@ -1422,7 +1337,6 @@ def prepare_payload(
     resume: bool,
     log = _log,
 ):
-    """Runs before install: fresh runs archive the payload, resumes refuse an identity mismatch."""
     if not resume:
         return archive_payload(paths, log = log)
 
@@ -1444,7 +1358,6 @@ def prepare_payload(
 
 
 def _resume_set(paths) -> set:
-    """Skips only cells whose latest attempt completed, so a later failed retry is re-run."""
     from .scoring.from_payload import latest_attempt_rows
 
     done = set()
@@ -1458,7 +1371,6 @@ def _resume_set(paths) -> set:
             except ValueError:
                 continue
     for row in latest_attempt_rows(records):
-        # Only completed cells are skipped: a death may have been the machine, not the build.
         if row.get("row_type") == "cell" and row.get("completed"):
             done.add(row.get("cell_id"))
     return done
@@ -1476,7 +1388,7 @@ def _summarise(rows: list, paths) -> None:
     for r in rows:
         actions = r.get("actions") or []
         ran = sum(1 for a in actions if a.get("ran"))
-        # The peak: the film ends by reopening and deleting, so the end-state census is stale.
+        # Peak census: the film ends by reopening and deleting, so the end-state is stale.
         census = r.get("census_peak") or r.get("census_after") or {}
         _log(
             f"{r['cell_id']:<16} {r.get('assistant_chars_in_dom') or 0:>10,} "
@@ -1489,7 +1401,6 @@ def _summarise(rows: list, paths) -> None:
         if not r.get("completed"):
             f = r.get("failure") or {}
             _log(f"    FAILED: {f.get('kind')}: {str(f.get('message'))[:100]}")
-    # `census_peak` is chosen by a max() over racing censuses, so it is not the same moment on two arms.
     _log(
         "\n  elems/spans are census_peak: a diagnostic high-water mark, taken at whichever "
         "action mounted most.\n  Do NOT difference them between arms. For a cross-arm census use "
@@ -1498,7 +1409,6 @@ def _summarise(rows: list, paths) -> None:
 
 
 def _rung_tokens(labels: list) -> list:
-    """`1K` -> 1000. The scoring ladder is indexed by tokens; the CLI speaks in rung labels."""
     mult = {"K": 1_000, "M": 1_000_000}
     out = []
     for label in labels:
@@ -1508,7 +1418,7 @@ def _rung_tokens(labels: list) -> list:
 
 
 def recorded_ladder(path) -> list:
-    """Folds every run_meta, since a resume can add rungs the first header never promised; [] if none."""
+    """Folds every run_meta, since a resume can add rungs."""
     ladder: list = []
     try:
         with Path(path).open(encoding = "utf-8") as fh:
@@ -1532,7 +1442,6 @@ def recorded_ladder(path) -> list:
 
 
 def report_only(args) -> int:
-    """Scores an existing payload offline, so one produced on another machine reports identically here."""
     from .report.build import build_report
 
     path = Path(args.report)
@@ -1540,7 +1449,7 @@ def report_only(args) -> int:
         _log(f"no payload at {path}")
         return 2
 
-    # An explicit `--tier` still wins; the default tier must not shorten a recorded ladder.
+    # An explicit `--tier` wins; the default tier must not shorten a recorded ladder.
     recorded = [] if getattr(args, "tier_explicit", True) else recorded_ladder(path)
     if args.rungs:
         declared = _rung_tokens(args.rungs.split(","))
@@ -1553,7 +1462,7 @@ def report_only(args) -> int:
     try:
         text, ladder, _payload = build_report(path, declared)
     except SystemExit as exc:
-        # `SystemExit` is not an `Exception`; the refusal must reach the artefact, overwriting summary.md.
+        # `SystemExit` is not an `Exception`; the refusal must overwrite a stale summary.md.
         _log(str(exc))
         if out.exists():
             out.write_text(f"# No summary\n\n{exc}\n", encoding = "utf-8")
@@ -1570,7 +1479,6 @@ def report_only(args) -> int:
 
 
 def compare_payloads(args) -> int:
-    """Names the field that stops two payloads being comparable; floor_table.load guards only pooling."""
     from .report.payload import read_records
     from .scoring import payload_rules
 
@@ -1580,8 +1488,7 @@ def compare_payloads(args) -> int:
         if not path.exists():
             print(f"no such payload: {path}")
             return 2
-        # Every header: `--resume` appends `run_meta` rows and may extend the ladder. Torn last lines are
-        # counted by `report.read_records`, not raised.
+        # Read every header: `--resume` appends `run_meta` rows and may extend the ladder.
         records, discarded = read_records(path)
         if discarded:
             print(
@@ -1622,7 +1529,6 @@ def compare_payloads(args) -> int:
 
 
 def assert_liveness(args) -> int:
-    """Scene problems always fail; missed slots are machine facts, failing only past --allow-slot-misses."""
     path = Path(args.assert_liveness)
     if not path.exists():
         _log(f"no payload at {path}")
@@ -1640,11 +1546,9 @@ def assert_liveness(args) -> int:
         except ValueError:
             problems.append("a payload line is not valid JSON")
 
-    # Judge a re-run cell on the attempt that finished it.
     from .scoring.from_payload import ATTEMPT_ROW_TYPES, latest_attempt_rows
 
-    # A SIGKILL skips the `finally` that writes the cell row, so an attempt without one is a failure.
-    # `latest_attempt_rows` is what has to notice.
+    # A SIGKILL skips the `finally`, so an attempt without a cell row is a failure.
     attempted, recorded = set(), set()
     kept = latest_attempt_rows(rows)
     for row in kept:
@@ -1667,17 +1571,13 @@ def assert_liveness(args) -> int:
         for action in row.get("actions") or []:
             name = action.get("action") or action.get("name") or "?"
             if action.get("slot_missed"):
-                # A missed slot (`ran=False, slot_missed=True`) is judged against `--allow-slot-misses`, not
-                # `--allow-not-run`.
                 missed.append(f"{where}: {name} missed its slot ({action.get('reason') or '?'})")
             elif not action.get("ran"):
-                # `--allow-not-run` only excuses actions the fixture cannot mount at all.
                 if name in allowed:
                     continue
                 problems.append(f"{where}: {name} NOT RUN ({action.get('reason') or 'no reason'})")
             elif action.get("expect_ok") is False:
-                # `ran=True` with `expect_ok=False` is a failed assertion; scoring and report refuse it,
-                # so must this.
+                # Scoring and report refuse a failed `expect_ok`, so this must too.
                 problems.append(
                     f"{where}: {name} ran but its own assertion failed "
                     f"({action.get('reason') or 'no reason'})"
@@ -1705,14 +1605,13 @@ def assert_liveness(args) -> int:
 
 
 def parse_args(argv: list):
-    """The CLI surface, split out of `main` so the option contract can be asserted directly."""
     ap = argparse.ArgumentParser(
         prog = "studiobench", description = "A real-path performance benchmark for Unsloth Studio."
     )
     ap.add_argument(
         "--tier",
         choices = TIERS,
-        # No default: `--report` must distinguish an explicit ladder from a CLI default.
+        # No default: `--report` must tell an explicit tier from a default.
         default = None,
         help = (
             "fast ~5min (100K only, the iteration loop), quick ~5min (1K,10K, a wiring check), "
@@ -1782,7 +1681,6 @@ def parse_args(argv: list):
         "--windowed-arm",
         metavar = "ARMS",
         dest = "windowed_arm",
-        # Env fallback: `scripts/pr_perf_sweep.py` builds this command line and is shared by live sweeps.
         default = os.environ.get("SBENCH_WINDOWED_ARM", ""),
         help = "comma-separated arm labels (base, treatment) that mount a WINDOW of the thread "
         "rather than all of it, and are therefore gated on the windowed readiness signal "
@@ -1871,7 +1769,6 @@ def parse_args(argv: list):
     ap.add_argument("--branch", default = "main", help = "Unsloth ref to install when not attaching")
     ap.add_argument("--home", help = "UNSLOTH_STUDIO_HOME for an install")
     ap.add_argument("--port", type = int, default = 5399)
-    # `unsloth`, not `admin`: the wrong username answers 401 about the password.
     ap.add_argument("--username", default = "unsloth")
     ap.add_argument("--password", default = "")
     ap.add_argument(

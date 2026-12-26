@@ -54,6 +54,7 @@ function SandboxFileRow({
       const shortName = file.name.slice(file.name.lastIndexOf("/") + 1);
       if (/\.html?$/i.test(file.name)) {
         openHtmlInBrowser({
+          sandbox: { sessionId, file: file.name },
           key: `sandbox:${sessionId}:${file.name}`,
           name: shortName,
           code: await blob.text(),

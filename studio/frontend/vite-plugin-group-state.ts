@@ -3,11 +3,7 @@
 
 import type { Plugin } from "vite";
 
-/**
- * Tailwind v4 writes group-hover as :where(.group):hover; rewrite to .group:hover (same elements,
- * specificity up one class as in Tailwind v3, all three states); WebKit restyles subtrees on the
- * :where form.
- */
+/** Avoids slow WebKit restyles. */
 const GROUP_STATE = /:where\((\.(?:[\w-]|\\.)+)\):(hover|focus-within|active)(?=\s*\*)/g;
 
 export function keyedGroupStates(css: string): string {

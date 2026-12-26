@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image streamed int8 weight-only modulations: scope, cache key, the outlier-column split and the GEMV
-module's torch reference path. CPU-only (the Triton kernel itself is checked on a GPU by the bench scripts)."""
-
 from __future__ import annotations
 
 import pytest

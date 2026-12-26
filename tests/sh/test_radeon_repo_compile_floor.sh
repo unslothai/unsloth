@@ -1,12 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The Radeon repo route must not install a torch that cannot run torch.compile on
-# the venv's Python. repo.radeon.com rocm-rel-6.4 carries torch 2.5.1 as its only
-# cp313 build; a fresh Linux install creates a Python 3.13 venv, so a Radeon card
-# floored to rocm6.4 got a venv that imports but fails "Dynamo is not supported on
-# Python 3.13+" on the first training step. The ROCm index has 2.9.1 for cp313.
-# Helpers are extracted from install.sh and sourced.
+# rocm-rel-6.4's only cp313 torch is 2.5.1, which cannot torch.compile on Python 3.13.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -35,7 +30,6 @@ assert_eq "2.5 on cp312 is unconstrained" "yes" "$(_can 2.5 cp312)"
 assert_eq "unparsable version on cp313 is refused" "no" "$(_can abc cp313)"
 
 echo "=== the real rocm-rel-6.4 listing ==="
-# Wheel names as published under https://repo.radeon.com/rocm/manylinux/rocm-rel-6.4/.
 _RADEON_BASE_URL="https://repo.radeon.com/rocm/manylinux/rocm-rel-6.4/"
 _RADEON_LISTING=$(for w in \
     torch-2.5.1%2Brocm6.4.0.git640334b6-cp312-cp312-linux_x86_64.whl \

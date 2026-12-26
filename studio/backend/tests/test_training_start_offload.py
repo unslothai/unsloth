@@ -7,6 +7,8 @@ import asyncio
 import contextlib
 import threading
 
+import pytest
+
 import routes.training as tr
 from models import TrainingStartRequest
 
@@ -146,3 +148,173 @@ def test_is_training_active_true_during_start_reservation():
 
     assert captured["in_window"] is True
     assert backend.is_training_active() is False
+
+
+def test_diffusion_admission_rejection_is_logged_once_even_after_disconnect(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.training.training import TrainingBackend
+
+    async def run(detach):
+        backend = TrainingBackend()
+        request = _request()
+        request.start_request_id = "admission-race"
+        monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
+        monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
+        monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+        monkeypatch.setattr(
+            tr,
+            "_admit_training_request",
+            AsyncMock(
+                return_value = SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
+            ),
+        )
+        entering = asyncio.Event()
+        rejected = asyncio.Event()
+        unblock = threading.Event()
+        loop = asyncio.get_running_loop()
+        logs = []
+        reason = "Diffusion acquired the GPU during admission"
+
+        def admission():
+            loop.call_soon_threadsafe(entering.set)
+            assert unblock.wait(5)
+            raise tr._DiffusionStartInFlight(reason)
+
+        real_resolve = backend.resolve_start_request
+
+        def resolve(*args, **kwargs):
+            try:
+                return real_resolve(*args, **kwargs)
+            finally:
+                loop.call_soon_threadsafe(rejected.set)
+
+        monkeypatch.setattr(backend, "resolve_start_request", resolve)
+        monkeypatch.setattr(tr, "_diffusion_gpu_admission", admission)
+        monkeypatch.setattr(tr, "log_job_error", lambda *fields: logs.append(fields))
+
+        def start():
+            return tr.start_training(request, current_subject = "test", via_api_key = False)
+
+        task = asyncio.create_task(start())
+        try:
+            await asyncio.wait_for(entering.wait(), 5)
+            if detach:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        finally:
+            unblock.set()
+        if not detach:
+            response = await task
+            assert (response.status, response.message, response.error) == (
+                "error",
+                reason,
+                "Diffusion training already active",
+            )
+        await asyncio.wait_for(rejected.wait(), 5)
+        replay = await start()
+        assert replay.status == "error" and replay.message == reason
+        assert logs == [("training start", reason, replay.job_id)]
+
+    asyncio.run(run(detach = False))
+    asyncio.run(run(detach = True))
+
+
+def test_new_pending_start_conflict_is_logged_but_replay_is_quiet(monkeypatch):
+    from unittest.mock import AsyncMock
+    from core.training.training import TrainingBackend
+
+    backend = TrainingBackend()
+    backend.reserve_start_request("first-request", "first-job")
+    request = _request()
+    request.start_request_id = "competing-request"
+    monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
+    monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+    logs = []
+    monkeypatch.setattr(tr, "log_job_error", lambda *fields: logs.append(fields))
+    responses = [asyncio.run(tr.start_training(request, "test", False)) for _ in range(2)]
+    first, replay = responses
+    assert replay == first and first.status == "error"
+    assert logs == [("training start", first.message, first.job_id)]
+
+
+def test_gpu_selection_rejection_is_logged_once_for_direct_callers(monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from core.training.training import TrainingBackend
+
+    reason = "Invalid gpu_ids [0, 0]: duplicate GPU IDs are not allowed."
+    monkeypatch.setattr(tr, "get_training_backend", lambda: TrainingBackend())
+    monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+    monkeypatch.setattr(tr, "_admit_training_request", AsyncMock(side_effect = ValueError(reason)))
+    logs = []
+    monkeypatch.setattr(tr, "log_job_error", lambda *fields: logs.append(fields))
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(tr.start_training(_request(), "test", False))
+    assert (caught.value.status_code, caught.value.detail) == (400, reason)
+    assert logs == [("training start", reason)]
+    assert caught.value._unsloth_error_logged is True
+
+
+def test_failed_start_is_logged_once_with_its_own_job_id_even_after_disconnect(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.training.training import TrainingBackend
+
+    async def run(detach):
+        backend = TrainingBackend()
+        backend.current_job_id = "previous-job"
+        monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
+        monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
+        monkeypatch.setattr(tr, "_diffusion_gpu_admission", contextlib.nullcontext)
+        monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+        monkeypatch.setattr(
+            tr,
+            "_admit_training_request",
+            AsyncMock(
+                return_value = SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
+            ),
+        )
+        entering = asyncio.Event()
+        logged = asyncio.Event()
+        unblock = threading.Event()
+        loop = asyncio.get_running_loop()
+        logs = []
+        attempted = []
+        reason = "Checkpoint disappeared during startup"
+
+        def failing_start(job_id, **kwargs):
+            attempted.append(job_id)
+            loop.call_soon_threadsafe(entering.set)
+            assert unblock.wait(5)
+            backend.trainer.training_progress.error = reason
+            return False
+
+        def log(*fields):
+            logs.append(fields)
+            loop.call_soon_threadsafe(logged.set)
+
+        monkeypatch.setattr(backend, "start_training", failing_start)
+        monkeypatch.setattr(tr, "log_job_error", log)
+
+        task = asyncio.create_task(
+            tr.start_training(_request(), current_subject = "test", via_api_key = False)
+        )
+        try:
+            await asyncio.wait_for(entering.wait(), 5)
+            if detach:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        finally:
+            unblock.set()
+        if not detach:
+            response = await task
+            assert (response.status, response.message) == ("error", reason)
+        await asyncio.wait_for(logged.wait(), 5)
+        assert logs == [("training start", reason, attempted[0])]
+
+    asyncio.run(run(False))
+    asyncio.run(run(True))

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Static cache memory fallback for generate (unslothai/unsloth#2590).
-
-FastModel generate forces a static KV cache, sized for prompt + max_new_tokens before the first
-token. On a memory-tight or unified-memory device (Jetson) that allocation alone can OOM where a
-growing cache would not, so generate must fall back to a dynamic cache when it does not fit.
-"""
+"""generate must fall back to a dynamic cache when the static one does not fit (#2590)."""
 
 import types
 
@@ -51,7 +46,6 @@ def _model(
 
 
 def _real_static_cache_bytes(config, batch, max_cache_len, dtype):
-    """What transformers itself allocates, the reference the estimate must match."""
     from transformers import StaticCache
 
     cache = StaticCache(config = config, max_cache_len = max_cache_len)
@@ -98,7 +92,7 @@ def test_estimate_matches_transformers_sliding_window():
 
 
 def test_estimate_matches_transformers_sliding_window_without_layer_types():
-    """Mistral style: a sliding_window and no layer_types makes every layer sliding."""
+    """A sliding_window with no layer_types makes every layer sliding (Mistral)."""
     _require_early_initialization()
     from transformers import MistralConfig
 
@@ -156,7 +150,6 @@ def test_estimate_default_length_capped_at_context():
 
 
 def test_partial_caller_config_inherits_the_model_length():
-    """A caller GenerationConfig that only sets sampling still gets the model's max_length."""
     from transformers import GenerationConfig
 
     config = _llama_config(max_position_embeddings = 131072)
@@ -180,7 +173,7 @@ def test_explicit_max_length_is_the_total():
 
 
 def test_legacy_static_cache_is_never_constructed(monkeypatch):
-    """Before transformers 4.56 StaticCache allocates in __init__: count every layer as full."""
+    """Before transformers 4.56 StaticCache allocates in __init__."""
     import transformers
 
     def explode(*args, **kwargs):
@@ -226,7 +219,7 @@ def test_no_estimate_with_caller_cache_or_encoder_decoder():
 def fake_cuda(monkeypatch):
     state = {"free": 0, "reserved": 0, "allocated": 0, "total": 1024}
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (state["free"], 80 * GB))
-    # A tiny total keeps every test cache above the 1/16 of the card that skips the probe.
+    # A tiny total keeps test caches above 1/16 of the card, so the probe is not skipped.
     monkeypatch.setattr(
         torch.cuda,
         "get_device_properties",
@@ -307,8 +300,6 @@ def test_probe_failure_keeps_static(fake_cuda, monkeypatch):
 
 
 def _tiny_generate(monkeypatch, free_bytes):
-    """Real generate through unsloth_base_fast_generate on a random tiny Llama, with the
-    device reporting `free_bytes` free. Returns the cache class generate ended with."""
     if not torch.cuda.is_available():
         pytest.skip(reason = "the guard only measures CUDA devices")
     from transformers import GenerationConfig, LlamaForCausalLM
@@ -370,7 +361,6 @@ def test_upper_bound_is_never_below_the_exact_size():
 
 
 def test_sliding_model_that_fits_exactly_keeps_static(fake_cuda):
-    """The upper bound alone would fall back; the exact layer plan says it fits."""
     config = _llama_config(
         sliding_window = 16, layer_types = ["sliding_attention"] * 3 + ["full_attention"]
     )
@@ -403,8 +393,6 @@ def test_caller_config_default_values_count_as_unset(monkeypatch):
 
 
 def test_small_cache_skips_the_driver_probe(fake_cuda, monkeypatch):
-    """A cache under 1/16 of the card never calls mem_get_info (a slow driver call)."""
-
     def probe(device = None):
         raise AssertionError("mem_get_info called")
 

@@ -24,6 +24,12 @@ _RUN_PY = _BACKEND_DIR / "run.py"
 _MAIN_PY = _BACKEND_DIR / "main.py"
 
 
+@pytest.fixture(autouse = True)
+def _no_cpu_quota(monkeypatch):
+    # The defaults below assume no cgroup CPU quota; CI containers often have one.
+    monkeypatch.setattr(cpu_threads, "_cpu_quota_cpus", lambda: None)
+
+
 def test_cpu_thread_cap_seeds_native_pool_limits():
     env = {"UNSLOTH_CPU_THREADS": " 6 "}
 

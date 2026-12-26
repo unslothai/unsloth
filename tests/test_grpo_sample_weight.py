@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in ScaleRL loss weights for GRPO: zero-variance group exclusion and prompt-level aggregation.
-
-`_unsloth_grpo_sample_weight` runs inside TRL's `_generate_and_score_completions`, where the
-group layout still exists, and returns per-completion weights normalised over the whole
-generation batch. unsloth_zoo's `grpo_compute_loss` sums `loss * weight` per micro-batch with the
-dapo process / accumulation rescale. Summed over micro-batches and averaged over processes (DDP)
-this must equal the ScaleRL objective (arXiv 2510.13786):
-    (1 / kept groups) * sum_g (1 / tokens in g) * sum_{i in g, t} l_it         (prompt level)
-    (1 / tokens in kept groups) * sum_{i in kept groups, t} l_it               (exclusion only)
-The helpers are lifted from the shipped source with `ast`, so nothing imports unsloth.
-"""
+"""ScaleRL (arXiv 2510.13786) GRPO loss weights; helpers are lifted with ast, never importing unsloth."""
 
 from __future__ import annotations
 
@@ -39,15 +29,18 @@ def _load():
             "_unsloth_grpo_sample_weight_mode",
             "_unsloth_grpo_sample_weight",
             "_unsloth_trl_masks_unscorable",
+            "_unsloth_grpo_zero_constant_objectives",
+            "_unsloth_patch_grpo_constant_objectives",
         )
     ]
-    assert len(nodes) in (2, 3)
-    ns = {"torch": torch}
+    assert len(nodes) >= 2
+    ns = {"torch": torch, "re": __import__("re")}
     exec(compile(ast.Module(nodes, []), str(SOURCE), "exec"), ns)
-    return ns["_unsloth_grpo_sample_weight"]
+    return ns
 
 
-sample_weight = _load()
+_NS = _load()
+sample_weight = _NS["_unsloth_grpo_sample_weight"]
 G = 4
 
 
@@ -77,10 +70,10 @@ def _batch(
     gen = torch.Generator().manual_seed(seed)
     rows = groups * G
     rpf = torch.randint(0, 3, (rows, 2), generator = gen).float()
-    rpf[0:G] = torch.tensor([1.0, 2.0])  # group 0: zero variance
+    rpf[0:G] = torch.tensor([1.0, 2.0])
     rpf[2 * G : 3 * G, 0] = 0.0
     rpf[2 * G : 3 * G, 1] = torch.nan  # group 2: one reward func never applies, still zero variance
-    rpf[3 * G, :] = torch.nan  # an unscorable completion in a varied group
+    rpf[3 * G, :] = torch.nan
     mask = (torch.rand(rows, cols, generator = gen) > 0.3).long()
     mask[5] = 0
     new = (-torch.rand(rows, cols, generator = gen, dtype = torch.float64) * 2).requires_grad_(True)
@@ -267,14 +260,13 @@ def _kept_groups(trainer, rpf, monkeypatch):
 
 
 def test_exclusion_follows_normalize_then_sum(monkeypatch):
-    # Raw weighted sum (weights 1, 0.5) is constant, the per-function normalised sum is not: learning signal.
+    # The raw weighted sum is constant, but the per-function normalised sum is not.
     signal = torch.tensor([[0.0, 2.0], [1.0, 0.0], [0.0, 2.0], [1.0, 0.0]])
     trainer = _trainer("dapo", None)
     trainer.multi_objective_aggregation = "normalize_then_sum"
     assert _kept_groups(trainer, signal, monkeypatch) == [True]
     trainer.multi_objective_aggregation = "sum_then_normalize"
     assert _kept_groups(trainer, signal, monkeypatch) == [False]
-    # Every function constant within the group: the normalised sum is zero, no signal either way.
     flat = torch.tensor([[1.0, 2.0]] * G)
     trainer.multi_objective_aggregation = "normalize_then_sum"
     assert _kept_groups(trainer, flat, monkeypatch) == [False]
@@ -292,7 +284,7 @@ def test_group_with_one_scored_completion_is_kept(monkeypatch, trl_version):
     rpf[0] = torch.tensor([1.0, 0.0])
     rpf[G:] = torch.tensor([[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [0.0, 0.0]])
     trainer = _trainer("dapo", None)
-    # TRL < 1.6 scores unscored rows 0, so normalize_then_sum zeroes the group (nan z-scores) and excludes it.
+    # TRL < 1.6 scores unscored rows 0, so normalize_then_sum excludes this group.
     trainer.multi_objective_aggregation = "sum_then_normalize"
     assert _kept_groups(trainer, rpf, monkeypatch) == [True, True]
     trainer.multi_objective_aggregation = "normalize_then_sum"
@@ -300,8 +292,7 @@ def test_group_with_one_scored_completion_is_kept(monkeypatch, trl_version):
 
 
 def test_unscored_completion_counts_as_zero_on_trl_before_1_6(monkeypatch):
-    # TRL < 1.6 sums an unscored completion's rewards to 0, so [None, 1, 1, 1] has std 0.5 and real
-    # advantages; excluding the group would drop that signal. TRL >= 1.6 leaves it out: zero variance.
+    # TRL < 1.6 sums an unscored completion's rewards to 0; TRL >= 1.6 leaves it out.
     import trl
 
     rpf = torch.tensor([[float("nan")] * 2, [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
@@ -310,3 +301,147 @@ def test_unscored_completion_counts_as_zero_on_trl_before_1_6(monkeypatch):
     assert _kept_groups(trainer, rpf, monkeypatch) == [True]
     monkeypatch.setattr(trl, "__version__", "1.6.0")
     assert _kept_groups(trainer, rpf, monkeypatch) == [False]
+
+
+# TRL 1.19 / 1.20 grpo_trainer.py normalize_then_sum branch, as Unsloth's trainer carries it.
+_TRL_NORMALIZE_THEN_SUM = """
+            grouped = rewards_per_func.view(-1, num_generations, len(self.reward_funcs))
+            mean_k = torch.nanmean(grouped, dim=1, keepdim=True)
+            std_k = nanstd(grouped, dim=1, keepdim=True) if num_generations > 1 else torch.zeros_like(mean_k)
+            reward_k = (grouped - mean_k) / (std_k + 1e-4)
+            reward_k = reward_k.view(-1, len(self.reward_funcs))
+            rewards = (reward_k * self.reward_weights.to(device).unsqueeze(0)).nansum(dim=1)
+            rewards[unscorable_mask] = torch.nan
+            std_rewards = nanstd(rewards).expand_as(rewards) if rewards.numel() > 1 else torch.zeros_like(rewards)
+            advantages = (rewards - torch.nanmean(rewards)) / (std_rewards + 1e-4)
+"""
+
+
+def _trl_nanstd(
+    tensor,
+    dim = None,
+    keepdim = False,
+):
+    mean = torch.nanmean(tensor, dim = dim, keepdim = True)
+    variance = torch.nanmean((tensor - mean) ** 2, dim = dim, keepdim = True)
+    count = torch.sum(~torch.isnan(tensor), dim = dim, keepdim = True)
+    variance *= count / (count - 1)
+    if not keepdim:
+        variance = variance.squeeze(dim) if dim is not None else variance.squeeze()
+    return torch.sqrt(variance)
+
+
+def _advantages(block, rpf, num_generations, weights):
+    import textwrap
+
+    ns = {
+        "torch": torch,
+        "nanstd": _trl_nanstd,
+        "_unsloth_grpo_zero_constant_objectives": _NS.get("_unsloth_grpo_zero_constant_objectives"),
+        "self": SimpleNamespace(
+            reward_funcs = [None] * rpf.shape[1], reward_weights = torch.tensor(weights)
+        ),
+        "rewards_per_func": rpf,
+        "num_generations": num_generations,
+        "device": rpf.device,
+        "unscorable_mask": torch.isnan(rpf).all(dim = 1),
+    }
+    exec(textwrap.dedent(block), ns)
+    return torch.nan_to_num(ns["advantages"], nan = 0.0)
+
+
+def _patched_block():
+    patch = _NS.get("_unsloth_patch_grpo_constant_objectives")
+    return _TRL_NORMALIZE_THEN_SUM if patch is None else patch(_TRL_NORMALIZE_THEN_SUM)
+
+
+@pytest.mark.parametrize("generations", [6, 7, 12])
+def test_normalize_then_sum_constant_rewards_get_no_advantage(generations):
+    # float32 nanmean of n copies of 0.3 need not be 0.3; standardisation blows up the residue.
+    rpf = torch.tensor([[0.3]] * generations + [[0.9]] * generations)
+    advantages = _advantages(_patched_block(), rpf, generations, [1.0])
+    assert torch.equal(advantages, torch.zeros_like(advantages))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_normalize_then_sum_varying_rewards_are_bitwise_unchanged(seed):
+    gen = torch.Generator().manual_seed(seed)
+    rpf = torch.rand(24, 3, generator = gen)
+    rpf[1, 0] = torch.nan
+    rpf[13] = torch.nan
+    rpf[18:24, 2] = rpf[18, 2]
+    rpf[7, 1] = torch.nextafter(
+        rpf[6, 1], torch.tensor(2.0)
+    )  # a one-ULP difference is real variation
+    weights = [1.0, 0.5, 2.0]
+    patched = _advantages(_patched_block(), rpf, 6, weights)
+    reference = _advantages(_TRL_NORMALIZE_THEN_SUM, rpf, 6, weights)
+    rpf_no_constant = rpf.clone()
+    rpf_no_constant[18:24, 2] = torch.linspace(0, 1, 6)
+    assert torch.equal(
+        _advantages(_patched_block(), rpf_no_constant, 6, weights),
+        _advantages(_TRL_NORMALIZE_THEN_SUM, rpf_no_constant, 6, weights),
+    )
+    torch.testing.assert_close(patched, reference, rtol = 0, atol = 1e-2)
+
+
+def test_patch_touches_only_the_normalize_then_sum_line():
+    patch = _NS["_unsloth_patch_grpo_constant_objectives"]
+    patched = patch(_TRL_NORMALIZE_THEN_SUM)
+    added = [
+        line for line in patched.splitlines() if line not in _TRL_NORMALIZE_THEN_SUM.splitlines()
+    ]
+    assert added == [
+        "            reward_k = _unsloth_grpo_zero_constant_objectives(grouped, reward_k)"
+    ]
+    other = "        advantages = rewards - mean_grouped_rewards\n"
+    assert patch(other) == other
+
+
+def test_trl_normalize_then_sum_anchor_matches_installed_trl():
+    trl_grpo = pytest.importorskip("trl.trainer.grpo_trainer")
+    text = Path(trl_grpo.__file__).read_text(encoding = "utf-8")
+    if "normalize_then_sum" not in text:
+        pytest.skip("this TRL has no multi_objective_aggregation")
+    assert text.count("reward_k = (grouped - mean_k) / (std_k + 1e-4)\n") == 1
+
+
+def test_constant_objective_with_a_missing_reward_is_excluded(monkeypatch):
+    # float32 residues of the 6-value and 7-value means must not keep this signal-free group.
+    monkeypatch.setenv("UNSLOTH_GRPO_ZERO_VARIANCE_EXCLUDE", "1")
+    monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "")
+    rpf = torch.tensor([[0.3, 0.9]] * 7)
+    rpf[2, 0] = torch.nan
+    trainer = _trainer("dapo", None)
+    trainer.num_generations = 7
+    trainer.reward_weights = torch.tensor([1.0, 1.0])
+    trainer.multi_objective_aggregation = "normalize_then_sum"
+    mask = torch.ones(7, 3, dtype = torch.long)
+    trainer.accelerator = _Acc(mask.sum(1).float())
+    w = sample_weight(trainer, "train", rpf, mask, None, slice(None))
+    assert torch.equal(w, torch.zeros_like(w))
+    assert trainer._metrics["train"]["frac_reward_zero_std_excluded"] == [1.0]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+@pytest.mark.parametrize("aggregation", ["normalize_then_sum", "sum_then_normalize"])
+def test_filter_weights_unchanged_for_varying_rewards(monkeypatch, seed, aggregation):
+    monkeypatch.setenv("UNSLOTH_GRPO_ZERO_VARIANCE_EXCLUDE", "1")
+    monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "prompt")
+    gen = torch.Generator().manual_seed(seed)
+    rpf = torch.rand(4 * G, 2, generator = gen)
+    rpf[3, 1] = torch.nan
+    rpf[G : 2 * G] = torch.tensor([1.0, 2.0])
+
+    def run(function):
+        trainer = _trainer("dapo", None)
+        trainer.multi_objective_aggregation = aggregation
+        mask = torch.ones(rpf.shape[0], 3, dtype = torch.long)
+        trainer.accelerator = _Acc(mask.sum(1).float())
+        return function(trainer, "train", rpf, mask, None, slice(None))
+
+    unguarded = dict(_NS, _unsloth_grpo_zero_constant_objectives = lambda grouped, reward_k: reward_k)
+    reference = type(sample_weight)(sample_weight.__code__, unguarded)
+    got = run(sample_weight)
+    assert torch.equal(got, run(reference))
+    assert got[G : 2 * G].eq(0).all() and got[:G].gt(0).all() and got[2 * G :].gt(0).all()

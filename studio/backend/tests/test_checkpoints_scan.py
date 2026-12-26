@@ -4,6 +4,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 import types as _types
@@ -395,6 +396,113 @@ def test_scan_checkpoints_reads_training_loss_past_an_eval_entry(tmp_path, monke
     models = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
 
     assert models[0][1] == [("checkpoint-50", str(checkpoint_dir), 0.25)]
+
+
+@pytest.fixture
+def mlx_stop_checkpoint(tmp_path, monkeypatch):
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    run_dir = outputs_dir / "unsloth_Qwen3-0.6B_1796820000"
+    checkpoint_dir = run_dir / "checkpoint-12"
+    checkpoint_dir.mkdir(parents = True)
+    for path in (run_dir, checkpoint_dir):
+        (path / "adapter_config.json").write_text(
+            json.dumps(
+                {
+                    "base_model_name_or_path": "unsloth/Qwen3-0.6B",
+                    "fine_tune_type": "lora",
+                    "peft_type": "LORA",
+                    "rank": 16,
+                }
+            ),
+            encoding = "utf-8",
+        )
+        save_file(
+            {"model.layers.0.self_attn.q_proj.lora_a": np.zeros((8, 16), dtype = np.float16)},
+            path / "adapters.safetensors",
+        )
+    save_file(
+        {"step": np.array([12], dtype = np.int32)},
+        checkpoint_dir / "optimizer_state.safetensors",
+    )
+    (checkpoint_dir / "trainer_state.json").write_text(
+        json.dumps({"global_step": 12, "train_loss_history": [1.5] * 11 + [0.875]}),
+        encoding = "utf-8",
+    )
+    return checkpoint_dir.resolve()
+
+
+def test_scan_checkpoints_shows_loss_after_mlx_stop_and_save(mlx_stop_checkpoint):
+    [(_, checkpoints, _)] = checkpoints_module.scan_checkpoints()
+    run_dir = mlx_stop_checkpoint.parent
+
+    assert checkpoints == [
+        (run_dir.name, str(run_dir), 0.875),
+        ("checkpoint-12", str(mlx_stop_checkpoint), 0.875),
+    ]
+
+
+def test_list_checkpoints_shows_loss_after_mlx_stop_and_save(tmp_path, mlx_stop_checkpoint):
+    env = dict(os.environ)
+    for key in ("FORCE_COLOR", "STUDIO_HOME", "UNSLOTH_HOME", "UNSLOTH_PORTABLE"):
+        env.pop(key, None)
+    env.update(
+        HOME = str(tmp_path / "home"),
+        PYTHONPATH = str(Path(__file__).resolve().parents[3]),
+        HF_HUB_OFFLINE = "1",
+        NO_COLOR = "1",
+        TERM = "dumb",
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "unsloth_cli", "list-checkpoints"],
+        cwd = tmp_path,
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"checkpoint-12 (loss: 0.8750): {mlx_stop_checkpoint}" in result.stdout
+
+
+def test_checkpoint_loss_prefers_log_history_over_train_loss_history(tmp_path):
+    (tmp_path / "trainer_state.json").write_text(
+        json.dumps({"log_history": [{"loss": 0.0}], "train_loss_history": [0.875]})
+    )
+
+    assert checkpoints_module._read_checkpoint_loss(tmp_path) == 0.0
+
+
+@pytest.mark.parametrize(
+    "last_loss",
+    [float("nan"), float("inf"), -float("inf"), "0.875", True],
+    ids = ["nan", "inf", "negative-inf", "string", "bool"],
+)
+def test_checkpoint_loss_returns_none_for_invalid_final_train_loss(tmp_path, last_loss):
+    (tmp_path / "trainer_state.json").write_text(
+        json.dumps(
+            {
+                "log_history": [{"eval_loss": 0.5}],
+                "train_loss_history": [1.2, 0.9, last_loss],
+            }
+        )
+    )
+
+    assert checkpoints_module._read_checkpoint_loss(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "history",
+    [[], [None, "0.875", True, {"loss": 0.875}], [float("nan"), float("inf"), -float("inf")]],
+    ids = ["empty", "non-numeric", "non-finite"],
+)
+def test_checkpoint_loss_without_finite_train_losses_returns_none(tmp_path, history):
+    (tmp_path / "trainer_state.json").write_text(json.dumps({"train_loss_history": history}))
+
+    assert checkpoints_module._read_checkpoint_loss(tmp_path) is None
 
 
 def test_scan_checkpoints_reads_history_once_for_many_fallback_runs(tmp_path, monkeypatch):

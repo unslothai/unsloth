@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An offloaded LTX-2.5 int8 load reads the hosted ConvRot int8 file as native Linears instead of quantising the
-dense shards: same layer set, rotation and activation path as the runtime native build, codes and scales from the
-file, verified against its recorded fingerprint, and refused (dense build) whenever the file is not that build."""
-
 from __future__ import annotations
 
 import gc
@@ -94,7 +90,6 @@ def _write_hosted(
     mutate = None,
     meta_patch = None,
 ) -> tuple[Path, Path, dict]:
-    """A tiny hosted-format int8 ConvRot file (torchao Int8Tensor layout) plus the dense config dir."""
     from safetensors.torch import save_file
 
     spec = _spec()
@@ -183,7 +178,6 @@ def test_reads_the_hosted_codes_into_the_runtime_native_layout(tmp_path):
             layer.weight_scale.view(torch.float32),
             built["state"][fqn + "._weight_scale"].reshape(-1),
         )
-    # The runtime native build of the dense model swaps exactly these layers, the same way.
     runtime = _dense()
     apply_native_weight_quant(
         runtime, "int8", filter_fn = _filter(_spec(), require_bf16 = True), act_int8 = True
@@ -197,7 +191,6 @@ def test_reads_the_hosted_codes_into_the_runtime_native_layout(tmp_path):
             native[fqn].in_features,
             native[fqn].out_features,
         )
-    # Every dense (non-quantised) tensor is the dense model's, bit for bit, in bf16.
     dense = runtime.state_dict()
     for key, value in model.state_dict().items():
         if key.endswith((".weight_q", ".weight_scale")):
@@ -252,7 +245,7 @@ def test_refuses_a_file_that_is_not_the_native_build(tmp_path, case):
 
 
 def test_keeps_float32_only_where_from_pretrained_does(tmp_path):
-    # FLUX.3 stores its _keep_in_fp32_modules (norm_q / norm_k) as F32, which a bf16 from_pretrained keeps too.
+    # FLUX.3 stores norm_q / norm_k (_keep_in_fp32_modules) as F32, which a bf16 from_pretrained keeps.
     def widen(state):
         state["scale_shift_table"] = state["scale_shift_table"].float()
 
@@ -281,7 +274,7 @@ def test_keeps_float32_only_where_from_pretrained_does(tmp_path):
 
 
 def test_refuses_a_hosted_file_baked_for_another_base(tmp_path, monkeypatch):
-    # The planning header probe can be off: the reader itself must refuse the official file for a fine-tune.
+    # The header probe can be off, so the reader itself must refuse the official file for a fine-tune.
     monkeypatch.setenv("UNSLOTH_PREQUANT_HEADER_PROBE", "0")
     path, cfg_dir, _ = _write_hosted(tmp_path)
 
@@ -358,7 +351,7 @@ def _file_mapped(path) -> bool:
 
 
 def test_offload_repoint_releases_the_hosted_file(tmp_path):
-    # Group offload re-points each weight at its pinned copy; a view's base would keep the file mapped.
+    # Group offload re-points weights at pinned copies; a view's base would keep the file mapped.
     path, cfg_dir, _built = _write_hosted(tmp_path)
     model = _load(path, cfg_dir)
     assert model is not None
@@ -375,8 +368,6 @@ def test_offload_repoint_releases_the_hosted_file(tmp_path):
 
 
 def test_video_reads_pass_the_base_check_for_the_official_hosted_files():
-    """The reader's base check also guards the video reads (they pass ``base = fam.base_repo``): every native hosted
-    video family's own base matches the base_model_id its official file carries, and another base is refused."""
     from core.inference.diffusion_prequant import _same_base_model
     from core.inference.video_families import detect_video_family
 
@@ -390,8 +381,7 @@ def test_video_reads_pass_the_base_check_for_the_official_hosted_files():
 
 
 def test_fp16_card_read_holds_every_dense_tensor_in_float16(tmp_path):
-    # An fp16-only card (Turing) reads the same hosted codes, computing and holding the rest in float16, as its
-    # at-load build of a float16 from_pretrained does.
+    # An fp16-only card (Turing) computes and holds everything but the hosted codes in float16.
     path, cfg_dir, built = _write_hosted(tmp_path)
     model = NH.load_native_from_hosted(
         str(path),
@@ -418,7 +408,6 @@ def test_fp16_card_read_holds_every_dense_tensor_in_float16(tmp_path):
         if p.is_floating_point() and p.dtype is not torch.float16
     ]
     assert dense == []
-    # The runtime fp16-card build of the dense model makes the same layers with the same compute dtype.
     runtime = _dense().to(torch.float16)
     apply_native_weight_quant(
         runtime,

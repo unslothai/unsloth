@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""XPU bf16 must be native on the XPU in use (the current device, as torch.xpu.is_bf16_supported()
-asks), judged by its own aspects (torch's default probe counts emulation). An unused sibling that
-emulates bf16 never narrows it."""
-
 import re
 import types
 from pathlib import Path
@@ -148,8 +144,7 @@ def test_xpu_bf16_judges_the_devices_a_model_uses(monkeypatch, device, bf16):
     assert dt.xpu_supports_native_bf16(device) is bf16
 
 
-# torchrun imports unsloth before prepare_device_map selects the rank's XPU, so every rank reads
-# current device 0 at import: judge the launch's XPUs together instead, one answer for all ranks.
+# torchrun imports unsloth before ranks select XPUs, so all launch XPUs are judged together.
 LAUNCH_CASES = [
     pytest.param(
         [NATIVE, EMULATED], {"LOCAL_WORLD_SIZE": "2", "WORLD_SIZE": "2"}, False, id = "2ranks-mixed"
@@ -215,8 +210,7 @@ def test_launch_answer_matches_zoo(monkeypatch, devices, env, _bf16):
 def test_is_bfloat16_supported_follows_set_device_after_import(
     monkeypatch, devices, bf16_after_switch
 ):
-    # unsloth#14622 on XPU: import on XPU 0, then torch.xpu.set_device(1) before loading. The loader
-    # asks is_bfloat16_supported(); it must answer for XPU 1, as the trainer's zoo probe does.
+    # unsloth#14622: is_bfloat16_supported() must follow an XPU switched to after import.
     import unsloth.models._utils as model_utils
 
     state = {"current": 0}
@@ -225,7 +219,7 @@ def test_is_bfloat16_supported_follows_set_device_after_import(
     monkeypatch.setattr(dt, "torch", fake)
     monkeypatch.setattr(model_utils, "DEVICE_TYPE", "xpu")
     monkeypatch.setattr(model_utils, "zoo_shares_xpu_bf16", lambda: True)
-    monkeypatch.setattr(model_utils, "SUPPORTS_BFLOAT16", not bf16_after_switch)  # cached at import
+    monkeypatch.setattr(model_utils, "SUPPORTS_BFLOAT16", not bf16_after_switch)
     assert model_utils.is_bfloat16_supported() is (not bf16_after_switch)
     state["current"] = 1
     assert model_utils.is_bfloat16_supported() is bf16_after_switch
@@ -239,7 +233,7 @@ def test_is_bfloat16_supported_keeps_the_cached_answer_off_xpu(monkeypatch):
         monkeypatch.setattr(model_utils, "SUPPORTS_BFLOAT16", answer)
         assert model_utils.is_bfloat16_supported() is answer
     monkeypatch.setattr(model_utils, "DEVICE_TYPE", "xpu")
-    monkeypatch.setattr(model_utils, "zoo_shares_xpu_bf16", lambda: False)  # older zoo: old answer
+    monkeypatch.setattr(model_utils, "zoo_shares_xpu_bf16", lambda: False)
     assert model_utils.is_bfloat16_supported() is False
 
 
@@ -276,7 +270,7 @@ def test_matches_zoo_answer(monkeypatch, devices, current, _bf16):
 
 @pytest.mark.parametrize("path_name", ["GPU_INIT", "MODEL_UTILS"])
 def test_older_zoo_keeps_the_old_xpu_answer(monkeypatch, path_name):
-    """An older zoo still trains in bf16 on emulated XPUs; loading fp16 would disagree with it."""
+    """An older zoo still trains bf16 on emulated XPUs, so loading fp16 would disagree."""
     import unsloth._gpu_init as gpu_init
     import unsloth.models._utils as model_utils
 

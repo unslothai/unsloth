@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp ``/details`` answers (sample offsets, markers) -> seconds, speakers, clean text."""
-
 from __future__ import annotations
 
 import difflib
@@ -15,17 +13,29 @@ ALWAYS_TIMESTAMPED = frozenset(
     {"moss_transcribe_diarize", "vibevoice_asr", "parakeet_tdt", "kroko_asr"}
 )
 ON_REQUEST_TIMESTAMPS = frozenset({"qwen3_asr"})
+_SUB_WORD_FAMILIES = frozenset({"nemotron_asr"})
 _SPAN_KEYS = ("words", "segments", "speaker_turns")
 # VibeVoice-ASR counts its spans at 24 kHz whatever rate it was fed (and reports the input's rate).
 FIXED_SPAN_RATES = {"vibevoice_asr": 24000, "vibevoice_asr_streaming": 24000}
 # MOSS-Transcribe-Diarize embeds "[0.12][S01]" markers in its text; its segments carry the prose.
 _MARKED_TEXT_FAMILIES = frozenset({"moss_transcribe_diarize"})
 _MARKER_RE = re.compile(r"\[\d+(?:\.\d+)?\]|\[S\d+\]")
+_SPEAKER_TAG_RE = re.compile(r"<spk:\d+>")
 
 _SEGMENT_GAP_SECONDS = 0.6
 _SEGMENT_MAX_SECONDS = 10.0
 _SENTENCE_END = tuple(".?!。？！")
 _CLAUSE_END = tuple(",;:，；：")
+_TRUE = ("true", "1", "yes", "on")
+
+
+def asks_for_speakers(options: dict) -> bool:
+    return str(options.get("diarization")).strip().lower() in _TRUE
+
+
+def asks_for_spans(options: dict) -> bool:
+    timed = str(options.get("return_timestamps")).strip().lower() in _TRUE
+    return timed or asks_for_speakers(options)
 
 
 def _number(value: Any) -> Optional[float]:
@@ -136,8 +146,7 @@ def _pair_speakers(
 def _assign_speakers(
     segments: list[dict], turns: list[tuple[float, float, str, Optional[str]]]
 ) -> None:
-    """For arrays that do not pair up: a turn of the segment's span names its speaker, else overlap does.
-    Overlap alone ties for an interruption the other speaker's turns cover."""
+    """A turn with the segment's exact span names its speaker, as overlap alone can tie on an interruption."""
     for segment in segments:
         if "speaker" in segment:
             continue
@@ -145,7 +154,7 @@ def _assign_speakers(
             speaker
             for start, end, speaker, text in turns
             if (start, end) == (segment["start"], segment["end"])
-            and text in (None, segment["text"])
+            and text in (None, segment.get("text"))
         }
         if len(paired) == 1:
             segment["speaker"] = paired.pop()
@@ -164,13 +173,12 @@ def _letters(text: str) -> str:
 
 
 def _respell(token: str, word: str) -> str:
-    """Keeps ``word``'s case: a chunk can restart mid-sentence with a capital ("Work")."""
+    """A chunk can restart mid-sentence with a capital, so the case of word is kept."""
     letters = iter(ch for ch in word if ch.isalnum())
     return "".join(next(letters, ch) if ch.isalnum() else ch for ch in token)
 
 
 def _split_cjk(token: str) -> list[str]:
-    """``token`` with each CJK character on its own: CJK text has no spaces to split words on."""
     units, run = [], ""
     for ch in token:
         if ch.isalnum() and _is_cjk(ch):
@@ -184,7 +192,7 @@ def _split_cjk(token: str) -> list[str]:
 
 
 def punctuate_words(words: list[dict], text: str) -> list[dict]:
-    """Letters only (text repeats overlaps); a word takes text spelling if all pieces matched."""
+    """A word takes the text's spelling only if all its pieces matched."""
     tokens = [unit for token in text.split() for unit in _split_cjk(token)]
     if not words or not tokens:
         return words
@@ -213,6 +221,10 @@ def punctuate_words(words: list[dict], text: str) -> list[dict]:
     return spelled
 
 
+def _last_speaker(words: list[dict]) -> Optional[str]:
+    return next((w["speaker"] for w in reversed(words) if "speaker" in w), None)
+
+
 def group_words(words: list[dict]) -> list[dict]:
     segments: list[dict] = []
     current: list[dict] = []
@@ -226,10 +238,16 @@ def group_words(words: list[dict]) -> list[dict]:
                     "text": _join_words([w["word"] for w in current]),
                 }
             )
+            if speaker := _last_speaker(current):
+                segments[-1]["speaker"] = speaker
             current.clear()
 
     for word in words:
         if current and word["start"] - current[-1]["end"] >= _SEGMENT_GAP_SECONDS:
+            flush()
+        elif None not in (speaker := word.get("speaker"), last := _last_speaker(current)) and (
+            speaker != last
+        ):
             flush()
         elif current and word["end"] - current[0]["start"] >= _SEGMENT_MAX_SECONDS:
             cut = next(
@@ -251,10 +269,17 @@ def group_words(words: list[dict]) -> list[dict]:
     return segments
 
 
-def normalize(payload: dict, family: str, sent_rate: int) -> dict:
-    """``sent_rate`` (the WAV's rate) applies only when the answer names none."""
+def normalize(
+    payload: dict,
+    family: str,
+    sent_rate: int,
+    *,
+    requested: bool = False,
+) -> dict:
+    """sent_rate is the WAV's rate, used only when the answer names none."""
     payload = payload if isinstance(payload, dict) else {}
-    if family not in ALWAYS_TIMESTAMPED | ON_REQUEST_TIMESTAMPS:
+    timed = family in ALWAYS_TIMESTAMPED | ON_REQUEST_TIMESTAMPS
+    if not timed and not requested:
         payload = {k: v for k, v in payload.items() if k not in _SPAN_KEYS}
     rate = FIXED_SPAN_RATES.get(family)
     if rate is None:
@@ -280,11 +305,13 @@ def normalize(payload: dict, family: str, sent_rate: int) -> dict:
         _assign_speakers(segments, turns)
     raw_text = payload.get("text")
     text = raw_text if isinstance(raw_text, str) else ""
-    if not segments and words:
-        # Text rebuilt from words: the runtime's punctuated text repeats each chunk's overlap.
-        words = punctuate_words(words, _clean_lines(text))
+    if not segments and words and family not in _SUB_WORD_FAMILIES:
+        _assign_speakers(words, turns)
+        words = punctuate_words(words, _clean_lines(_SPEAKER_TAG_RE.sub(" ", text)))
         segments = group_words(words)
-        text = _join_words([w["word"] for w in words])
+        if timed:
+            # Text rebuilt from words: the runtime's punctuated text repeats each chunk's overlap.
+            text = _join_words([w["word"] for w in words])
 
     if native_segments and (family in _MARKED_TEXT_FAMILIES or _MARKER_RE.search(text)):
         text = " ".join(s["text"] for s in segments if s["text"])
@@ -301,6 +328,10 @@ def normalize(payload: dict, family: str, sent_rate: int) -> dict:
         result["segments"] = segments
     if words:
         result["words"] = words
+    if requested and turns:
+        result["speaker_turns"] = [
+            {"start": start, "end": end, "speaker": speaker} for start, end, speaker, _ in turns
+        ]
     speaker_ids = list(dict.fromkeys(s["speaker"] for s in segments if "speaker" in s))
     if speaker_ids:
         result["speaker_ids"] = speaker_ids

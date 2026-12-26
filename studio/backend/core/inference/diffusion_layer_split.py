@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Splits repeated denoiser blocks over CUDA cards for memory, not speed; lazy output hand-off only
-for listed classes without residual inputs, else eager; UNSLOTH_DIFFUSION_LAYER_SPLIT=0 disables."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -27,7 +24,7 @@ LAZY_CLASSES: frozenset[str] = frozenset(
         "ZImageTransformer2DModel",
         "WanTransformer3DModel",
         "LTX2VideoTransformer3DModel",
-        # HiDream's llama states / cats follow hidden_states.device (bitwise vs one card, test_diffusion_layer_split_cuda.py).
+        # HiDream's llama states and cats follow hidden_states.device.
         "HiDreamImageTransformer2DModel",
         "HunyuanVideo15Transformer3DModel",
         "Ideogram4Transformer2DModel",
@@ -36,7 +33,7 @@ LAZY_CLASSES: frozenset[str] = frozenset(
         "MiniMaxH3Transformer3DModel",
     }
 )
-# Block lists run in another order than registered (forward order, so each card is entered once).
+# Block lists that run in another order than registered; forward order enters each card once.
 FORWARD_ORDER: dict[str, tuple[str, ...]] = {
     "Flux3Transformer2DModel": (
         "txt_mode_blocks",
@@ -62,13 +59,11 @@ _SUBCLASS_LOCK = threading.Lock()
 
 
 class LayerSplitError(RuntimeError):
-    """The denoiser cannot be split (no repeated blocks, hooks that own its placement, or the budgets are too small).
-    The caller falls back to its one-card plan."""
+    """The denoiser cannot be split; the caller falls back to its one-card plan."""
 
 
 def layer_split_mode() -> str:
-    """``auto`` (default: split only a denoiser that fits no single selected card), ``off``, or ``force``.
-    ``UNSLOTH_DIFFUSION_MULTIGPU=0`` turns it off too."""
+    """auto splits only a denoiser that fits no single selected card; UNSLOTH_DIFFUSION_MULTIGPU=0 also disables."""
     from .diffusion_multigpu import multigpu_mode
 
     if multigpu_mode() == "off":
@@ -92,7 +87,7 @@ def _leaves(t: Any) -> list:
 
 
 def module_bytes(module: Any) -> int:
-    """Bytes the module's weights take on a card: tensor subclasses (torchao) count their inner tensors."""
+    """Tensor subclasses (torchao) count their inner tensors."""
     seen: set = set()
     total = 0
     for t in (*module.parameters(), *module.buffers()):
@@ -109,9 +104,7 @@ def module_bytes(module: Any) -> int:
 
 
 def _block_list_name(qual: str) -> str:
-    """The block list a repeated block belongs to: the module path before its last list index. A list entry that
-    wraps the block (HiDream's ``double_stream_blocks.3.block``) belongs to ``double_stream_blocks``, not to a group
-    of its own, so consecutive entries route lazily and record as one segment."""
+    """Uses the last list index, so wrapped blocks (HiDream's double_stream_blocks.3.block) stay in one list."""
     parts = qual.split(".")
     for i in range(len(parts) - 1, -1, -1):
         if parts[i].isdigit():
@@ -120,8 +113,7 @@ def _block_list_name(qual: str) -> str:
 
 
 def find_blocks(transformer: Any) -> list[tuple[str, str, Any]]:
-    """(qualified name, list name, block) for every repeated block, in forward order (registration order unless
-    :data:`FORWARD_ORDER` names the lists). Nested repeated blocks are part of their outer block."""
+    """(qualified name, list name, block) in forward order; nested repeated blocks belong to their outer block."""
     names: tuple[str, ...] = ()
     try:
         from .diffusion_regional_compile import ensure_repeated_blocks
@@ -180,8 +172,7 @@ def _diffusers_hook_names(module: Any) -> set:
 
 
 def step_cache_hooked(transformer: Any) -> bool:
-    """Whether Studio's First-Block-Cache (``diffusion_cache``) is the ONLY diffusers hook on ``transformer``. It keeps
-    its residuals on one card, so a split removes it first (:func:`_drop_step_cache`) instead of refusing."""
+    """Whether Studio's First-Block-Cache is the only diffusers hook; a split removes it rather than refusing."""
     try:
         names = set().union(*(_diffusers_hook_names(m) for m in transformer.modules()))
     except Exception:  # noqa: BLE001 - not a torch module
@@ -190,8 +181,7 @@ def step_cache_hooked(transformer: Any) -> bool:
 
 
 def layer_split_refusal(transformer: Any, *, step_cache_ok: bool = False) -> Optional[str]:
-    """Why this denoiser cannot be split, else None. ``step_cache_ok``: Studio's own First-Block-Cache hooks do not
-    refuse (placement removes them)."""
+    """Why this denoiser cannot be split, else None; step_cache_ok tolerates Studio's own step cache hooks."""
     torch = _torch()
     if not isinstance(transformer, torch.nn.Module):
         return "no denoiser module"
@@ -210,7 +200,7 @@ def layer_split_refusal(transformer: Any, *, step_cache_ok: bool = False) -> Opt
         break
     flex = _flex_processor(transformer)
     if flex is not None:
-        # its BlockMask's mask_mod closes over tensors built on the primary, which no boundary copy reaches
+        # The BlockMask's mask_mod closes over tensors on the primary, which no boundary copy reaches.
         return f"{flex} drives flex attention through a BlockMask built on the primary"
     if len(find_blocks(transformer)) < 2:
         return "denoiser has fewer than two repeated blocks"
@@ -265,10 +255,7 @@ def plan_layer_split(
     budgets_mib: Mapping[Any, int],
     strategy: str = "fill",
 ) -> LayerSplitPlan:
-    """Contiguous block ranges in forward order over cards, primary first; budgets_mib (ordinal or
-    device keys) caps each card's denoiser weights, primary also paying non-block modules; fill
-    packs cards to budget in turn, balance splits by budget; raises LayerSplitError if blocks do
-    not fit."""
+    """Contiguous block ranges in forward order, primary first; the primary's budget also pays non-block modules."""
     primary_dev = _cuda(primary)
     order = [primary_dev]
     for c in cards:
@@ -343,8 +330,7 @@ def plan_layer_split(
 def assigned_plan(
     transformer: Any, *, primary: Any, assignment: Mapping[str, Any]
 ) -> LayerSplitPlan:
-    """A plan from an explicit block -> card map (qualified names from :func:`find_blocks`; card = ordinal or device).
-    Every block must be assigned. Raises :class:`LayerSplitError` on an unknown or missing block."""
+    """Every block must be assigned, by its qualified name from find_blocks, to an ordinal or device."""
     primary_dev = _cuda(primary)
     mib = 1 << 20
     blocks = find_blocks(transformer)
@@ -374,22 +360,16 @@ def assigned_plan(
 
 
 def cross_copy(t: Any, device: Any) -> Any:
-    """Every input copy onto a block's card goes through here (the memo and the per-call hand-off): the one place to
-    redirect, e.g. into a per-card graph's static buffer."""
     return t.to(device)
 
 
 def cross_outputs(out: Any, device: Any) -> Any:
-    """Every block output sent to another card (the next block's, or home) goes through here."""
     from .diffusion_multigpu import move_to_device
     return move_to_device(out, device, objects = False)
 
 
 class _Memo:
-    """Copies of one forward's tensors per card, keyed by the source's id and checked against a weak reference, its
-    data pointer and its version, so a freed or rewritten source never serves a stale copy. Inference tensors (every
-    render) keep no version, so the memo is only trusted across blocks in lazy mode, where the denoiser does no tensor
-    op of its own between blocks; an eager call clears it after every block (``_split_call``)."""
+    """Inference tensors keep no version, so copies are trusted across blocks only in lazy mode."""
 
     def __init__(self) -> None:
         self.entries: dict[int, tuple[Any, int, Any, dict]] = {}
@@ -438,8 +418,7 @@ class _Memo:
 
 
 def _probe(module: Any) -> Optional[tuple]:
-    """(weak module, kind, name) of one tensor ``module`` itself or a descendant holds, read per call for its current
-    device; None when it holds none. ``skip``: ids of submodules (the blocks) whose tensors are not the module's."""
+    """(weak module, kind, name) of one held tensor, read per call for its current device."""
     return _probe_outside(module, frozenset())
 
 
@@ -467,10 +446,8 @@ def _probe_device(probe: Optional[tuple], default: Any) -> Any:
 
 @dataclasses.dataclass
 class _BlockState:
-    device: Any  # the card placement put the block on (used only when the block holds no tensor)
-    next_block: (
-        Any  # weak reference to the next block of the same list, or None at the end of the list
-    )
+    device: Any  # used only when the block holds no tensor
+    next_block: Any  # weak reference to the next block of the same list, or None at its end
     split: "_Split"
     probe: Optional[tuple] = None
 
@@ -486,7 +463,7 @@ class _Split:
         self.lazy_now = False
         self.memo = _Memo()
         self.handles: list = []
-        # weak: blocks hold their state, which holds this split; a strong list would make every split a cycle
+        # Weak: blocks hold their state, which holds this split, so a strong list would create a cycle.
         self.blocks: list[tuple[Any, type]] = []
         self.owns_home = False
         self.home_probe: Optional[tuple] = None
@@ -496,7 +473,6 @@ class _Split:
         self.eager_calls = 0
 
     def current_home(self) -> Any:
-        """Where the denoiser's own (non-block) weights are now: the placement's primary until something moves them."""
         return _probe_device(self.home_probe, self.home)
 
     def move_in(
@@ -541,7 +517,7 @@ def _split_call(self: Any, *args: Any, **kwargs: Any) -> Any:
             nxt_device = nxt_state.current()
             target = nxt_device if nxt_device != device else None
     else:
-        # eager: an in-place write between blocks is invisible (inference tensors carry no version), so no copy outlives its block
+        # Eager: inference tensors carry no version, so in-place writes between blocks would leave stale copies.
         split.memo.clear()
     if target is not None:
         out = cross_outputs(out, target)
@@ -555,7 +531,7 @@ def _split_class(cls: type) -> type:
     with _SUBCLASS_LOCK:
         sub = _SUBCLASSES.get(cls)
         if sub is None:
-            # Same name and module: class-name checks (``_repeated_blocks``, block graph / cache lookups) still match.
+            # Same name and module, so class-name checks (_repeated_blocks, cache lookups) still match.
             sub = type(
                 cls.__name__,
                 (cls,),
@@ -574,7 +550,6 @@ _POSITIONAL_NAMES: "weakref.WeakKeyDictionary[type, tuple]" = weakref.WeakKeyDic
 
 
 def _positional_names(module: Any) -> tuple:
-    """Names of ``module.forward``'s positional parameters in order, cached per class."""
     cls = type(module)
     names = _POSITIONAL_NAMES.get(cls)
     if names is None:
@@ -601,7 +576,6 @@ def _residual_call(
     args: Sequence[Any] = (),
     module: Any = None,
 ) -> bool:
-    """The call feeds a residual the denoiser adds between blocks (ControlNet / VACE hints), by keyword or by position."""
     for key, value in kwargs.items():
         if value is not None and _is_residual_name(key):
             return True
@@ -616,7 +590,6 @@ def _residual_call(
 
 
 def _move_rest(transformer: Any, block_ids: set, device: Any, logger: Any) -> None:
-    """Every parameter and buffer of ``transformer`` outside the blocks to ``device``."""
     from .diffusion_fast_load import fast_upload
 
     owners = []
@@ -635,7 +608,7 @@ def _move_rest(transformer: Any, block_ids: set, device: Any, logger: Any) -> No
 def _move_weights(
     transformer: Any, plan: LayerSplitPlan, blocks: list, home: Any, logger: Any
 ) -> None:
-    """Each block once to its card (blocks first, so the primary only ever holds its own share), then the rest."""
+    """Blocks move first, so the primary only ever holds its own share."""
     torch = _torch()
     from .diffusion_fast_load import fast_upload
 
@@ -697,9 +670,7 @@ def is_layer_split(module: Any) -> bool:
 
 
 def _drop_step_cache(pipe: Any, attr: str, transformer: Any, logger: Any) -> bool:
-    """Take Studio's First-Block-Cache off ``transformer`` before a split (it keeps residuals on one card and its
-    hooks own the blocks' forward). The load re-reads ``_unsloth_step_cache`` afterwards, so status reports it off.
-    Raises :class:`LayerSplitError` when the hooks cannot be verified gone. True when a cache was removed."""
+    """The step cache keeps residuals on one card and its hooks own the blocks' forward."""
     if not step_cache_hooked(transformer):
         return False
     from . import diffusion_cache
@@ -727,9 +698,7 @@ def place_layer_split(
     assignment: Optional[Mapping[str, Any]] = None,
     logger: Any = None,
 ) -> dict[str, Any]:
-    """Split pipe.<attr> across cards or an explicit assignment, leaving other components put, and
-    return the placement summary; raises LayerSplitError with nothing moved if refused; a failure
-    mid-move removes the boundary and re-raises for the caller to re-place."""
+    """Raises LayerSplitError with nothing moved if refused; after a mid-move failure the caller must re-place."""
     torch = _torch()
     from . import diffusion_multigpu as mg
 
@@ -793,7 +762,7 @@ def place_layer_split(
             mg._PLACEMENTS[pipe] = record
         record.setdefault("placement", {})[attr] = "+".join(r.device for r in plan.ranges)
         record["layer_split"] = info
-    except TypeError:  # not weak-referenceable
+    except TypeError:
         pass
     if logger is not None:
         logger.info(
@@ -832,8 +801,7 @@ def undo_layer_split(
     attr: str = "transformer",
     device: Any = None,
 ) -> bool:
-    """Remove the boundary (weights stay where they are unless ``device`` is given, then the denoiser moves there).
-    True when a split was removed."""
+    """Weights stay where they are unless device is given; True when a split was removed."""
     from . import diffusion_multigpu as mg
 
     transformer = getattr(pipe, attr, None)

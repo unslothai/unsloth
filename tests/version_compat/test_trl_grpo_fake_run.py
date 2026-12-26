@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Runs the GRPO patch pipeline on installed TRL under a CUDA spoof, catching breaks that greps miss."""
 
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from pathlib import Path
 import pytest
 
 
-# daily-fresh-fetch collects this dir with only pytest installed; skip without torch.
+# daily-fresh-fetch installs only pytest here.
 if importlib.util.find_spec("torch") is None:
     pytest.skip("torch not installed; fake-run needs the real runtime", allow_module_level = True)
 
@@ -38,7 +37,7 @@ def _stub_module(name: str, attrs: dict | None = None) -> None:
     sys.modules[name] = m
 
 
-# Stub torchcodec only if absent, shaped as a package: datasets 5.x imports torchcodec.decoders.
+# datasets 5.x imports torchcodec.decoders, so the stub must be a package.
 if "torchcodec" not in sys.modules and importlib.util.find_spec("torchcodec") is None:
 
     class _NoDecoder:
@@ -57,7 +56,7 @@ def _trl_version():
 
 
 def _patch_grpo_and_get_source() -> str:
-    """Calls the impl rather than the try/except wrapper, so regressions raise instead of being silent."""
+    """Call the impl, since the try/except wrapper would silence regressions."""
     import trl.trainer.grpo_trainer as _g
 
     from unsloth.models import rl as _rl
@@ -69,7 +68,6 @@ def _patch_grpo_and_get_source() -> str:
         f"{patched.__name__!r}, expected 'UnslothGRPOTrainer' (transform failed "
         f"or dispatch key drifted on this TRL)"
     )
-    # The transformed body lives in the generated module, not the thin subclass.
     mod = inspect.getmodule(patched)
     return inspect.getsource(mod) if mod is not None else inspect.getsource(patched)
 
@@ -86,15 +84,11 @@ def generated_grpo_source():
 
 
 def test_grpo_patch_generates_valid_source(generated_grpo_source):
-    """The generated UnslothGRPOTrainer must be syntactically valid Python."""
     ast.parse(generated_grpo_source)
 
 
 def test_grpo_patch_aux_fail_fast_injected(generated_grpo_source):
-    """TRL >= 1.7.0: rl.py injects a fail-fast for the unsupported MoE router
-    aux-loss opt-in right after `self.aux_loss_enabled = ...`."""
     from packaging.version import Version
-
     if _trl_version() < Version("1.7.0"):
         pytest.skip("aux_loss_enabled / router_aux_loss_coef are TRL >= 1.7.0")
     assert "does not compute the MoE router auxiliary loss" in generated_grpo_source, (
@@ -104,9 +98,6 @@ def test_grpo_patch_aux_fail_fast_injected(generated_grpo_source):
 
 
 def test_grpo_patch_three_tuple_return(generated_grpo_source):
-    """TRL >= 1.7.0 call sites unpack a 3-tuple from
-    _get_per_token_logps_and_entropies; the injected replacement must return
-    (logps, entropies, aux_loss)."""
     from packaging.version import Version
     if _trl_version() >= Version("1.7.0"):
         assert "return logprobs.detach(), entropies, aux_loss" in generated_grpo_source, (
@@ -120,10 +111,7 @@ def test_grpo_patch_three_tuple_return(generated_grpo_source):
 
 
 def test_grpo_patch_preserves_grad_checkpointing_block(generated_grpo_source):
-    """The tightened PR #6904 PEFT regex must remove only the ref-adapter init,
-    not the following enable_input_require_grads gradient-checkpointing block."""
     from packaging.version import Version
-
     if _trl_version() < Version("1.7.0"):
         pytest.skip("ref-adapter elif block is the TRL >= 1.7.0 shape")
     assert "enable_input_require_grads" in generated_grpo_source, (
@@ -132,15 +120,36 @@ def test_grpo_patch_preserves_grad_checkpointing_block(generated_grpo_source):
     )
 
 
+def _live_ref_adapter_lines(source: str) -> list:
+    lines = source.splitlines()
+    live = []
+    for i, line in enumerate(lines):
+        stripped = line.lstrip()
+        if stripped.startswith("#") or not (
+            'add_adapter("ref"' in line or "ref_param.data.copy_(param.data)" in line
+        ):
+            continue
+        depth = len(line) - len(stripped)
+        for above in reversed(lines[:i]):
+            indent = len(above) - len(above.lstrip())
+            if not above.strip() or indent >= depth:
+                continue
+            depth = indent
+            if above.strip().startswith("if False:  # Unsloth: no frozen ref adapter"):
+                break
+            if indent == 0:
+                live.append(stripped)
+                break
+    return live
+
+
 def test_grpo_patch_neutralizes_ref_adapter_and_qlora_cast(generated_grpo_source):
-    """On TRL >= 1.7.0, generated trainers must lack the ref-adapter copy and QLoRA bf16 cast."""
     from packaging.version import Version
 
     if _trl_version() < Version("1.7.0"):
         pytest.skip("targets the TRL >= 1.7.0 PEFT / _is_quantized_model shapes")
-    assert (
-        "ref_param.data.copy_(param.data)" not in generated_grpo_source
-    ), "TRL's PEFT ref-adapter init survived; rl.py peft_pattern re.sub no-oped"
+    live = _live_ref_adapter_lines(generated_grpo_source)
+    assert not live, f"TRL's PEFT ref-adapter init survived outside Unsloth's `if False:`: {live}"
     assert (
         "if _is_quantized_model:" not in generated_grpo_source
     ), "TRL's hardcoded QLoRA bf16 cast survived; rl.py neutralization no-oped"
@@ -187,7 +196,7 @@ def test_dpo_patch_generates_valid_source():
     _assert_quantized_cast_neutralized(src, "DPOTrainer")
 
 
-# CI TRL is always >= 1.7.0, so lock both return arities by monkeypatching trl_version.
+# CI TRL is always >= 1.7.0, so monkeypatch trl_version to cover both arities.
 def test_per_token_logps_arity_gate_both_directions(monkeypatch):
     if importlib.util.find_spec("unsloth") is None:
         pytest.skip("unsloth not installed")

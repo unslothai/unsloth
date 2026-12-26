@@ -6,11 +6,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { openingTag } from "./helpers/tsx-ast.ts";
 
-// No DOM renderer here and the frame pulls in React, so assert the wiring in source.
 const sourceFile = (relative: string): ts.SourceFile => {
   const path = fileURLToPath(new URL(relative, import.meta.url));
   return ts.createSourceFile(
@@ -26,7 +25,6 @@ const SURFACE = "../src/features/browser/file-view.tsx";
 const FRAME = "../src/features/chat/artifacts/html-frame.tsx";
 const ALERT = "../src/components/ui/alert.tsx";
 
-/** Every `<ArtifactHtmlFrame>` opening tag in the browser's file view, where chat HTML opens. */
 function readFrameOpeningTags(): string[] {
   const source = sourceFile(SURFACE);
   const tags: string[] = [];
@@ -41,7 +39,7 @@ function readFrameOpeningTags(): string[] {
   return tags;
 }
 
-// Fenced html blocks have source "fence", so gating on "tool" broke CDN imports in canvases.
+// Fenced html has source "fence", so gating on "tool" broke canvas CDN imports.
 test("no canvas preview is gated on the artifact source", () => {
   const tags = readFrameOpeningTags();
   assert.ok(
@@ -73,7 +71,7 @@ function readAllowNetworkGuards(): string[] {
   return conditions;
 }
 
-// The gate is exactly these two operands; a third operand is how it gets defeated.
+// A third operand in the gate is how it gets defeated.
 test("the permissive CSP is gated on the setting or a per-canvas grant", () => {
   const conditions = readAllowNetworkGuards();
   assert.equal(conditions.length, 1, "expected exactly one allow_network guard");
@@ -168,7 +166,7 @@ function readSetterCalls(
 
 const readGrantCalls = () => readSetterCalls("setGrantedCode");
 
-// The canvas reports blocks itself, so only a JSX click handler may grant network access.
+// The canvas reports blocks itself, so only a click handler may grant network access.
 test("only a click can grant the per-canvas exception", () => {
   const calls = readGrantCalls();
   assert.ok(calls.length > 0, "setGrantedCode is never called");
@@ -178,7 +176,7 @@ test("only a click can grant the per-canvas exception", () => {
   }
 });
 
-// A grant must be compared during render; an effect reset on [code] runs too late.
+// Compare the grant during render; an effect reset on [code] runs too late.
 test("the per-canvas grant is tied to the code it was granted for", () => {
   assert.equal(readConst("grantedForCanvas"), "grantedCode === code");
 });
@@ -227,7 +225,7 @@ function readFunctionBody(name: string): string {
   return text;
 }
 
-// event.source survives navigation, so reports are stamped with the load they came from.
+// event.source survives navigation, so reports are stamped with their load.
 test("blocked reports from a stale frame load are rejected", () => {
   const source = sourceFile(FRAME);
   let guarded = false;
@@ -245,7 +243,7 @@ test("blocked reports from a stale frame load are rejected", () => {
   assert.ok(guarded, "reports are not matched against the current load");
 });
 
-// The canvas can post reports directly, so URI size must be bounded, not just entry count.
+// The canvas can post reports directly, so bound URI size, not just count.
 test("oversized blocked URIs are dropped before anything is stored", () => {
   const source = sourceFile(FRAME);
   let bounded = false;
@@ -263,13 +261,13 @@ test("oversized blocked URIs are dropped before anything is stored", () => {
   assert.ok(bounded, "an oversized blockedURI is not rejected");
 });
 
-// Non-HTTP violations report bare tokens like "eval" or "blob" with no host.
+// Non-HTTP violations report bare tokens like "eval" or "blob".
 test("a hostless blocked URI still reaches the banner", () => {
   assert.match(readFunctionBody("blockedHost"), /BLOCKED_KEYWORD\.test\(uri\)/);
   assert.equal(readConst("BLOCKED_KEYWORD"), "/^[a-z-]+$/");
 });
 
-// The permissive worker-src is `http: https: blob:`, so a data: Worker cannot be fixed by the grant.
+// The permissive worker-src lacks data:, so the grant can't fix a data: Worker.
 test("the grant is not offered for a scheme it cannot widen", () => {
   assert.equal(
     readConst("GRANT_CANNOT_FIX_SCHEME"),
@@ -536,7 +534,6 @@ function readButtonCalling(needle: string): string {
   return text;
 }
 
-// Like Studio's tool controls, the narrow per-canvas grant is the primary action.
 test("the emphasized action is the per-canvas grant, not the global setting", () => {
   const grant = readButtonCalling("setGrantedCode");
   const settings = readButtonCalling("openDialog");

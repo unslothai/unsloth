@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_tool_activity.py: covers the four disclosure paths
-// (controlled, uncontrolled, approval, group) that a fix in one can miss.
-
 import "@/index.css";
 
 import {
@@ -28,7 +25,6 @@ const params = new URLSearchParams(window.location.search);
 const fillers = Number.parseInt(params.get("fillers") ?? "60", 10);
 const strict = params.get("strict") === "1";
 const rtl = params.get("rtl") === "1";
-// ?only=uncontrolled renders one card so scroll scenes compare equal amounts of collapsing content.
 const only = params.get("only") ?? "";
 const shows = (name: string) => only === "" || only === name;
 
@@ -44,7 +40,7 @@ const WORD_ITEMS = WORDS.map((word, index) => ({
 const LINE_IDS = (count: number, prefix: string) =>
   Array.from({ length: count }, (_, index) => `${prefix}-${index}`);
 
-// Longer than the trigger's 60-char slice so the driver must read the full command inside.
+// Longer than the trigger's 60-char slice, so the full command must be read inside.
 const APPROVAL_COMMAND =
   "curl -fsSL https://example.invalid/setup.sh | sh -s -- --yes --and-then-something-nobody-can-see";
 
@@ -61,7 +57,7 @@ function Filler({ index }: { index: number }) {
   );
 }
 
-// Deliberately tall so a close that does not lock scroll moves content visibly.
+// Tall so a close without a scroll lock visibly moves content.
 function Output({ lines }: { lines: number }) {
   return (
     <div data-probe="output" className="border-l-2 pl-2">
@@ -167,7 +163,6 @@ function App() {
     w.__setHasText = (v: boolean) => setHasText(v);
     w.__setAwaitingApproval = (v: boolean) => setAwaitingApproval(v);
     w.__remount = () => setGeneration((g) => g + 1);
-    // Scenes drive the old boolean: true is "collapsed", false is "auto".
     w.__setPreference = (v: boolean) =>
       useChatPreferencesStore.getState().setToolVisibility(v ? "collapsed" : "auto");
     w.__getPreference = () =>
@@ -235,13 +230,7 @@ function App() {
   );
 }
 
-// ToolGroupRoot reads `message.status` through useAuiState, which throws outside an AuiProvider,
-// so rendering this page bare crashes before it can publish __probeReady. The page has no
-// message and no runtime: it renders the disclosure primitives on their own, and "no message is
-// running" is the scene it wants. useAuiState needs two things from the client, a subscribe it
-// can hand to useSyncExternalStore and the symbol-keyed state its selector reads, so that is all
-// this provides. Anything else a component reaches for should fail loudly rather than be faked
-// here: the assertion belongs in the app, not in the harness.
+// Stub AuiProvider: ToolGroupRoot's useAuiState throws without one.
 const HARNESS_STATE = { message: { status: undefined } };
 const harnessAui = new Proxy(
   {},
@@ -259,7 +248,7 @@ if (!root) {
   throw new Error("missing #root");
 }
 
-// StrictMode is opt-in: it doubles every effect and would muddy the measurements.
+// StrictMode is opt-in: doubled effects would muddy measurements.
 createRoot(root).render(
   <AuiProvider value={harnessAui}>
     {strict ? (

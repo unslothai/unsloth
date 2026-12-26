@@ -14,8 +14,7 @@ function sameDeps(a: readonly unknown[], b: readonly unknown[]): boolean {
   return true;
 }
 
-/** `useAuiState(({ message }) => select(message))` re-run only when the message or `deps` change.
- *  `select` must read nothing else; `equal` keeps the previous result when they match. */
+/** `select` must read only the message and `deps`. */
 export function useMessageMemo<T>(
   select: (message: MessageState) => T,
   deps: readonly unknown[],

@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import types
 
 import pytest
 import torch
@@ -46,6 +47,15 @@ def test_cpu_weights_keep_float32_momentum(tmp_path, monkeypatch):
     monkeypatch.delenv("UNSLOTH_MUON_8BIT_DEFAULT", raising = False)
     _, kwargs = M.get_muon_cls_and_kwargs(_args(tmp_path), _big_model())
     assert "momentum_8bit" not in kwargs
+
+
+@pytest.mark.parametrize(
+    "kind, expected",
+    [("cuda", True), ("xpu", True), ("cpu", False), ("mps", False), ("meta", False)],
+)
+def test_8bit_default_follows_the_kernel_devices(kind, expected):
+    weight = types.SimpleNamespace(device = torch.device(kind), is_cuda = kind == "cuda")
+    assert M._on_gpu(weight) is expected
 
 
 @pytest.mark.parametrize(
@@ -202,3 +212,36 @@ def test_sharded_state_pricing_keeps_float32_momentum(tmp_path, gpu, monkeypatch
     assert fn(p) == p.numel() * 4
     explicit = S.state_bytes_fn("muon", model, options = {"momentum_8bit": True}, **kw)
     assert explicit(p) < p.numel() * 4
+
+
+@pytest.mark.parametrize(
+    "shape, dtype, env, quantized",
+    [
+        ((1024, 1024), torch.float32, {}, True),
+        ((1024, 1000), torch.float32, {}, False),
+        ((1024, 1024), torch.bfloat16, {}, False),
+        ((1024, 1024), torch.bfloat16, {"UNSLOTH_BF16_STOCHASTIC_ROUNDING": "0"}, True),
+        ((1024, 1024), torch.float32, {"UNSLOTH_MUON_FSDP2_OWNER": "0"}, False),
+        ((8, 256, 512), torch.float32, {"UNSLOTH_MUON_FSDP2_OWNER": "0"}, True),
+        ((8, 256, 512), torch.bfloat16, {}, False),
+    ],
+)
+def test_sharded_8bit_pricing_matches_eligibility(
+    tmp_path, gpu, monkeypatch, shape, dtype, env, quantized
+):
+    spec = importlib.util.spec_from_file_location(
+        "_muon8_default_state_size_eligible", os.path.join(_OPT, "state_size.py")
+    )
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    monkeypatch.setattr(S._sibling("muon"), "_on_gpu", lambda p: True)
+    for key in ("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "UNSLOTH_MUON_FSDP2_OWNER"):
+        monkeypatch.delenv(key, raising = False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    model = _Tiny()
+    p = torch.nn.Parameter(torch.zeros(shape, dtype = dtype))
+    for kw in ({"world": 4}, {"sharded": True}):
+        cost = S.state_bytes_fn("muon", model, options = {"momentum_8bit": True}, **kw)(p)
+        full = S.state_bytes_fn("muon", model, options = {"momentum_8bit": False}, **kw)(p)
+        assert (cost < full) == quantized, (kw, cost, full)

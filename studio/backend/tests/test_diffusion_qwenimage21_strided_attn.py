@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 strided cuDNN attention (``diffusion_qwenimage21_attn``): the pin marker, which dispatch calls take
-the strided call, the INT8 route's declined calls, the install (switch, probe, backends), a compiled call with no
-graph break, and on CUDA the bitwise match with diffusers' contiguous ``_native_cudnn`` call."""
-
 from __future__ import annotations
 
 import copy
@@ -44,7 +40,6 @@ def _native(q, k, v):
 
 @pytest.fixture
 def strided(monkeypatch):
-    """CPU tensors count as probed-card tensors; the strided call records and returns native attention."""
     calls = []
     monkeypatch.setattr(Q, "_on_card", lambda x, backend: True)
 
@@ -65,7 +60,7 @@ def _qkv(
 ):
     g = torch.Generator().manual_seed(0)
     sk = sq if sk is None else sk
-    # the processor's layout: query unflattened from the projection row, key / value as the cached concatenation
+    # The processor's layout: query unflattened from the projection row.
     q = torch.randn(1, sq, heads * head_dim, generator = g).to(dtype).unflatten(-1, (heads, head_dim))
     k = torch.randn(1, sk, heads, head_dim, generator = g).to(dtype)
     v = torch.randn(1, sk, heads, head_dim, generator = g).to(dtype)
@@ -78,7 +73,6 @@ def test_marker_reads_as_cudnn_and_survives_copies():
     assert m.name == "_NATIVE_CUDNN" and m.cards == frozenset({0, 1})
     for other in (copy.deepcopy(m), pickle.loads(pickle.dumps(m))):
         assert type(other) is Q.StridedCudnn and other.cards == m.cards and other == "_native_cudnn"
-    # diffusers' dispatch, which the declined calls reach, resolves it to its cuDNN backend
     assert (
         attention_dispatch.AttentionBackendName(m)
         is attention_dispatch.AttentionBackendName._NATIVE_CUDNN
@@ -161,7 +155,6 @@ def test_dispatch_sends_plain_calls_strided(strided, monkeypatch):
     assert strided[0][2] == q.stride()
     mask = torch.ones(1, 1, q.shape[1], k.shape[1], dtype = torch.bool)
     assert D.routed_dispatch_attention_fn(q, k, v, attn_mask = mask, backend = m) == "orig"
-    # any other backend passes through untouched
     assert D.routed_dispatch_attention_fn(q, k, v, backend = "_native_cudnn") == "orig"
     assert D.routed_dispatch_attention_fn(q, k, v, backend = None) == "orig"
     assert len(strided) == 1 and original == [m, "_native_cudnn", None]
@@ -176,7 +169,6 @@ def test_int8_route_declined_call_runs_strided(strided, monkeypatch):
     q, k, v = _qkv()
     out = D.routed_dispatch_attention_fn(q, k, v, backend = route)
     assert len(strided) == 1 and torch.equal(out, _native(q, k, v))
-    # the race times the incumbent the way the processor runs it
     assert Q.maybe_strided(route.incumbent, (q, k, v), {"backend": route.incumbent}) is not None
 
 
@@ -204,9 +196,6 @@ def test_compiled_call_has_no_graph_break(strided):
     finally:
         torch._dynamo.reset()
     assert len(graphs) == 1 and torch.equal(out, _native(q, k, v).flatten(2, 3) * 2)
-
-
-# ----------------------------------------------------------------------------------------- install on a tiny DiT
 
 
 def _tiny_qwen21():
@@ -265,7 +254,7 @@ def test_install_swaps_only_cudnn_pins(monkeypatch):
     marks = _backends(model)
     assert all(isinstance(b, Q.StridedCudnn) and b.cards == frozenset({0}) for b in marks)
     assert seen and all(s == (0, 2, 16) for s in seen)
-    # idempotent, and a re-pin through diffusers drops the marker until the next install
+    # A re-pin through diffusers drops the marker until the next install.
     assert Q.install(pipe, "_native_cudnn", _TARGET) == 2
     model.set_attention_backend("_native_cudnn")
     assert not any(isinstance(b, Q.StridedCudnn) for b in _backends(model))
@@ -290,8 +279,6 @@ def test_install_skips_rocm(monkeypatch):
 
 
 def test_real_processor_decode_call_takes_the_strided_path(monkeypatch, strided):
-    """The stock processor's decode call (no segments, no mask) reaches the strided call with the marker, and its
-    output equals the same processor on the native backend."""
     tq, model = _tiny_qwen21()
     _fake_card(monkeypatch)
     _pin(model, "_native_cudnn")
@@ -299,7 +286,10 @@ def test_real_processor_decode_call_takes_the_strided_path(monkeypatch, strided)
         D.install_dispatch_route
     )  # patched to a no-op by _fake_card; point the module at the wrapper ourselves
     monkeypatch.setattr(tq, "dispatch_attention_fn", D.routed_dispatch_attention_fn)
-    monkeypatch.setitem(D._STATE, "original", attention_dispatch.dispatch_attention_fn)
+    # Use diffusers' own function: an earlier D.install routed the global, so the wrapper would recurse.
+    original = D.original_dispatch()
+    assert original is not None and not getattr(original, "_unsloth_int8_dispatch", False)
+    monkeypatch.setitem(D._STATE, "original", original)
     Q.install(types.SimpleNamespace(transformer = model), "_native_cudnn", _TARGET)
     attn = next(m for m in model.modules() if type(m).__name__ == "QwenImage21Attention")
     x = torch.randn(1, 12, attn.inner_dim, generator = torch.Generator().manual_seed(3)).to(
@@ -314,7 +304,6 @@ def test_real_processor_decode_call_takes_the_strided_path(monkeypatch, strided)
 
 
 def _apply_with_hooks(monkeypatch, backend, nvidia):
-    """Runs the real ``_apply_attention_backend`` on a fake DiT and records each strided install it calls."""
     from core.inference import diffusion_attention as A
     from core.inference import diffusion_flux3_attn as F3
 
@@ -347,9 +336,6 @@ def test_attention_hook_skips_other_pins(monkeypatch, backend, nvidia):
     assert engaged == backend and pinned == [backend] and installs == []
 
 
-# ----------------------------------------------------------------------------------------------------- CUDA
-
-
 needs_cuda = pytest.mark.skipif(
     not torch.cuda.is_available() or getattr(torch.version, "hip", None) is not None,
     reason = "needs an NVIDIA CUDA device",
@@ -374,6 +360,6 @@ def test_strided_equals_diffusers_cudnn_bitwise(sq, sk):
     ref = attention_dispatch._native_cudnn_attention(q, k, v)
     got = Q.strided_cudnn_attention(q, k, v)
     assert torch.equal(ref, got) and torch.equal(ref.flatten(2, 3), got.flatten(2, 3))
-    # no output copy: a contiguous [B, S, H, D] output makes the processor's flatten a view
+    # A contiguous [B, S, H, D] output makes the processor's flatten a view, not a copy.
     flat = got.flatten(2, 3)
     assert got.is_contiguous() and flat.data_ptr() == got.data_ptr() and flat._base is not None

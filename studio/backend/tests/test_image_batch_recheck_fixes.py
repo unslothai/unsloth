@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image batching recheck: verdict card, measured load, and seeded sizes through OOM backoff and the race."""
-
 from __future__ import annotations
 
 import sys
@@ -114,6 +112,27 @@ def test_the_sdxl_seeded_allowance_holds_only_for_its_load(no_local_verdicts):
     )
 
 
+def test_the_sdxl_seeded_allowance_holds_only_at_its_measured_size(no_local_verdicts, monkeypatch):
+    from core.inference import diffusion as D
+    from core.inference import diffusion_batch_race
+
+    state = _state("sdxl", L4, memory_mode = "low_vram")
+    # Wins here are neighbour-exact, not bit-exact; only size 2 has a seeded verdict.
+    monkeypatch.setattr(diffusion_batch_race, "seeded_join_ok", lambda verdict: False)
+    won = {"promoted": True, "neighbour_exact": True, "path": "eager"}
+    monkeypatch.setattr(D, "_measured_sizes", lambda *a, **k: {2: won, 3: won, 4: won})
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    backend._state = state
+    monkeypatch.setattr(backend, "coalesce_batch_sizes", lambda *a, **k: frozenset({2, 3, 4}))
+    assert backend.coalesce_seeded_sizes(1024, 1024, None, 1) == frozenset({2})
+    assert not backend.coalesce_seeded_ok(1024, 1024, None, 1)
+    monkeypatch.setattr(backend, "coalesce_batch_sizes", lambda *a, **k: frozenset({2}))
+    assert backend.coalesce_seeded_ok(1024, 1024, None, 1)
+    assert quality.seeded_quality_ok(state, "eager", 2)
+    assert not quality.seeded_quality_ok(state, "eager", 3)
+    assert not quality.seeded_quality_ok(state, "eager", 4)
+
+
 def test_anima_row_fusion_reads_the_serving_load(monkeypatch, no_local_verdicts):
     from core.inference import diffusion_minimax_h3_image_batch_race as h3_race
 
@@ -183,9 +202,6 @@ def test_an_h3_verdict_never_serves_a_load_with_active_adapters(monkeypatch):
     assert h3r.measured_size(state.pipe, 1024, 1024, 20, 3) == 3
 
 
-# ------------------------------------------------------------------ seeded rows through OOM backoff and the race
-
-
 def _backend_tests():
     import sys
     from pathlib import Path
@@ -197,12 +213,12 @@ def _backend_tests():
 
 
 @pytest.fixture
-def zimage(monkeypatch, tmp_path):
-    """A loaded fake Z-Image backend whose pipe OOMs above two images in one forward."""
+def zimage(monkeypatch, tmp_path, safe_torch_swap):
+    """The fake pipe OOMs above two images in one forward."""
     from contextlib import contextmanager
 
     tests = _backend_tests()
-    with contextmanager(tests.fake_runtime.__wrapped__)(monkeypatch):
+    with contextmanager(tests.fake_runtime.__wrapped__)(monkeypatch, safe_torch_swap):
         backend = tests._load_zimage_backend(tmp_path)
         pipe = tests._CountingPipe(max_images = 2)
         object.__setattr__(backend._state, "pipe", pipe)
@@ -321,7 +337,7 @@ def test_a_seeded_request_with_a_sampler_override_renders_alone(studio):
         [bob] = [c for c in backend.calls if 22 in (c["seeds"] or [c["seed"]])]
         return bob
 
-    # The race's own default sampler: the seeded verdict applies and bob joins at size 2.
+    # The seeded verdict applies only to the race's default sampler.
     assert run()["prompts"] == ["alice prompt", "bob prompt"]
     for override in ({"sampler": "euler"}, {"schedule_type": "karras"}):
         assert run(**override)["prompts"] is None, override

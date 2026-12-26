@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AdamWBF16 under UNSLOTH_OFFLOAD_OPTIMIZER_STATE steps a weight over the chunk cap in element ranges.
-
-Each range draws the weight's own stochastic rounding stream from its element offset, so the ranged
-step is bitwise identical to the whole-weight step, and the first step builds the FP32 moments on
-the host instead of holding the whole weight's state on the device."""
-
 import importlib.util
 import os
 
@@ -21,8 +15,7 @@ needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
 
 def _load(relative, name):
-    # Loaded by path under the package name: the offloader treats unsloth.optimizers.* steps as
-    # chunk-safe, and nothing else of the unsloth package is imported.
+    # Loaded under the package name: the offloader treats unsloth.optimizers.* steps as chunk-safe.
     if name not in _MODULES:
         spec = importlib.util.spec_from_file_location(name, os.path.join(_ROOT, *relative))
         module = importlib.util.module_from_spec(spec)
@@ -41,7 +34,7 @@ def _bf16():
     return _load(("unsloth", "optimizers", "bf16_adamw.py"), "unsloth.optimizers._tiles_bf16_adamw")
 
 
-# The first weight is not a multiple of any range size below: its last range is ragged.
+# The first weight is not a multiple of any range size: its last range is ragged.
 _SHAPES = [(8000, 513), (512, 256), (256,)]
 _CPU_SHAPES = [(1000, 129), (64, 32), (16,)]
 
@@ -94,8 +87,7 @@ def test_adamwbf16_declares_a_tileable_step():
 
 @pytest.mark.parametrize("bounds", [[1 << 16], [1000, 1 << 16], [1 << 12, 1 << 14, 100000]])
 def test_cpu_ranges_match_the_whole_weight(bounds):
-    # The offloader ranges CUDA weights only; its range machinery is device-neutral, so drive it on
-    # CPU to check the views, their offsets and the per-range step / seed copies bit for bit.
+    # The offloader ranges only CUDA weights; its range code is device-neutral, so drive it on CPU.
     offload, bf16 = _offload(), _bf16()
     ref_params, got_params = _params("cpu", _CPU_SHAPES), _params("cpu", _CPU_SHAPES)
     ref = bf16.AdamWBF16(ref_params, lr = 1e-2, weight_decay = 0.01, seed = 11)
@@ -109,9 +101,8 @@ def test_cpu_ranges_match_the_whole_weight(bounds):
                 p.grad = g
         ref.step()
         if step == 0:
-            # CPU weights keep the plain first-step state; CUDA ones get host buffers (below).
             offloader._initialize_on_host(got)
-            # As offload() records host state that belongs to a device (here the host itself).
+            # Mimic offload() recording host state that belongs to a device.
             for key in ("exp_avg", "exp_avg_sq"):
                 offloader.buffers[(got_params[0], key)] = got.state[got_params[0]][key]
                 offloader.offloaded[(got_params[0], key)] = torch.device("cpu")
@@ -206,10 +197,9 @@ def test_ranged_steps_stage_no_more_than_the_cap(monkeypatch):
     pytest.importorskip("triton")
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", "1")
     cap = 16 << 20
-    whole_state = 8 * 8000 * 513  # 32.8 MB of FP32 moments for the first weight alone
+    whole_state = 8 * 8000 * 513
     _, _, offloader, peaks = _run(3, offload = True, cap = cap)
     assert offloader.tiled_steps == 3
-    # The first step included: its moments are built on the host, not on the device.
     assert max(peaks) <= cap + (4 << 20), [p >> 20 for p in peaks]
     assert max(peaks) < whole_state
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE", "0")

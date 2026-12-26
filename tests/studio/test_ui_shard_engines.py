@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Each Chat UI shard installs exactly the engines its steps drive, checked in both directions."""
 
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ def _shards() -> list[dict]:
 
 
 def _engines_driven_by(shard: str) -> set[str]:
-    """Excludes the install step, which would make every shard trivially consistent with itself."""
+    """Excludes the install step, which would make every shard trivially consistent."""
     driven: set[str] = set()
     for step in _doc()["jobs"]["ui-smoke"]["steps"]:
         run = step.get("run") or ""
@@ -56,7 +55,6 @@ def test_every_shard_declares_engines_and_a_key() -> None:
 
 
 def test_the_engine_key_distinguishes_the_engine_set() -> None:
-    """Different engine sets need different cache keys, or a smaller saved set restores as a cache hit."""
     by_key: dict[str, set[str]] = {}
     for cell in _shards():
         by_key.setdefault(cell["engine_key"], set()).add(cell["engines"])
@@ -93,7 +91,6 @@ def test_shard_installs_nothing_it_never_drives(cell: dict) -> None:
 
 
 def test_the_detector_sees_the_cross_browser_steps() -> None:
-    """Otherwise both directions above pass by finding nothing driven anywhere."""
     chat = _engines_driven_by("chat")
     assert {"firefox", "webkit"} <= chat, (
         f"the chat shard drives {sorted(chat)}; it runs Cross-browser permission "

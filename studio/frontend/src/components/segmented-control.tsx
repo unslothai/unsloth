@@ -18,7 +18,7 @@ interface SegmentedControlOption<T extends string> {
 
 const HIDDEN = { display: "none" } as const;
 
-/** Pieces in the order segmented-pill-slide reads them: shadow, start cap, strip, end cap. */
+/** Order segmented-pill-slide reads: shadow, start cap, strip, end cap. */
 const SLIDE_PIECES = [
   "left-0 origin-left rounded-full",
   "left-0 rounded-l-full",
@@ -26,10 +26,7 @@ const SLIDE_PIECES = [
   "right-0 rounded-r-full",
 ];
 
-/**
- * Render the pill only inside the active (relative) segment with a control-unique group id; the
- * track must isolate (.hub-tab-toggle does) and segments must not, or the pill covers labels
- */
+/** Render only in the active relative segment; group is per control; only the track isolates. */
 export function SegmentedPill({
   group,
   className,
@@ -51,7 +48,6 @@ export function SegmentedPill({
         className,
       )}
     >
-      {/* Shown only while sliding between segments of different widths. */}
       {SLIDE_PIECES.map((piece) => (
         <span
           key={piece}

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A plain transformers model loaded after FastLanguageModel in the same process runs the stock forwards."""
-
 import inspect
 import json
 import subprocess

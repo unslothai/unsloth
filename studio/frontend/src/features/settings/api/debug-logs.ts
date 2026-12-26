@@ -144,8 +144,7 @@ function failureForStatus(status: number): LogExportFailure {
   return "failed";
 }
 
-// Anchored at the start: other errors embed this phrase (a filename, raw stderr), which would turn
-// a disk-full error into a "forbidden" toast.
+// Anchored: other errors embed this phrase and must not read as forbidden.
 const DESKTOP_STATUS_PATTERN = /^Download failed with status (\d{3})\./;
 
 // Must match LOGIN_REQUIRED in native_file_dialogs.rs.
@@ -182,13 +181,11 @@ export function logArchiveFilename(now: Date = new Date()): string {
   return `unsloth-logs-${day}-${time}.zip`;
 }
 
-/** Returns the saved path on desktop; null in a browser, which alone knows its downloads. */
 export async function exportAllLogs(): Promise<string | null> {
   const filename = logArchiveFilename();
 
   if (isTauri) {
-    // Tauri maps camelCase to snake_case, so `filename` is one word. `uiToken` is the multi-account
-    // fallback; the command pins host, port and path so it reaches nothing the tab could not.
+    // One word, `filename`: Tauri maps camelCase args to snake_case.
     const { invoke } = await import("@tauri-apps/api/core");
     const run = (uiToken: string | null) =>
       invoke<string>("download_logs_to_downloads", {
@@ -200,9 +197,7 @@ export async function exportAllLogs(): Promise<string | null> {
     try {
       return await run(getAuthToken());
     } catch (error) {
-      // Rust uses the token once, so it cannot retry a 401 by refreshing as authFetch does and an
-      // idle desktop would fail holding a good refresh token; refresh only on a 401, so a spare
-      // refresh never rotates the pair for nothing.
+      // Rust cannot refresh on a 401; refresh only then, to avoid needless token rotation.
       if (desktopExportStatus(error) !== 401) throw desktopExportError(error);
       try {
         if (!(await refreshSession())) throw error;
@@ -228,10 +223,7 @@ export async function exportAllLogs(): Promise<string | null> {
   return null;
 }
 
-/**
- * Reveal the backend's logRoot (it honors UNSLOTH_STUDIO_HOME); open_logs_dir hard-codes
- * ~/.unsloth/studio/logs and is only the fallback. Desktop only.
- */
+/** Reveals logRoot; the open_logs_dir fallback ignores UNSLOTH_STUDIO_HOME. Desktop only. */
 export async function openLogsFolder(
   logRoot?: string | null,
   selectedRealpath?: string | null,
@@ -250,14 +242,12 @@ function parentDirectory(path: string): string | null {
   const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   if (separator < 0) return null;
   const parent = path.slice(0, separator);
-  // Keep the separator for "" (Unix root) and "C:" (current dir on drive C:, not the C:\ root).
   if (parent === "" || /^[A-Za-z]:$/.test(parent)) {
     return path.slice(0, separator + 1);
   }
   return parent;
 }
 
-/** Open the folder the archive was saved into, not openLogsFolder, which opens the logs dir. */
 export async function revealSavedArchive(savedPath: string): Promise<void> {
   if (!isTauri) return;
   const directory = parentDirectory(savedPath);

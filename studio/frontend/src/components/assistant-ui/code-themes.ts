@@ -5,7 +5,6 @@ import oneDarkPro from "@shikijs/themes/one-dark-pro";
 import oneLight from "@shikijs/themes/one-light";
 import type { ThemeRegistrationAny } from "shiki";
 
-// Only the background is overridden, so blocks blend into the `--code-block` surface.
 const withTransparentBg = (theme: ThemeRegistrationAny): ThemeRegistrationAny => ({
   ...theme,
   bg: "transparent",

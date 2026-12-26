@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import os
 import types
 import typing
 
@@ -12,11 +13,17 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from core.training.low_precision import LORA_BASE_PRECISION_LOAD_KWARGS, low_precision_module_counts
+from core.training.low_precision import (
+    LORA_BASE_PRECISION_ENV,
+    LORA_BASE_PRECISION_LOAD_KWARGS,
+    low_precision_module_counts,
+)
 from core.training.training import _build_training_worker_config
 from models.training import TrainingStartRequest
 
-PRECISIONS = ["fp8", "fp8_block", "fp8_lora", "nvfp4", "mxfp4"]
+from ._stub_unsloth import stubbed_unsloth
+
+PRECISIONS = ["fp8", "fp8_block", "fp8_block_experts", "fp8_lora", "nvfp4", "mxfp4"]
 SCHEMES = ["int4", "int8", "int8-int4", "fp8-int4", "fp8-fp8", "nvfp4", "mxfp8", "cactus"]
 
 
@@ -37,6 +44,10 @@ def test_every_precision_has_load_arguments():
     assert set(typing.get_args(literal)) == {"default", *LORA_BASE_PRECISION_LOAD_KWARGS}
     assert LORA_BASE_PRECISION_LOAD_KWARGS["fp8"] == {"load_in_4bit": False, "load_in_fp8": True}
     assert LORA_BASE_PRECISION_LOAD_KWARGS["fp8_block"] == {
+        "load_in_4bit": False,
+        "load_in_fp8": "block",
+    }
+    assert LORA_BASE_PRECISION_LOAD_KWARGS["fp8_block_experts"] == {
         "load_in_4bit": False,
         "load_in_fp8": "block",
     }
@@ -188,7 +199,8 @@ def test_platform_check_skips_default_requests(platform):
 
 
 def _trainer(precision = "default", qat = None):
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     t = UnslothTrainer.__new__(UnslothTrainer)
     t.lora_base_precision = precision
@@ -196,12 +208,43 @@ def _trainer(precision = "default", qat = None):
     return t
 
 
+def _zoo_formats(monkeypatch, formats):
+    from core.training import low_precision
+    monkeypatch.setattr(low_precision, "_zoo_expert_formats", lambda: formats)
+
+
 @pytest.mark.parametrize("precision", PRECISIONS)
-def test_trainer_load_arguments(precision):
+def test_trainer_load_arguments(precision, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
+    _zoo_formats(monkeypatch, ("nvfp4", "mxfp4", "nf4", "fp8_block"))
     kwargs = _trainer(precision)._precision_load_kwargs(True, False)
     assert kwargs == LORA_BASE_PRECISION_LOAD_KWARGS[precision]
     with pytest.raises(ValueError, match = "Full Finetuning"):
         _trainer(precision)._precision_load_kwargs(False, True)
+
+
+@pytest.mark.parametrize("precision", ["default", *PRECISIONS])
+def test_block_fp8_experts_only_when_chosen(precision, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
+    _zoo_formats(monkeypatch, ("nvfp4", "mxfp4", "nf4", "fp8_block"))
+    _trainer(precision)._precision_load_kwargs(False, False)
+    expected = "fp8_block" if precision == "fp8_block_experts" else None
+    assert os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE") == expected
+    assert set(LORA_BASE_PRECISION_ENV) == {"fp8_block_experts"}
+
+
+def test_block_fp8_experts_refused_on_an_older_zoo(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
+    _zoo_formats(monkeypatch, ("nvfp4", "mxfp4", "nf4"))
+    with pytest.raises(RuntimeError, match = "newer unsloth_zoo"):
+        _trainer("fp8_block_experts")._precision_load_kwargs(False, False)
+    assert "UNSLOTH_MOE_EXPERTS_QUANTIZE" not in os.environ
+
+
+def test_server_env_choice_survives_other_precisions(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", "nvfp4")
+    _trainer("fp8")._precision_load_kwargs(False, False)
+    assert os.environ["UNSLOTH_MOE_EXPERTS_QUANTIZE"] == "nvfp4"
 
 
 def test_trainer_load_arguments_default_and_qat():
@@ -224,7 +267,8 @@ def test_trainer_refuses_loaders_without_the_option():
 
 
 def test_text_and_vision_loaders_pass_them():
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     load = inspect.getsource(UnslothTrainer.load_model)
     for loader in ("FastVisionModel.from_pretrained(", "FastLanguageModel.from_pretrained(\n"):

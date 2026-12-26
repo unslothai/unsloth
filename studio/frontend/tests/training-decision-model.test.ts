@@ -769,6 +769,47 @@ test("a Clef run keeps QLoRA, sends 4-bit and the recipe's context, and has no c
   assert.equal(lora.load_in_4bit, false);
 });
 
+test("Clef and LLM decision runs show and send the context length; Laya keeps 1024", async () => {
+  const { trainingTakesContextLength } = await import(
+    "../src/features/training/lib/training-methods.ts"
+  );
+  assert.equal(trainingTakesContextLength("decision", "clef"), true);
+  assert.equal(trainingTakesContextLength("decision", "llm"), true);
+  assert.equal(trainingTakesContextLength("decision", "laya"), false);
+  assert.equal(trainingTakesContextLength("decision", null), false);
+  assert.equal(trainingTakesContextLength("vision", null), true);
+
+  const params = readFileSync(
+    new URL(
+      "../src/features/studio/sections/params-section.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    params,
+    /showContextLength: trainingTakesContextLength\(\s*state\.modelType,\s*state\.decisionLayout,?\s*\)/,
+  );
+  assert.match(
+    params,
+    /\{store\.showContextLength && \(\s*<div[^>]*>\s*<span[^>]*>\s*\{t\("studio\.params\.contextLength"\)\}/,
+  );
+
+  useTrainingConfigStore.getState().reset();
+  await selectClef();
+  useTrainingConfigStore.getState().setContextLength(16384);
+  const clef = buildTrainingStartPayload(
+    useTrainingConfigStore.getState(),
+    null,
+  );
+  assert.equal(clef.max_seq_length, 16384);
+  const laya = buildTrainingStartPayload(
+    { ...useTrainingConfigStore.getState(), decisionLayout: "laya" },
+    null,
+  );
+  assert.equal(laya.max_seq_length, 1024);
+});
+
 test("a fresh Clef pick from full fine-tuning starts as QLoRA, a Laya pick as LoRA", async () => {
   useTrainingConfigStore.getState().reset();
   useTrainingConfigStore.setState({ trainingMethod: "full" });

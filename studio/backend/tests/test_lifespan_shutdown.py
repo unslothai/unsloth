@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for run_lifespan_shutdown: a dead default executor (the
-abrupt-shutdown teardown race) must not abort the remaining cleanup. The helper
-is dependency-injected, so these need only structlog."""
-
 import asyncio
 import contextvars
 import types
@@ -40,8 +36,7 @@ def test_run_lifespan_shutdown_survives_dead_default_executor():
 
 
 def test_run_lifespan_shutdown_survives_shutdown_default_executor():
-    """Production path: loop.shutdown_default_executor() makes run_in_executor raise
-    'Executor shutdown has been called'; the helper must still recover inline."""
+    """shutdown_default_executor() makes run_in_executor raise; the helper must recover inline."""
     term_box, terminate = _counter()
     clear_box, clear = _counter()
     hw = types.SimpleNamespace(DEVICE = "cuda:0")
@@ -58,7 +53,6 @@ def test_run_lifespan_shutdown_survives_shutdown_default_executor():
 
 
 def test_run_lifespan_shutdown_normal_path():
-    """Healthy executor: each step runs exactly once."""
     term_box, terminate = _counter()
     clear_box, clear = _counter()
     hw = types.SimpleNamespace(DEVICE = "cuda:0")
@@ -71,7 +65,6 @@ def test_run_lifespan_shutdown_normal_path():
 
 
 def test_run_lifespan_shutdown_swallows_terminate_errors():
-    """A terminate failure must not block later cleanup."""
     clear_box, clear = _counter()
     hw = types.SimpleNamespace(DEVICE = "cuda:0")
 
@@ -85,7 +78,6 @@ def test_run_lifespan_shutdown_swallows_terminate_errors():
 
 
 def test_run_lifespan_shutdown_swallows_clear_errors():
-    """A clear failure must not raise out of shutdown."""
     term_box, terminate = _counter()
     hw = types.SimpleNamespace(DEVICE = "cuda:0")
 
@@ -99,7 +91,6 @@ def test_run_lifespan_shutdown_swallows_clear_errors():
 
 
 def test_run_lifespan_shutdown_does_not_retry_body_runtime_error():
-    """A body-side RuntimeError (healthy executor) must run terminate once, not retry inline."""
     term_box, _ = _counter()
     clear_box, clear = _counter()
     hw = types.SimpleNamespace(DEVICE = "cuda:0")
@@ -116,7 +107,7 @@ def test_run_lifespan_shutdown_does_not_retry_body_runtime_error():
 
 
 def test_run_lifespan_shutdown_preserves_contextvars():
-    """terminate runs in a copy of the caller's context (parity with asyncio.to_thread)."""
+    """Like asyncio.to_thread, terminate runs in a copy of the caller's context."""
     cv = contextvars.ContextVar("unsloth_test_cv")
     cv.set("bound-value")
     seen = []

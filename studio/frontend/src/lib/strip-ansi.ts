@@ -57,12 +57,12 @@ function consumeStringControl(
       if (cursor + 1 < text.length && text.charCodeAt(cursor + 1) === 0x5c) {
         return cursor + 2;
       }
-      // Preserve a new escape introducer so the outer scanner can consume it.
+      // Leave the new ESC for the outer scanner.
       break;
     }
     cursor += 1;
   }
-  // Unterminated string controls are intentionally hidden while streaming.
+  // Unterminated string controls stay hidden while streaming.
   return cursor;
 }
 
@@ -74,7 +74,7 @@ function consumeCsi(text: string, afterIntro: number): number {
   ) {
     cursor += 1;
   }
-  // An aborted CSI leaves the cursor on the offending byte so the next sequence is not swallowed.
+  // An aborted CSI stops at the bad byte so the next sequence survives.
   if (cursor < text.length && isCsiFinal(text.charCodeAt(cursor))) {
     cursor += 1;
   }
@@ -120,7 +120,6 @@ export function stripAnsi(text: string): string {
       continue;
     }
     if (code !== ESC) {
-      // Hand scan short plain runs; a regex call costs more than a few compares.
       let stop = index + 1;
       const limit = Math.min(text.length, index + 32);
       while (stop < limit && !isSpecial(text.charCodeAt(stop))) {
@@ -188,7 +187,6 @@ export function tailToolOutput(text: string): ToolOutputTail {
   let visible = text;
   let hiddenLines = 0;
   let hiddenChars = 0;
-  // The TAIL_LINES-th newline from the end starts the kept lines; no split of the whole text.
   let cut = text.length;
   let found = 0;
   while (found < TAIL_LINES) {
@@ -213,7 +211,7 @@ export function tailToolOutput(text: string): ToolOutputTail {
   return { visible, hiddenLines, hiddenChars };
 }
 
-/** A replacer sees values after toJSON, so Dates still serialize; pre-walking flattened them to {}. */
+/** A replacer runs after toJSON, so Dates still serialize. */
 function stripAnsiReplacer(_key: string, value: unknown): unknown {
   if (typeof value === "string") {
     return stripAnsi(value);
@@ -231,7 +229,7 @@ function stripAnsiReplacer(_key: string, value: unknown): unknown {
     return value;
   }
 
-  // A stripped key can collide with another; keep every field rather than dropping one.
+  // A stripped key can collide; keep every field.
   const plainKeys = new Set(
     entries
       .filter(({ key, cleanedKey }) => key === cleanedKey)

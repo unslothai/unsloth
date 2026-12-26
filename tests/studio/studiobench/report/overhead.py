@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Overhead is regressed against rung size; a level whose overhead grows with length is disqualified."""
-
 from __future__ import annotations
 
 import math
@@ -11,7 +9,7 @@ from typing import Any, Mapping
 
 from ..scoring.schema import Measure
 
-# Allowed overhead growth across the ladder; some growth is unavoidable as the DOM grows.
+# Some overhead growth is unavoidable as the DOM grows.
 MAX_OVERHEAD_GROWTH_RATIO = 1.5
 
 MIN_ABSOLUTE_GROWTH_MS = 1.0
@@ -19,8 +17,6 @@ MIN_ABSOLUTE_GROWTH_MS = 1.0
 
 @dataclass
 class OverheadVerdict:
-    """One instrument level, judged on whether its cost tracks the treatment."""
-
     level: int
     instrument: str
     disqualified: bool
@@ -63,7 +59,7 @@ def overhead_growth_gate(
     max_ratio: float = MAX_OVERHEAD_GROWTH_RATIO,
     min_absolute_growth_ms: float = MIN_ABSOLUTE_GROWTH_MS,
 ) -> OverheadVerdict:
-    """Needs both the ratio and the absolute growth over threshold; either alone is a false positive."""
+    """Disqualify only on both ratio and absolute growth; either alone is a false positive."""
 
     readings = {int(rung): m for rung, m in by_rung.items() if m.has_reading}
     verdict = OverheadVerdict(
@@ -149,7 +145,7 @@ def render_overhead_section(verdicts: list[OverheadVerdict]) -> str:
 
 
 def log_growth_slope(by_rung: Mapping[int, Measure]) -> float | None:
-    """Log-token slope catches mid-ladder spikes that a two-ended growth ratio cannot see."""
+    """A log-token slope catches mid-ladder spikes a two-ended ratio misses."""
 
     points = [
         (math.log(float(rung)), float(m.value))

@@ -239,3 +239,45 @@ def test_a_queued_error_wins_over_the_exit_line(training_backend):
     training_backend._pump_loop()
 
     assert training_backend._progress.error == "CUDA out of memory"
+
+
+def _sample_spawn_and_exit(monkeypatch, backend, spawn_counters, exit_counters):
+    from utils import worker_exit_cause
+
+    samples = iter([spawn_counters, exit_counters])
+    monkeypatch.setattr(worker_exit_cause.sys, "platform", "linux")
+    monkeypatch.setattr(worker_exit_cause, "oom_kill_counters", lambda: next(samples))
+    monkeypatch.setattr(worker_exit_cause, "read_kernel_log", lambda start: [])
+    monkeypatch.setattr(
+        worker_exit_cause, "host_ram_summary", lambda: "0.2 GiB available of 15.5 GiB now"
+    )
+    backend._capture_exit_cause_baseline({"resolved_gpu_ids": [0]})
+
+
+def test_the_pump_names_a_host_oom_kill(training_backend, monkeypatch):
+    _sample_spawn_and_exit(monkeypatch, training_backend, {"v2:oom_kill": 0}, {"v2:oom_kill": 1})
+    training_backend._stderr_capture = None
+    training_backend._proc = _DeadProc(-9)
+    training_backend._event_queue = _EmptyQueue()
+    training_backend._progress.is_training = True
+
+    training_backend._pump_loop()
+
+    error = training_backend._progress.error
+    assert error.startswith("Training process exited unexpectedly (pid=356, exitcode=-9). ")
+    assert "The OS killed training because it ran out of memory" in error
+    assert "0.2 GiB available of 15.5 GiB now" in error
+
+
+def test_the_pump_message_is_unchanged_without_evidence(training_backend, monkeypatch):
+    _sample_spawn_and_exit(monkeypatch, training_backend, {"v2:oom_kill": 3}, {"v2:oom_kill": 3})
+    training_backend._stderr_capture = None
+    training_backend._proc = _DeadProc(-9)
+    training_backend._event_queue = _EmptyQueue()
+    training_backend._progress.is_training = True
+
+    training_backend._pump_loop()
+
+    assert training_backend._progress.error == (
+        "Training process exited unexpectedly (pid=356, exitcode=-9)"
+    )

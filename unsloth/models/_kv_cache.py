@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A transformers StaticCache whose full-attention layers grow by power-of-two buckets.
-
-Within a bucket tensors keep shape and address (graph/compile friendly); growth is eager between buckets. The growth
-check reads only the host counter `cumulative_length_int`, never the device."""
+"""StaticCache layers that grow by power-of-two buckets; tensors keep shape and address within a bucket."""
 
 import inspect
 import os
@@ -36,7 +33,6 @@ __all__ = [
 
 
 def enabled():
-    # On by default; UNSLOTH_GROWABLE_KV=0 keeps transformers' full-length StaticCache.
     return _StaticLayer is not None and os.environ.get("UNSLOTH_GROWABLE_KV", "1") != "0"
 
 
@@ -48,14 +44,12 @@ def _min_slots():
 
 
 def bucket(needed, limit):
-    """Smallest power of two >= needed (and >= the minimum), clamped to `limit`."""
     size = max(_min_slots(), 1 << max(int(needed) - 1, 0).bit_length())
     return min(size, int(limit)) if limit else size
 
 
 class _Group:
-    """Shared by the growable layers of one cache: they grow together, and graphs key on the epoch. Members are
-    weak references: a strong layer -> group -> layer cycle kept a released cache's KV alive until a gc pass."""
+    """Members are weak references: a strong layer/group cycle keeps a released cache's KV alive until gc."""
 
     __slots__ = ("members", "epoch", "__weakref__")
 
@@ -67,8 +61,6 @@ class _Group:
 if _StaticLayer is not None:
 
     class GrowableLayer(_StaticLayer):
-        """A transformers StaticLayer that allocates `capacity` slots (a bucket) instead of `max_cache_len`."""
-
         def __init__(
             self,
             max_cache_len,
@@ -81,7 +73,7 @@ if _StaticLayer is not None:
             self.group.members.append(weakref.ref(self))
 
         def _plan(self, q_len):
-            """Grows the group if short; not during capture (the copy would only be recorded)."""
+            """No growth during graph capture: the copy would only be recorded."""
             needed = self.cumulative_length_int + int(q_len)
             if (self.capacity is None or needed > self.capacity) and not _frozen():
                 _grow_group(self.group, bucket(needed, max(int(self.max_cache_len), needed)))
@@ -161,7 +153,7 @@ def _frozen():
 
 
 class frozen:
-    """No growth while active (decode graph captures): steps use the capacity reserved before them."""
+    """While active, steps use the capacity reserved before them, so callers must reserve first."""
 
     def __enter__(self):
         _FREEZE[0] += 1
@@ -187,8 +179,7 @@ _SUPPORTS = {}
 
 
 def _sizes_by_max_cache_shape(module):
-    # Models sizing the mask / ALiBi by the cache's full limit (get_max_cache_shape(), BLOOM's get_max_length())
-    # would disagree with the bucket.
+    # Models that size the mask or ALiBi by the cache's full limit would disagree with the bucket.
     if module is None:
         return False
     if hasattr(module, "_prepare_4d_causal_attention_mask_with_cache_position"):
@@ -202,8 +193,7 @@ def _sizes_by_max_cache_shape(module):
 
 
 def supports(model):
-    """Whether this model's mask code reads the cache's allocated length (transformers' masking_utils), so its
-    full-attention layers may grow. Models that size masks or ALiBi by get_max_cache_shape() keep StaticCache."""
+    """False for models that size masks or ALiBi by the cache's full limit; they keep StaticCache."""
     key = type(model)
     if key not in _SUPPORTS:
         base = getattr(model, getattr(model, "base_model_prefix", ""), None) or model
@@ -216,7 +206,6 @@ def supports(model):
 
 
 def make_growable(cache):
-    """Uninitialised full-attention StaticLayers become growable; initialised ones are kept."""
     if GrowableLayer is None or cache is None:
         return cache
     layers = getattr(cache, "layers", None)
@@ -252,7 +241,7 @@ def fills_bucket(cache, q_len):
 
 
 def needs_growth(cache, q_len):
-    """Whether a step writing q_len tokens grows this cache (host counters only, no device read)."""
+    """Reads host counters only, never the device."""
     for layer in _members(cache):
         if layer.capacity is None or layer.cumulative_length_int + q_len > layer.capacity:
             return True
@@ -264,7 +253,7 @@ def reserve(
     total,
     written = None,
 ):
-    """Grows the cache eagerly to total tokens; written re-syncs stale host counters."""
+    """`written` re-syncs stale host counters."""
     members = list(_members(cache))
     if not members:
         return
@@ -277,7 +266,6 @@ def reserve(
 
 
 def written(cache):
-    """Tokens written to a growable cache (host counter), 0 when it has no growable layer."""
     return max((layer.cumulative_length_int for layer in _members(cache)), default = 0)
 
 
@@ -288,7 +276,6 @@ def epoch(cache):
 
 
 def capacity(cache):
-    """Allocated slots of the growable layers (None when the cache has none)."""
     caps = [layer.capacity for layer in _members(cache) if layer.capacity is not None]
     return max(caps) if caps else None
 
@@ -308,7 +295,6 @@ def short_layers(cache, max_cache_len):
 
 
 def raise_limit(cache, max_cache_len):
-    """A kept growable cache reused by a longer call: its layers may grow up to the new limit."""
     for layer in _members(cache):
         if int(max_cache_len) > int(layer.max_cache_len):
             layer.max_cache_len = int(max_cache_len)

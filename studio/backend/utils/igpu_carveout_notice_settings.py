@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whether the "enlarge the integrated GPU's memory" notice has been dismissed.
-
-Server-side rather than localStorage, for the reason xet_notice_settings.py gives:
-an Unsloth origin is not stable, so a per-origin store hands out a fresh notice
-every time the port moves.
-
-Dismissal records the allocation it was dismissed AT, not a bare boolean: someone who
-acts on the advice, raises 32 GB to 64 GB and still runs short is in a new situation
-worth one more mention, which a flag would silence forever.
-"""
-
 from __future__ import annotations
 
 import math
@@ -21,7 +10,6 @@ IGPU_CARVEOUT_NOTICE_KEY = "igpu_carveout_notice_dismissed_at_gb"
 
 
 def _coerce_gb(value: Any) -> Optional[float]:
-    """Unparsable reads as never dismissed; a corrupt row must not hide the notice permanently."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -36,7 +24,7 @@ def _coerce_gb(value: Any) -> Optional[float]:
 
 
 def _is_plausible_gb(value: float) -> bool:
-    """Rejects non-finite values: Python's json accepts Infinity, which would silence the notice forever."""
+    """Python's json accepts Infinity, which would silence the notice forever."""
     return math.isfinite(value) and 0 < value < 1024 * 1024
 
 
@@ -50,18 +38,16 @@ def get_dismissed_at_gb() -> Optional[float]:
 
 
 def notice_already_dismissed(current_gb: Optional[float]) -> bool:
-    """Silent only while the allocation is unchanged or smaller; an unknown size counts as dismissed."""
     dismissed_at = get_dismissed_at_gb()
     if dismissed_at is None:
         return False
     if current_gb is None:
         return True
-    # Keyed by owner database so another root or relaunch never reads a stale map; bare = saved before mounts were recorded; moving_from = folder files are leaving.
     return round(float(current_gb) * 10) <= round(dismissed_at * 10) + 1
 
 
 def dismiss_notice(current_gb: Optional[float]) -> Optional[float]:
-    """Only raises the stored value, so a stale, smaller report cannot re-arm a dismissed notice."""
+    """Only raises the stored value, so a stale, smaller report cannot re-arm a dismissal."""
     if current_gb is None:
         return get_dismissed_at_gb()
     try:
@@ -80,3 +66,9 @@ def dismiss_notice(current_gb: Optional[float]) -> Optional[float]:
     except Exception:
         return existing
     return value
+
+
+def clear_dismissal() -> None:
+    """Raises so the caller can report a failed clear."""
+    from storage.studio_db import upsert_app_settings
+    upsert_app_settings({IGPU_CARVEOUT_NOTICE_KEY: None}, read_back = False)

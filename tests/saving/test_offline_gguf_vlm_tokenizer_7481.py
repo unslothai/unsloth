@@ -20,7 +20,6 @@ def _write_gemma4_cache(
     repo_id = _REPO,
     commit = _COMMIT,
 ):
-    """Minimal cached snapshot matching the reporter's layout."""
     org, name = repo_id.split("/")
     repo_root = root / f"models--{org}--{name}"
     snap = repo_root / "snapshots" / commit
@@ -229,7 +228,6 @@ def test_offline_aware_load_persists_local_only_for_saving(tmp_path, monkeypatch
 
 
 def test_preserve_sentencepiece_after_local_only_load_never_downloads(tmp_path, monkeypatch):
-    """The save path inherits the load's local-only mode: no metadata probe, no download."""
     import huggingface_hub
 
     from unsloth.save import _TOKENIZER_MODEL_CACHE, _preserve_sentencepiece_tokenizer_assets

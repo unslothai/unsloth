@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** /video/download-plan refuses an unsupported precision, so the plan must carry it or GBs
- * get staged before the load refuses. */
+/** /video/download-plan refuses unsupported precision; omit it and GBs stage before load refuses. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -56,7 +55,6 @@ test("the staged plan carries the memory request too", () => {
 });
 
 test("the selected H3 task reaches both the plan and the load", () => {
-  // The STAGING plan, not the earlier footprint probe call for a named GGUF file.
   const flow = source.slice(
     source.indexOf("const loadOrStage = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
@@ -69,13 +67,14 @@ test("the selected H3 task reaches both the plan and the load", () => {
     source.indexOf("const startRequest = loadVideoModel({") + 1500,
   );
   assert.ok(planCall.includes("h3_task: opts.h3Task"));
+  assert.ok(planCall.includes("speed_mode: advanced.speed_mode"));
   assert.ok(loadCall.includes("h3_task: opts.h3Task"));
   assert.ok(source.includes('chooseH3Task("fl2va")'));
   assert.ok(source.includes('chooseH3Task("ref2va")'));
 });
 
 test("a routed H3 pipeline pick asks for the task instead of loading a default", () => {
-  // A ?model= pick from chat calls loadOrStage directly, so it needs the same H3 interception.
+  // A ?model= pick calls loadOrStage directly, so it needs H3 interception too.
   const routeEffect = source.slice(
     source.indexOf("const pick = diffusionRoutePick("),
     source.indexOf("const chooseH3Task = useCallback"),

@@ -271,10 +271,16 @@ def test_engine_cuda_home_is_the_locked_pip_nvcc(tmp_path, monkeypatch):
     (engine_cuda / "nvvm").mkdir()
     monkeypatch.setattr(install, "_studio_site", lambda: [str(studio)])
     assert install.cuda_environment({"path": str(env), "shared": True}) == {}
+    driver = tmp_path / "driver" / "libcuda.so.1"
+    driver.parent.mkdir()
+    driver.touch()
+    monkeypatch.setattr(install, "_driver_libcuda", lambda: driver)
 
     install.link_cuda_home(env, shared = True)
     install.link_cuda_home(env, shared = True)
     home = env / "cuda"
+    # FlashInfer 0.7 links -lcuda from lib64/stubs; pip wheels ship no stub, so it is the driver's.
+    assert (home / "lib64" / "stubs" / "libcuda.so").resolve() == driver
     assert (home / "bin" / "nvcc").exists() and (home / "nvvm").resolve() == engine_cuda / "nvvm"
     assert (home / "lib64" / "libcudart.so").resolve() == studio_cuda / "lib" / "libcudart.so.13"
     cuda = install.cuda_environment({"path": str(env), "shared": True})
@@ -384,6 +390,63 @@ def test_compat_file_matches_its_lock(engine):
     assert install._compat(engine), "regenerate with requirements/engines/engine_compat.py"
     assert "flashinfer-cubin" not in install._pins(engine)
     assert "flashinfer-cubin" in install.profile(engine)["omit"]
+
+
+def _security_floors():
+    from packaging.requirements import Requirement
+
+    lines = (
+        (install._REQUIREMENTS / "security-floors.constraints")
+        .read_text(encoding = "utf-8")
+        .splitlines()
+    )
+    wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
+    return {requirement.name: requirement.specifier for requirement in wanted}
+
+
+_ENGINE_LOCKS = sorted(
+    path.stem
+    for path in install._REQUIREMENTS.glob("*-linux-*.txt")
+    if not path.name.endswith(".build.txt")
+)
+
+
+@pytest.mark.parametrize("stem", _ENGINE_LOCKS)
+def test_locks_name_no_version_with_a_known_serious_flaw(monkeypatch, stem):
+    monkeypatch.setattr(
+        install, "requirements", lambda engine: install._REQUIREMENTS / f"{stem}.txt"
+    )
+    pins = {name: version for name, (version, _) in install._pins("vllm").items()}
+    floors = _security_floors()
+    assert floors["pillow"].contains("13.0.0") and not floors["pillow"].contains("12.3.0")
+    assert floors["aiohttp"].contains("3.14.4") and not floors["aiohttp"].contains("3.14.3")
+    assert {"pillow", "aiohttp", "starlette", "python-multipart"} <= pins.keys()
+    below = {n: pins[n] for n, floor in floors.items() if n in pins and not floor.contains(pins[n])}
+    assert not below, "recompile with --constraints security-floors.constraints"
+    compat = install._REQUIREMENTS / f"{stem}.compat.json"
+    compat = json.loads(compat.read_text(encoding = "utf-8"))["requires"]
+    for name in floors.keys() & pins.keys():
+        assert str(floors[name]) in compat.get(name, ()), "regenerate with engine_compat.py"
+
+
+@_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize("torch", ["2.13.0", "2.14.1"])
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("pillow, reused", [("12.3.0", False), ("13.0.0", True), ("13.0.1", True)])
+def test_shared_engine_does_not_reuse_a_pillow_below_the_floor(
+    isolated, monkeypatch, tmp_path, engine, torch, pillow, reused
+):
+    site = tmp_path / "studio-site"
+    fake_dist(site, "pillow", pillow)
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: None)
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": torch})
+    assert install.profile(engine)["torch"] == torch
+    studio_with_engine_torch(monkeypatch, engine, pillow = pillow)
+    monkeypatch.setattr(install, "_studio_site", lambda: [str(site)])
+    plan = install.install_plan(engine)
+    assert plan["shared"]
+    assert ("pillow" in plan["provided"]) == reused
+    assert ("pillow==13.0.0" in plan["requirements"]) != reused
 
 
 def test_no_lock_downloads_the_cuda12_cutlass_libraries(monkeypatch):
@@ -940,7 +1003,8 @@ def test_studio_tool_execution_refuses_a_response_format_it_cannot_honor(monkeyp
     class Backend:
         active_model_name = "m"
         models = {"m": {"engine": "vllm", "context_length": 2048, "supports_tools": True}}
-        _managed_engine = None
+        # The route reads _managed_engine before refusing, so a served vllm model needs one.
+        _managed_engine = ManagedEngine("vllm")
 
         def reset_generation_state(self, caller_cancel_event = None):
             pass
@@ -1295,6 +1359,46 @@ def test_managed_load_launches_the_validated_local_path(monkeypatch):
     assert args[args.index("--served-model-name") + 1] == "C:\\models\\foo"
 
 
+def test_a_server_engine_gguf_load_records_the_build_it_serves(monkeypatch):
+    import threading as _threading
+    from types import SimpleNamespace
+    from core.inference import managed_engine, worker
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    class Engine:
+        context = 4096
+
+        def __init__(self, name):
+            pass
+
+        def start(self, *args, **kwargs):
+            pass
+
+        def alive(self):
+            return True
+
+    monkeypatch.setattr(managed_engine, "ManagedEngine", Engine)
+    monkeypatch.setattr(worker, "_run_security_gates", lambda *a, **k: True)
+    orchestrator = InferenceOrchestrator.__new__(InferenceOrchestrator)
+    orchestrator._managed_engine = None
+    orchestrator._subprocess_shutdown_lock = _threading.RLock()
+    orchestrator._shutdown_subprocess = lambda *args, **kwargs: True
+    orchestrator.models, orchestrator.loading_models = {}, set()
+    orchestrator.active_model_name, orchestrator.load_generation = None, 0
+    config = SimpleNamespace(
+        identifier = "unsloth/Qwen3.8-Flash-Next-GGUF",
+        path = "/cache/Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf",
+        is_local = True,
+        is_vision = False,
+        gguf_variant = "UD-Q4_K_XL",
+        gguf_hf_repo = "unsloth/Qwen3.8-Flash-Next-GGUF",
+    )
+    assert orchestrator._load_managed_engine("strata", config, 4096, [0], None, None, None, False)
+    entry = orchestrator.models["unsloth/Qwen3.8-Flash-Next-GGUF"]
+    assert entry["gguf_variant"] == "UD-Q4_K_XL"
+    assert entry["gguf_hf_repo"] == "unsloth/Qwen3.8-Flash-Next-GGUF"
+
+
 def test_validate_rejects_engine_settings_before_the_picker_unloads(monkeypatch, tmp_path):
     import asyncio
     from types import SimpleNamespace
@@ -1557,6 +1661,8 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
     import sys
     import time
     from types import SimpleNamespace
+
+    import hidden_gpu_guard
     from core.inference import managed_engine
 
     active(isolated)
@@ -1621,7 +1727,8 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         visible, cache_path, flashinfer_base, library_path, path = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
-        assert library_path == str(driver)
+        folders = [f for f in library_path.split(os.pathsep) if f != hidden_gpu_guard.stub_dir]
+        assert folders == [str(driver)]
         env_dir = install.installed("vllm")["path"]
         assert flashinfer_base == env_dir
         first = [env_dir + "/cuda/bin", env_dir + "/bin"] if nvcc else [env_dir + "/bin"]
@@ -1881,6 +1988,50 @@ def test_managed_token_count_accepts_reasoning_turned_off(monkeypatch):
     assert error.value.status_code == 503
 
 
+def test_managed_token_count_declines_when_earlier_thoughts_are_kept(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    flags = {"supports_reasoning": True, "preserve_thinking_default": True}
+    backend = SimpleNamespace(
+        active_model_name = "model",
+        models = {"model": {"engine": "vllm", "reasoning_flags": flags}},
+        load_generation = 1,
+        count_chat_tokens = lambda messages, system_prompt, **kwargs: (17, "model"),
+    )
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: backend)
+
+    def count(**answer):
+        messages = [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello", **answer},
+            {"role": "user", "content": "Go on"},
+        ]
+        payload = ChatCountTokensRequest(model = "model", messages = messages, enable_tools = False)
+        return asyncio.run(inference._mlx_count_chat_tokens(payload))
+
+    assert json.loads(count().body)["input_tokens"] == 17
+    with pytest.raises(HTTPException) as error:
+        count(reasoning_content = "thought")
+    assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("parser", [None, "qwen3"])
+def test_earlier_thoughts_default_on_only_with_a_reasoning_parser(parser):
+    from core.inference.managed_engine import served_template_options
+
+    template = (
+        "{% if enable_thinking %}<think></think>{% endif %}{% for m in messages %}"
+        "{% if preserve_thinking is not defined or preserve_thinking %}{{ m.reasoning_content }}"
+        "{% endif %}{{ m.content }}{% endfor %}"
+    )
+    flags = served_template_options({"reasoning_parser": parser}, template, "m")["reasoning_flags"]
+    assert flags["preserve_thinking_default"] is (parser is not None)
+
+
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
 @pytest.mark.parametrize("size", [1, 2, 4])
 def test_tensor_parallel_launch_stays_on_selected_local_devices(engine, size):
@@ -1905,6 +2056,38 @@ def test_tensor_parallel_launch_stays_on_selected_local_devices(engine, size):
     )
     always = {"TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1"} if engine == "vllm" else {}
     assert ADAPTERS[engine].environment(size) == {**always, **multi_gpu}
+
+
+@pytest.mark.parametrize(
+    ("parallelism", "expected"), [("tensor", [0]), ("pipeline", [0, 1]), ("data", [0, 1])]
+)
+def test_an_omitted_gpu_pick_is_every_gpu_for_pipeline_and_data(monkeypatch, parallelism, expected):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("vllm")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "vllm", engine_parallelism = parallelism)
+    assert managed_engine.validate_load("vllm", request) == expected
+
+
+def test_strata_keeps_one_gpu_when_sent_a_stack_parallelism(monkeypatch):
+    from core.inference import managed_engine
+    from models.inference import LoadRequest
+
+    info = {"path": "/env", "profile_digest": install.profile_digest("strata")}
+    monkeypatch.setattr(managed_engine, "installed", lambda _: info)
+    monkeypatch.setattr(managed_engine, "support_reason", lambda *_: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", lambda _name, _platform, ids: ids)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    request = LoadRequest(model_path = "model", engine = "strata", engine_parallelism = "pipeline")
+    assert managed_engine.validate_load("strata", request) == [0]
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
@@ -2649,15 +2832,16 @@ def test_an_audio_model_that_also_reads_images_is_refused_as_audio():
 
 @_LOCAL_ENGINE_HOST
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
-def test_wsl_installs_the_newest_release_and_prices_the_distro(isolated, monkeypatch, engine):
+def test_wsl_installs_the_fallback_release_and_prices_the_distro(isolated, monkeypatch, engine):
     from core.inference import wsl_host
 
     studio_with_engine_torch(monkeypatch, engine)
     monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": "2.11.0+cu130"})
     local = install.profile(engine)["version"]
     monkeypatch.setattr(wsl_host, "active", lambda: True)
-    newest = install.PROFILES[engine]["releases"][0]
-    assert install.profile(engine)["version"] == newest["version"] != local
+    fallback = install._fallback_release(install.PROFILES[engine]["releases"])
+    assert fallback["torch"] == "2.13.0"
+    assert install.profile(engine)["version"] == fallback["version"] != local
     sizes = install._compat_file(engine)["sizes"]
     omit = set(install.profile(engine)["omit"])
     complete = sum(size or 0 for name, size in sizes.items() if name not in omit)
@@ -2757,8 +2941,7 @@ _MAMBA_LIMIT_LINE = (
 
 
 def _scripted_engine(isolated, monkeypatch, outcomes):
-    """A vLLM ManagedEngine whose launches follow ``outcomes`` in order: "mamba" prints the
-    Mamba limit and exits, "crash" exits without it, "serve" answers /health."""
+    """Launches follow outcomes: mamba, crash or serve."""
     import sys
     from types import SimpleNamespace
     from core.inference import managed_engine
@@ -2986,11 +3169,17 @@ def test_vllm_drafter_retry_respects_an_external_stop(isolated, monkeypatch):
 @pytest.fixture
 def kernel_host(monkeypatch):
     rows = [["580.82.07", "8.0"]]
+    # Pin Studio to the 2.13 fallback, whose vLLM lock has a kernel wheel, not pytest's torch.
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": "2.13.0+cu130"})
     monkeypatch.setattr(install.sys, "platform", "linux")
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
     monkeypatch.delenv("UNSLOTH_ENGINE_FLASHINFER_KERNELS", raising = False)
     return rows
+
+
+# These locks JIT FlashInfer kernels; flashinfer-kernels.json doesn't list their per-arch wheels.
+_JIT_ONLY_LOCKS = {"vllm-linux-cu130-torch214"}
 
 
 def test_every_vllm_lock_has_its_flashinfer_kernel_wheel(kernel_host, monkeypatch):
@@ -3000,7 +3189,7 @@ def test_every_vllm_lock_has_its_flashinfer_kernel_wheel(kernel_host, monkeypatc
             monkeypatch.setattr(install, "_release", lambda engine, release = release: release)
             version = install._pins(engine)["flashinfer-python"][0]
             wheel = install.flashinfer_kernel_wheel(engine)
-            if engine != "vllm":
+            if engine != "vllm" or release["lock"] in _JIT_ONLY_LOCKS:
                 assert wheel is None, release["lock"]
                 continue
             assert wheel == table[f"{version}+cu130"]["x86_64"], release["lock"]
@@ -3149,7 +3338,9 @@ def test_a_kernel_wheel_that_cannot_be_removed_keeps_the_active_environment(
     assert [p.name for p in marker.parent.iterdir() if p.is_dir()] == ["env-prior"]
 
 
-def test_no_gpu_probe_without_a_kernel_wheel(kernel_host, monkeypatch):
+@pytest.mark.parametrize("studio_torch", ["2.13.0+cu130", "2.14.1+cu130"])
+def test_no_gpu_probe_without_a_kernel_wheel(kernel_host, monkeypatch, studio_torch):
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": studio_torch})
     probes = []
     monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: probes.append(gpu_id))
     monkeypatch.setattr(install.platform, "machine", lambda: "aarch64")
@@ -3284,3 +3475,42 @@ def test_native_worker_wsl_pinned_memory(monkeypatch, name, platform, version, w
     engine = managed_engine.ManagedEngine(name)
     env = engine._native_runtime_env({"platform": platform, "version": version, "path": "/env"}, 1)
     assert env.get("VLLM_WSL2_ENABLE_PIN_MEMORY") == expected
+
+
+def test_driver_libcuda_comes_from_the_driver_library_path(tmp_path, monkeypatch):
+    driver = tmp_path / "nvidia" / "lib64"
+    driver.mkdir(parents = True)
+    (driver / "libcuda.so.1").touch()
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"relative:{tmp_path / 'empty'}:{driver}")
+    assert install._driver_libcuda() == driver / "libcuda.so.1"
+    monkeypatch.setenv("LD_LIBRARY_PATH", "")
+    monkeypatch.setattr(install, "_LIBCUDA_DIRS", ())
+    monkeypatch.setattr(install.shutil, "which", lambda _: str(tmp_path / "no-ldconfig"))
+    assert install._driver_libcuda() is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "shell script ldconfig")
+def test_driver_libcuda_survives_undecodable_loader_cache(tmp_path, monkeypatch):
+    driver = tmp_path / "driver"
+    driver.mkdir()
+    (driver / "libcuda.so.1").touch()
+    ldconfig = tmp_path / "ldconfig"
+    ldconfig.write_bytes(
+        b"#!/bin/sh\nprintf '\\tlibfoo\\351.so (libc6,x86-64) => /opt/caf\\351/libfoo.so\\n"
+        b"\\tlibcuda.so.1 (libc6,x86-64) => " + str(driver).encode() + b"/libcuda.so.1\\n'\n"
+    )
+    ldconfig.chmod(0o755)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "")
+    monkeypatch.setattr(install, "_LIBCUDA_DIRS", ())
+    monkeypatch.setattr(install.shutil, "which", lambda _: str(ldconfig))
+    assert install._driver_libcuda() == driver / "libcuda.so.1"
+
+
+@_LOCAL_ENGINE_HOST
+def test_no_driver_leaves_no_libcuda_stub(tmp_path, monkeypatch):
+    env = tmp_path / "env"
+    env.mkdir()
+    monkeypatch.setattr(install, "_studio_site", lambda: [])
+    monkeypatch.setattr(install, "_driver_libcuda", lambda: None)
+    install.link_cuda_home(env, shared = False)
+    assert not (env / "cuda" / "lib64" / "stubs" / "libcuda.so").exists()

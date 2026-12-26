@@ -1,10 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A package index that lags PyPI must not make every install unsatisfiable (#14031): install.ps1 lowers
-# its unsloth / unsloth-zoo floors to the newest release that index has, and only then. The Windows port
-# of tests/sh/test_relax_unsloth_floors_to_index.sh; uv is a stub.
-# Run: pwsh -NoProfile -File tests/studio/test_relax_unsloth_floors_to_index.ps1
+# A package index that lags PyPI must not make installs unsatisfiable (#14031).
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -45,7 +42,6 @@ foreach ($n in "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_U
 $env:UV_CONFIG_FILE = ""; $env:APPDATA = $scratch; $env:ProgramData = $scratch
 Push-Location $scratch
 
-# The index serves unsloth $Feed.Unsloth and unsloth-zoo $Feed.Zoo; a floor above either is unsatisfiable.
 $script:Feed = @{ Unsloth = "2026.10.3"; Zoo = "2026.10.3"; Down = $false; All = $null }
 $script:Calls = @()
 $script:UvExe = {

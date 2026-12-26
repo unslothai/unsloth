@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// One model load prepares the same token three times; these count the validate round trips.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-// The module registers its logout listener at import time, so the window must exist first.
+// The module adds its logout listener at import, so window must exist first.
 const { fireWindowEvent } = installLocalStorageFake();
 
 type ValidationStatus = "valid" | "invalid" | "unavailable" | "missing";
@@ -125,7 +123,6 @@ test("distinct tokens are validated separately", async () => {
 });
 
 test("a non-definitive verdict is never reused", async () => {
-  // "unavailable" proves nothing, so caching it would hide the warning for a bad token.
   const calls = { n: 0 };
   const mod = load("unavailable", calls);
 
@@ -178,7 +175,7 @@ test("replacing the stored credential drops the superseded key", async () => {
   const tokenStore = tokenStoreStub();
   const mod = load("valid", calls, tokenStore);
 
-  // The subscription is installed on first use, so prepare before staging the change.
+  // The subscription is installed on first use, so prepare before the change.
   await mod.prepareHfTokenForUse("hf_old");
   assert.equal(calls.n, 1);
   tokenStore.change("hf_old");
@@ -191,7 +188,6 @@ test("replacing the stored credential drops the superseded key", async () => {
 
 
 test("a logout mid-validation does not let the reply repopulate the cache", async () => {
-  // Clearing the maps cannot cancel an in-flight request; a generation stops its late write.
   const calls = { n: 0 };
   const gate = makeGate();
   const mod = load("valid", calls, tokenStoreStub(), gate);
@@ -224,7 +220,7 @@ test("replacing the token that was already stored drops its window", async () =>
 
 
 test("a replacement request is not evicted by the old one settling", async () => {
-  // "unavailable" is never cached, so sharing is observable purely through the count.
+  // "unavailable" is never cached, so the count shows only sharing.
   const calls = { n: 0 };
   const gates = [makeGate(), makeGate(), makeGate()];
   const mod = load("unavailable", calls, tokenStoreStub(), null, gates);

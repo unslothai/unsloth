@@ -4,7 +4,6 @@
 import type { ShortcutId } from "../lib/keyboard-shortcuts";
 import { useShortcut } from "../hooks/use-shortcut";
 
-/** One element per slot avoids calling hooks in a loop. */
 export function Shortcut({
   id,
   onTrigger,

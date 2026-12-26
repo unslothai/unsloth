@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A pre-quantized checkpoint's llm_int8_skip_modules is authoritative; Unsloth must not add to it."""
-
 import ast
 import os
 
@@ -36,18 +34,14 @@ GLIMMER = [
 
 
 class _Config:
-    """A BitsAndBytesConfig stands in as a plain attribute holder."""
-
     def __init__(self, **fields):
         self.__dict__.update(fields)
 
 
 def test_the_vision_loader_does_not_touch_the_checkpoint_skip_list():
-    """Never write into the checkpoint's quantization_config: replacing its null skip list broke the
-    load."""
+    """Replacing the checkpoint's null skip list broke the load."""
     source = open(VISION, encoding = "utf-8").read()
     assert "merge_checkpoint_skip_modules" not in source
-    # It may build its own runtime list, but must never assign into the checkpoint's config.
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Assign):
             continue
@@ -64,16 +58,12 @@ def test_the_vision_loader_does_not_touch_the_checkpoint_skip_list():
 
 
 def test_the_runtime_skip_list_is_still_built_for_on_the_fly_quantization():
-    """Full-precision checkpoints lack a config, so the runtime skip list must still be built."""
     source = open(VISION, encoding = "utf-8").read()
     assert "_skip_modules = SKIP_QUANTIZATION_MODULES.copy()" in source
     assert "llm_int8_skip_modules = _skip_modules" in source
 
 
 def test_the_bnb_config_chain_is_still_one_piece():
-    """The merge used to sit inside this four-branch if/elif, where a statement dropped in
-    the middle silently re-parents the last branch and the "Switching to 16bit LoRA" notice
-    fires on every 16-bit load."""
     source = open(VISION, encoding = "utf-8").read()
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.If) or ast.unparse(node.test) != "load_in_4bit":
@@ -96,14 +86,13 @@ def test_the_bnb_config_chain_is_still_one_piece():
 
 
 def test_the_stamp_keeps_the_list_the_load_actually_used():
-    """Per-layer dynamic-quant entries must reach saved config, or the base topology is lost."""
     real = GLIMMER + ["model.layers.27.mlp.up_proj"]
     config = _Config(quantization_config = {"llm_int8_skip_modules": real})
     assert loaded_skip(config) == real
 
 
 def test_the_stamp_still_reports_none_when_there_was_no_list():
-    """None means Llama-3.2-11B-Vision-bnb-4bit quantizes everything; do not invent a list."""
+    """None means everything is quantized; do not invent a list."""
     for config in (
         _Config(quantization_config = {}),
         _Config(quantization_config = {"llm_int8_skip_modules": None}),
@@ -125,7 +114,6 @@ def test_the_stamp_reads_an_object_config_too():
 
 
 def test_the_stamp_is_applied_at_every_site_that_writes_a_synthetic_config():
-    """Two loader classes write this config; fixing one leaves a config describing nothing."""
     source = open(LOADER, encoding = "utf-8").read()
     assert source.count('"llm_int8_skip_modules": _loaded_skip_modules(model.config)') == 2
     assert '"llm_int8_skip_modules": None' not in source

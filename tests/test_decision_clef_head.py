@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Unsloth's batched Clef head against Cloudflare's per-record head (vendored unmodified).
-
 import hashlib
 import json
 import random
@@ -125,10 +123,9 @@ def test_batched_head_matches_cloudflares_head(monkeypatch, seed, checkpoint):
         )
         assert torch.equal(ours[3], theirs[3])
         results[dtype] = (ours, theirs)
-    # fp64: the same math up to summation order.
     logits, hidden_grad, grads = _max_error(*results[torch.float64])
     assert logits < 1e-12 and hidden_grad < 1e-12 and grads < 1e-10
-    # fp32: no further from the fp64 oracle than Cloudflare's own fp32 head, plus one rounding step.
+    # fp32 error is bounded by Cloudflare's own fp32 error against the fp64 oracle, with slack.
     oracle = results[torch.float64][1]
     for index, tolerance in ((0, 1e-6), (1, 1e-7)):
         ours_error = (results[torch.float32][0][index].double() - oracle[index]).abs().max().item()
@@ -200,7 +197,6 @@ def test_compile_gating(monkeypatch):
 
     monkeypatch.setattr(triton_utils, "has_triton", lambda: True)
     cuda = torch.device("cuda")
-    # Eager unless asked for: unset, "auto" and "0" never compile.
     monkeypatch.delenv("UNSLOTH_CLEF_COMPILE", raising = False)
     assert not clef._compile_supported(cuda) and clef._compiled_logits(cuda) is None
     for choice in ("auto", "0"):
@@ -212,7 +208,6 @@ def test_compile_gating(monkeypatch):
     # ROCm reports cuda devices: compiled when its Triton is present.
     monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
     assert clef._compile_supported(cuda)
-    # Windows ROCm / CUDA wheels without Triton: eager.
     monkeypatch.setattr(triton_utils, "has_triton", lambda: False)
     assert not clef._compile_supported(cuda)
 
@@ -240,16 +235,14 @@ def test_compiled_head_has_no_graph_breaks_and_matches(monkeypatch):
     from torch._dynamo.utils import counters
 
     cases = []
-    # As the head's forward does: once Unsloth has patched torch's checkpoint (any model load in
-    # this process), compiling needs torch's own one back.
+    # Once a model load has patched torch's checkpoint, compiling needs torch's own one back.
     with clef._torch_checkpoint(True):
         for seed in (0, 1, 2):
             head, hidden, ids, mask, records, embedding = _inputs(seed, torch.float32)
             layout = clef.build_layout(records, hidden.device)
             eager = clef.batched_logits(head, hidden, embedding, layout, True, 16)
             cases.append((head, hidden, embedding, layout, eager))
-        # Eager references first: after a model load Unsloth's patched layer_norm compiles itself
-        # when called eagerly, which would add its own graphs to the count.
+        # Eager references first: Unsloth's patched layer_norm may compile itself and add graphs.
         torch._dynamo.reset()
         counters.clear()
         compiled = torch.compile(clef.batched_logits, fullgraph = True, dynamic = True)
@@ -257,13 +250,11 @@ def test_compiled_head_has_no_graph_breaks_and_matches(monkeypatch):
             got = compiled(head, hidden, embedding, layout, True, 16)
             torch.testing.assert_close(got, eager, rtol = 1e-5, atol = 1e-5)
     assert not counters["graph_break"]
-    # Three batches of different shapes, one graph.
     assert counters["stats"]["unique_graphs"] == 1
 
 
 def test_autocast_matches_the_per_record_head(monkeypatch):
-    # Training runs the head under bf16 autocast: the chunked memory projection must run in bf16
-    # like the Linear it replaces, the norm and span means in fp32.
+    # Under bf16 autocast, memory projection runs in bf16; norm and span means in fp32.
     monkeypatch.setenv("UNSLOTH_CLEF_CHUNK", "16")
     head, hidden, ids, mask, records, embedding = _inputs(3, torch.float32, torch.bfloat16)
     embedding = embedding.to(torch.bfloat16)
@@ -281,8 +272,7 @@ def test_autocast_matches_the_per_record_head(monkeypatch):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "Inductor pads saved strides on CUDA")
 def test_checkpointed_head_trains_under_a_compiled_layer_norm(monkeypatch):
-    # #13160: over 1024 tokens the first (static) graph pads mean / rstd strides; the queries'
-    # dynamic recompile then served the checkpoint recompute and that backward crashed.
+    # #13160: a dynamic recompile served the checkpoint recompute after padded static strides; backward crashed.
     original = getattr(clef.functional, "_uncompiled_layer_norm", clef.functional.layer_norm)
     monkeypatch.setattr(clef.functional, "_uncompiled_layer_norm", original, raising = False)
     monkeypatch.setattr(clef.functional, "layer_norm", torch.compile(original))

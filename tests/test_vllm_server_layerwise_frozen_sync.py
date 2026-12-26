@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.11 vLLM servers rebuild a partly updated fused module from an empty buffer, so a
-frozen k_proj beside a q / v LoRA must be resent on every sync."""
+"""TRL >= 1.11 vLLM servers need the frozen parts of partly updated fused modules resent."""
 
 import textwrap
 import types
@@ -30,8 +29,6 @@ def _fused_group(name):
 
 
 class _LayerwiseServer(_Engine):
-    """Fake layerwise client: missing shards of a partly updated fused module become NaN."""
-
     def __init__(self):
         super().__init__()
         self._updating_weights = False
@@ -96,7 +93,6 @@ def _server_trainer(model, client):
 
 
 def _expected(model):
-    """Every weight the server should hold: one full sync into a plain receiver."""
     import os
 
     receiver = _Engine()

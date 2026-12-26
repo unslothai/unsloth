@@ -16,9 +16,10 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { type ReactElement, useEffect, useRef, useState } from "react";
-import type { ModelConfig } from "../../types";
+import type { ModelConfig, ModelGeneration } from "../../types";
 import { CollapsibleSectionTriggerButton } from "../shared/collapsible-section-trigger";
 import { FieldLabel } from "../shared/field-label";
 import { NameField } from "../shared/name-field";
@@ -31,6 +32,73 @@ type ModelConfigDialogProps = {
   onUpdate: (patch: Partial<ModelConfig>) => void;
 };
 
+type GenerationField = {
+  key:
+    | "inference_temperature"
+    | "inference_top_p"
+    | "inference_max_tokens"
+    | "inference_timeout"
+    | "image_size"
+    | "image_steps"
+    | "image_guidance";
+  id: string;
+  label: string;
+  hint: string;
+  placeholder?: string;
+};
+
+const TIMEOUT_FIELD: GenerationField = {
+  key: "inference_timeout",
+  id: "timeout",
+  label: "Timeout (seconds)",
+  hint: "How long to wait before a request is treated as failed.",
+};
+
+const TEXT_FIELDS: GenerationField[] = [
+  {
+    key: "inference_temperature",
+    id: "temperature",
+    label: "Temperature",
+    hint: "Higher values make responses more varied.",
+  },
+  {
+    key: "inference_top_p",
+    id: "top-p",
+    label: "Top-p",
+    hint: "Use this to limit how broad token selection can be.",
+  },
+  {
+    key: "inference_max_tokens",
+    id: "max-tokens",
+    label: "Max tokens",
+    hint: "Maximum length of the model response.",
+  },
+  TIMEOUT_FIELD,
+];
+
+const IMAGE_FIELDS: GenerationField[] = [
+  {
+    key: "image_size",
+    id: "image-size",
+    label: "Size",
+    hint: "Width x height. Leave blank for the model's default.",
+    placeholder: "1024x1024",
+  },
+  {
+    key: "image_steps",
+    id: "image-steps",
+    label: "Steps",
+    hint: "Denoising steps. Leave blank for the model's default.",
+  },
+  {
+    key: "image_guidance",
+    id: "image-guidance",
+    label: "Guidance",
+    hint: "How closely to follow the prompt. Leave blank for the model's default.",
+  },
+  TIMEOUT_FIELD,
+];
+
 export function ModelConfigDialog({
   config,
   providerOptions,
@@ -38,13 +106,10 @@ export function ModelConfigDialog({
   onUpdate,
 }: ModelConfigDialogProps): ReactElement {
   const isLinkedToLocal = localProviderNames.has(config.provider);
+  const isImage = config.generation === "image";
   const [optionalOpen, setOptionalOpen] = useState(false);
   const modelId = `${config.id}-model`;
   const providerId = `${config.id}-provider`;
-  const tempId = `${config.id}-temperature`;
-  const topPId = `${config.id}-top-p`;
-  const maxTokensId = `${config.id}-max-tokens`;
-  const timeoutId = `${config.id}-timeout`;
   const extraBodyId = `${config.id}-inference-extra-body`;
   const skipHealthCheckId = `${config.id}-skip-health-check`;
   const providerAnchorRef = useRef<HTMLDivElement>(null);
@@ -97,6 +162,23 @@ export function ModelConfigDialog({
           Choose the provider connection, enter the exact model ID, then save
           any generation defaults you want to reuse.
         </p>
+      </div>
+      <div className="grid gap-1.5">
+        <FieldLabel
+          label="Generates"
+          hint="Text presets serve AI text steps; image presets serve AI image steps."
+        />
+        <Tabs
+          value={isImage ? "image" : "text"}
+          onValueChange={(value) =>
+            updateField("generation", value as ModelGeneration)
+          }
+        >
+          <TabsList className="w-full">
+            <TabsTrigger value="text">Text</TabsTrigger>
+            <TabsTrigger value="image">Image</TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
       <div className="grid gap-1.5">
         <FieldLabel
@@ -156,7 +238,11 @@ export function ModelConfigDialog({
               : "The exact model name sent to the connection."
           }
         />
-        {isLinkedToLocal ? (
+        {isLinkedToLocal && isImage ? (
+          <p className="rounded-lg border border-border/60 bg-muted/10 px-3 py-2 text-xs text-muted-foreground">
+            Uses the image model loaded on the Images page.
+          </p>
+        ) : isLinkedToLocal ? (
           <LocalRecipeModelSelector
             inputId={modelId}
             value={
@@ -175,7 +261,7 @@ export function ModelConfigDialog({
           <Input
             id={modelId}
             className="nodrag"
-            placeholder="gpt-4o-mini"
+            placeholder={isImage ? "gpt-image-1" : "gpt-4o-mini"}
             value={config.model}
             onChange={(event) =>
               onUpdate({
@@ -186,7 +272,7 @@ export function ModelConfigDialog({
             }
           />
         )}
-        {isLinkedToLocal ? (
+        {isLinkedToLocal && !isImage ? (
           <p className="text-xs text-muted-foreground">
             Recipes will load this model automatically. GGUF quantization is
             saved with the preset.
@@ -203,66 +289,22 @@ export function ModelConfigDialog({
           </p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="grid gap-1.5">
-            <FieldLabel
-              label="Temperature"
-              htmlFor={tempId}
-              hint="Higher values make responses more varied."
-            />
-            <Input
-              id={tempId}
-              className="nodrag"
-              value={config.inference_temperature ?? ""}
-              onChange={(event) =>
-                updateField("inference_temperature", event.target.value)
-              }
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <FieldLabel
-              label="Top-p"
-              htmlFor={topPId}
-              hint="Use this to limit how broad token selection can be."
-            />
-            <Input
-              id={topPId}
-              className="nodrag"
-              value={config.inference_top_p ?? ""}
-              onChange={(event) =>
-                updateField("inference_top_p", event.target.value)
-              }
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <FieldLabel
-              label="Max tokens"
-              htmlFor={maxTokensId}
-              hint="Maximum length of the model response."
-            />
-            <Input
-              id={maxTokensId}
-              className="nodrag"
-              value={config.inference_max_tokens ?? ""}
-              onChange={(event) =>
-                updateField("inference_max_tokens", event.target.value)
-              }
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <FieldLabel
-              label="Timeout (seconds)"
-              htmlFor={timeoutId}
-              hint="How long to wait before a request is treated as failed."
-            />
-            <Input
-              id={timeoutId}
-              className="nodrag"
-              value={config.inference_timeout ?? ""}
-              onChange={(event) =>
-                updateField("inference_timeout", event.target.value)
-              }
-            />
-          </div>
+          {(isImage ? IMAGE_FIELDS : TEXT_FIELDS).map((field) => (
+            <div key={field.key} className="grid gap-1.5">
+              <FieldLabel
+                label={field.label}
+                htmlFor={`${config.id}-${field.id}`}
+                hint={field.hint}
+              />
+              <Input
+                id={`${config.id}-${field.id}`}
+                className="nodrag"
+                placeholder={field.placeholder}
+                value={config[field.key] ?? ""}
+                onChange={(event) => updateField(field.key, event.target.value)}
+              />
+            </div>
+          ))}
         </div>
       </div>
       <Collapsible open={optionalOpen} onOpenChange={setOptionalOpen}>

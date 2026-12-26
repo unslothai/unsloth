@@ -38,7 +38,7 @@ export type DedicatedTranslateModel = {
   fp8?: true;
 };
 
-// Sampling is the Hy-MT3 model card's recommendation: one set for 1.8B and 7B, another for 30B-A3B.
+// Sampling follows the Hy-MT3 model card.
 export const HY_MT_SAMPLING: TranslateSampling = {
   temperature: 0.7,
   top_p: 0.6,
@@ -46,7 +46,7 @@ export const HY_MT_SAMPLING: TranslateSampling = {
   repetition_penalty: 1.05,
 };
 
-// top_k -1 disables it; left out, the server's default of 20 would apply.
+// top_k -1 disables it; if omitted, the server's default of 20 applies.
 const HY_MT3_MOE_SAMPLING: TranslateSampling = {
   temperature: 0.7,
   top_p: 1,
@@ -146,7 +146,7 @@ export function migrateTranslateModelId(value: unknown): unknown {
     : value;
 }
 
-/** "chat" translates with whatever model Chat has loaded and downloads nothing. */
+/** "chat" uses Chat's loaded model and downloads nothing. */
 export const CHAT_TRANSLATE_MODEL = "chat";
 export const CUSTOM_TRANSLATE_MODEL = "custom";
 export type TranslateModelId =
@@ -176,7 +176,7 @@ export function parseCustomTranslateModel(
   };
 }
 
-/** What tells one selection from another: the custom slot holds a different model over time. */
+/** The custom slot holds different models over time, so its key names the model. */
 export function translateModelKey(
   id: TranslateModelId,
   custom: CustomTranslateModel | null,
@@ -215,6 +215,20 @@ export function dedicatedTranslateModel(
   return DEDICATED_TRANSLATE_MODELS.find((model) => model.id === id) ?? null;
 }
 
+// Mirrors buildTitleRequest (chat-title.ts) for local chat models.
+export const CHAT_TRANSLATE_SAMPLING = { temperature: 0.2, top_p: 0.9 };
+
+export function translateModelSampling(
+  id: TranslateModelId,
+  custom: CustomTranslateModel | null,
+): TranslateSampling | null {
+  const dedicated = dedicatedTranslateModel(id);
+  if (dedicated) return dedicated.sampling;
+  return id === CUSTOM_TRANSLATE_MODEL && custom && isTranslationOnlyRepo(custom.id)
+    ? translationSampling(custom.id)
+    : null;
+}
+
 export function translateMessages(
   id: TranslateModelId,
   text: string,
@@ -225,7 +239,6 @@ export function translateMessages(
     : hyMtMessages(text, options);
 }
 
-/** The two kinds of model take different instructions, so each keeps its own edited prompt. */
 export type TranslatePromptKind = "dedicated" | "chat";
 
 export function translatePromptKind(id: TranslateModelId): TranslatePromptKind {
@@ -289,7 +302,7 @@ export function downloadedTranslateModels(
     )
     .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
     .map((row) => {
-      // The active Hugging Face cache lists a repo id; every other row is a path on disk.
+      // The active HF cache lists a repo id; every other row is a disk path.
       const fromHub =
         row.source === "hf_cache" && row.id === (row.model_id ?? row.id);
       const singleFile =

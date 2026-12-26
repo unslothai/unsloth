@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""sm120 (RTX PRO 6000, RTX 5090) routes the chunked CE forward to 8192-wide chunks at 4 warps; runs on CPU."""
-
 import pytest
 import torch
 

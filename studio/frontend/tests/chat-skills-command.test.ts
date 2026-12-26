@@ -22,12 +22,12 @@ test("only the bare /skills command matches", () => {
   }
 });
 
-test("the composer opens the Skills dialog instead of sending /skills", () => {
+test("the composer opens the Apps, MCP & Skills page instead of sending /skills", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const submit = thread.slice(
     thread.indexOf("const handleSubmit = useCallback("),
   );
-  // An attachment, staged audio clip or still-reading drop means a message to send.
+  // Attachments or pending audio mean the text is a message to send.
   const intercept = submit.search(
     /!hasAttachments &&\s*!hasPendingAudio &&\s*!hasMaterializingAttachments &&\s*isSkillsCommand\(composerText\)/,
   );
@@ -36,10 +36,6 @@ test("the composer opens the Skills dialog instead of sending /skills", () => {
   assert.ok(intercept < submit.indexOf("interceptSend(event)"));
   assert.match(
     submit.slice(intercept),
-    /isSkillsCommand\(composerText\)\s*\) \{\s*event\.preventDefault\(\);\s*clearStoredDraft\(\);\s*aui\.composer\(\)\.setText\(""\);\s*setSkillsDialogOpen\(true\);\s*return;/,
-  );
-  assert.match(
-    thread,
-    /<ChatSkillsDialog\s+open=\{skillsDialogOpen\}\s+onOpenChange=\{setSkillsDialogOpen\}\s+\/>/,
+    /isSkillsCommand\(composerText\)\s*\) \{\s*event\.preventDefault\(\);\s*clearStoredDraft\(\);\s*aui\.composer\(\)\.setText\(""\);\s*openAppsPage\(\{ tab: "skills" \}\);\s*return;/,
   );
 });

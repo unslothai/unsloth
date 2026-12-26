@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Probes keyless-access properties the merged suite checks only one way, or not at all."""
-
 from __future__ import annotations
 
 import asyncio
@@ -87,7 +85,7 @@ def asgi_scope(
     server = ("127.0.0.1", 8000),
     client = ("127.0.0.1", 50000),
 ):
-    # raw_headers (ASGI list) is the only way to express a repeated header.
+    # raw_headers is the only way to express a repeated header.
     encoded = [(name.lower().encode(), value.encode()) for name, value in (headers or {}).items()]
     encoded += list(raw_headers or [])
     return {
@@ -113,7 +111,6 @@ def resolve(request):
 
 
 def test_scope_off_is_refused_by_the_security_dependency_not_only_the_predicate():
-    """The merged suite asserts scope=off at `scope_covers` level. Assert it where it counts."""
     seed_user()
     set_keyless_api_access("off")
     with pytest.raises(HTTPException) as caught:
@@ -134,7 +131,6 @@ def test_scope_off_is_refused_by_the_security_dependency_not_only_the_predicate(
 
 
 def test_a_keyless_caller_cannot_widen_its_own_scope():
-    """_require_ui_session_for_keyless alone stops a keyless caller from widening its own scope."""
     from routes.settings import _require_ui_session_for_keyless
 
     seed_user()
@@ -162,7 +158,6 @@ def test_a_keyless_caller_cannot_widen_its_own_scope():
 
 
 def test_inference_is_refused_from_a_public_bind_and_a_public_peer():
-    """Nothing exercises the inference limb with a genuinely public transport."""
     seed_user()
     set_keyless_api_access("inference")
     public = app_state(bind_host = "64.227.100.5")
@@ -191,7 +186,7 @@ def test_inference_is_refused_from_a_public_bind_and_a_public_peer():
 
 
 def test_full_scope_denials_survive_without_the_tunnel_flag():
-    """Full-scope wildcard and LAN denials must hold alone, since the tunnel flag short-circuits them."""
+    """Full-scope denials must hold alone, since the tunnel flag short-circuits them."""
     seed_user()
     set_keyless_api_access("full")
     assert keyless_request_allowed(request_for()) is True
@@ -214,7 +209,6 @@ def test_full_scope_denials_survive_without_the_tunnel_flag():
 
 
 def test_every_hosted_mode_flag_closes_full_and_inference():
-    """`lan_access_is_colab` and `lan_access_secure_launch` are otherwise unexercised."""
     seed_user()
     for scope in ("inference", "full"):
         set_keyless_api_access(scope)
@@ -236,7 +230,6 @@ def test_every_hosted_mode_flag_closes_full_and_inference():
 
 
 def test_management_routes_are_never_covered_by_inference_scope():
-    """Only the positive `full` form is asserted for /api/* elsewhere."""
     for method, path in (
         ("POST", "/api/train/start"),
         ("PUT", "/api/settings/keyless-api-access"),
@@ -248,7 +241,6 @@ def test_management_routes_are_never_covered_by_inference_scope():
 
 
 def test_root_path_and_trailing_slash_reach_the_same_verdict_end_to_end():
-    """`root_path` is read off the ASGI scope but never driven through the entry point."""
     seed_user()
     set_keyless_api_access("inference")
     assert (
@@ -283,7 +275,7 @@ def test_traversal_shaped_paths_never_borrow_an_allowlisted_route():
 
 
 def test_no_v1_get_route_but_model_retrieval_matches_a_traversal_suffix():
-    """scope_covers admits any GET /v1/models suffix, so safety rests on no other GET route matching."""
+    """scope_covers admits any GET /v1/models suffix; safety needs no other GET route to match."""
     from starlette.routing import Match
 
     from main import app
@@ -316,7 +308,6 @@ def test_no_v1_get_route_but_model_retrieval_matches_a_traversal_suffix():
 
 
 def test_a_session_jwt_naming_an_unknown_subject_is_refused():
-    """Covered for expired sessions, not for a well-formed token naming nobody."""
     seed_user()
     set_keyless_api_access("full")
     _salt, _hash, jwt_secret, _must_change = storage.get_user_and_secret(
@@ -334,12 +325,10 @@ def test_a_session_jwt_naming_an_unknown_subject_is_refused():
 
 
 def test_the_asgi_twin_agrees_with_the_dependency_on_header_shapes():
-    """Both credential checks see each header shape and must agree, or the two copies have drifted."""
     seed_user()
     set_keyless_api_access("inference")
 
     def dependency_says_keyless(headers):
-        """Whether `security` admitted this request through one of the keyless schemes."""
         try:
             credentials = resolve(request_for(path = "/v1/models", method = "GET", headers = headers))
         except HTTPException:
@@ -360,7 +349,6 @@ def test_the_asgi_twin_agrees_with_the_dependency_on_header_shapes():
         ({"Authorization": "bearer   "}, True),
         ({"Authorization": "Basic bm90LW5lZWRlZA=="}, False),
         ({"Authorization": "Basic"}, False),
-        # Doubled space after the scheme: both implementations must agree it is keyless.
         ({"Authorization": "bearer  not-needed"}, True),
         ({"Authorization": "Bearer not-needed-extra"}, False),
     ]
@@ -380,7 +368,6 @@ def test_the_asgi_twin_agrees_with_the_dependency_on_header_shapes():
 
 
 def test_a_cross_site_page_cannot_reach_keyless_without_sending_origin():
-    """Origin is not enough; Sec-Fetch-Site says who initiated, and cross-site or same-site is refused."""
     seed_user()
     for scope_name in ("inference", "full"):
         set_keyless_api_access(scope_name)
@@ -432,7 +419,7 @@ def test_a_cross_site_page_cannot_reach_keyless_without_sending_origin():
 
 
 def test_a_loopback_spelling_the_browser_will_not_vouch_for_is_refused():
-    """Mapped IPv6 and 0.0.0.0 reach loopback with no Fetch Metadata, so match the authority as written."""
+    """Mapped IPv6 and 0.0.0.0 reach loopback with no Fetch Metadata."""
     seed_user()
     for scope_name in ("inference", "full"):
         set_keyless_api_access(scope_name)
@@ -464,7 +451,6 @@ def test_a_loopback_spelling_the_browser_will_not_vouch_for_is_refused():
 
 
 def test_what_the_ui_advertises_matches_what_admission_accepts():
-    """The LAN panel keyless URL advice must match admission, which refuses IPv4-mapped authorities."""
     from utils.keyless_api_access import keyless_authority_address_allowed
     from utils.lan_access_settings import _has_keyless_lan_url
 
@@ -493,7 +479,6 @@ def test_what_the_ui_advertises_matches_what_admission_accepts():
 
 
 def test_an_authority_the_scope_cannot_be_reached_at_is_refused():
-    """full needs a loopback Host; inference takes only the lan_access_settings networks, not CGNAT."""
     seed_user()
     for scope_name, path in (("full", "/api/chat/threads"), ("inference", "/v1/models")):
         set_keyless_api_access(scope_name)
@@ -529,7 +514,6 @@ def test_an_authority_the_scope_cannot_be_reached_at_is_refused():
 
 
 def test_an_authority_that_is_not_a_bare_host_and_port_is_refused():
-    """Host must be a host plus an optional numeric port; anything else is refused, not parsed leniently."""
     seed_user()
     for scope_name in ("inference", "full"):
         set_keyless_api_access(scope_name)
@@ -579,7 +563,7 @@ def test_an_authority_that_is_not_a_bare_host_and_port_is_refused():
 
 
 def test_a_plain_http_lan_browser_request_is_not_covered_by_fetch_metadata():
-    """Plain-HTTP LAN browsers send no Sec-Fetch-* metadata, so a cross-site GET still reaches inference."""
+    """Plain-HTTP LAN browsers send no Sec-Fetch-*, so a cross-site GET still reaches inference."""
     seed_user()
     set_keyless_api_access("inference")
     lan = request_for(
@@ -602,7 +586,6 @@ def test_a_plain_http_lan_browser_request_is_not_covered_by_fetch_metadata():
 
 
 def test_a_real_credential_authenticates_under_every_scope_and_transport(monkeypatch):
-    """A real key must keep authenticating as itself under every scope and transport."""
     import lan_access
 
     seed_user()
@@ -665,7 +648,7 @@ def test_a_real_credential_authenticates_under_every_scope_and_transport(monkeyp
     for scope_name in ("off", "inference", "full"):
         set_keyless_api_access(scope_name)
         for label, transport in transports.items():
-            # monkeypatch so the stub cannot leak: test_lan_access_settings.py reads the real one
+            # monkeypatch so the stub cannot leak into test_lan_access_settings.py.
             monkeypatch.setattr(
                 lan_access,
                 "lan_listener_status",
@@ -711,7 +694,7 @@ def test_a_real_credential_authenticates_under_every_scope_and_transport(monkeyp
 
 
 def test_a_rebound_hostname_cannot_pose_as_a_local_client():
-    """A rebound page looks same-origin and local; only Host still names its domain, so refuse on it."""
+    """A rebound page looks same-origin and local; only Host still names its domain."""
     seed_user()
     for scope_name in ("inference", "full"):
         set_keyless_api_access(scope_name)
@@ -756,7 +739,6 @@ def test_a_rebound_hostname_cannot_pose_as_a_local_client():
 
 
 def test_revoking_a_key_after_the_admission_snapshot_never_yields_the_admin():
-    """Revoking a key between the admission snapshot and the credential check must never yield admin."""
     from state.tool_policy import (
         get_tool_policy_default,
         reset_tool_policy,

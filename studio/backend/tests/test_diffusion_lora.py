@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for diffusion LoRA support: the shared helpers, request-model validation, the
-native prompt-tag/dir wiring, and the diffusers set_adapters manager."""
-
 from __future__ import annotations
 
 import os
@@ -42,7 +39,6 @@ def test_inject_prompt_tags_validated_weight_overrides_user_typed():
 
 def test_inject_prompt_tags_strips_unselected_user_tags():
     r = dl.ResolvedLora("id", "style", "/p", "safetensors", 0.8)
-    # Only selected adapters are materialized, so sd-cli would drop an unselected tag anyway.
     out = dl.inject_prompt_tags("a cat <lora:other:0.5>", [r])
     assert "<lora:other:0.5>" not in out
     assert out == "a cat <lora:style:0.8>"
@@ -60,7 +56,7 @@ def test_supports_lora_matrix():
         engine = "sd_cpp", family = "z-image", model_kind = "gguf", transformer_quant = None
     )
     assert not dl.supports_lora(
-        engine = "sd_cpp", family = "qwen-image", model_kind = "gguf", transformer_quant = None
+        engine = "sd_cpp", family = "qwen-image-layered", model_kind = "gguf", transformer_quant = None
     )
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = None
@@ -74,8 +70,7 @@ def test_supports_lora_matrix():
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "int8"
     )
-    # The picker kind stays "gguf" on the quant fast path, so the quant check must run before the gguf check;
-    # the bake precedes compilation, so compiled does not gate quant builds.
+    # Quant is checked before gguf: the quant fast path keeps kind "gguf"; compiled does not gate it.
     assert dl.supports_lora(
         engine = "diffusers",
         family = "z-image",
@@ -133,7 +128,7 @@ def test_supports_lora_matrix():
 @pytest.mark.parametrize("quant", [None, "int8", "fp8", "nvfp4", "mxfp8"])
 @pytest.mark.parametrize("compiled", [False, True])
 def test_every_build_without_lora_names_a_reason(engine, family, model_kind, quant, compiled):
-    # The Images page shows this reason in place of the picker, so a False gate must never come without one.
+    # The Images page shows this reason, so a False gate must never come without one.
     gate = dict(
         engine = engine,
         family = family,
@@ -150,7 +145,8 @@ def test_lora_unavailable_reason_names_the_cause():
     gguf = dict(model_kind = "gguf", transformer_quant = None)
     assert dl.lora_unavailable_reason(engine = "mlx", family = "z-image", **gguf) is None
     assert "MLX" in dl.lora_unavailable_reason(engine = "mlx", family = "flux.1", **gguf)
-    assert "qwen-image" in dl.lora_unavailable_reason(engine = "sd_cpp", family = "qwen-image", **gguf)
+    layered = dl.lora_unavailable_reason(engine = "sd_cpp", family = "qwen-image-layered", **gguf)
+    assert "qwen-image-layered" in layered
     assert dl.lora_unavailable_reason(engine = "diffusers", family = "lumina-2", **gguf) is None
     sdxl = dl.lora_unavailable_reason(engine = "diffusers", family = "sdxl", **gguf)
     assert "whole-pipeline" in sdxl and ".safetensors" in sdxl
@@ -214,7 +210,7 @@ def test_generate_on_an_nvfp4_build_without_adapters_asks_for_the_reload():
 
 
 def test_resolve_specs_maps_cancelled_to_diffusion_sentinel(tmp_path, monkeypatch):
-    # A cancelled Hub download raises RuntimeError("Cancelled"); it maps to the sentinel so the route returns 409.
+    # The sentinel makes the route return 409.
     def _boom(spec_id, weight, **kw):
         raise RuntimeError("Cancelled")
 
@@ -237,7 +233,7 @@ def test_materialize_native_dir_symlinks_and_breaks_collisions(tmp_path):
     a.write_bytes(b"x")
     b = tmp_path / "sub"
     b.mkdir()
-    b2 = b / "a.safetensors"  # same stem as `a` -> alias collision
+    b2 = b / "a.safetensors"
     b2.write_bytes(b"y")
     resolved = [
         dl.ResolvedLora("a", "a", str(a), "safetensors", 1.0),
@@ -253,7 +249,7 @@ def test_materialize_native_dir_symlinks_and_breaks_collisions(tmp_path):
 
 
 def test_materialize_native_dir_real_files_hardlinks_inside_dest(tmp_path):
-    # sd-server rejects a staged LoRA whose canonical path leaves --lora-model-dir, so server staging needs a real file.
+    # sd-server rejects a staged LoRA whose real path leaves --lora-model-dir.
     src = tmp_path / "cache" / "a.safetensors"
     src.parent.mkdir()
     src.write_bytes(b"x")
@@ -264,7 +260,7 @@ def test_materialize_native_dir_real_files_hardlinks_inside_dest(tmp_path):
     staged = Path(out[0].path)
     assert not staged.is_symlink() and staged.is_file()
     assert Path(os.path.realpath(staged)).parent == Path(os.path.realpath(dest))
-    assert os.path.samefile(staged, src)  # a hard link, not a copy
+    assert os.path.samefile(staged, src)
     staged.unlink()
     assert src.read_bytes() == b"x"
 
@@ -311,7 +307,7 @@ def test_resolve_one_local_and_unknown(tmp_path, monkeypatch):
 
 
 def test_resolve_one_rejects_cross_family_catalog_entry(tmp_path, monkeypatch):
-    # Enforced in the resolver, not just the UI picker, so direct API clients cannot bypass it.
+    # The resolver enforces this so direct API clients cannot bypass the UI picker.
     d = tmp_path / "loras"
     d.mkdir()
     (d / "krea-style.safetensors").write_bytes(b"x")
@@ -346,7 +342,7 @@ def test_resolve_specs_maps_hub_error_to_valueerror(tmp_path, monkeypatch):
     from huggingface_hub.errors import RepositoryNotFoundError
 
     def _boom(spec_id, weight, **kw):
-        # response is optional in huggingface_hub 0.x but required in 1.x; a stub works on either.
+        # response is optional in huggingface_hub 0.x, required in 1.x; a stub works on both.
         raise RepositoryNotFoundError(
             "404 Client Error. Repository Not Found for url: "
             "https://huggingface.co/api/models/nope/nope (Request ID: abc)",
@@ -394,7 +390,7 @@ def test_lora_spec_and_request_validation():
     with pytest.raises(Exception):
         LoraSpec(id = "a", weight = -0.1)
     assert LoraSpec(id = "a").weight == 1.0
-    # Duplicates would load as several suffixed adapters and stack past the weight bound.
+    # Duplicates would load as suffixed adapters and stack past the weight bound.
     with pytest.raises(Exception):
         DiffusionGenerateRequest(
             prompt = "x", loras = [{"id": "a", "weight": 0.5}, {"id": "a", "weight": 1.0}]
@@ -445,7 +441,7 @@ def _backend():
 
 
 def _inductor_builds_cpu_kernels() -> bool:
-    """Inductor compiles CPU kernels with the host C++ compiler; a Windows runner without MSVC on PATH has none."""
+    """Inductor needs a host C++ compiler; Windows without MSVC on PATH has none."""
     try:
         from torch._inductor.cpp_builder import get_cpp_compiler
         get_cpp_compiler()
@@ -514,7 +510,6 @@ def test_diffusers_apply_clears_when_empty(monkeypatch):
 
 
 def test_diffusers_apply_rejects_unsupported_quant():
-    # int8/fp8 pipes bake adapters at load time; a bake-less quant pipe has frozen topology and must reload.
     import threading
 
     pipe = _FakePipe()
@@ -528,8 +523,7 @@ def test_diffusers_apply_rejects_unsupported_quant():
 
 
 def test_baked_quant_pipe_disables_any_subset_of_its_adapters(monkeypatch):
-    # Turning one of two baked adapters off arrives as the other alone: a weight change, not a new selection.
-    # Every alias collides here, so a subset resolves to other names than the bake: adapters match by file.
+    # Every alias collides here, so subset names differ from the bake: adapters match by file.
     import threading
 
     monkeypatch.setattr(
@@ -554,8 +548,7 @@ def test_baked_quant_pipe_disables_any_subset_of_its_adapters(monkeypatch):
     assert pipe.active == (["style", "style_2"], [0.0, 0.5])
     b._apply_loras(state, [("styleB", 1.0), ("styleA", 0.7)], threading.Event())
     assert pipe.active == (["style", "style_2"], [0.7, 1.0])
-    assert pipe.loaded == []  # never reloaded or re-attached
-    # A file the bake does not hold still needs a reload with the new selection.
+    assert pipe.loaded == []
     with pytest.raises(ValueError, match = "Reload the model with the LoRA selection"):
         b._apply_loras(state, [("styleA", 1.0), ("styleC", 1.0)], threading.Event())
     assert pipe.active == (["style", "style_2"], [0.7, 1.0])
@@ -583,7 +576,7 @@ def test_a_declined_quantize_keeps_the_dense_lora_path(monkeypatch):
 
 @pytest.mark.parametrize("mode, refused", [("group", True), ("resident", False), ("model", False)])
 def test_baked_weights_stay_fixed_under_a_block_streamed_graph(monkeypatch, mode, refused):
-    # Resetting a block-streamed graph for new LoRA scales left every later generate failing. Refuse the change.
+    # Resetting a block-streamed graph for new LoRA scales broke every later generate.
     import threading
 
     monkeypatch.setattr(
@@ -605,7 +598,6 @@ def test_baked_weights_stay_fixed_under_a_block_streamed_graph(monkeypatch, mode
     )
     pipe._unsloth_loras_baked = True
     baked = pipe._unsloth_loras
-    # The baked weights themselves never touch the graph.
     b._apply_loras(state, [("styleA", 1.0), ("styleB", 1.0)], threading.Event())
     for loras in ([("styleA", 1.0)], [("styleA", 0.5), ("styleB", 1.0)], []):
         if refused:
@@ -682,7 +674,6 @@ def test_moss_image_has_a_lora_loader():
 
 
 def test_a_family_without_a_lora_loader_is_gated_off(monkeypatch):
-    """The gate for an in-tree pipeline with no LoRA loader, exercised on MOSS-Image as if it still had none."""
     import threading
 
     pytest.importorskip("torch")
@@ -703,11 +694,10 @@ def test_a_family_without_a_lora_loader_is_gated_off(monkeypatch):
 
     backend = _backend()
     monkeypatch.setattr(backend, "validate_load_request", lambda *a, **k: fam)
-    # Refused before anything loads; a weight-0 selection is not active and is not refused here.
+    # A weight-0 selection is not active, so it is not refused.
     for load in (backend.begin_load, backend.load_pipeline):
         with pytest.raises(ValueError, match = "no LoRA loader"):
             load("OpenMOSS-Team/MOSS-Image-SFT", loras = [("styleA", 1.0)])
-    # A generation-time selection on a loaded MOSS pipe is refused the same way, for every quant.
     for quant in (None, "int8"):
         state = types.SimpleNamespace(
             pipe = _FakePipe(), family = fam, kind = "pipeline", transformer_quant = quant, hf_token = None
@@ -718,8 +708,7 @@ def test_a_family_without_a_lora_loader_is_gated_off(monkeypatch):
 
 
 def _peft_add_adapter(layer, name, config):
-    # PEFT >= 0.19 takes ``config``; 0.18 takes every option positionally (``use_rslora`` required). Pass by keyword
-    # what the installed signature names, read off ``config``, so the helper holds across PEFT 0.18.0 -> 0.20.0.
+    # PEFT 0.18 and >= 0.19 differ in update_layer's signature, so pass what it names, by keyword.
     import inspect
 
     known = {"r": config.r, "lora_alpha": config.lora_alpha, "config": config}
@@ -735,7 +724,6 @@ def _peft_add_adapter(layer, name, config):
 
 
 def _peft_two_adapter_pipe():
-    # A real PEFT LoRA Linear carrying two baked adapters, behind a pipe whose set_adapters does what diffusers does.
     import torch
     from peft import LoraConfig
     from peft.tuners.lora.layer import Linear
@@ -770,9 +758,7 @@ def _peft_two_adapter_pipe():
 
 
 def test_baked_lora_subset_and_weight_changes_keep_compiled_graphs(monkeypatch):
-    # A baked int8/fp8 load keeps its adapters, so a subset / weight change only moves scales. PEFT's float scale is
-    # a Dynamo guard (self.scaling['b'] == 1.0) and a CUDA-graph kernel argument: each change recompiled and dropped
-    # every captured graph. Pinned as device tensors, the first prompt's graph serves every selection.
+    # PEFT float scales are Dynamo guards and CUDA-graph args, so changes must not recompile.
     import threading
 
     import torch
@@ -798,7 +784,6 @@ def test_baked_lora_subset_and_weight_changes_keep_compiled_graphs(monkeypatch):
         [("a", 1.0), ("b", 1.0)], family = "flux.1", hf_token = None
     )
     pipe._unsloth_loras_baked = True
-    # What the load does once the denoiser is placed (absent before the fix: the floats stay).
     getattr(diff, "_pin_baked_lora_scales", lambda *_: 0)(pipe, "cpu")
 
     x = torch.randn(3, 8)
@@ -819,19 +804,19 @@ def test_baked_lora_subset_and_weight_changes_keep_compiled_graphs(monkeypatch):
     assert counter.frame_count == 1
 
     for loras, wa, wb in (
-        ([("a", 1.0)], 1.0, 0.0),  # subset: b omitted
-        ([("a", 1.0), ("b", 1.0)], 1.0, 1.0),  # back
-        ([("b", 0.5)], 0.0, 0.5),  # the other subset, new weight
-        ([("a", 0.7), ("b", 1.0)], 0.7, 1.0),  # weight tweak
+        ([("a", 1.0)], 1.0, 0.0),
+        ([("a", 1.0), ("b", 1.0)], 1.0, 1.0),
+        ([("b", 0.5)], 0.0, 0.5),
+        ([("a", 0.7), ("b", 1.0)], 0.7, 1.0),
         ([("a", 1.0), ("b", 1.0)], 1.0, 1.0),
     ):
         b._apply_loras(state, loras, threading.Event())
         with torch.no_grad():
             torch.testing.assert_close(compiled(x), expected(wa, wb))
         assert [w for (_n, _p, w) in pipe._unsloth_loras] == [wa, wb]
-    assert counter.frame_count == 1  # no recompile
-    assert resets == []  # no captured graph dropped
-    # Every adapter off bypasses the layers (the plain load's graph): one more frame, compiled once, then reused.
+    assert counter.frame_count == 1
+    assert resets == []
+    # All adapters off bypasses the layers: one more frame, compiled once.
     for loras, wa, wb in (([], 0.0, 0.0), ([("a", 1.0), ("b", 1.0)], 1.0, 1.0), ([], 0.0, 0.0)):
         b._apply_loras(state, loras, threading.Event())
         with torch.no_grad():
@@ -842,9 +827,7 @@ def test_baked_lora_subset_and_weight_changes_keep_compiled_graphs(monkeypatch):
 
 
 def test_baked_lora_at_weight_zero_compiles_to_the_plain_load(monkeypatch):
-    # A baked adapter at scale 0 adds an exact zero, so eager matched a load without it, but compiled it did not: the
-    # LoRA term changed inductor's fusion and so where bf16 intermediates round (Z-Image LPIPS 0.017 on L4). Every
-    # adapter at 0 now bypasses the layers, so the compiled forward is bit-identical to the plain one.
+    # Scale 0 must bypass the layers: compiled, the zero LoRA term changes fusion and bf16 rounding.
     import copy
     import threading
 
@@ -910,7 +893,7 @@ def test_baked_lora_at_weight_zero_compiles_to_the_plain_load(monkeypatch):
             want = torch.compile(plain, backend = "inductor")(x)
             compiled = torch.compile(baked, backend = "inductor")
             with_lora = compiled(x)
-            assert not torch.equal(with_lora, want)  # the adapter applies at weight 1
+            assert not torch.equal(with_lora, want)
             b._apply_loras(state, [], threading.Event())
             assert torch.equal(compiled(x), want)
             b._apply_loras(state, [("a", 1.0)], threading.Event())
@@ -920,8 +903,6 @@ def test_baked_lora_at_weight_zero_compiles_to_the_plain_load(monkeypatch):
 
 
 def test_pinned_lora_scale_falls_back_when_a_scale_is_rewritten(monkeypatch):
-    # Something rewriting a pinned scale as a float (a direct set_adapters) drops the pin: the next change takes the
-    # set_adapters + graph reset path again instead of writing into a tensor the forward no longer reads.
     import threading
 
     from core.inference import diffusion as diff
@@ -945,7 +926,6 @@ def test_pinned_lora_scale_falls_back_when_a_scale_is_rewritten(monkeypatch):
     )
     pipe._unsloth_loras_baked = True
     assert diff._pin_baked_lora_scales(pipe, "cpu") == 2
-    # Idempotent: a second call pins nothing.
     assert diff._pin_baked_lora_scales(pipe, "cpu") == 0
     layer.set_scale("b", 1.0)
     b._apply_loras(state, [("a", 1.0)], threading.Event())
@@ -978,8 +958,7 @@ def test_replica_fingerprint_sees_an_in_place_scale_write():
 
 
 def test_pinned_lora_change_also_sets_the_text_encoder_scales(monkeypatch):
-    # A LoRA file can carry text-encoder weights too. The pinned path skips set_adapters, so it has to set the text
-    # encoder's scales itself, or prompts encode with the bake-time weight while the marker names the new one.
+    # The pinned path skips set_adapters, so it must set text encoder scales itself.
     import threading
 
     import torch
@@ -1038,8 +1017,7 @@ def _peft_embedding(name = "a"):
 
 
 def test_pin_declines_a_denoiser_lora_it_cannot_pin(monkeypatch):
-    # A PEFT Embedding keeps its factors in lora_embedding_A/B, not lora_B. Pinning only the Linear would make a
-    # weight change skip set_adapters and leave the embedding at its bake-time scale: decline, keep floats.
+    # PEFT Embedding uses lora_embedding_A/B, not lora_B, so pinning must decline.
     import torch
 
     from core.inference import diffusion as diff
@@ -1055,7 +1033,6 @@ def test_pin_declines_a_denoiser_lora_it_cannot_pin(monkeypatch):
 
 
 def test_pinned_lora_change_also_sets_a_text_encoder_embedding_scale(monkeypatch):
-    # The side layers include a text encoder's PEFT Embedding (no lora_B entry), so its scale follows the change.
     import torch
 
     from core.inference import diffusion as diff
@@ -1070,7 +1047,6 @@ def test_pinned_lora_change_also_sets_a_text_encoder_embedding_scale(monkeypatch
 
 
 def _real_file_specs(monkeypatch, root):
-    """resolve_specs over real files under ``root``, so the adapter files can be stat'ed and rewritten."""
     for stem in ("styleA", "styleB"):
         (root / f"{stem}.safetensors").write_bytes(stem.encode() * 8)
     monkeypatch.setattr(
@@ -1113,7 +1089,7 @@ def test_diffusers_weight_only_change_sets_scales_without_reloading(monkeypatch,
     assert pipe.loaded == loaded
     assert pipe.active == (["styleA", "styleB"], [0.6, 0.5])
     assert [(n, w) for n, _p, w in pipe._unsloth_loras] == [("styleA", 0.6), ("styleB", 0.5)]
-    # Scales are Python values a captured graph or a CFG replica bakes in, so both are still dropped.
+    # Captured graphs and CFG replicas bake in Python scales, so both are dropped.
     assert len(resets) == 1 and len(invalidated) == 1
 
 
@@ -1231,7 +1207,6 @@ def test_diffusers_weight_change_falls_back_to_reload_when_set_adapters_fails(
 
 @pytest.mark.parametrize("baked", [True, False])
 def test_a_lokr_only_weight_change_keeps_the_cuda_graphs(monkeypatch, tmp_path, baked):
-    """A LoKR-only strength change (or disable) writes scale tensors in place: graphs kept, CFG replica dropped."""
     import threading
 
     from core.inference import diffusion as diffusion_mod
@@ -1246,7 +1221,7 @@ def test_a_lokr_only_weight_change_keeps_the_cuda_graphs(monkeypatch, tmp_path, 
     monkeypatch.setattr(
         diffusion_mod, "invalidate_cfg_replica", lambda pipe, why, log = None: invalidated.append(why)
     )
-    # The scale mirror copies PEFT scales only, so even a mirror that lines up must not keep the replica.
+    # The scale mirror copies only PEFT scales, so the replica must go even if the mirror succeeds.
     monkeypatch.setattr(
         diffusion_mod, "mirror_cfg_replica_adapter_scales", lambda pipe, log = None: True
     )
@@ -1267,7 +1242,7 @@ def test_a_lokr_only_weight_change_keeps_the_cuda_graphs(monkeypatch, tmp_path, 
     b._apply_loras(state, [("styleA", 0.4)], threading.Event())
     assert float(getattr(block["q"], adapter.prefix + "_scale")) == pytest.approx(0.4)
     if baked:
-        b._apply_loras(state, [], threading.Event())  # disabling every adapter
+        b._apply_loras(state, [], threading.Event())
         assert float(getattr(block["q"], adapter.prefix + "_scale")) == 0.0
     assert resets == []
     assert invalidated
@@ -1276,13 +1251,11 @@ def test_a_lokr_only_weight_change_keeps_the_cuda_graphs(monkeypatch, tmp_path, 
 def _roomy_host(monkeypatch):
     from core.inference import diffusion_lora_files, diffusion_memory
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
-    # No group offloading on a resident merge; the refresh imports diffusers, absent on CPU CI.
+    # _refresh_group_offload imports diffusers, which CPU CI lacks.
     monkeypatch.setattr(diffusion_lora_files, "_refresh_group_offload", lambda roots: None)
 
 
 def test_merged_quant_file_adapters_change_weight_in_place_with_no_recompile(monkeypatch):
-    """Quantized single-file adapters merged at load change weight in place: no recompile, no
-    dropped graph; weight 0 is exactly the base weights."""
     import threading
 
     import torch
@@ -1383,8 +1356,6 @@ def _merged_lokr_pipe(monkeypatch):
 
 
 def test_a_failed_remerge_records_the_adapters_as_off(monkeypatch):
-    """A re-merge that fails (an OOM) leaves the base weights: the recorded weights say so, the CFG replica is dropped,
-    and asking for the old weight again merges again instead of matching a stale record."""
     import threading
 
     from core.inference import diffusion as diff
@@ -1420,7 +1391,6 @@ def test_merged_adapters_on_an_offloaded_load_need_a_reload(monkeypatch):
 
 
 def test_hunyuanimage_21_is_gated_off_for_lora():
-    """diffusers' HunyuanImagePipeline has no LoRA loader: refuse up front, not with an AttributeError mid-generate."""
     assert not dl.diffusers_lora_family_supported("hunyuanimage-2.1")
     for quant in (None, "int8", "fp8"):
         assert not dl.supports_lora(
@@ -1437,7 +1407,7 @@ def test_hunyuanimage_21_is_gated_off_for_lora():
         )
 
 
-# Families not checkable via ``getattr(diffusers, pipeline_class)``; any other missing class fails.
+# Families not checkable via getattr(diffusers, pipeline_class); other missing classes fail.
 _LORA_LOADER_CHECK_EXCEPTIONS = {
     "flux.3-klein-base": "modular pipeline in diffusers 0.42+ only; its loader is asserted when the class imports",
     "flux.3-klein": "modular pipeline in diffusers 0.42+ only; its loader is asserted when the class imports",
@@ -1447,7 +1417,6 @@ _LORA_LOADER_CHECK_EXCEPTIONS = {
 
 
 def test_every_diffusers_pipeline_family_has_a_lora_loader_or_is_gated_off():
-    """A family whose diffusers pipeline class lacks load_lora_weights must be listed as unsupported."""
     diffusers = pytest.importorskip("diffusers")
     from core.inference.diffusion_families import _FAMILIES
 
@@ -1455,11 +1424,16 @@ def test_every_diffusers_pipeline_family_has_a_lora_loader_or_is_gated_off():
     for fam in _FAMILIES:
         name = getattr(fam, "pipeline_class", None)
         if not name or not dl.diffusers_lora_family_supported(fam.name):
-            continue  # already gated off
+            continue
         try:
             cls = getattr(diffusers, name, None)
         except Exception as exc:  # noqa: BLE001 - the pipeline's own imports fail in this environment
             pytest.skip(f"cannot import diffusers.{name}: {exc}")
+        if cls is None and fam.name == "ideogram-4.6":
+            from core.inference.diffusion_ideogram4_6 import pipeline_class
+            cls = (
+                pipeline_class()
+            )  # diffusers releases without the 4.6 pipeline run the vendored copy
         if cls is None:
             if fam.name not in _LORA_LOADER_CHECK_EXCEPTIONS:
                 unchecked.append(f"{fam.name} ({name})")
@@ -1470,13 +1444,37 @@ def test_every_diffusers_pipeline_family_has_a_lora_loader_or_is_gated_off():
     assert missing == []
 
 
+def test_ideogram46_lora_gated_on_the_resolved_pipeline_loader(monkeypatch):
+    pytest.importorskip("diffusers")
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_ideogram4_6 import pipeline_class
+
+    has_loader = callable(getattr(pipeline_class(), "load_lora_weights", None))
+    assert dl.diffusers_lora_family_supported("ideogram-4.6") is has_loader
+    assert dl.diffusers_lora_family_supported("Ideogram-4.6") is has_loader
+    fam = types.SimpleNamespace(name = "ideogram-4.6", label = "Ideogram 4.6")
+    loras = [{"path": "style.safetensors", "weight": 1.0}]
+    if has_loader:
+        dmod._refuse_lora_without_loader(fam, loras)
+    else:
+        with pytest.raises(ValueError, match = "no LoRA loader"):
+            dmod._refuse_lora_without_loader(fam, loras)
+    monkeypatch.setattr(dl, "_in_tree_pipeline_has_lora_loader", lambda fam: False)
+    assert not dl.diffusers_lora_family_supported("ideogram-4.6")
+    assert dl.lora_unavailable_reason(
+        engine = "diffusers", family = "ideogram-4.6", model_kind = None, transformer_quant = None
+    )
+    monkeypatch.setattr(dl, "_in_tree_pipeline_has_lora_loader", lambda fam: True)
+    assert dl.diffusers_lora_family_supported("ideogram-4.6")
+    assert dl.diffusers_lora_family_supported("flux.1-dev")
+
+
 def test_lora_loader_check_exceptions_hold():
-    """Each allowed exception is true: in-tree MOSS carries the loader, and FLUX.3 has one wherever it imports."""
     from core.inference.diffusion_families import _FAMILIES
 
     names = {fam.name for fam in _FAMILIES}
     assert set(_LORA_LOADER_CHECK_EXCEPTIONS) <= names
-    # The in-tree MOSS pipeline subclasses diffusers' mixins, so it imports only where diffusers does.
+    # MOSSImagePipeline imports only where diffusers does.
     diffusers = pytest.importorskip("diffusers")
     from core.inference.diffusion_moss_image import MOSSImagePipeline
 
@@ -1487,3 +1485,35 @@ def test_lora_loader_check_exceptions_hold():
             cls = getattr(diffusers, fam.pipeline_class, None)
             if cls is not None:
                 assert hasattr(cls, "load_lora_weights"), fam.name
+
+
+def test_planned_bare_repo_adapter_loads_from_the_original_cache(tmp_path, monkeypatch):
+    # The planner can see the default Hub cache after the Models directory changes.
+    repo = "owner/adapter"
+    filename = "style.safetensors"
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / filename).write_bytes(b"adapter")
+    monkeypatch.setattr(dl, "_catalog_by_id", lambda: {})
+    monkeypatch.setattr(
+        "utils.hf_cache_settings.get_hf_cache_paths",
+        lambda: types.SimpleNamespace(hub_cache = tmp_path / "new"),
+    )
+
+    def snapshot(repo_id, *, cache_dir, local_files_only, **kwargs):
+        assert repo_id == repo and local_files_only
+        if cache_dir is not None:
+            raise FileNotFoundError(repo)
+        return str(old)
+
+    def cached(repo_id, name, token, **kwargs):
+        assert kwargs["local_files_only"] and kwargs["reuse_other_cache_root"]
+        assert repo_id == repo and name == filename
+        return str(old / name)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", snapshot)
+    monkeypatch.setattr(dl, "hf_hub_download_with_xet_fallback", cached)
+    monkeypatch.setattr("huggingface_hub.HfApi.list_repo_files", lambda *a, **kw: [filename])
+    plan = dl.lora_plan_files([(repo, 1)], family = None, hf_token = None)
+    assert plan == {repo: [filename]}
+    assert dl.resolve_one(repo, 1, local_files_only = True).path == str(old / filename)

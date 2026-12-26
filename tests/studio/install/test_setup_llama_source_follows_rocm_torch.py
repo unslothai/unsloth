@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""setup.sh's llama.cpp source build follows ROCm torch on a mixed NVIDIA+AMD host, by the same
-rule (install_llama_prebuilt.py --follows-rocm-torch) the prebuilt path applies."""
-
 import shutil
 import subprocess
 import sys
@@ -46,8 +43,6 @@ def _build_backend(
     hipcc = True,
     env = None,
 ):
-    """Run the GPU probe gate and the source-build backend choice for real, with the probes
-    pinned and a fake torch on PYTHONPATH; prints the backend the build would use."""
     src = SETUP_SH.read_text(encoding = "utf-8")
     probe = _between(
         src,
@@ -129,7 +124,7 @@ def test_mixed_host_without_hipcc_falls_back_to_cuda_not_cpu(tmp_path):
 @pytest.mark.parametrize(
     "nvidia, amd, expected",
     [
-        (True, False, "cuda"),  # stale ROCm torch on an NVIDIA-only host keeps CUDA
+        (True, False, "cuda"),
         (False, True, "rocm"),
         (False, False, "cpu"),
     ],

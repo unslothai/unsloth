@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 recipe (res_multistep, simple sigmas, seeded noise, VAE mean, fp32 vision, 8-bit
-truncation), per-render class swaps, nothing global patched; UNSLOTH_H3_SAMPLER=euler forces
-Euler; UNSLOTH_H3_VISION_BUDGET=clip restores whole-clip budget; UNSLOTH_H3_VISION_FP32=0
-restores bf16."""
-
 from __future__ import annotations
 
 import functools
@@ -27,7 +22,6 @@ H3_VISION_STD = 0.5
 H3_VISION_SAMPLE_FPS = 2.0
 H3_VISION_MIN_FRAMES = 5
 
-# The shifted sigma table the ``simple`` schedule indexes.
 H3_SIGMA_TABLE_SIZE = 1000
 
 
@@ -41,9 +35,6 @@ def h3_sampler(pdd: bool) -> str:
 
 def h3_vision_per_block() -> bool:
     return (os.environ.get(H3_VISION_BUDGET_ENV) or "").strip().lower() != "clip"
-
-
-# ── sigma grid ──
 
 
 def time_snr_shift(alpha: float, t: Any) -> Any:
@@ -74,16 +65,12 @@ def h3_simple_sigmas(shift: float, steps: int) -> Any:
 
 
 def h3_model_sigma(sigmas: Any) -> Any:
-    """The sigma the denoiser is conditioned on: the sampler hands it ``sigma * 1000`` and reads it back."""
+    """The sampler hands the denoiser ``sigma * 1000`` and reads it back; the round trip is deliberate."""
     return (sigmas * H3_SIGMA_TABLE_SIZE / float(H3_SIGMA_TABLE_SIZE)).float().clamp(min = 1e-6)
 
 
-# ── res_multistep ──
-
-
 def res_multistep_coefficients(sigmas: Any, i: int) -> Optional[tuple]:
-    """``(exp(-h), h * b1, h * b2)`` pieces for step ``i`` of a second-order res_multistep (eta 0), or None where it
-    takes an Euler step (the first step and the step onto sigma 0). ``sigmas`` is the float32 CPU grid."""
+    """``(h, b1, b2)`` of second-order res_multistep (eta 0); None where step ``i`` is an Euler step."""
     import torch
 
     sigma, sigma_next = sigmas[i], sigmas[i + 1]
@@ -115,13 +102,10 @@ def res_multistep_update(
     return h.neg().exp() * x + h * (b1 * denoised + b2 * old_denoised)
 
 
-# ── schedulers ──
-
-
 @functools.lru_cache(maxsize = None)
 def _scheduler_class(base: type) -> type:
     class StudioMiniMaxH3Scheduler(base):
-        """Stock scheduler on the reference grid. The "audio" ``_studio_stream`` reads sigmas off its video scheduler."""
+        """Stock scheduler on the reference grid; the "audio" stream reads sigmas off its video scheduler."""
 
         def set_timesteps(
             self,
@@ -189,8 +173,7 @@ def _scheduler_class(base: type) -> type:
             velocity = model_output.to(torch.float32)
             sigma = sigmas[i]
             if state.get("stream") == "audio":
-                # The carried variable y = (sigma_v / sigma_a) * x_a is an ordinary flow on the video sigmas whose
-                # target is scale * x0_a; its x0 is y - sigma_v * dy/dsigma_v, written as the reference writes it.
+                # Carried y = (sigma_v / sigma_a) * x_a flows on the video sigmas; its x0 is y - sigma_v * dy/dsigma_v.
                 scale = state["scale"]
                 sigma_a = state["audio_sigmas_cpu"][i]
                 carried = state.get("carried")
@@ -224,7 +207,6 @@ def _scheduler_class(base: type) -> type:
 
 
 def install_h3_schedulers(pipe: Any, sampler: str) -> bool:
-    """Puts both schedulers on the reference grid with sampler; False without an H3 pair."""
     try:
         from diffusers.schedulers.scheduling_minimax_h3 import MiniMaxH3Scheduler
     except Exception:  # noqa: BLE001 - diffusers wraps a failed lazy import in RuntimeError
@@ -244,9 +226,6 @@ def install_h3_schedulers(pipe: Any, sampler: str) -> bool:
     return True
 
 
-# ── noise ──
-
-
 def _request_seed(generator: Any) -> Optional[int]:
     import torch
     if not isinstance(generator, torch.Generator) or generator.device.type != "cpu":
@@ -255,7 +234,7 @@ def _request_seed(generator: Any) -> Optional[int]:
 
 
 def h3_reference_noise(seed: int, video_shape: tuple, audio_shape: tuple) -> tuple:
-    """Video noise, then audio noise ``[1, 32, 2, T]``, from one CPU generator seeded with ``seed``."""
+    """Draw order matters: video noise, then audio noise ``[1, 32, 2, T]``, from one CPU generator."""
     import torch
 
     generator = torch.Generator("cpu").manual_seed(int(seed))
@@ -265,8 +244,7 @@ def h3_reference_noise(seed: int, video_shape: tuple, audio_shape: tuple) -> tup
 
 
 def h3_condition_rows(condition: Any, patch_size: Any, seed: int, noise_aug: float) -> Any:
-    """One visual condition patchified to rows and noised to ``noise_aug``, with noise drawn in row shape from a CPU
-    generator re-seeded with ``seed`` (every condition restarts the same stream). Computed on the CPU."""
+    """Noise is drawn in row shape on the CPU; every condition restarts the same ``seed`` stream."""
     import torch
     from diffusers.modular_pipelines.minimax_h3.before_denoise import patchify_video_latents
 
@@ -345,9 +323,6 @@ def _prepare_condition_class(base: type) -> type:
     return StudioMiniMaxH3PrepareConditionLatentsStep
 
 
-# ── Qwen3-VL vision input ──
-
-
 def h3_smart_resize(
     height: int, width: int, factor: int, min_pixels: int, max_pixels: int
 ) -> tuple:
@@ -372,8 +347,7 @@ def h3_vision_patches(
     temporal_patch_size: int = 2,
     merge_size: int = 2,
 ) -> tuple:
-    """``[T, H, W, 3]`` uint8 frames (one image repeated, or a two-frame block) to Qwen3-VL's flattened patches and
-    their ``(grid_h, grid_w)``: per-frame limits, bilinear float resize, (x - 0.5) / 0.5."""
+    """``[T, H, W, 3]`` uint8 frames to Qwen3-VL's flattened patches and their ``(grid_h, grid_w)``."""
     import numpy as np
     import torch
     import torch.nn.functional as F
@@ -406,7 +380,7 @@ def h3_vision_patches(
 
 
 def h3_snap_reference_frames(num_frames: int) -> int:
-    """A reference clip's frame count after the snap down to ``17 n + 5`` (at least 5 frames)."""
+    """Snaps a reference clip's frame count down to 17n + 5; raises ValueError below 5 frames."""
     n = int(num_frames)
     if n < H3_VISION_MIN_FRAMES:
         raise ValueError(
@@ -418,7 +392,7 @@ def h3_snap_reference_frames(num_frames: int) -> int:
 
 
 def h3_vision_frame_indices(num_frames: int, fps: float) -> tuple[list, list]:
-    """Indices of the 2 fps frames the conditioner reads, after the snap, and one timestamp per two-frame block."""
+    """Indices of the 2 fps frames after the snap, and one timestamp per two-frame block."""
     stride = int(round(fps / H3_VISION_SAMPLE_FPS))
     indices = list(range(0, h3_snap_reference_frames(num_frames), stride))
     timestamps = [i / H3_VISION_SAMPLE_FPS for i in range(len(indices))]
@@ -505,7 +479,7 @@ def _ref2va_text_encoder_class(base: type) -> type:
 
 
 class _ReferenceImageProcessor:
-    """Qwen3-VL image processor stand-in for one call: reference limits for pictures, all else delegated."""
+    """Qwen3-VL image processor stand-in: reference limits for pictures, all else delegated."""
 
     def __init__(self, inner: Any):
         self._inner = inner
@@ -572,14 +546,10 @@ def _snapped_reference(reference: Any) -> Any:
     return dataclasses.replace(reference, frames = reference.frames[:n])
 
 
-# ── condition encode ──
-
-
 @functools.lru_cache(maxsize = None)
 def _fixed_conv_encode_class(base: type) -> type:
     class StudioMiniMaxH3ConditionEncodeStep(base):
-        """Condition VAE encode with ``cudnn.benchmark`` off: the timed algorithm search varies per process and
-        changed the latents (and the render); the heuristic pick is deterministic."""
+        """``cudnn.benchmark`` off: its timed algorithm search varies per process and changed the latents."""
 
         def __call__(self, components: Any, state: Any) -> Any:
             from .diffusion_speed import cudnn_benchmark_scope
@@ -590,15 +560,11 @@ def _fixed_conv_encode_class(base: type) -> type:
     return StudioMiniMaxH3ConditionEncodeStep
 
 
-# ── output frames ──
-
 _TRUNCATED_MARK = "_unsloth_h3_truncated_postprocess"
 
 
 def h3_truncate_frames(frames: Any) -> Any:
-    """Truncates [0, 1] floats to the 8-bit grid as float32 k / 255 (reference (x * 255).clamp(0,
-    255).byte()) so later round(x * 255) returns k; in place on float32; idempotent, safe to
-    re-run."""
+    """Floors to k / 255 so a later round(x * 255) returns k; in place on float32 input."""
     import torch
 
     if frames.dtype is not torch.float32:
@@ -607,8 +573,7 @@ def h3_truncate_frames(frames: Any) -> Any:
 
 
 def install_h3_output_truncation(pipe: Any) -> bool:
-    """Wrap ``pipe.video_processor.postprocess`` (instance only) so decoded frames leave on the truncated grid.
-    Idempotent; False when the pipeline has no such processor."""
+    """Wraps the instance's postprocess only; idempotent; False when the pipeline has no such processor."""
     proc = getattr(pipe, "video_processor", None)
     original = getattr(proc, "postprocess", None)
     if not callable(original):
@@ -640,11 +605,8 @@ def install_h3_output_truncation(pipe: Any) -> bool:
     return True
 
 
-# ── install ──
-
-
 def _swap_blocks(pipe: Any, swaps: dict) -> dict:
-    """Swap every block of a listed class (in ``pipe._blocks``, which the pipeline runs) for its subclass."""
+    """Swap listed block classes for their subclasses in pipe._blocks, which the pipeline runs."""
     counts = {base.__name__: 0 for base in swaps}
     stack, seen = [getattr(pipe, "_blocks", None)], set()
     while stack:
@@ -662,7 +624,7 @@ def _swap_blocks(pipe: Any, swaps: dict) -> dict:
 
 
 def install_h3_reference_recipe(pipe: Any, *, pdd: bool = False) -> dict:
-    """Put a MiniMax-H3 pipeline on the reference recipe. Idempotent; returns block class -> count plus the sampler."""
+    """Put a MiniMax-H3 pipeline on the reference recipe; idempotent."""
     try:
         from diffusers.modular_pipelines.minimax_h3 import before_denoise, encoders
     except Exception:  # noqa: BLE001 - diffusers wraps a failed lazy import in RuntimeError
@@ -704,7 +666,7 @@ def install_h3_reference_recipe(pipe: Any, *, pdd: bool = False) -> dict:
         reference_latent_mode,
     )
 
-    # Also done at load; repeated so a render never runs Diffusers' sampled posterior by accident.
+    # Repeated after load so a render never runs Diffusers' sampled posterior by accident.
     report["condition_latent"] = (
         reference_latent_mode() if install_h3_chunked_reference_encode() else "sample"
     )

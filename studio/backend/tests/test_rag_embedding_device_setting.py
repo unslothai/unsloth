@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings > Documents & RAG > Embedding device: RAG_EMBED_DEVICE first, then the owner's saved choice."""
-
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -55,7 +53,6 @@ def test_unset_keeps_each_backends_hardware_default():
 
 
 def test_saved_gpu_moves_every_model_to_the_gpu(monkeypatch, released):
-    """Both backends read the one preference, so the choice is not tied to a model."""
     monkeypatch.setattr(embeddings, "get_device", lambda: DeviceType.CUDA)
     assert embeddings._device() == "cpu"
 
@@ -66,7 +63,6 @@ def test_saved_gpu_moves_every_model_to_the_gpu(monkeypatch, released):
     assert released == [1]
     assert embeddings._device() == "cuda"
     assert LlamaServerBackend()._use_gpu() is True
-    # A Settings choice is a preference: a failed GPU start still falls back to CPU.
     assert config.embed_device_requires_gpu() is False
 
 
@@ -122,7 +118,6 @@ def test_an_unrecognized_stored_value_reads_as_auto():
 
 
 def test_a_read_overlapping_a_save_does_not_cache_the_old_device(monkeypatch, released):
-    """A settings poll that read the old value before a PUT landed must not pin it in the cache."""
     real_get = studio_db.get_app_setting
 
     def slow_get(key, fallback = None):
@@ -134,7 +129,7 @@ def test_a_read_overlapping_a_save_does_not_cache_the_old_device(monkeypatch, re
         return value
 
     monkeypatch.setattr(studio_db, "get_app_setting", slow_get)
-    # Frozen clock: the stale entry must still be inside its TTL when the next reader asks.
+    # Frozen clock keeps the stale entry inside its TTL.
     monkeypatch.setattr(ems, "time", SimpleNamespace(monotonic = lambda: 1000.0))
     assert ems.get_stored_embedding_device() == "auto"
     assert config.embed_device_preference() == "gpu"
@@ -144,7 +139,6 @@ def test_a_read_overlapping_a_save_does_not_cache_the_old_device(monkeypatch, re
 def test_a_failed_gpu_load_retries_on_cpu_unless_the_environment_insists(
     monkeypatch, tmp_path, released, env, retried
 ):
-    """Out of VRAM beside a chat model: Settings' GPU falls back to CPU in the same embedding space."""
     attempts = []
 
     class FakeSentenceTransformer:

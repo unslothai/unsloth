@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 type Resolve = (
   providerType: string,
@@ -19,7 +20,7 @@ const RETIRED = "gpt-5.3-codex-spark";
 const SEED = ["gpt-5.4", "gpt-5.5"];
 
 before(async () => {
-  vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/sync-external-providers.ts");
   resolveSyncedModelIds = loaded.resolveSyncedModelIds as Resolve;
 });

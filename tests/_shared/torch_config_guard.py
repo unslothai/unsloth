@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Names the test that leaves a torch dynamo / inductor config entry deleted, then puts the entry back.
-
-``del torch._dynamo.config.recompile_limit`` (also what ``unittest.mock.patch`` does on exit before it re-creates
-the attribute) marks the entry hidden, and every later read in that process raises
-``torch._dynamo.config.recompile_limit does not exist``. One leak on an xdist worker used to fail every compile
-test that worker ran afterwards, with no hint of where it came from.
-
-pytest 9.2 made that the normal outcome of ``monkeypatch.setattr(torch._dynamo.config, ...)``: for a non-class target
-it now records the old value from the instance ``__dict__`` (pytest #10644), where a config entry never lives, so
-``undo()`` deletes the entry instead of restoring it. ``install_monkeypatch_fix`` records the real value instead."""
+"""Undoes torch's "does not exist" deletions."""
 
 from __future__ import annotations
 
@@ -27,13 +18,12 @@ CONFIG_MODULES = (
 )
 
 _LOCK = threading.Lock()
-# (module, key) -> (user_override before the delete, stack of the delete)
 _DELETES: dict[tuple[str, str], tuple[Any, str]] = {}
 _installed = False
 
 
 def _read_override(entry: Any) -> Any:
-    # torch 2.12+ keeps user_override in a ContextVar that __delattr__ resets, so save its value, not the var.
+    # torch 2.12+ __delattr__ resets the user_override ContextVar.
     override = entry.user_override
     return override.get() if isinstance(override, ContextVar) else override
 
@@ -47,13 +37,12 @@ def _write_override(entry: Any, value: Any) -> None:
 
 def _entries(module_name: str) -> dict[str, Any] | None:
     module = sys.modules.get(module_name)
-    # vars(): a ConfigModule answers unknown attributes through __getattr__.
+    # vars(): ConfigModule's __getattr__ answers unknown attributes.
     entries = vars(module).get("_config") if module is not None else None
     return entries if isinstance(entries, dict) else None
 
 
 def install_delete_recorder() -> bool:
-    """Wrap ConfigModule.__delattr__ to remember who deleted what; a no-op until torch is imported."""
     global _installed
     if _installed:
         return True
@@ -95,7 +84,6 @@ def _is_torch_config(target: Any) -> bool:
 
 
 def install_monkeypatch_fix() -> None:
-    """Make MonkeyPatch.setattr on a torch config entry restore the value it replaced rather than delete the entry."""
     import pytest
     from _pytest import monkeypatch as mp_module
 
@@ -135,7 +123,7 @@ def install_monkeypatch_fix() -> None:
 
 
 def hidden_entries() -> list[tuple[str, str]]:
-    """Config entries that are currently deleted (read as ``... does not exist``)."""
+    """does not exist"""
     found = []
     for module_name in CONFIG_MODULES:
         entries = _entries(module_name)
@@ -146,7 +134,6 @@ def hidden_entries() -> list[tuple[str, str]]:
 
 
 def restore(hidden: list[tuple[str, str]]) -> str:
-    """Un-hide ``hidden`` with the value each held before its delete; returns a report naming the deleters."""
     lines = []
     for module_name, key in hidden:
         entry = (_entries(module_name) or {}).get(key)
@@ -168,7 +155,6 @@ def restore(hidden: list[tuple[str, str]]) -> str:
 
 
 def check_after_test() -> None:
-    """Raise if the test just run left a config entry deleted; the entries are restored first."""
     install_delete_recorder()
     hidden = hidden_entries()
     if hidden:

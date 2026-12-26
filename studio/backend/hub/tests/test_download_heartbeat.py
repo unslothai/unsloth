@@ -8,6 +8,7 @@ import time
 from hub.services import download_lifecycle
 from hub.utils import download_heartbeat, download_registry
 from hub.workers import hf_download
+from utils import hf_xet_fallback
 
 VERDICT = "Download appears stalled (xet transport) -- no progress for 30s"
 
@@ -66,6 +67,11 @@ def _watchdog(monkeypatch, proc, on_stall):
     return handle, started
 
 
+def _age(beat, seconds):
+    then = time.time() - seconds
+    os.utime(beat, (then, then))
+
+
 def test_a_verdict_is_overruled_while_the_worker_still_receives(monkeypatch, tmp_path):
     beat = tmp_path / "beat"
     beat.write_text("100")
@@ -77,10 +83,34 @@ def test_a_verdict_is_overruled_while_the_worker_still_receives(monkeypatch, tmp
     assert not proc.killed
     assert stalled == []
     assert len(started) == 2
+    _age(beat, hf_xet_fallback.XET_DATA_PATIENCE + 1)
     started[1][0](VERDICT)
     assert proc.killed
     assert stalled == [VERDICT]
     assert len(started) == 2
+
+
+def test_a_short_silence_after_data_does_not_throw_the_partial_away(monkeypatch, tmp_path, caplog):
+    beat = tmp_path / "beat"
+    beat.write_text("0")
+    proc = _Proc(beat)
+    stalled = []
+    _handle, started = _watchdog(monkeypatch, proc, stalled.append)
+    beat.write_text(str(15 * 1024**3))
+    _age(beat, 45)
+    with caplog.at_level(logging.INFO, logger = "test"):
+        started[0][0](VERDICT)
+        _age(beat, 120)
+        started[1][0](VERDICT)
+    assert not proc.killed
+    assert stalled == []
+    assert len(started) == 3
+    assert "last data 120s ago, waiting up to 300s" in caplog.text
+    _age(beat, hf_xet_fallback.XET_DATA_PATIENCE + 1)
+    started[2][0](VERDICT)
+    assert proc.killed
+    assert stalled == [VERDICT]
+    assert len(started) == 3
 
 
 def test_a_heartbeat_older_than_the_stall_window_does_not_save_the_worker(monkeypatch, tmp_path):

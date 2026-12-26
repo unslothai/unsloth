@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Where the desktop keeps its Studio install: `~/.unsloth/studio`, or the folder picked on the
-//! Windows first-run screen, recorded in `~/.unsloth/desktop_studio_home` and passed to managed
-//! children as UNSLOTH_STUDIO_HOME. No pointer file means the default root.
+//! Studio root: the folder recorded in ~/.unsloth/desktop_studio_home, else ~/.unsloth/studio.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -100,8 +98,7 @@ pub(crate) fn validate_picked_folder(picked: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A root that already holds files must be an Unsloth install: uninstall.ps1 removes an owned
-/// root whole, so installing into someone else's folder would take their files with it.
+/// Only empty or Unsloth-owned roots: uninstall.ps1 removes an owned root whole.
 pub(crate) fn validate_root(root: &Path) -> Result<(), String> {
     let Ok(mut entries) = fs::read_dir(root) else {
         return Ok(());

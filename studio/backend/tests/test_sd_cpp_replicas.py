@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The native (sd.cpp) engine on two CUDA cards under concurrent requests, CPU only with fake sd-servers: one
-sd-server per card once a request waits, FIFO order, the idle single-request path unchanged, a replica dying, the
-kill switch, and host RAM pricing (pinned, --mmap, refused, companion split kept)."""
-
 from __future__ import annotations
 
 import importlib
@@ -20,6 +16,12 @@ from core.inference import sd_cpp_backend as bk
 from core.inference.diffusion_families import detect_family
 from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -28,9 +30,8 @@ from test_sd_cpp_backend import _FakeServer  # noqa: E402
 
 # An idle Kaggle T4 as nvidia-smi reads it: 14,900 MiB free of 15,360.
 T4 = (14_900, 15_360)
-# Qwen-Image-2.1 Q4_K_M-like: fits one card resident, nothing spills.
 FITS_ONE_CARD = {"diffusion_model": 8_000, "llm": 2_500, "vae": 250}
-# Z-Image Q8_0-like: the DiT fits a card, the BF16 encoder does not fit beside it (main takes a companion split).
+# The DiT fits a card, but the BF16 encoder does not fit beside it.
 SPILLS_ENCODER = {"diffusion_model": 6_400, "llm": 7_678, "vae": 320}
 
 
@@ -51,8 +52,6 @@ def _clean_env(monkeypatch):
 
 
 class _Rig:
-    """Fake sd-servers whose renders block on a semaphore, so tests decide when each one finishes."""
-
     def __init__(self):
         self.servers: list = []
         self.entered: list = []  # (server, prompt) in the order renders began
@@ -104,7 +103,7 @@ class _Rig:
 
 def _sparse(path: Path, mib: int) -> str:
     with open(path, "wb") as f:
-        f.truncate(mib << 20)
+        extend_sparse(f, mib << 20)
     return str(path)
 
 
@@ -118,7 +117,6 @@ def _auto_load(
     gpu_ordinals = "automatic",
     rig = None,
 ):
-    """A GGUF load through _run_load on two idle T4s under Automatic, with fake servers."""
     rig = rig or _Rig()
     cards = cards or {0: T4, 1: T4}
     monkeypatch.setattr(
@@ -210,7 +208,6 @@ def test_two_waiting_requests_render_on_both_cards_at_once(monkeypatch, tmp_path
     first = _start(b, "a")
     rig.wait(lambda: len(rig.entered) == 1)
     second = _start(b, "b")
-    # The second request waits on a busy server: the replica starts, and it renders there while the first still runs.
     rig.wait(lambda: len(rig.entered) == 2)
     (s0, p0), (s1, p1) = rig.entered
     assert (p0, p1) == ("a", "b") and s0 is rig.servers[0] and s1 is rig.servers[1]
@@ -236,7 +233,7 @@ def test_waiting_requests_start_in_arrival_order(monkeypatch, tmp_path):
     rig.wait(lambda: len(rig.entered) == 1)
     for i in range(1, 7):
         calls.append(_start(b, f"r{i}"))
-        # r1 takes the replica as soon as it is ready; every later one must be in the line before the next arrives.
+        # Each later request must be queued before the next arrives, to fix FIFO order.
         if i == 1:
             rig.wait(lambda: len(rig.entered) == 2)
         else:
@@ -265,7 +262,6 @@ def test_a_single_request_keeps_main_path_and_argv(monkeypatch, tmp_path):
     rig.gate.release(1)
     out = b.generate(prompt = "same", width = 256, height = 256, steps = 4, seed = 9)
     assert len(out["images"]) == 1
-    # One server, no replica start, the same argv, env and payload as with replicas off.
     assert len(rig.servers) == 1
 
     def _argv(server):
@@ -293,7 +289,6 @@ def test_a_replica_that_dies_mid_render_hands_the_request_to_another_server(monk
     rig.gate.release(2)
     first.join(5), second.join(5)
     assert first.error is None and second.error is None
-    # b rendered once more, on the primary, and came back with exactly one image.
     assert [p for s, p in rig.entered if s is rig.servers[0]] == ["a", "b"]
     assert len(second.result["images"]) == 1
     replicas = b.status()["replicas"]
@@ -311,7 +306,7 @@ def test_a_replica_that_exits_while_idle_is_not_given_work(monkeypatch, tmp_path
     rig.wait(lambda: len(rig.entered) == 2)
     rig.gate.release(2)
     first.join(5), second.join(5)
-    rig.servers[1].alive = False  # the replica process exits between renders
+    rig.servers[1].alive = False
     third = _start(b, "c")
     rig.wait(lambda: len(rig.entered) == 3)
     fourth = _start(b, "d")
@@ -357,7 +352,7 @@ def test_host_ram_pricing_pinned_mmap_and_refused():
     assert mapped.fits and mapped.mmap and mapped.host_mib == rp.PROCESS_HOST_MIB
     refused = rp.price_replica(host_room_mib = 1_000, **kw)
     assert not refused.fits and "host RAM" in refused.reason
-    # Nothing spills: --mmap would not save anything, so a host that cannot hold the process refuses.
+    # Nothing spills, so --mmap saves nothing and a host that cannot hold the process refuses.
     resident = dict(kw, diffusion_mib = 8_000, text_encoder_mib = 2_500, vae_mib = 250)
     assert rp.price_replica(host_room_mib = 2_000, **resident).spill_mib == 0
     assert not rp.price_replica(host_room_mib = 1_000, **resident).fits
@@ -366,7 +361,6 @@ def test_host_ram_pricing_pinned_mmap_and_refused():
 
 
 def test_auto_keeps_main_companion_split_for_a_single_user(monkeypatch, tmp_path):
-    # Plenty of host RAM: Auto still runs main's split argv and placement, and a queue starts nothing extra.
     monkeypatch.setenv("UNSLOTH_SD_CPP_REPLICAS", "off")
     (tmp_path / "off").mkdir()
     ref, ref_rig = _auto_load(monkeypatch, tmp_path / "off", sizes = SPILLS_ENCODER, host_room = 30_000)
@@ -396,7 +390,6 @@ def test_a_server_count_turns_a_companion_split_into_one_server_per_card(monkeyp
     monkeypatch.setenv("UNSLOTH_SD_CPP_REPLICAS", "2")
     b, rig = _auto_load(monkeypatch, tmp_path, sizes = SPILLS_ENCODER, host_room = 30_000)
     primary = rig.servers[0]
-    # Run as a one-card Studio would: no --backend pin, masked to its card.
     assert _backend_arg(primary.started["offload"]) is None
     assert primary.env["CUDA_VISIBLE_DEVICES"] == "0"
     assert "multi_gpu" not in b.status()
@@ -416,7 +409,7 @@ def test_a_server_count_turns_a_companion_split_into_one_server_per_card(monkeyp
 
 
 def test_a_replica_uses_mmap_when_the_host_cannot_pin_a_second_spill(monkeypatch, tmp_path):
-    # At load: the primary's pinned spill plus a replica under --mmap fit. At spawn the primary holds its share.
+    # At load the primary's pinned spill plus an --mmap replica fit; at spawn the primary holds its share.
     monkeypatch.setenv("UNSLOTH_SD_CPP_REPLICAS", "2")
     rooms = iter([12_000])
     b, rig = _auto_load(
@@ -514,12 +507,10 @@ def test_stop_and_account_retire_reach_a_render_on_a_replica(monkeypatch, tmp_pa
     rig.wait(lambda: len(rig.entered) == 2)
     assert rig.entered[1][0] is rig.servers[1]
     assert bk.generation_in_flight()
-    # Retiring acct-b stops its render on the replica, and only that one.
     assert diffusion_engine_router.cancel_generation_for_account("acct-b") is True
     second.join(5)
     assert isinstance(second.error, RuntimeError) and "cancelled" in str(second.error)
     assert first.is_alive()
-    # A foreign account's replica render blocks an account-scoped unload as a primary render does.
     third = _AccountCall(b, "c", "acct-c")
     third.start()
     rig.wait(lambda: len(rig.entered) == 3 and rig.entered[2][0] is rig.servers[1])
@@ -530,7 +521,6 @@ def test_stop_and_account_retire_reach_a_render_on_a_replica(monkeypatch, tmp_pa
     )
     with pytest.raises(GpuBusyForAnotherAccountError):
         b.unload(expected_account = "acct-a")
-    # Stop with no account scope stops every render, the replica's included.
     assert b.cancel_generate() is True
     first.join(5), third.join(5)
     assert all(isinstance(c.error, RuntimeError) for c in (first, third))
@@ -564,7 +554,6 @@ def test_a_job_error_on_a_healthy_replica_is_the_request_error(monkeypatch, tmp_
         rig.servers[index].img_gen = img_gen
         return orig
 
-    # Spawn the replica with a first pair, then make its next render fail on a live server.
     first, second = _two_renders(b, rig)
     rig.gate.release(2)
     first.join(5), second.join(5)
@@ -620,8 +609,27 @@ def test_a_primary_restart_takes_the_replicas_down(monkeypatch, tmp_path):
     rig.wait(lambda: rig.servers[1].stopped and b._stopping_servers == 0)
 
 
+def test_a_restart_after_stop_keeps_the_second_card_and_its_picture(monkeypatch, tmp_path):
+    b, rig = _auto_load(monkeypatch, tmp_path)
+    first, second = _two_renders(b, rig)
+    primary, pool = rig.servers[0], b._replicas
+    # What SdCppServer does when a Stop outlasts the grace period.
+    primary.ended_for_job = True
+    primary.alive = False
+    assert b._cancel_own_generate()
+    first.join(5)
+    assert first.error is not None and b.status()["loaded"] is True
+    third = _start(b, "c")
+    rig.wait(lambda: len(rig.entered) == 3)
+    assert len(rig.servers) == 3 and rig.entered[2][0] is rig.servers[2] is b._state.server
+    assert second.is_alive() and not rig.servers[1].stopped
+    rig.gate.release(2)
+    second.join(5), third.join(5)
+    assert second.error is None and third.error is None
+    assert b._replicas is pool and b.status()["replicas"]["servers"] == 2
+
+
 def test_replicas_priced_together_never_share_one_reading_of_the_host(monkeypatch, tmp_path):
-    # Three cards, room for one more server process: the second replica is refused, not priced against the same RAM.
     rig = _Rig()
     # A replica charges the host once it has loaded; one still loading has not yet.
     started = lambda: sum(1 for s in rig.servers[1:] if s.started is not None)  # noqa: E731

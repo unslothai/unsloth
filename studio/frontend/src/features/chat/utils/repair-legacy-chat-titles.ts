@@ -23,23 +23,19 @@ import {
 import { runWithConcurrency } from "./run-with-concurrency";
 import { createSerialQueue } from "./serial-queue";
 
-/** Threads already tried, so unrewritable ones are not retried on every refresh. */
 const attempted = new Set<string>();
 
 const REPAIR_PER_PASS = 100;
 
-/** Each PATCH is a synchronous SQLite call server side. */
 const REPAIR_CONCURRENCY = 4;
 
 const REPAIR_PAGE_PAUSE_MS = 500;
 
-/** Several sidebars may mount at once; passes must queue to honour REPAIR_CONCURRENCY. */
 const serial = createSerialQueue();
 
-/** A failed probe is not cached, so a startup hiccup does not park the migration. */
 let guardSupport: Promise<boolean> | null = null;
 
-/** Read from the served schema: probing with a real patch could let an old backend apply it. */
+/** A probing patch could be applied by an old backend. */
 async function probeServedSchema(): Promise<GuardProbe> {
   try {
     const response = await authFetch("/openapi.json");
@@ -52,7 +48,6 @@ async function probeServedSchema(): Promise<GuardProbe> {
   }
 }
 
-/** Every repair starts from a thread list, so the advertised flag is already known when present. */
 function backendEnforcesTitleGuard(): Promise<boolean> {
   guardSupport ??= (async () => {
     const probe = await resolveGuardProbe(
@@ -65,7 +60,6 @@ function backendEnforcesTitleGuard(): Promise<boolean> {
   return guardSupport;
 }
 
-/** Rewrite titles stored pre-cut at 48 chars so they grow with the sidebar. */
 export function repairLegacyChatTitles(
   threads: ThreadRecord[],
 ): Promise<number> {
@@ -73,7 +67,6 @@ export function repairLegacyChatTitles(
 }
 
 async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
-  // Do nothing until the guard is known: an unguarded rewrite could beat a rename.
   if (!(await backendEnforcesTitleGuard())) return 0;
 
   const { candidates, rest, hasMore } = selectLegacyRepairPage(
@@ -87,7 +80,6 @@ async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
 
   let messages: Map<string, MessageRecord[]>;
   try {
-    // Use the backend's own messages, fetched as late as possible, as the rewrite base.
     messages = await batchListChatMessages(ids);
   } catch {
     // Nothing was decided, so let a later refresh try these again.
@@ -95,7 +87,7 @@ async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
     return 0;
   }
 
-  // Backend messages only: Dexie may hold pruned rows that would resurrect a deleted prompt.
+  // Not Dexie: pruned rows could resurrect a deleted prompt.
   const repairs = planLegacyTitleRepairs(candidates, messages);
 
   const withoutMessages = threadsMissingMessages(ids, messages);
@@ -114,8 +106,7 @@ async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
   let repaired = 0;
   await runWithConcurrency(repairs, REPAIR_CONCURRENCY, async (repair) => {
     try {
-      // Direct PATCH, not updateStoredChatThread, which would re-import a thread deleted elsewhere.
-      // Guards answer 409 on a racing rename or delete; updatedAt is untouched.
+      // updateStoredChatThread would re-import deleted threads.
       await updateChatThread(
         repair.threadId,
         { title: repair.title },
@@ -130,7 +121,6 @@ async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
     }
   });
 
-  // A page that wrote nothing fires no history update, so schedule the next one here.
   if (hasMore) {
     setTimeout(() => {
       void repairLegacyChatTitles(rest).catch(() => undefined);

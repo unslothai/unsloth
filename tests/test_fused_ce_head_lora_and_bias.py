@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The labelled forward must train an unmerged LoRA adapter on lm_head and keep a head bias in the loss.
-
-The fused CE projects with lm_head.weight and no bias. On a PEFT LoRA layer .weight is the base weight, so the adapter
-got no gradient and the loss ignored it; a head bias dropped out the same way.
-"""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -142,7 +136,7 @@ def test_plain_head_and_merged_adapter_stay_fused(monkeypatch, module_name):
 
 @pytest.mark.parametrize("module_name", ["llama", "mistral"])
 def test_modules_to_save_head_stays_fused_and_trains_its_copy(monkeypatch, module_name):
-    # modules_to_save resolves .weight to the trainable copy, so the fused CE is already exact there.
+    # modules_to_save resolves .weight to the trainable copy, so the fused CE is exact.
     from peft.utils.other import ModulesToSaveWrapper
 
     stub, hidden = _stub("plain")
@@ -172,7 +166,7 @@ def _assert_exact_and_trained(stub, hidden, output, labels):
 
 @pytest.mark.parametrize("zoo_check", [True, False])
 def test_merged_then_disabled_head_is_not_fusable(monkeypatch, zoo_check):
-    # PEFT's disabled forward unmerges a merged adapter first, so the merged lm_head.weight is not what it computes.
+    # PEFT's disabled forward unmerges first, so a merged lm_head.weight is not what it computes.
     if not zoo_check:
         monkeypatch.setattr(fls_module, "_zoo_head_needs_module_forward", None)
     head = _head("lora")
@@ -193,7 +187,7 @@ def test_lora_head_takes_the_logits_branch_with_the_module_walk(monkeypatch, mod
 
 @pytest.mark.parametrize("module_name", ["llama", "mistral"])
 def test_dora_head_takes_the_logits_branch(monkeypatch, module_name):
-    # DoRA rescales the whole column norm: no fused equivalent, so the head's own forward runs.
+    # DoRA rescales the column norm, which has no fused equivalent.
     stub, hidden = _stub("dora")
     output, labels = _loss(monkeypatch, module_name, stub)
     assert output.logits is not EMPTY_LOGITS

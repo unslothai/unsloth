@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
 
+from hub.services.models import folder_browser
+from hub.services.models.folder_browser import _is_path_inside_allowlist
 from utils.paths import external_media
 
 
@@ -172,7 +174,6 @@ def test_browse_allowlist_includes_windows_drive_roots(monkeypatch, tmp_path):
     function_names = {
         "_build_browse_allowlist",
         "_browse_relative_parts",
-        "_is_path_inside_allowlist",
         "_match_browse_child",
         "_normalize_browse_request_path",
         "_resolve_browse_target",
@@ -222,6 +223,7 @@ def test_browse_allowlist_includes_windows_drive_roots(monkeypatch, tmp_path):
         "Optional": Optional,
         "_safe_is_dir": lambda p: Path(p).is_dir(),
         "_resolve_hf_cache_dir": lambda: tmp_path / "missing-hf",
+        "_is_path_inside_allowlist": _is_path_inside_allowlist,
         "logger": SimpleNamespace(debug = lambda *_args, **_kwargs: None),
     }
     exec(compile(module, "<extracted routes/models.py>", "exec"), ns)
@@ -295,30 +297,28 @@ def test_build_browse_allowlist_reuses_passed_roots(monkeypatch, tmp_path):
 
 
 def test_is_path_inside_allowlist_real_descendants_and_siblings(tmp_path):
-    ns = _extract_routes_function("_is_path_inside_allowlist")
     root = tmp_path / "models_root"
     child = root / "gguf" / "qwen"
     sibling = tmp_path / "models_root_evil"
     child.mkdir(parents = True)
     sibling.mkdir()
 
-    is_inside = ns["_is_path_inside_allowlist"]
+    is_inside = _is_path_inside_allowlist
     assert is_inside(root, [root]) is True
     assert is_inside(child, [root]) is True
     assert is_inside(sibling, [root]) is False
 
 
 def test_is_path_inside_allowlist_posix_root_does_not_authorize_descendants(monkeypatch):
-    ns = _extract_routes_function("_is_path_inside_allowlist")
     monkeypatch.setattr(os.path, "realpath", lambda p: str(p))
 
-    is_inside = ns["_is_path_inside_allowlist"]
+    is_inside = _is_path_inside_allowlist
     assert is_inside("/", ["/"]) is True
     assert is_inside("/etc", ["/"]) is False
     assert is_inside("/root/models", ["/"]) is False
 
 
-def test_is_path_inside_allowlist_windows_drive_root_descendants():
+def test_is_path_inside_allowlist_windows_drive_root_descendants(monkeypatch):
     import ntpath
 
     win_os = SimpleNamespace(
@@ -331,8 +331,8 @@ def test_is_path_inside_allowlist_windows_drive_root_descendants():
             commonpath = ntpath.commonpath,
         ),
     )
-    ns = _extract_routes_function("_is_path_inside_allowlist", {"os": win_os})
-    is_inside = ns["_is_path_inside_allowlist"]
+    monkeypatch.setattr(folder_browser, "os", win_os)
+    is_inside = _is_path_inside_allowlist
 
     assert is_inside("D:\\", ["D:\\"]) is True
     assert is_inside("D:\\models", ["D:\\"]) is True
@@ -340,3 +340,14 @@ def test_is_path_inside_allowlist_windows_drive_root_descendants():
     assert is_inside("d:\\models", ["D:\\"]) is True
     assert is_inside("C:\\Users", ["D:\\"]) is False
     assert is_inside("D:\\models", ["E:\\"]) is False
+
+
+def test_a_bare_drive_opens_its_root_not_the_servers_last_folder_there():
+    import ntpath
+
+    path = SimpleNamespace(**{**vars(ntpath), "expanduser": str})
+    cwd = SimpleNamespace(cwd = lambda: "C:\\Studio")
+    stubs = {"os": SimpleNamespace(path = path, sep = "\\"), "Path": cwd}
+    name = "_normalize_browse_request_path"
+    normalize = _extract_routes_function(name, stubs)[name]
+    assert [normalize(p) for p in ("C:", "models")] == ["C:\\", "C:\\Studio\\models"]

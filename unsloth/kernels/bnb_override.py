@@ -67,16 +67,37 @@ class _NF4Linear(torch.autograd.Function):
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
-def _traced_linear(x, weight, quant_state, bias):
+class _NF4LinearAdd(torch.autograd.Function):
+    """delta + x @ W.T for x [M, K], rounded once and written into delta: a LoRA term nothing else reads."""
+
+    @staticmethod
+    def forward(ctx, delta, x, weight, quant_state):
+        ctx.unsloth_nf4 = (weight, quant_state)
+        ctx.mark_dirty(delta)
+        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+
+    @staticmethod
+    def backward(ctx, dY):
+        dX = None
+        if ctx.needs_input_grad[1]:
+            weight, quant_state = ctx.unsloth_nf4
+            W = _U.fast_dequantize(weight, quant_state, dtype = dY.dtype)
+            dX = torch.matmul(dY, W.to(dY.dtype))
+        return dY, dX, None, None
+
+
+def _traced_weight(weight, quant_state, dtype):
     """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
-    dtype = x.dtype
 
     def dequantize(weight):
         return _U.fast_dequantize(weight, quant_state, dtype = dtype)
 
     # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
-    W = torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
-    return F.linear(x, W, bias)
+    return torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
+
+
+def _traced_linear(x, weight, quant_state, bias):
+    return F.linear(x, _traced_weight(weight, quant_state, x.dtype), bias)
 
 
 def _linear(x, weight, quant_state, bias):
@@ -279,6 +300,33 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
+def _nf4_lora_add(self, x):
+    """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
+    once; None when it cannot. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA term as delta."""
+    weight = self.weight
+    quant_state = getattr(weight, "quant_state", None)
+    compiling = torch.compiler.is_compiling()
+    if (
+        not self.compute_type_is_set
+        or weight.device != x.device
+        or (compiling and not (_TRACE and _CACHEABLE))
+        or not _eligible(self, x, weight, quant_state)
+        or quant_state.dtype is not x.dtype
+        or (_BNB_FUSED and _bnb_fused_takes(self, x, quant_state))
+        or (compiling and x.dtype is torch.bfloat16 and not _TRACE_BF16)
+    ):
+        return None
+
+    def add(delta):
+        if compiling:
+            return torch.addmm(delta, x, _traced_weight(weight, quant_state, x.dtype).t())
+        if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
+            return _apply(_NF4LinearAdd, delta, x, weight, quant_state)
+        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+
+    return add
+
+
 def _nf4_forward(self, x: torch.Tensor):
     if _BNB_FUSED and not torch.compiler.is_compiling():
         picks = self.__dict__.get(_PICKS)
@@ -315,6 +363,7 @@ def install_bnb_nf4_override():
     _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
+    Linear4bit._unsloth_lora_add = _nf4_lora_add
     if _U._SHIM_ROWS:
         _U.shim_rows_prepare()
     return True
@@ -327,3 +376,5 @@ def uninstall_bnb_nf4_override():
         return
     if getattr(bnb.nn.Linear4bit.forward, _MARK, False) and "forward" in _FALLBACK:
         bnb.nn.Linear4bit.forward = _FALLBACK["forward"]
+        if "_unsloth_lora_add" in bnb.nn.Linear4bit.__dict__:
+            del bnb.nn.Linear4bit._unsloth_lora_add

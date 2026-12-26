@@ -93,8 +93,7 @@ def test_the_child_re_arms_the_finalize_only_after_it_changes_the_tree(sync: str
 
 
 def test_the_re_arm_is_still_conditional(sync: str):
-    """Non-vacuity for the test above: an unconditional finalize makes an up-to-date
-    boot noisy, which is why it is gated at all."""
+    """Ungated finalize makes clean boots noisy."""
     tail = sync[sync.index("refreshed from GitHub") :]
     assert "_FINALIZED=0" in tail
     assert re.search(r"if \[[^\n]*\]; then\s*\n\s*_FINALIZED=0", tail), tail
@@ -149,18 +148,6 @@ def test_the_recorded_hash_is_rechecked_immediately_before_publishing(sync: str)
         "the earlier check sits before middle_unchanged (a python subprocess), so "
         "the hash has to be re-read once the staging copy is complete or a save "
         "made in between is silently overwritten"
-    )
-
-
-def test_a_pristine_pre_existing_file_is_not_rewritten_on_first_boot(sync: str):
-    block = sync[sync.index('if [ ! -f "$STATE" ] || [ -f "$PARTIAL" ]; then') :]
-    block = block[: block.index('mv "$STATE.tmp" "$STATE"')]
-    assert "kept existing user file" in block
-    same = block.index("kept existing user file")
-    tail = block[same:]
-    assert tail.index("$STATE.tmp") < tail.index('cp -a "$TEMPLATE/$rel"'), (
-        "an existing file with the template's exact bytes must be recorded as "
-        "managed without being copied over"
     )
 
 

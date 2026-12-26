@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unset generation limit resolves to the context left free; no flat default fits all prompts."""
-
 import sys
 import threading
 from pathlib import Path
@@ -50,7 +48,7 @@ def test_a_prompt_with_no_room_left_gets_the_default_not_a_token():
 
 
 def test_the_selected_window_wins_over_a_wider_checkpoint():
-    # from_pretrained sets max_position_embeddings to max(requested, native), so config overstates it.
+    # from_pretrained sets max_position_embeddings to max(requested, native), overstating it.
     model = SimpleNamespace(
         max_seq_length = 1024,
         config = SimpleNamespace(max_position_embeddings = 32768),
@@ -122,8 +120,6 @@ class _StockDecoder:
 
 
 class _FakeModel:
-    """Carries the one guard unsloth_fast_generate applies before generating."""
-
     def __init__(
         self,
         window,
@@ -171,7 +167,6 @@ def _streaming_backend(
     try:
         from core.inference.inference import InferenceBackend
     except (ImportError, RuntimeError) as exc:  # pragma: no cover - env-dependent
-        # CPU job has no unsloth; the helper tests above still cover the bound.
         pytest.skip(f"full inference backend unavailable ({type(exc).__name__}: {exc})")
 
     backend = InferenceBackend.__new__(InferenceBackend)
@@ -239,7 +234,6 @@ def test_generate_stream_keeps_the_checkpoints_own_first_token_suppression(monke
     call = _run_prompt(monkeypatch, "response:f{}<tool_response|>", begin_suppress = [7])
     assert call["begin_suppress_tokens"] == [7, 50]
 
-    # No kwarg elsewhere: generate() applies the checkpoint's list itself.
     other = _run_prompt(monkeypatch, "<|turn>model\n", begin_suppress = [7])
     assert "begin_suppress_tokens" not in other
 
@@ -313,8 +307,7 @@ def _vision_backend(monkeypatch, window = _WINDOW):
 
 
 def test_the_vision_path_resolves_an_unset_budget(monkeypatch):
-    """Without this, a VLM turn reaches generate() with max_new_tokens=None, which
-    transformers reads as its own tiny max_length default rather than no limit."""
+    """transformers reads max_new_tokens=None as its own tiny max_length default."""
     backend, model = _vision_backend(monkeypatch)
 
     list(
@@ -384,8 +377,6 @@ def _run_audio(backend, max_new_tokens):
 
 
 def test_the_audio_input_path_resolves_an_unset_budget(monkeypatch):
-    """The OpenAI route sends no cap when the client sent none, on the audio branch as on
-    the text one. Reaching generate() with None would take transformers' own tiny default."""
     backend, model = _audio_backend(monkeypatch)
 
     _run_audio(backend, None)
@@ -414,7 +405,7 @@ def test_the_audio_input_path_stops_when_cancelled(monkeypatch):
         )
     )
 
-    # The stream's own finally sets the event, so clear it to see the criteria follow it.
+    # The stream's own finally sets the event, so clear it first.
     criteria = model.calls[0]["stopping_criteria"]
     cancel.clear()
     assert not any(c(None, None) for c in criteria)

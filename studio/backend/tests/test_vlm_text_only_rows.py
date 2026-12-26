@@ -36,7 +36,7 @@ def test_rows_without_an_image_do_not_count_as_broken_urls(monkeypatch):
 
     png = io.BytesIO()
     Image.new("RGB", (4, 4)).save(png, format = "PNG")
-    # Row URLs go through the SSRF-guarded fetch, which refuses loopback, so stub it.
+    # The SSRF-guarded fetch refuses loopback, so stub it.
     monkeypatch.setattr(
         tools, "_fetch_url_raw", lambda url, **kwargs: (None, png.getvalue(), "image/png")
     )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests for core/training/training.py:_cleanup_cancelled_checkpoints."""
-
 import os
 import sys
 from pathlib import Path
@@ -31,7 +29,6 @@ def _mk_dir(parent: Path, name: str) -> Path:
 
 
 def test_completed_checkpoints_are_preserved(outputs_setup):
-    """Completed checkpoint-N/ directories are kept on Cancel because they are resume points."""
     from core.training.training import _cleanup_cancelled_checkpoints
 
     out = outputs_setup / "run-1"
@@ -82,7 +79,6 @@ def test_non_checkpoint_dirs_left_alone(outputs_setup):
 
 
 def test_output_dir_outside_outputs_root_is_refused(tmp_path, monkeypatch):
-    """Even if output_dir lies outside outputs_root, cleanup must refuse to touch it."""
     from core.training import training as training_mod
     from core.training.training import _cleanup_cancelled_checkpoints
 
@@ -102,7 +98,7 @@ def test_output_dir_outside_outputs_root_is_refused(tmp_path, monkeypatch):
 
 
 def test_symlinked_output_dir_skipped(outputs_setup):
-    """Skip a symlinked output_dir so a symlink cannot steer the realpath containment check."""
+    """A symlinked output_dir could steer the realpath containment check."""
     from core.training.training import _cleanup_cancelled_checkpoints
 
     real = outputs_setup / "real-run"
@@ -126,7 +122,7 @@ def test_missing_output_dir_is_noop(outputs_setup):
 
 
 def test_symlinked_child_skipped(outputs_setup):
-    """A symlinked tmp-checkpoint-* child is skipped so rmtree cannot be redirected by a link."""
+    """A symlinked child could redirect rmtree outside the output directory."""
     from core.training.training import _cleanup_cancelled_checkpoints
 
     out = outputs_setup / "run-symchild"
@@ -149,9 +145,7 @@ def test_symlinked_child_skipped(outputs_setup):
 
 
 def test_non_numeric_tmp_checkpoint_suffix_preserved(outputs_setup):
-    """HF Trainer's partials are tmp-checkpoint-<step>. A user-named
-    tmp-checkpoint-final / tmp-checkpoint-backup / tmp-checkpoint-notes
-    must NOT be deleted by the cancel cleanup."""
+    """Only numeric suffixes are Trainer partials; user-named ones must survive."""
     from core.training.training import _cleanup_cancelled_checkpoints
 
     out = outputs_setup / "run-non-numeric"
@@ -212,7 +206,7 @@ def test_pump_worker_exit_removes_early_stopping_snapshots(outputs_setup):
     backend = training.TrainingBackend.__new__(training.TrainingBackend)
     backend.__dict__.update(
         _lock = threading.Lock(),
-        _proc = SimpleNamespace(is_alive = lambda: False, exitcode = -9),
+        _proc = SimpleNamespace(pid = 4242, is_alive = lambda: False, exitcode = -9),
         _event_queue = object(),
         _read_queue = lambda q, timeout_sec = 0.25: None,
         _drain_queue = lambda q: [],

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Consent probe for FP8/FP4 compressed-tensors export (llm-compressor)."""
-
 from __future__ import annotations
 
 import importlib.metadata
@@ -34,7 +32,7 @@ def _workspace_llmcompressor_ok(spec: str) -> bool:
 
 
 def probe_llm_compressor_for_compressed_export() -> Dict[str, Any]:
-    """Mirror export.py's runtime choice (shadow first, else workspace) without installing anything."""
+    """Mirrors export.py's runtime choice without installing anything."""
     spec = _LLM_COMPRESSOR_SPEC
     shadow_valid = _llmcompressor_shadow_is_valid()
     shadow_disabled = _llmcompressor_main_disabled()
@@ -46,11 +44,10 @@ def probe_llm_compressor_for_compressed_export() -> Dict[str, Any]:
     # Same pip-first choice as save.py's llm_compressor_manual_install_command.
     has_pip = importlib.util.find_spec("pip") is not None
 
-    # Ask for a provisionable shadow even with a workspace copy: export.py prefers it, but the workspace copy cannot run models above its transformers ceiling.
+    # export.py prefers the shadow; a workspace copy is capped by its transformers version.
     consent_kind = None
     install_summary = None
     blocked_reason = None
-    # export.py ignores even a valid shadow once UNSLOTH_DISABLE_LLMCOMPRESSOR_MAIN is set.
     if shadow_valid and not shadow_disabled:
         ready = True
     elif not shadow_disabled and not offline:

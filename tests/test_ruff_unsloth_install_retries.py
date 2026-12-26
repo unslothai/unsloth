@@ -1,7 +1,4 @@
-"""The Backend CI ruff-unsloth install must outlast a minutes-long burst of 504s from GitHub releases.
-
-The step is run as written, with ``pip`` and ``sleep`` replaced by fakes on ``PATH``.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -14,7 +11,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
+WORKFLOW = ROOT / ".github" / "workflows" / "core-repo-tests-ci.yml"
 STEP = "Install the pinned ruff-unsloth (formatter fixed-point guard)"
 
 pytestmark = pytest.mark.skipif(
@@ -24,9 +21,10 @@ pytestmark = pytest.mark.skipif(
 
 def _step_script():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
-    runs = [
-        s["run"] for job in jobs.values() for s in job.get("steps", []) if s.get("name") == STEP
-    ]
+    # A set: the job of a pull request's affected tests repeats the steps.
+    runs = list(
+        {s["run"] for job in jobs.values() for s in job.get("steps", []) if s.get("name") == STEP}
+    )
     assert len(runs) == 1, f"expected one {STEP!r} step, found {len(runs)}"
     return runs[0]
 
@@ -37,7 +35,7 @@ def _run(tmp_path, pip_failures):
     state = tmp_path / "state"
     state.mkdir()
     fakes = {
-        # Stands in for the pin reader; the step only needs a non-empty requirements file.
+        # The step only needs a non-empty requirements file.
         "python": "#!/bin/sh\necho 'ruff-unsloth @ https://example.invalid/ruff.whl'\n",
         "pip": (
             "#!/bin/sh\n"

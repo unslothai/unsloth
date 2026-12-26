@@ -8,6 +8,7 @@ import {
   takeQueryDraftToResume,
 } from "@/features/chat/query-draft";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { applyTemporaryChatDefault } from "@/features/chat/utils/temporary-chat-default";
 import { isQueryDraftId } from "@/features/chat/utils/composer-draft";
 import { createRoute, redirect } from "@tanstack/react-router";
 import { requireAuth } from "../auth-guards";
@@ -31,6 +32,7 @@ export const Route = createRoute({
       if (resume) throw redirect({ to: "/chat", search: { new: resume }, replace: true });
       return;
     }
+    applyTemporaryChatDefault();
     const store = useChatRuntimeStore.getState();
     const nonce = seedQueryDraft(search.q, store.incognito);
     store.setActiveThreadId(null);

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_STUDIO_DISABLE_PUBLIC_CHECK skips the public IP and reachability calls on wildcard bind."""
+"""The env var skips public IP and reachability calls on wildcard bind."""
 
 import socket
 import urllib.request
@@ -35,7 +35,7 @@ class _FakeSocket:
 
 @pytest.fixture
 def calls(monkeypatch):
-    """Record every outbound URL and fail it, so resolution reaches the LAN step."""
+    """Fail every outbound URL, so resolution reaches the LAN step."""
     seen = []
 
     def _urlopen(req, *args, **kwargs):

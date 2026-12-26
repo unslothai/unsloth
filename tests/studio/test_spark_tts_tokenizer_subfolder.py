@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spark-TTS keeps its tokenizer under LLM/, so the pre-detect load must pass that subfolder."""
-
 from __future__ import annotations
 
 import os
@@ -31,7 +29,7 @@ if _REPO_ROOT is None:
 
 
 def _helper():
-    """Exec just the helper: importing trainer.py pulls in the whole torch stack."""
+    """Exec just the helper: importing trainer.py pulls in torch."""
     src = (_REPO_ROOT / "studio/backend/core/training/trainer.py").read_text(encoding = "utf-8")
     start = src.index("def _spark_tts_tokenizer_kwargs")
     end = src.index("class UnslothTrainer:")

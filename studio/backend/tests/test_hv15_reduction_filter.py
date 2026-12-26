@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HunyuanVideo-1.5 (480p and 720p repacks, one DiT) pins inductor's reduction-config filter on every arch.
-
-Without it, fresh G4 (sm120) processes rendered one seed into different clips (LPIPS 0.16 to 0.29): near-tied norm
-reduction configs are benchmarked per process and sum in different orders. Kill switch
-``UNSLOTH_DIFFUSION_DYNAMIC_SCALE_RBLOCK=1``.
-"""
+"""Without inductor's reduction-config filter, one seed may vary per process."""
 
 from __future__ import annotations
 
@@ -63,5 +58,4 @@ def test_the_kill_switch_restores_the_per_process_pick(monkeypatch, name):
     kwargs = {"fullgraph": True, "dynamic": True}
     assert ds.pin_reduction_configs(kwargs) is False
     assert "options" not in kwargs
-    # the family still asks; the switch alone turns the pin off
     assert _family(name).filter_reduction_configs is True

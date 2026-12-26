@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bf16 stochastic rounding steps traced with fake tensors, make_fx or functorch transforms.
-
-The CPU AdamW step reads its counter on the host, so it must leave a traced step to torch's route. A make_fx
-replay of the float32-copy route must step the live weight, not values frozen at trace time. The bitsandbytes
-stand-in's Triton kernels must stay off under vmap / functionalize, whose wrapped tensors have no real
-data pointer."""
+"""A make_fx replay must step the live weight; no Triton kernels under vmap / functionalize."""
 
 import importlib.util
 import os

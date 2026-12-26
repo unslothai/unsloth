@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Citation regions follow the displayed PDF page orientation."""
-
 from __future__ import annotations
 
 import pytest
@@ -33,7 +31,7 @@ def test_pdf_citation_regions_cover_rotated_text(tmp_path, rotation, cropped):
     region = regions[0][0]
     assert region["pageIndex"] == 0 and region["pageNumber"] == 1
 
-    # Judge against rendered ink, not extraction coordinates (which share the bug).
+    # Judge against rendered ink, since extraction coordinates share the bug.
     with pymupdf.open(path) as doc:
         pix = doc[0].get_pixmap(colorspace = pymupdf.csGRAY)
         ink = [
@@ -46,7 +44,6 @@ def test_pdf_citation_regions_cover_rotated_text(tmp_path, rotation, cropped):
     x1 = (region["x"] + region["width"]) * pix.width
     y1 = (region["y"] + region["height"]) * pix.height
 
-    # Small glyph margin; also rejects a page-sized rect.
     assert 0 <= ink_x0 - x0 <= 6
     assert 0 <= ink_y0 - y0 <= 6
     assert 0 <= x1 - ink_x1 <= 6

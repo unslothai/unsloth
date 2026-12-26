@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Concurrent first calls must build one orchestrator; a losing copy would hide its loads."""
-
 from __future__ import annotations
 
 import ast
@@ -15,14 +13,13 @@ import core.inference.orchestrator as orch
 
 _ORCHESTRATOR_SRC = Path(orch.__file__)
 
-# Wide enough that all threads overlap the window; the real window is ~2.9s.
 _BUILD_SECONDS = 0.20
 _THREADS = 8
 
 
 @pytest.fixture
 def fresh_singleton(monkeypatch):
-    """Set the global directly, not via monkeypatch, so the getter's global write is observed."""
+    """Not monkeypatch, so the getter's global write is observed."""
     saved = orch._inference_backend
     orch._inference_backend = None
     try:
@@ -32,15 +29,12 @@ def fresh_singleton(monkeypatch):
 
 
 class _StubOrchestrator:
-    """Records every construction and holds the window open the way detection does."""
-
     built: list["_StubOrchestrator"] = []
     _record_lock = threading.Lock()
 
     def __init__(self):
         with self._record_lock:
             self.__class__.built.append(self)
-        # The real constructor spends this time in hw.get_device().
         threading.Event().wait(_BUILD_SECONDS)
 
 
@@ -52,7 +46,6 @@ def stub_orchestrator(monkeypatch):
 
 
 def test_concurrent_first_calls_build_exactly_one_orchestrator(fresh_singleton, stub_orchestrator):
-    """Each thread that sees None would build its own orchestrator, so all must share one instance."""
     handed_out: list[object] = []
     handed_lock = threading.Lock()
     errors: list[BaseException] = []
@@ -71,7 +64,6 @@ def test_concurrent_first_calls_build_exactly_one_orchestrator(fresh_singleton, 
     for t in threads:
         t.start()
     for t in threads:
-        # Generous, so a deadlock fails here rather than hanging the suite.
         t.join(timeout = 60)
         assert not t.is_alive(), f"{t.name} never returned from get_inference_backend()"
 
@@ -93,13 +85,12 @@ def test_concurrent_first_calls_build_exactly_one_orchestrator(fresh_singleton, 
 
 
 def test_warm_path_does_not_take_the_lock(fresh_singleton, stub_orchestrator):
-    """Once built, the getter must not take the lock, or every request serializes behind it."""
     first = orch.get_inference_backend()
     assert len(stub_orchestrator.built) == 1
 
     returned: list[object] = []
     with orch._inference_backend_lock:
-        # Lock held here: a warm call from another thread can return only by skipping it.
+        # The lock is held: a warm call must skip it to return.
         t = threading.Thread(target = lambda: returned.append(orch.get_inference_backend()))
         t.start()
         t.join(timeout = 10)
@@ -110,9 +101,7 @@ def test_warm_path_does_not_take_the_lock(fresh_singleton, stub_orchestrator):
 
 
 def test_getter_constructs_under_a_module_level_lock():
-    """Static guard: construction must stay inside a ``with`` on the lock. A refactor back to
-    the bare ``if _inference_backend is None: ...`` reads fine and passes every
-    single-threaded test, so pin the shape."""
+    """Static guard: single-threaded tests would pass if the lock were dropped."""
     tree = ast.parse(_ORCHESTRATOR_SRC.read_text(encoding = "utf-8"))
 
     assigns_lock = [

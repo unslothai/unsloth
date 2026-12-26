@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image: the row pad wraps int8 Linears only; fp8 GEMMs have no row floor, so fp8 Linears stay bare."""
-
 from __future__ import annotations
 
 import sys
@@ -30,7 +28,7 @@ def h3i():
 
 
 def _float8_linear(k = 64, n = 32):
-    """Per-row fp8 Linear as torchao's fp8 config builds it, built directly so it runs on CPU."""
+    """Built directly, as torchao's fp8 config would build it, so it runs on CPU."""
     try:
         from torchao.quantization import PerRow
         from torchao.quantization.quantize_.workflows.float8.float8_tensor import (

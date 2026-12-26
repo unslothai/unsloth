@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed folder link must answer with its real error, readable by the desktop webview (#13093)."""
-
 import base64
 import hashlib
 import hmac
@@ -31,7 +29,6 @@ def _b64(raw: bytes) -> str:
 
 
 def _sign(path) -> str:
-    """The grant Rust's pick_native_document_folder signs."""
     st = os.stat(path)
     now_ms = int(time.time() * 1000)
     payload = {
@@ -68,7 +65,7 @@ def client(rag_home, monkeypatch):
     app = FastAPI()
     app.include_router(rag_routes.router, prefix = "/api/rag")
     app.dependency_overrides[get_current_subject] = lambda: "tester"
-    # As in main.py: the desktop webview is cross-origin, so it reads only answers carrying CORS headers.
+    # The desktop webview is cross-origin, so it reads only answers with CORS headers.
     app.add_middleware(CORSMiddleware, allow_origins = [ORIGIN], allow_methods = ["*"])
     yield TestClient(app, raise_server_exceptions = False)
     monkeypatch.setattr(leases, "_CACHED_LEASE_SECRET", None, raising = False)

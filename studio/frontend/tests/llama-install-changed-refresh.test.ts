@@ -72,6 +72,9 @@ function loadHook(
       "@/features/model-picker/api/llama-flags": {
         invalidateLlamaFlagCatalog: () => calls.push("flags"),
       },
+      "@/hooks/use-notification-frequency": {
+        getNotificationFrequency: () => "always",
+      },
       "@/hooks/use-hardware-info": {
         refreshHardwareInfo: async () => calls.push("hardware"),
       },

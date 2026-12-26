@@ -8,6 +8,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -114,7 +115,6 @@ export function TrainingHyperparametersSection({
     useShallow((state) => ({
       epochs: state.epochs,
       isDecision: state.modelType === "decision",
-      isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       optimizerType: state.optimizerType,
       lrSchedulerType: state.lrSchedulerType,
       batchSize: state.batchSize,
@@ -331,8 +331,7 @@ export function TrainingHyperparametersSection({
                 </>
               }
             >
-              <Input
-                type="number"
+              <NumberInput
                 step="0.001"
                 value={store.weightDecay}
                 onChange={(event) =>
@@ -405,8 +404,7 @@ export function TrainingHyperparametersSection({
                   </>
                 }
               >
-                <Input
-                  type="number"
+                <NumberInput
                   value={store.saveSteps}
                   onChange={(event) =>
                     store.setSaveSteps(Number(event.target.value))
@@ -486,8 +484,7 @@ export function TrainingHyperparametersSection({
               label={t("studio.params.evalSteps")}
               tooltip={t("studio.params.evalStepsTooltip")}
             >
-              <Input
-                type="number"
+              <NumberInput
                 step="0.01"
                 min="0.0"
                 max="1.0"
@@ -498,13 +495,12 @@ export function TrainingHyperparametersSection({
                 className="w-28 font-mono"
               />
             </ParamsRow>
-            {!store.isDecision && !store.isEmbedding && (
+            {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.earlyStoppingPatience")}
                 tooltip={t("studio.params.earlyStoppingPatienceTooltip")}
               >
-                <Input
-                  type="number"
+                <NumberInput
                   step="1"
                   min="0"
                   max="1000"
@@ -521,8 +517,7 @@ export function TrainingHyperparametersSection({
               label={t("studio.params.seed")}
               tooltip={t("studio.params.seedTooltip")}
             >
-              <Input
-                type="number"
+              <NumberInput
                 value={store.randomSeed}
                 onChange={(event) =>
                   store.setRandomSeed(Number(event.target.value))

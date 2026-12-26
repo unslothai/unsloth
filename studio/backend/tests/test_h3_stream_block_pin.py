@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A lazily streamed H3 denoiser (pin budget refused the up-front pin) gets its block groups pinned in place, group by
-group, while the budget holds; the rest keep diffusers' per-onload pin."""
-
 from __future__ import annotations
 
 import copy
@@ -103,7 +100,6 @@ def test_kill_switch_no_arena_and_capped_hosts_leave_it_lazy(monkeypatch, env, c
 
 
 def test_pin_refused_by_the_host_gate_pins_nothing(monkeypatch):
-    """h3_te_pin_allowed is the gate: integrated GPUs (host_pinning_allowed) and the group-offload pin switch say no."""
     import core.inference.host_pinning as hp
 
     monkeypatch.setattr(hp, "host_pinning_allowed", lambda *_a, **_k: False)

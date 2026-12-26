@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Payload writer loses evidence on a crash; renderer prints true things beside misleading ones."""
-
 from __future__ import annotations
 
 import sys
@@ -216,7 +214,6 @@ def _gated_cell_rows(
     *,
     session = "s1",
 ):
-    """One rung, one cell that completed its film, and that cell's own verdict on itself."""
     return [
         {
             "row_type": "cell",
@@ -238,7 +235,6 @@ def _gated_cell_rows(
 
 
 def test_a_cell_that_lost_its_thread_is_scored_incomplete_rather_than_green():
-    """A cell that lost its thread scores INCOMPLETE, not green; no second arm to compare."""
     from studiobench.report.build import _completion_by_rung
 
     got = _completion_by_rung(_gated_cell_rows("thread_complete", False))
@@ -254,8 +250,7 @@ def test_a_cell_that_stopped_following_the_stream_is_incomplete_too():
 
 
 def test_a_gate_that_only_qualifies_one_column_leaves_the_rung_alone():
-    """`timer_clamp` failing nulls `busy_pct` and leaves every other column standing. Reading it as
-    fatal here would zero a rung over a missing idle floor, most often on a loaded machine."""
+    """timer_clamp only nulls busy_pct; treating it as fatal would zero a rung on a loaded machine."""
     from studiobench.report.build import _completion_by_rung
 
     got = _completion_by_rung(_gated_cell_rows("timer_clamp", False))
@@ -269,8 +264,7 @@ def test_a_passing_gate_leaves_the_rung_complete():
 
 
 def test_a_retry_that_passed_is_not_marked_incomplete_by_the_dead_attempt():
-    """`latest_attempt_rows` runs before this and drops the superseded cell, action and window
-    rows -- but a gate is none of those, and `--resume` reuses the cell id."""
+    """latest_attempt_rows does not drop a superseded gate row, and --resume reuses the cell id."""
     from studiobench.report.build import _completion_by_rung
     from studiobench.scoring.from_payload import latest_attempt_rows
 
@@ -298,7 +292,6 @@ def test_a_retry_that_passed_is_not_marked_incomplete_by_the_dead_attempt():
 
 
 def test_the_floor_table_drops_a_gate_failed_cell():
-    """The floor table also admits on `completed` alone, so it must drop gate-failed cells."""
     from studiobench.sweep.floor_table import cell_metrics
 
     rows = _gated_cell_rows("thread_complete", False) + [
@@ -318,7 +311,6 @@ def test_the_floor_table_drops_a_gate_failed_cell():
 
 
 def test_an_absent_sampler_is_not_read_as_a_cell_that_lost_the_stream():
-    """An absent sampler (follow_attempted False) is an unmeasured instrument, not a lost stream."""
     from studiobench.report.build import _completion_by_rung
 
     rows = _gated_cell_rows("follows_the_stream", False)
@@ -330,7 +322,6 @@ def test_an_absent_sampler_is_not_read_as_a_cell_that_lost_the_stream():
 
 
 def test_a_measured_stream_follow_failure_is_still_fatal():
-    """The positive control for the test above: the sampler ran and the thread fell behind."""
     from studiobench.report.build import _completion_by_rung
 
     rows = _gated_cell_rows("follows_the_stream", False)
@@ -343,8 +334,7 @@ def test_a_measured_stream_follow_failure_is_still_fatal():
 
 
 def test_a_bounded_ratio_is_marked_rather_than_printed_as_a_measurement():
-    """An arm under its floor reports the floor, understating the ratio; mark the ratio cell, not a
-    footnote, so 4900% worse is not quoted as a measurement."""
+    """An arm under its floor reports the floor, which understates the ratio."""
 
     identity = RunIdentity("studiobench/1", "c", "r", "w", "s1")
     smooth = Measure.read(0.0, "%", floor = 0.1)
@@ -363,8 +353,6 @@ def test_a_bounded_ratio_is_marked_rather_than_printed_as_a_measurement():
 
 
 def test_an_ordinary_ratio_is_still_printed_bare():
-    """The control: nothing sub-floor, nothing marked."""
-
     identity = RunIdentity("studiobench/1", "c", "r", "w", "s1")
     result = compare(
         "main -> fix",
@@ -379,7 +367,6 @@ def test_an_ordinary_ratio_is_still_printed_bare():
 
 
 def test_a_missing_viewport_is_not_waived_as_an_absent_instrument():
-    """A missing thread viewport is a defect in the arm, not an absent instrument to waive."""
     from studiobench.report.build import _completion_by_rung
 
     rows = _gated_cell_rows("thread_complete", False)
@@ -388,7 +375,6 @@ def test_a_missing_viewport_is_not_waived_as_an_absent_instrument():
 
 
 def test_an_uninstalled_dom_helper_is_still_waived():
-    """The positive control: the harness itself not being loaded is not a finding about the build."""
     from studiobench.report.build import _completion_by_rung
 
     rows = _gated_cell_rows("thread_complete", False)

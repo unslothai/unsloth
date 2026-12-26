@@ -29,8 +29,6 @@ const EMPTY: TrainingTransformersUpgradeNotice = {
   installSwitchesTo16Bit: false,
 };
 
-/** Discloses a model no installed transformers ships, and the sidecar's 16-bit rule that makes
- * a "QLoRA · 4-bit" preview understate VRAM. */
 export function useTrainingTransformersUpgradeNotice(): TrainingTransformersUpgradeNotice {
   const { selectedModel, trainingMethod, modelKnownCached, modelLocalPath } =
     useTrainingConfigStore(
@@ -42,14 +40,13 @@ export function useTrainingTransformersUpgradeNotice(): TrainingTransformersUpgr
       })),
     );
   const hfToken = useHfTokenStore((s) => s.token);
-  // An install changes every cached answer, so key on the sidecar generation.
+  // An install changes every cached answer, so key on sidecar generation.
   const sidecarGeneration = useTransformersUpgradeDialogStore(
     (s) => s.sidecarGeneration,
   );
-  // Resolved like freshModelCachePin; a known-cached row can have a null path, so the flag travels alone.
+  // A known-cached row can have a null path, so the flag travels alone.
   const preferLocalCache = Boolean(modelKnownCached);
   const localPath = (preferLocalCache && modelLocalPath) || null;
-  // The cache is the state; this counter only forces a re-render once an answer lands.
   const [, markAnswered] = useState(0);
   const key = selectedModel
     ? upgradeNoticeCacheKey(
@@ -80,7 +77,6 @@ export function useTrainingTransformersUpgradeNotice(): TrainingTransformersUpgr
           markAnswered((n) => n + 1);
         }
       })
-      // An unreachable check leaves the preview as it was.
       .catch(() => undefined);
     return () => {
       active = false;

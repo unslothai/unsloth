@@ -35,8 +35,7 @@ function isStudioLoopbackHost(host: string): boolean {
   }
 }
 
-// mcp_servers has no UNIQUE(url); normalize Studio's in-process Decisions and tools endpoints so a preset
-// toggle reuses rows saved under older ports and every backend-accepted loopback spelling.
+// Normalize Studio's own MCP URLs so rows saved under old ports still match.
 export function normalizeMcpUrl(url: string): string {
   const trimmed = (url || "").trim().replace(/\/+$/, "");
   const comparable = trimmed.replace(/[\t\n\r]/g, "");

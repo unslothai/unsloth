@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3's per-mode block stacks (ModuleDicts of ModuleLists) become their own block-level offload groups instead of
-riding in the top-level group, which a streamed load onloads whole for every forward. CPU only."""
-
 from __future__ import annotations
 
 import pytest
@@ -64,7 +61,6 @@ def test_flux3_mode_block_dicts_become_block_groups(monkeypatch):
     assert dm._with_dict_block_modules(apply, model, {"offload_type": "block_level"})[
         "block_modules"
     ] == ["mode_blocks"]
-    # leaf-level, an older diffusers without the parameter, and other classes keep the stock grouping
     assert "block_modules" not in dm._with_dict_block_modules(
         apply, model, {"offload_type": "leaf_level"}
     )
@@ -88,7 +84,7 @@ def test_flux3_mode_blocks_get_their_own_diffusers_groups(monkeypatch):
 
     apply_group_offloading = pytest.importorskip("diffusers.hooks").apply_group_offloading
 
-    # an older diffusers without block_modules keeps the stock grouping
+    # Older diffusers lack block_modules and keep the stock grouping.
     supported = "block_modules" in inspect.signature(apply_group_offloading).parameters
     monkeypatch.delenv(dm.GROUP_OFFLOAD_DICT_BLOCKS_ENV, raising = False)
     counts = {}
@@ -111,12 +107,10 @@ def test_flux3_mode_blocks_get_their_own_diffusers_groups(monkeypatch):
         ]
         assert (len(mode_groups) == 3) is (env == "1" and supported)
         torch.testing.assert_close(model(x), want)
-    # 6 mode blocks become groups of their own; the stock grouping folds them into the top-level group
     assert counts["1"] == counts["0"] + (6 if supported else 0)
 
 
 def _mib_model(monkeypatch):
-    """A FLUX.3-like model whose parameter sizes are read from fake storage sizes (MiB per tensor)."""
     model = _flux3_like()
     sizes = {}
     for name, p in model.named_parameters():
@@ -132,7 +126,7 @@ def test_top_level_group_leaves_the_mode_blocks_out(monkeypatch, supported):
     model = _mib_model(monkeypatch)
     pipe = type("P", (), {"components": {"transformer": model}})()
     top = dm._top_level_group_mib(pipe)
-    # x_embedder + modulations (16 MiB) stay top level; the 6 mode blocks move out only if diffusers can split them
+    # Mode blocks leave the top level only if diffusers can split them.
     assert top == (16 if supported else 16 + 6 * 128)
     monkeypatch.setenv(dm.GROUP_OFFLOAD_DICT_BLOCKS_ENV, "0")
     assert dm._top_level_group_mib(pipe) == 16 + 6 * 128
@@ -146,5 +140,4 @@ def test_stream_window_counts_the_mode_blocks(monkeypatch):
     with_dict = dm._stream_window_mib(pipe)
     monkeypatch.setattr(dm, "_diffusers_takes_block_modules", lambda: False)
     without = dm._stream_window_mib(pipe)
-    # the largest block is now a mode block (128 MiB) instead of a txt block (8 MiB)
     assert with_dict > without > 0

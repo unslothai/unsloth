@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * `components` maps must be referentially stable: MessagePrimitivePartByIndex compares
- * `components.tools` by identity, so an inline literal rebuilds every finished part.
- */
+/** MessagePrimitivePartByIndex compares components.tools by identity, so an inline map rebuilds parts. */
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -15,7 +12,6 @@ import { readSrc } from "./helpers/kit.ts";
 const THREAD_SOURCE = readSrc("components/assistant-ui/thread.tsx");
 
 test("the assistant part components are not an inline object literal", () => {
-  // MessagePrimitive.Parts only: ThreadPrimitive.Messages always has props, so hoisting fails.
   const inline = [
     ...THREAD_SOURCE.matchAll(/<MessagePrimitive\.Parts[^>]*components=\{\{/gs),
   ];
@@ -41,7 +37,6 @@ test("the assistant part components are a single module-scope object", () => {
 });
 
 test("the upstream memo still compares components.tools by identity", () => {
-  // Pins upstream comparator behaviour; if changed, re-measure whether the hoist still helps.
   const comparatorPath = new URL(
     "../node_modules/@assistant-ui/core/dist/react/primitives/message/MessageParts.js",
     import.meta.url,

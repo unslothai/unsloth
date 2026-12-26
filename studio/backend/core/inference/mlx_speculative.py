@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resolves MLX speculative_type and spec_draft_model to the target's MTP head or cached drafters."""
-
 from __future__ import annotations
 
 import inspect
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -14,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from loggers import get_logger
+from utils.checkpoint_config import read_checkpoint_config
 
 logger = get_logger(__name__)
 
@@ -41,7 +39,7 @@ AUTO_CONTEXT_COST = "auto_context_cost"
 
 
 def mlx_spec_mode(value) -> str:
-    """``speculative_type`` as an MLX load reads it: absent or unknown is ``auto``, as on llama.cpp."""
+    """Absent or unknown is ``auto``, as on llama.cpp."""
     if not isinstance(value, str) or not value.strip():
         return "auto"
     mode = value.strip().lower()
@@ -70,16 +68,14 @@ class SpecResolution:
 
 def _read_config(path) -> dict:
     try:
-        with open(os.path.join(path, "config.json"), encoding = "utf-8") as handle:
-            config = json.load(handle)
-        return config if isinstance(config, dict) else {}
+        return read_checkpoint_config(path) or {}
     except (OSError, ValueError):
         return {}
 
 
 def companion_kind(config: dict) -> Optional[str]:
-    """``dflash2``, ``dflash``, ``dspark``, ``eagle3`` or ``mtp`` (a separate MTP head or a Gemma assistant) for a companion drafter config."""
-    # mlx-vlm executes a checkpoint's own model_file on load; a drafter never gets the target's remote-code grant.
+    """``mtp`` means a separate MTP head or a Gemma assistant."""
+    # mlx-vlm executes a checkpoint's own model_file on load; drafters get no remote-code grant.
     if config.get("model_file"):
         return None
     architectures = " ".join(str(name) for name in config.get("architectures") or ())
@@ -118,7 +114,6 @@ def _alnum(name: str) -> str:
 
 
 def _stem(name: str) -> str:
-    """A drafter repo's name without its organization, drafter and weight-format words, as alphanumerics."""
     base = _GGUF_QUANT.sub("", os.path.basename(str(name).rstrip("/")).lower())
     words = re.split(r"[-_]", base.replace("speculator.eagle3", ""))
     return _alnum(
@@ -143,7 +138,7 @@ def _vocab_size(config: dict) -> Optional[int]:
 
 
 def _fits(kind: str, config: dict, target: dict) -> bool:
-    """Whether a drafter's config is built for a target of this shape. A dimension either side does not state cannot refuse."""
+    """A dimension either side does not state cannot refuse."""
     text, own = _text(target), _text(config)
     layers, flash = text.get("num_hidden_layers"), config.get("dflash_config") or {}
     if kind == "eagle3":
@@ -222,7 +217,6 @@ def discover_companions(
     target_config: dict,
     allowed = None,
 ) -> list:
-    """The cached drafters auto attaches: those named for the target, within ``allowed`` repos when given."""
     found = cached_drafters(target_name, target_config)
     return [
         source for repo, source, named in found if named and (allowed is None or repo in allowed)
@@ -239,7 +233,7 @@ def _named_companion(spec_draft_model: str) -> Optional[DrafterSource]:
 
 
 def _bundled_companion(model_dir: Optional[str]) -> Optional[DrafterSource]:
-    """A drafter checkpoint shipped inside the target's, at ``draft/`` (Ollama's Gemma 4 assistants)."""
+    """Ollama's Gemma 4 assistants ship at ``draft/``."""
     if not model_dir:
         return None
     path = os.path.join(model_dir, "draft")
@@ -267,7 +261,7 @@ def has_builtin_head(model_dir: Optional[str]) -> bool:
 
 
 def _builtin_head_kind(model_dir: str) -> str:
-    """``dspark`` for a bundled head mlx-vlm builds as a DSpark drafter (Inkling 2's ``mtp.safetensors``), else ``mtp``."""
+    """``dspark`` for a head mlx-vlm builds as a DSpark drafter (Inkling 2), else ``mtp``."""
     try:
         from mlx_vlm.speculative.drafters.mtp_split import get_mtp_splitter
         splitter = get_mtp_splitter(source_config = _read_config(model_dir))
@@ -286,8 +280,6 @@ def resolve_speculation(
     target_name: str,
     allowed = None,
 ) -> SpecResolution:
-    """The drafters an MLX load tries: a named ``spec_draft_model``, then the built-in head, a companion bundled in the
-    checkpoint and cached companions (any kind under auto, in ``_COMPANION_ORDER``)."""
     mode = mlx_spec_mode(speculative_type)
     if mode == "off":
         return SpecResolution(mode)
@@ -313,7 +305,7 @@ def resolve_speculation(
         for source in ([bundled] if bundled else []) + companions
         if (auto or source.kind == kind) and source not in sources
     ]
-    # Under ``mtp`` (and so auto) the checkpoint's own head of either kind; under ``dspark`` only a DSpark head.
+    # ``mtp`` (and so auto) takes a head of either kind; ``dspark`` only a DSpark head.
     if kind in ("mtp", "dspark") and has_builtin_head(model_dir):
         head = _builtin_head_kind(model_dir)
         if kind in ("mtp", head):
@@ -327,8 +319,6 @@ def resolve_speculation(
 
 
 def offload_drafter(speculative_type, spec_draft_model, **where) -> Optional[tuple]:
-    """``(path, builtin)`` of the drafter a load tries first, for an auto offload plan to make room for.
-    ``where`` as ``resolve_speculation`` takes it."""
     sources = resolve_speculation(speculative_type, spec_draft_model, **where).sources
     return (sources[0].path, sources[0].builtin) if sources else None
 
@@ -338,7 +328,7 @@ def speculates_on_route(
     vision: bool,
     named = None,
 ) -> bool:
-    """Whether a load in ``mode`` looks for a drafter: auto only where mlx-vlm serves it anyway, or for a drafter the request names."""
+    """Auto looks for a drafter only where mlx-vlm serves the load anyway, or when the request names one."""
     return mode != "off" and (mode != "auto" or vision or bool(named))
 
 
@@ -350,7 +340,6 @@ _EXACT_HEAD_DEPTH = 3  # MTP heads and assistants chain a forward per drafted to
 
 
 def speculation_refusal(*, distributed: bool, lora: bool) -> Optional[str]:
-    """The reason an MLX load cannot speculate at all, or None."""
     if distributed or lora:
         return RUNTIME_ERROR
     try:
@@ -384,8 +373,7 @@ def _draft(drafter, copies: bool, draft_n_max: Optional[int]):
 
 
 def _carries_encoder_state(target) -> bool:
-    # generate_step threads these from forward to forward (Mllama, Florence2, Nemotron Parse); the
-    # speculative rounds refuse them only after prefill, too late to decode the reply unspeculated.
+    # The speculative rounds refuse encoder state only after prefill, too late to decode unspeculated.
     for module in (target, getattr(target, "language_model", None)):
         try:
             parameters = inspect.signature(module).parameters
@@ -405,10 +393,7 @@ def build_draft(
     draft_n_max: Optional[int] = None,
     fast_verify: Optional[bool] = None,
 ) -> tuple:
-    """``(draft, kind, reason, context)`` for the first source ``fits`` accepts that builds, else copies
-    alone when the mode allows. ``reason`` names a passed-over choice, so a substitute never attaches silently.
-    A chosen mode with none that fits attaches an unfit source ``stretch`` (its fit under MLX's own cap) admits.
-    ``fast_verify`` is None under a zoo without it, whose factories take no such argument."""
+    """``reason`` names a passed-over choice, so a substitute never attaches silently."""
     from unsloth_zoo.mlx.speculative import companion_drafter, native_mtp_drafter
 
     if _carries_encoder_state(target):

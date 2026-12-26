@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Row compaction through Unsloth's own generate() (unsloth_base_fast_generate) over the growable KV cache,
-on the host with test_growable_kv_cache's stand-in graphs: the cache grows while rows are compacted."""
-
 import os
 import sys
 
@@ -55,7 +52,7 @@ def eos(llama):
         probe = _gen(llama, None)[:, 6:]
     finally:
         os.environ.pop("UNSLOTH_DECODE_COMPACT_ROWS", None)
-    # Early stops (before the 16-slot bucket fills), so the cache grows after rows were compacted.
+    # Rows stop before the 16-slot bucket fills, so the cache grows after rows were compacted.
     return sorted({int(probe[r, 1 + r % 6]) for r in range(0, ROWS, 2)})
 
 
@@ -66,7 +63,7 @@ def test_next_call_after_regrowth_matches(host, llama, eos, monkeypatch):
     ids, mask = _ids()
     GG.release(llama)
     llama.__dict__.pop(GG._ATTR, None)
-    for _ in range(2):  # the second call reuses the regrown kept cache
+    for _ in range(2):
         torch.manual_seed(5)
         with torch.inference_mode():
             on = llama.generate(
@@ -92,7 +89,6 @@ def test_compaction_engages_and_matches_uncompacted(host, llama, eos, monkeypatc
     on = _gen(llama, eos)
     assert R.STATS["compactions"] > before
     assert torch.equal(off, on)
-    # The cache grew during the call (16 -> 32 -> 64 slots) with rows already compacted.
     assert len(host.growths) > growths
 
 
@@ -101,7 +97,6 @@ def test_cache_grown_while_compacted_is_kept_with_full_rows(host, llama, eos):
     _gen(llama, eos)
     assert R.STATS["grown while compacted"] > grown
     kept = GG.kept_cache(llama)
-    # Kept with new full-batch tensors of its grown size, so the next call reuses it.
     assert kept is not None
     assert all(layer.keys.shape[0] == ROWS for layer in kept.layers)
     assert all(layer.values.shape[0] == ROWS for layer in kept.layers)

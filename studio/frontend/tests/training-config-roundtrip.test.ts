@@ -322,6 +322,32 @@ test("saving and reloading a config keeps the LoRA base precision and QAT scheme
   assert.equal(useTrainingConfigStore.getState().fullFinetuningPrecision, "default");
 });
 
+test("saving and reloading a config keeps the QAT distillation weight", () => {
+  seedTunedModelDefaults();
+  useTrainingConfigStore.setState({ loraBasePrecision: "default", qatScheme: "int4", qatDistill: 0 });
+  let saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  assert.match(saved, /qat_distill: 0\n/);
+  // A plain-QAT file loaded over a form with distillation on turns it back off.
+  useTrainingConfigStore.setState({ qatDistill: 0.5 });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0);
+  useTrainingConfigStore.getState().setQatDistill(0.35);
+  saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  assert.match(saved, /qat_distill: 0\.35/);
+  useTrainingConfigStore.setState({ qatDistill: 0 });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0.35);
+  importConfig("training:\n  qat_distill: 2\n");
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0.35);
+  importConfig("training:\n  qat_distill: null\n");
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0);
+  const store = useTrainingConfigStore.getState();
+  store.setQatDistill(3);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 1);
+  store.setQatDistill(-1);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0);
+});
+
 test("a low-bit base and QAT turn each other off", () => {
   const store = useTrainingConfigStore.getState();
   store.setQatScheme("fp8-int4");

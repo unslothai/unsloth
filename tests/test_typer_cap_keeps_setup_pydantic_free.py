@@ -1,7 +1,5 @@
-"""typer 0.29 imports pydantic. `unsloth studio setup` runs as a typer CLI, so with typer 0.29 it holds
-pydantic_core's native module open while the Studio requirements re-pin pydantic, and Windows refuses to
-replace a loaded .pyd ("Access is denied"). Every install that runs before setup keeps typer below 0.29.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""typer 0.29 imports pydantic, locking its .pyd on Windows while setup re-pins it."""
 
 from __future__ import annotations
 

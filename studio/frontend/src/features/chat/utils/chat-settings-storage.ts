@@ -260,6 +260,25 @@ function sanitizeBool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
+function sanitizeAutoCompactPercent(value: unknown): number | undefined {
+  if (value === 0) return 0;
+  return typeof value === "number" && Number.isInteger(value) && value >= 10 && value <= 100
+    ? value
+    : undefined;
+}
+
+function sanitizeAutoCompactPercentByModel(
+  value: unknown,
+): Record<string, number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const byModel: Record<string, number> = {};
+  for (const [model, percent] of Object.entries(value)) {
+    const sanitized = sanitizeAutoCompactPercent(percent);
+    if (model && sanitized !== undefined) byModel[model] = sanitized;
+  }
+  return byModel;
+}
+
 function sanitizeInt(value: unknown, min: number): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= min
     ? value
@@ -311,6 +330,10 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   const nudgeToolCalls = sanitizeBool(value.nudgeToolCalls);
   const deduplicateToolCalls = sanitizeBool(value.deduplicateToolCalls);
   const autoCompactEnabled = sanitizeBool(value.autoCompactEnabled);
+  const autoCompactPercent = sanitizeAutoCompactPercent(value.autoCompactPercent);
+  const autoCompactPercentByModel = sanitizeAutoCompactPercentByModel(
+    value.autoCompactPercentByModel,
+  );
   const keepRunningWhenTabClosed = sanitizeBool(value.keepRunningWhenTabClosed);
   const maxToolCallsPerMessage = sanitizeInt(value.maxToolCallsPerMessage, 0);
   const toolCallTimeout = sanitizeInt(value.toolCallTimeout, 1);
@@ -367,6 +390,12 @@ export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   }
   if (autoCompactEnabled !== undefined) {
     settings.autoCompactEnabled = autoCompactEnabled;
+  }
+  if (autoCompactPercent !== undefined) {
+    settings.autoCompactPercent = autoCompactPercent;
+  }
+  if (autoCompactPercentByModel !== undefined) {
+    settings.autoCompactPercentByModel = autoCompactPercentByModel;
   }
   if (keepRunningWhenTabClosed !== undefined) {
     settings.keepRunningWhenTabClosed = keepRunningWhenTabClosed;
@@ -438,6 +467,8 @@ export function isEmptyChatSettings(settings: PersistedChatSettings): boolean {
     settings.nudgeToolCalls === undefined &&
     settings.deduplicateToolCalls === undefined &&
     settings.autoCompactEnabled === undefined &&
+    settings.autoCompactPercent === undefined &&
+    settings.autoCompactPercentByModel === undefined &&
     settings.keepRunningWhenTabClosed === undefined &&
     settings.maxToolCallsPerMessage === undefined &&
     settings.toolCallTimeout === undefined &&

@@ -49,7 +49,7 @@ test("the api speaks to the four skill routes", () => {
   assert.match(API, /authFetch\("\/api\/skills", \{\n\s*method: "POST",/);
   assert.match(
     API,
-    /authFetch\(`\/api\/skills\/\$\{encodeURIComponent\(name\)\}`\);\n\s*return parseResponse<SkillManifest>/,
+    /authFetch\(\n\s*`\/api\/skills\/\$\{encodeURIComponent\(name\)\}\$\{projectId \? `\?project_id=[^\n]*\n\s*\);\n\s*return parseResponse<SkillManifest>/,
   );
   assert.match(
     API,
@@ -57,12 +57,12 @@ test("the api speaks to the four skill routes", () => {
   );
   assert.match(
     API,
-    /authFetch\(`\/api\/skills\/\$\{encodeURIComponent\(name\)\}`, \{\n\s*method: "DELETE",/,
+    /authFetch\(`\/api\/skills\/\$\{encodeURIComponent\(name\)\}\$\{broken \? "\?broken=true" : ""\}`, \{\n\s*method: "DELETE",/,
   );
 });
 
 test("every write re-reads the folders and tells the other windows", () => {
-  assert.equal((API.match(/await skillsMutated\(\);/g) ?? []).length, 4);
+  assert.equal((API.match(/await skillsMutated\(\);/g) ?? []).length, 5);
   assert.match(
     API,
     /async function skillsMutated\(\): Promise<void> \{\n\s*channel\?\.postMessage\("changed"\);\n\s*void refreshContextUsage\(\{ invalidate: true \}\);\n\s*await listSkills\(true\)/,
@@ -75,8 +75,8 @@ test("save and delete are offered only on skills the dialog can write", () => {
     /function isEditable\(skill: SkillRecord\): boolean \{\n\s*return skill\.valid && skill\.source === "agents" && !skill\.linked;/,
   );
   assert.match(DIALOG, /const editable = selected !== null && isEditable\(selected\);/);
-  assert.match(DIALOG, /readOnly=\{!editable\}/);
-  assert.match(DIALOG, /\) : editable && selected \? \([^]*?onClick=\{\(\) => setConfirmingDelete\(selected\)\}/);
+  assert.match(DIALOG, /onEdit=\{editable && manifest \? \(\) => setEditing\(true\) : undefined\}/);
+  assert.match(DIALOG, /onDelete=\{editable \? \(\) => setConfirmingDelete\(selected\) : undefined\}/);
   assert.match(
     DIALOG,
     /<AlertDialogAction\n\s*variant="destructive"\n\s*onClick=\{\(\) => \{\n\s*const skill = confirmingDelete;/,
@@ -114,18 +114,14 @@ test("save is held back until the draft differs from the file and is complete", 
   );
 });
 
-test("the dialog guards writes and drafts, and reopens on the library", () => {
+test("the dialog guards writes and drafts, and reopens on what was asked for", () => {
   assert.match(DIALOG, /if \(!next && busy\) return;/);
   assert.match(
     DIALOG,
-    /if \(!next && dirty\) \{\n\s*setConfirmingDiscard\(\(\) => \(\) => onOpenChange\(false\)\);\n\s*return;/,
+    /if \(!next && dirty\) \{\n\s*setConfirmingDiscard\(\(\) => onClose\);\n\s*return;/,
   );
   assert.match(
     DIALOG,
-    /const leaveTo = \(next: \(\) => void\) => \{\n\s*if \(dirty\) setConfirmingDiscard\(\(\) => next\);/,
-  );
-  assert.match(
-    DIALOG,
-    /if \(open !== seenOpen\) \{\n\s*setSeenOpen\(open\);\n\s*if \(open\) \{\n\s*setSearchQuery\(""\);\n\s*setView\(LIBRARY\);/,
+    /if \(target !== seenTarget\) \{\n\s*setSeenTarget\(target\);\n\s*if \(target\) \{\n\s*setView\(target\);/,
   );
 });

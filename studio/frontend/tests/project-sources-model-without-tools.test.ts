@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type * as BarModule from "../src/features/rag/components/thread-documents-bar.tsx";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import * as sourceDropPolicy from "../src/features/rag/components/source-drop-policy.ts";
 import type * as FolderGroupsModule from "../src/features/rag/components/linked-folder-groups.ts";
 import type * as GateModule from "../src/features/chat/hooks/use-rag-tool-disabled.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -130,11 +131,7 @@ const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
       useRagAvailabilityStore: selectorStore({ isUnavailable: () => false }),
     },
     "../types/rag": { isLinkedFolderManaged: () => false },
-    "./source-drop-policy": {
-      RAG_SOURCE_UPLOAD_ACCEPT: "",
-      SUPPORTED_SOURCES_HINT: "",
-      isSupportedSourceName: () => true,
-    },
+    "./source-drop-policy": sourceDropPolicy,
     "./use-source-drop": {
       useSourceDrop: () => ({
         dragging: false,
@@ -183,6 +180,7 @@ const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
 function renderProjectChat(
   model: { checkpoint: string; supportsTools: boolean },
   ragEnabled = false,
+  chat: Parameters<typeof ThreadDocumentsBar>[0] = { threadId: null },
 ) {
   runtime = {
     ragEnabled,
@@ -198,7 +196,7 @@ function renderProjectChat(
     React.createElement(
       Passthrough,
       null,
-      React.createElement(ThreadDocumentsBar, { threadId: null }),
+      React.createElement(ThreadDocumentsBar, chat),
     ),
   );
 }
@@ -225,6 +223,14 @@ test("a model with tool calling still shows the project's sources as in effect",
   assert.match(html, /handbook\.pdf/);
   assert.match(html, /This chat retrieves from its project/);
   assert.doesNotMatch(html, /not used/);
+});
+
+test("a side chat shows the sources of the project it sits in, or none outside a project", () => {
+  const model = { checkpoint: "unsloth/Qwen3-4B-GGUF", supportsTools: true };
+  const strip = (besideProjectId: string | null) =>
+    renderProjectChat(model, false, { threadId: "side-thread", besideProjectId });
+  assert.match(strip("project-1"), /handbook\.pdf/);
+  assert.equal(strip(null), "");
 });
 
 test("with Docs on, a model without tool calling dims the files it will not search", () => {

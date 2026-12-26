@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -16,7 +17,7 @@ test("mac titlebar navigation shifts buttons with centered glyphs", async () => 
   )?.[0];
   assert.ok(macStyle);
   assert.match(macStyle, /"--studio-titlebar-navigation-margin-top": "4px"/);
-  assert.match(macStyle, /"--studio-titlebar-navigation-offset-y": "4px"/);
+  assert.match(macStyle, /"--studio-titlebar-navigation-offset-y": "2px"/);
   assert.match(
     titlebar,
     /mt-\[var\(--studio-titlebar-navigation-margin-top,0px\)\]/,
@@ -41,7 +42,7 @@ test("mac chat and media headers share the lowered control row", async () => {
     /const MAC_NATIVE_CHROME_STYLE = \{[\s\S]*?\} as CSSProperties;/,
   )?.[0];
   assert.ok(macStyle);
-  assert.match(macStyle, /"--studio-chat-header-padding-top": "9px"/);
+  assert.match(macStyle, /"--studio-chat-header-padding-top": "7px"/);
   for (const page of [chat, images, video]) {
     assert.match(page, /var\(--studio-chat-header-padding-top,/);
   }

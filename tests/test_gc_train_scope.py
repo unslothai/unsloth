@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""gc.freeze() scope around Trainer.train(): CPU only, the module is loaded by path (no unsloth import)."""
-
 import ast
 import gc
 import importlib.util
@@ -26,7 +24,6 @@ def _load_scope():
 @pytest.fixture
 def scope(monkeypatch):
     monkeypatch.delenv("UNSLOTH_GC_FREEZE", raising = False)
-    # Another import may have frozen the heap already: start from an unfrozen heap and refreeze after.
     was_frozen = gc.get_freeze_count() != 0
     gc.unfreeze()
     module = _load_scope()
@@ -62,6 +59,16 @@ def test_frozen_during_train_unfrozen_after(scope):
     assert gc.get_freeze_count() == 0
 
 
+def test_frozen_after_an_earlier_collection(scope):
+    # Python 3.12 counts its own immortal objects as frozen: not a caller's freeze.
+    gc.collect()
+    Trainer = _make_trainer(scope)
+    t = Trainer()
+    t.train()
+    assert t.seen > 2048
+    assert gc.get_freeze_count() == 0
+
+
 @pytest.mark.parametrize("exc_type", [RuntimeError, KeyboardInterrupt])
 def test_unfrozen_after_exception(scope, exc_type):
     def body(self):
@@ -94,7 +101,6 @@ def test_nested_train_freezes_once(scope, monkeypatch):
 
     def body(self, depth = 0):
         if depth < 2:
-            # Same shape as the RL resume guard / per-instance wrappers: call train() again.
             type(self).train(self, depth + 1)
             inner_after[depth] = gc.get_freeze_count()
         return depth
@@ -102,7 +108,6 @@ def test_nested_train_freezes_once(scope, monkeypatch):
     Trainer = _make_trainer(scope, body)
     Trainer().train()
     assert calls == {"freeze": 1, "unfreeze": 1}
-    # The inner returns must not have unfrozen the outer scope.
     assert inner_after[0] > 0 and inner_after[1] > 0
     assert gc.get_freeze_count() == 0
 
@@ -155,15 +160,13 @@ def test_external_freeze_is_left_alone(scope, monkeypatch):
     Trainer = _make_trainer(scope)
     t = Trainer()
     t.train()
-    # Not ours: train() neither froze on top nor unfroze. The count is not compared to its old
-    # value: a frozen object freed by refcount still leaves the permanent generation, lowering it.
+    # A frozen object freed by refcount lowers the count, so it is not compared.
     assert calls == {"collect": 0, "freeze": 0, "unfreeze": 0}
     assert t.seen > 0
     assert gc.get_freeze_count() > 0
 
 
 def test_freeze_count_falls_when_a_frozen_object_is_freed():
-    # Why the test above does not pin the count: CPython drops a freed object from the count.
     was_frozen = gc.get_freeze_count() != 0
     gc.unfreeze()
     try:
@@ -213,7 +216,6 @@ def test_install_is_idempotent(scope):
     class Sub(Trainer):
         pass
 
-    # A subclass without its own train() is covered through the base; nothing to wrap.
     assert scope.patch_trainer_train_gc_scope(Sub) is False
     assert "train" not in Sub.__dict__
 
@@ -223,7 +225,7 @@ def test_cycle_dropped_after_train_is_collected(scope):
     ref = weakref.ref(obj)
 
     def body(self):
-        # While frozen, a dropped pre-existing cycle is not collectable: this is why we must unfreeze.
+        # While frozen, a dropped pre-existing cycle is not collectable.
         holder = self.holder
         self.holder = None
         del holder
@@ -236,7 +238,6 @@ def test_cycle_dropped_after_train_is_collected(scope):
     del obj
     t.train()
     assert t.alive_while_frozen
-    # Notebook pattern after training: `del model; gc.collect()` must free it.
     gc.collect()
     assert ref() is None
 
@@ -244,8 +245,7 @@ def test_cycle_dropped_after_train_is_collected(scope):
 def test_utils_installs_on_transformers_trainer_at_import():
     with open(_UTILS_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
-    # A module-level call, so it runs before llama.py's PatchFastRL captures `train` for the
-    # RL resume guard (a later install would be bypassed by that captured reference).
+    # Must be module-level, to run before llama.py's PatchFastRL captures `train`.
     found = False
     for node in tree.body:
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
@@ -256,8 +256,6 @@ def test_utils_installs_on_transformers_trainer_at_import():
 
 
 def _callback_trainer_class():
-    """Fake Trainer with the callback API: train() runs `steps` steps, calling on_step_end."""
-
     class CallbackTrainer:
         def __init__(self, steps = 3):
             self.callbacks = []

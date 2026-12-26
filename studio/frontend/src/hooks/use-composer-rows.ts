@@ -23,7 +23,6 @@ function subscribe(callback: () => void): () => void {
   return () => window.removeEventListener("resize", callback);
 }
 
-/** The row count as snapshot, so a window drag re-renders only when it changes. */
 export function useComposerMaxRows(rowHeight: number): number {
   return useSyncExternalStore(
     subscribe,

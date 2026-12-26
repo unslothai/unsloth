@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Layer boundaries of Qwen4 hyper-connection models are hidden_size * hc_count wide: the layer-major GA fit check
-and the pipeline stage width size them with one helper."""
-
 import types
 
 import pytest
@@ -94,7 +91,7 @@ def test_layer_major_fit_prices_every_stream(monkeypatch, model_type, streams):
     assert ok is True
     assert need == boundary_bytes([2 * 2048] * 4, 2048 * streams, 40, 2)
     if streams > 1:
-        # Qwen4-35B-A3B, GA 4, batch 2, seq 2048: 10.25 GiB of held layer inputs, not 2.56.
+        # Qwen4-35B-A3B, GA 4, batch 2, seq 2048: 10.25 GiB of held layer inputs.
         assert round(need / 2**30, 2) == 10.25
 
 
@@ -161,7 +158,7 @@ def test_unknown_hyper_connection_family_counts_its_streams():
     ],
 )
 def test_native_hyper_connection_configs(module, cls):
-    # Each of these models feeds its layers inputs_embeds expanded to [batch, seq, hc_mult, hidden].
+    # These models feed layers inputs_embeds expanded to [batch, seq, hc_mult, hidden].
     config_module = pytest.importorskip(
         f"transformers.models.{module}.configuration_{module}",
         reason = f"this transformers has no {module}",

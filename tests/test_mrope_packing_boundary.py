@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed / padding-free SFT rows must keep documents apart. Qwen2-VL / 2.5-VL drop the text row of 2D
-position_ids (no packed mask), so they get [4, B, T] ids; remote code that ignores the boundaries falls back
-to padded rows; Qwen3-VL, Llama and remote code that honors them stay packed unchanged (CPU, tiny models)."""
+"""Qwen2-VL / 2.5-VL drop the text row of 2D position_ids (no packed mask), so they get [4, B, T] ids."""
 
 from types import SimpleNamespace
 
@@ -79,7 +77,7 @@ class _RemoteCfg:
 
 
 class _RemoteForCausalLM(nn.Module):
-    """Causal SDPA over the whole row; with segments, document boundaries come from position_ids resets."""
+    """Causal SDPA over the whole row; with segments, boundaries come from position_ids resets."""
 
     def __init__(self, segments):
         super().__init__()
@@ -139,7 +137,7 @@ def _trainer(
 
 
 def _doc_losses(trainer, docs):
-    """Summed next-token loss per document on the trainer's own batches; use_cache is off, as in TRL."""
+    """use_cache is off, as in TRL."""
     model = trainer.model
     if trainer.args.packing or trainer.args.padding_free:
         ids = torch.cat(docs)[None]
@@ -203,7 +201,7 @@ def test_text_row_dropping_mrope_keeps_packing_with_text_prepended_ids(name, pac
     "build,verdict",
     [
         (lambda: _qwen_vl("qwen3_vl"), "as_is"),
-        (_llama, None),
+        (_llama, "as_is"),
         (lambda: _RemoteForCausalLM(True), "as_is"),
     ],
     ids = ["qwen3_vl", "llama", "remote_segments"],
@@ -220,6 +218,16 @@ def test_models_that_honor_packed_rows_are_unchanged(build, verdict, packing):
 def test_remote_code_that_mixes_documents_falls_back_to_padded_rows(packing):
     trainer = _trainer(_RemoteForCausalLM(False), packing)
     _assert_documents_isolated(trainer)
+    assert not trainer.args.padding_free and not trainer.args.packing
+
+
+@pytest.mark.parametrize("asked", [(True, None), (False, True), (False, None)])
+@pytest.mark.parametrize("name", ["qwen2_vl", "qwen2_5_vl"])
+def test_mrope_weights_that_cannot_be_probed_train_on_padded_rows(name, asked):
+    model = _qwen_vl(name)
+    for index, param in enumerate(model.parameters()):
+        param.ds_id = index
+    trainer = _trainer(model, *asked)
     assert not trainer.args.padding_free and not trainer.args.packing
 
 

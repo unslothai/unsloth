@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small-host transformer_quant none keeps the denoiser memory-mapped; status never reports 'off' over int8."""
-
 from __future__ import annotations
 
 import types
@@ -43,14 +41,14 @@ def test_none_keeps_the_denoiser_mapped_and_never_spills_int8():
     auto = _decide()
     dense = _decide(dense_denoiser = True)
     assert auto.engaged and dense.engaged
-    assert auto.int8_spill and not auto.dense_denoiser  # the auto route: int8 in a scratch file
+    assert auto.int8_spill and not auto.dense_denoiser  # int8 in a scratch file
     assert dense.dense_denoiser and not dense.int8_spill
     assert (
         dense.storage_dtypes
         == auto.storage_dtypes
         == {"transformer": "bfloat16", "vae": "bfloat16"}
     )
-    # memory-mapped like an encoder: only the converted vae lands in host RAM
+    # Memory-mapped: only the converted vae lands in host RAM.
     assert dense.route_host_mib == 600 * 2 // 2
     assert dense.refuse is None
 
@@ -100,12 +98,54 @@ def test_a_mapped_denoiser_matches_the_dense_conversion_bit_for_bit():
     mapped = DiT().to(torch.bfloat16)
     mapped.load_state_dict(state)
     sh.prepare_streamed_encoder_(mapped, torch.float32)
-    assert mapped.blocks[1].proj.weight.dtype == torch.bfloat16  # still as stored
+    assert mapped.blocks[1].proj.weight.dtype == torch.bfloat16
     x = torch.randn(4, 16)
     with torch.no_grad():
         assert torch.equal(mapped(x), dense(x))
         assert torch.equal(mapped(x), dense(x))  # the per-call cast back to storage is lossless
     assert mapped.blocks[1].proj.weight.dtype == torch.bfloat16
+
+
+def test_zimage_mapped_timestep_uses_the_compute_dtype():
+    import copy
+
+    diffusers = pytest.importorskip("diffusers")
+    from core.inference.diffusion_fp16_guard import install_fp16_guard
+
+    with torch.random.fork_rng(devices = []), torch.no_grad():
+        torch.manual_seed(0)
+        mapped = (
+            diffusers.ZImageTransformer2DModel(
+                all_patch_size = (2,),
+                all_f_patch_size = (1,),
+                in_channels = 4,
+                dim = 32,
+                n_layers = 2,
+                n_refiner_layers = 1,
+                n_heads = 2,
+                n_kv_heads = 2,
+                cap_feat_dim = 16,
+                axes_dims = [4, 6, 6],
+                axes_lens = [64, 32, 32],
+            )
+            .float()
+            .eval()
+        )
+        dense = copy.deepcopy(mapped).half()
+        sh.prepare_streamed_encoder_(
+            mapped, torch.float16, keep_mapping = False, stored_dtype = torch.float32
+        )
+        for model in (mapped, dense):
+            install_fp16_guard(model, "rescale_post_norm", torch.float16)
+        x = [torch.randn(4, 1, 8, 8).half()]
+        cap = [torch.randn(20, 16).half()]
+        for t in (torch.tensor([0.9]), torch.tensor([0.2])):
+            expected = dense(x, t, cap, return_dict = False)[0][0]
+            actual = mapped(x, t, cap, return_dict = False)[0][0]
+            assert torch.isfinite(actual).all()
+            assert torch.equal(actual, expected)
+            assert mapped.layers[0].feed_forward.w1.weight.dtype == torch.float32
+            assert mapped.t_embedder.mlp[2].weight.dtype == torch.float32
 
 
 def test_mapped_denoiser_blocks_lora_and_reports_dense():
@@ -167,12 +207,11 @@ def test_qkv_fusion_skips_a_mapped_denoiser(mapped):
 
     from core.inference import diffusion_speed as ds
 
-    # the first Linear converts (it sets the model dtype), the second stays mapped with a cast hook
+    # The first Linear converts (sets model dtype); the second stays mapped with a cast hook.
     transformer = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)).to(
         torch.bfloat16
     )
     if mapped:
-        # mapping goes through diffusers' layerwise casting, like the bit-for-bit test above
         pytest.importorskip("diffusers.hooks")
         sh.prepare_streamed_encoder_(transformer, torch.float16)
     calls = []

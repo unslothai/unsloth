@@ -150,7 +150,6 @@ def test_helper_backends_load_with_one_intent(monkeypatch):
     advisor_kwargs = {"columns": ["text"], "samples": [{"text": "x"}]}
     calls = [
         (lambda: dataset_assist._run_with_helper("prompt"), "helper"),
-        (lambda: dataset_assist._run_multi_pass_advisor(**advisor_kwargs), "advisor"),
         (
             lambda: hub_assist._run_multi_pass_advisor(
                 **advisor_kwargs,

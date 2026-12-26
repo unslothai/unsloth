@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recorded macOS dyld probes are reused only while runtime digests and host profile match."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,6 @@ INSTALL_KIND = "macos-arm64"
 
 
 PRODUCT_VERSION = "15.5.1"
-# Captured before the autouse fixture stubs it, for the tests that exercise the real one.
 _REAL_MACOS_PRODUCT_VERSION = ILP.macos_product_version
 
 
@@ -93,7 +90,7 @@ def build_install(
     *,
     load_probe_passed: bool = True,
 ) -> Path:
-    """load_probe_passed=False: a timed-out or unspawnable probe, which must never be recorded as a pass."""
+    """load_probe_passed=False: a timed-out or unspawnable probe, never recorded as a pass."""
     install_dir = tmp_path / "llama.cpp"
     runtime_dir = install_dir / "build" / "bin"
     runtime_dir.mkdir(parents = True)
@@ -102,7 +99,6 @@ def build_install(
             binary = directory / name
             binary.write_text("#!/bin/sh\nexit 0\n", encoding = "utf-8")
             binary.chmod(0o755)
-    # Matches the real llama-b11030 macos-arm64 bundle's libraries, one per health group.
     for dylib in (
         "libllama-common.0.dylib",
         "libllama.0.dylib",
@@ -110,7 +106,7 @@ def build_install(
         "libggml-base.0.dylib",
         "libggml-cpu.0.dylib",
         "libmtmd.0.dylib",
-        # The tag does not parse as a build number, so the strict side of the impl-split gate applies.
+        # The tag is not a build number, so the impl-split gate applies its strict side.
         "libllama-server-impl.dylib",
         "libllama-quantize-impl.dylib",
     ):
@@ -145,7 +141,6 @@ def write_marker(install_dir: Path, marker: dict) -> None:
 
 
 def count_spawns(monkeypatch) -> list[int]:
-    """Stub a probe that ran and loaded every binary; an empty result tests the no-evidence path."""
     calls = [0]
 
     def _probe(
@@ -219,7 +214,7 @@ def test_check_installed_with_a_current_record_does_not_probe(tmp_path: Path, mo
     host = macos_host()
     install_dir = build_install(tmp_path, host)
     calls = count_spawns(monkeypatch)
-    # The other spawn on this path: _existing_install_runs starts each binary itself.
+    # _existing_install_runs also starts each binary itself, a second spawn path.
     monkeypatch.setattr(ILP, "_binary_image_runs", lambda *a, **k: pytest.fail("started a binary"))
 
     assert ILP._existing_install_runs(install_dir, host) is True
@@ -242,7 +237,6 @@ def test_a_size_only_dylib_record_still_probes(tmp_path: Path, monkeypatch):
     host = macos_host()
     install_dir = build_install(tmp_path, host)
     marker = marker_of(install_dir)
-    # A marker written before macOS hashed its payload tier.
     marker["runtime_files"]["build/bin/libggml.0.dylib"].pop("sha256")
     write_marker(install_dir, marker)
     calls = count_spawns(monkeypatch)
@@ -264,7 +258,6 @@ def test_a_same_size_dylib_rewrite_is_rejected(tmp_path: Path, monkeypatch):
     assert matches_choice(install_dir, host) is False
     assert fast_path(install_dir, host) is False
     assert calls[0] == 0
-    # _existing_install_runs answers a different question, so it only loses the skip.
     assert ILP._existing_install_runs(install_dir, host) is True
     assert calls[0] == 1
 
@@ -348,7 +341,6 @@ def test_an_install_whose_probe_never_ran_is_not_recorded_as_a_pass(tmp_path: Pa
 
     assert ILP.MACOS_LOAD_PROBE_KEY not in marker_of(install_dir)
     calls = count_spawns(monkeypatch)
-    # Every byte still matches; the missing evidence alone is what costs a probe.
     assert ILP._existing_install_runs(install_dir, host) is True
     assert calls[0] == 1
 
@@ -365,7 +357,7 @@ def test_a_timed_out_probe_reports_no_pass(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(ILP, "run_capture", _timeout)
     monkeypatch.setattr(ILP, "macos_binary_minos_issues", lambda *a, **k: [])
 
-    # Still not a rejection: a loaded machine must not lose a healthy bundle.
+    # Not a rejection: a loaded machine must not lose a healthy bundle.
     assert ILP.preflight_macos_installed_binaries(binaries, install_dir, host) is False
 
 
@@ -387,11 +379,10 @@ def test_a_probe_that_ran_reports_a_pass(tmp_path: Path, monkeypatch):
 
 @POSIX_ONLY
 def test_a_macos_patch_update_probes_again(tmp_path: Path, monkeypatch):
-    """host_profile is (major, minor), so only the recorded product version sees this."""
     host = macos_host()
     install_dir = build_install(tmp_path, host)
     calls = count_spawns(monkeypatch)
-    # 15.5.1 -> 15.5.2 leaves host_profile identical, but replaces the dyld shared cache.
+    # A patch update keeps host_profile but replaces the dyld shared cache.
     monkeypatch.setattr(ILP, "macos_product_version", lambda: "15.5.2")
 
     assert ILP._existing_install_runs(install_dir, host) is True
@@ -400,7 +391,6 @@ def test_a_macos_patch_update_probes_again(tmp_path: Path, monkeypatch):
 
 @POSIX_ONLY
 def test_a_reuse_probe_that_passed_is_remembered(tmp_path: Path, monkeypatch):
-    """Otherwise the skip is unreachable for every install not born with the record."""
     host = macos_host()
     install_dir = build_install(tmp_path, host, load_probe_passed = False)
     assert ILP.MACOS_LOAD_PROBE_KEY not in marker_of(install_dir)
@@ -419,7 +409,6 @@ def test_a_reuse_probe_that_passed_is_remembered(tmp_path: Path, monkeypatch):
 
 @POSIX_ONLY
 def test_a_legacy_size_only_marker_is_upgraded_by_a_passing_probe(tmp_path: Path, monkeypatch):
-    """The shape every install written before this PR has: payload recorded, not hashed."""
     host = macos_host()
     install_dir = build_install(tmp_path, host, load_probe_passed = False)
     marker = marker_of(install_dir)
@@ -440,8 +429,7 @@ def test_a_legacy_size_only_marker_is_upgraded_by_a_passing_probe(tmp_path: Path
 
 
 def test_the_reuse_fast_paths_do_not_record_a_pass(tmp_path: Path, monkeypatch):
-    """They probe build/bin only, so they never reach a root wrapper and cannot vouch
-    for a record that a later run uses to skip starting one."""
+    """These probe only build/bin, never a root wrapper, so cannot vouch for a skip record."""
     host = macos_host()
     install_dir = build_install(tmp_path, host, load_probe_passed = False)
     calls = count_spawns(monkeypatch)
@@ -454,8 +442,7 @@ def test_the_reuse_fast_paths_do_not_record_a_pass(tmp_path: Path, monkeypatch):
 
 @POSIX_ONLY
 def test_a_broken_root_wrapper_is_not_blessed_into_the_record(tmp_path: Path, monkeypatch):
-    """The root entrypoint is started after the dyld probe; recording between the two would hash a
-    broken wrapper into the digest record, so later runs never start it."""
+    """Recording between dyld probe and root wrapper start would hash a broken wrapper as passed."""
     host = macos_host()
     install_dir = build_install(tmp_path, host, load_probe_passed = False)
     marker = marker_of(install_dir)
@@ -478,7 +465,6 @@ def test_a_broken_root_wrapper_is_not_blessed_into_the_record(tmp_path: Path, mo
 
 
 def test_a_probe_that_could_not_run_is_not_remembered(tmp_path: Path, monkeypatch):
-    """Only a real load is evidence, so a fail-open probe must not persist one."""
     host = macos_host()
     install_dir = build_install(tmp_path, host, load_probe_passed = False)
     monkeypatch.setattr(ILP, "macos_binary_minos_issues", lambda *a, **k: [])
@@ -506,7 +492,6 @@ def test_a_rapid_security_response_probes_again(tmp_path: Path, monkeypatch):
 
 
 def test_the_recorded_version_carries_the_rsr_and_build_fields(monkeypatch):
-    """platform.mac_ver() alone cannot see an RSR, so sw_vers is what gets asked."""
     seen = []
 
     def _sw_vers(cmd, **_kwargs):
@@ -524,13 +509,11 @@ def test_the_recorded_version_carries_the_rsr_and_build_fields(monkeypatch):
 
     monkeypatch.setattr(ILP.subprocess, "run", _sw_vers)
     assert _REAL_MACOS_PRODUCT_VERSION() == "13.3.1 (a) 22E772610a"
-    # Bare: sw_vers documents single-dash options, so no flag is spelled at all.
+    # sw_vers documents single-dash options, so no flag is spelled.
     assert seen == [["/usr/bin/sw_vers"]]
 
 
 def test_no_rsr_installed_still_yields_a_version(monkeypatch):
-    """ProductVersionExtra is simply absent with no RSR, and predates macOS 13."""
-
     def _sw_vers(_cmd, **_kwargs):
         return types.SimpleNamespace(
             returncode = 0,
@@ -543,8 +526,6 @@ def test_no_rsr_installed_still_yields_a_version(monkeypatch):
 
 
 def test_a_failing_sw_vers_falls_back_to_the_product_version(monkeypatch):
-    """A fallback that still catches a point release beats recording nothing."""
-
     def _boom(_cmd, **_kwargs):
         raise OSError("sw_vers not found")
 

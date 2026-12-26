@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One video queue for the Video page, /v1/videos and the chat tool: order, fairness, places and
-ETAs, isolation, caps, cancel, a model-changed head, and the wake-up when a clip ends."""
-
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -55,7 +53,6 @@ def _wait_idle(backend, timeout = 5.0) -> None:
 
 @pytest.fixture
 def prompts(backend, monkeypatch):
-    """Every prompt the engine rendered, in order, with its start and end times."""
     seen: list = []
     real = backend.generate
 
@@ -118,9 +115,6 @@ def _finish_running(client, backend, job) -> None:
     _wait_idle(backend)
 
 
-# ---- order ------------------------------------------------------------------------------------
-
-
 def test_fair_order_is_fifo_within_an_account_and_round_robin_across():
     order = video_queue.FairOrder()
     entries: list = []
@@ -179,16 +173,13 @@ def test_queued_videos_start_round_robin_across_accounts(
     assert video_routes._VIDEO_QUEUE == []
 
 
-# ---- places and ETAs --------------------------------------------------------------------------
-
-
 def test_places_and_etas_count_down_and_never_increase(client, backend, monkeypatch):
     running = _busy(client, backend)
     jobs = [_queue(client, f"q{i}") for i in range(3)]
     assert [job["queue_position"] for job in jobs] == [1, 2, 3]
     assert [job["eta_seconds"] for job in jobs] == [None, None, None]
 
-    # One clip of this shape took 2 s per step: every place now has an ETA.
+    # A known time per step for this clip shape gives every place an ETA.
     [key] = {entry.clip_key for entry in video_routes._VIDEO_QUEUE}
     steps = video_routes._VIDEO_QUEUE[0].steps
     assert key[0] == "ltx-2" and steps
@@ -202,7 +193,13 @@ def test_places_and_etas_count_down_and_never_increase(client, backend, monkeypa
             if j["queue_position"] is not None
         }
 
-    first = _places()
+    # Freeze time so all three positions are read at one instant; each GET otherwise counts down.
+    now = time.monotonic()
+    snapshot = SimpleNamespace(monotonic = lambda: now, time = time.time)
+    with monkeypatch.context() as frozen:
+        frozen.setattr(video_queue, "time", snapshot)
+        frozen.setattr(video_routes, "_time", snapshot)
+        first = _places()
     etas = [eta for _, eta in first.values()]
     assert all(eta is not None for eta in etas)
     assert etas[1] - etas[0] == pytest.approx(clip, abs = 0.2)
@@ -240,13 +237,10 @@ def test_the_eta_estimate_uses_the_shape_average_and_scales_another_shape():
     assert list(view.values()) == [(1, 5.0), (2, 25.0)]
 
 
-# ---- the Video page shares the queue ----------------------------------------------------------
-
-
 def test_the_page_route_never_jumps_a_waiting_video(client, backend, prompts):
     running = _busy(client, backend)
     waiting = _queue(client, "waiting")
-    # The running clip ends; before the queue starts the next one, the page asks for a clip.
+    # The page asks after the running clip ends but before the queue starts the next.
     _finish_running(client, backend, running)
     page = client.post(PAGE, json = {"prompt": "page", "seed": 5})
     assert page.status_code == 200, page.json()
@@ -266,8 +260,7 @@ def test_the_page_route_never_jumps_a_waiting_video(client, backend, prompts):
 def test_a_queued_ltx25_page_clip_with_a_start_frame_takes_the_frames_canvas(
     client, backend, monkeypatch
 ):
-    """No size given: LTX-2.5 renders a start frame on a canvas matching its aspect, so the queued clip's size and
-    batch key are that canvas (as /v1/videos computes it), not the first preset."""
+    """With no size given, LTX-2.5 queues the canvas matching the start frame's aspect."""
     import base64
     import io
     import types
@@ -296,7 +289,6 @@ def test_a_queued_ltx25_page_clip_with_a_start_frame_takes_the_frames_canvas(
     assert height > width
     assert by_id[tall.json()["video_id"]].clip_key[1:3] == (width, height)
     assert by_id[tall.json()["video_id"]].size == f"{width}x{height}"
-    # A size the request gives is kept.
     assert by_id[sized.json()["video_id"]].clip_key[1:3] == (768, 512)
 
 
@@ -376,9 +368,6 @@ def test_a_queued_page_clip_that_cannot_start_reports_why_on_the_queue(client, b
     assert "load" in job["error"].lower()
 
 
-# ---- isolation and caps -----------------------------------------------------------------------
-
-
 def test_another_account_never_sees_or_cancels_a_queued_page_clip(client, backend):
     _busy(client, backend)
     mine = client.post(PAGE, json = {"prompt": "private"}).json()
@@ -390,7 +379,7 @@ def test_another_account_never_sees_or_cancels_a_queued_page_clip(client, backen
         assert refused.status_code == 409
     assert [e.id for e in video_routes._VIDEO_QUEUE] == [mine["video_id"]]
     assert [j["video_id"] for j in client.get(QUEUE).json()["jobs"]] == [mine["video_id"]]
-    # A Video page clip is not a /v1/videos job, for its owner either.
+    # A Video page clip is not a /v1/videos job, even for its owner.
     assert client.get(f"/v1/videos/{mine['video_id']}").status_code == 404
     backend.gate.set()
 
@@ -412,9 +401,6 @@ def test_the_page_route_keeps_the_per_account_and_total_caps(client, backend, mo
     assert total.status_code == 429 and "2 videos are already waiting" in total.json()["detail"]
     assert len(video_routes._VIDEO_QUEUE) == 2
     backend.gate.set()
-
-
-# ---- cancel -----------------------------------------------------------------------------------
 
 
 def test_cancel_a_queued_page_clip_removes_it_and_says_so(client, backend, prompts):
@@ -445,6 +431,75 @@ def test_cancel_a_starting_page_clip_waits_for_its_start_then_refuses_cleanly(
     backend.gate.set()
 
 
+@pytest.mark.parametrize("stop_at", [1, 48])
+@pytest.mark.parametrize("how", ["cancel", "delete"])
+def test_stop_queued_h3_during_reference_decode(
+    client, backend, prompts, monkeypatch, stop_at, how
+):
+    import types
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference import video_minimax_h3 as h3
+    from core.inference.video_families import detect_video_family
+    from test_video_backend import _reference_video_data_url
+
+    clip = _reference_video_data_url(seconds = 2, with_audio = False)
+    running = _busy(client, backend)
+    backend._state = types.SimpleNamespace(
+        family = detect_video_family("MiniMaxAI/MiniMax-H3"),
+        h3_task = h3.H3_TASK_REFERENCES,
+        repo_id = "MiniMaxAI/MiniMax-H3",
+        engine = "diffusers",
+        pipe = types.SimpleNamespace(fps = 24, vae_frames_per_chunk = 17, vae_latents_per_chunk = 5),
+    )
+    payload = {"prompt": "dancer", "reference_videos": [{"video": clip}]}
+    page = client.post(PAGE, json = payload).json()
+    assert page["status"] == "queued"
+    _finish_running(client, backend, running)
+
+    entered = threading.Event()
+    release = threading.Event()
+    fitted = []
+    fit = h3._fit_h3_video_frame
+
+    def hold_frame(*args, **kwargs):
+        fitted.append(1)
+        if len(fitted) == stop_at:
+            entered.set()
+            assert release.wait(60)
+        return fit(*args, **kwargs)
+
+    monkeypatch.setattr(h3, "_fit_h3_video_frame", hold_frame)
+    monkeypatch.setattr(video_routes, "_DELETE_SETTLE_TIMEOUT_S", 0.2)
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        dispatch = pool.submit(_drain)
+        try:
+            assert entered.wait(60)
+            other = _client_as(_OTHER)
+            if how == "cancel":
+                target = {"video_id": page["video_id"]}
+                assert other.post(CANCEL, json = target).status_code == 409
+                response = client.post(CANCEL, json = target)
+            else:
+                target = f"/v1/videos/{page['video_id']}"
+                assert other.delete(target).status_code == 404
+                response = client.delete(target)
+        finally:
+            release.set()
+        assert dispatch.result(timeout = 60)
+    _wait_idle(backend, 60)
+    assert response.status_code == 200
+    assert response.json()["cancelled" if how == "cancel" else "deleted"] is True
+    assert len(fitted) == stop_at
+    assert [row["prompt"] for row in prompts] == ["running"]
+    [outcome] = client.get(QUEUE).json()["jobs"]
+    assert (outcome["video_id"], outcome["status"]) == (page["video_id"], "cancelled")
+    assert client.post(PAGE, json = payload).status_code == 200
+    _wait_idle(backend, 60)
+    assert len(fitted) == stop_at + 48
+    assert [row["prompt"] for row in prompts] == ["running", "dancer"]
+
+
 def test_cancel_a_running_page_clip_by_its_id(client, backend):
     running = _busy(client, backend)
     page = client.post(PAGE, json = {"prompt": "stop me"}).json()
@@ -458,9 +513,6 @@ def test_cancel_a_running_page_clip_by_its_id(client, backend):
     progress = client.get("/api/inference/video/generate-progress").json()
     assert progress["phase"] == "failed" and progress["video_id"] == page["video_id"]
     backend.gate.set()
-
-
-# ---- a model-changed head ---------------------------------------------------------------------
 
 
 def test_a_model_changed_head_is_moved_aside_so_the_next_video_starts(
@@ -487,20 +539,16 @@ def test_a_model_changed_head_is_moved_aside_so_the_next_video_starts(
     assert [row["prompt"] for row in prompts] == ["running", "next"]
     [entry] = video_routes._VIDEO_QUEUE
     assert entry.id == stuck["id"] and entry.idle_conflicts == 1
-    # Still first in line, and failed once it has conflicted VIDEO_QUEUE_IDLE_CONFLICTS times.
     monkeypatch.setattr(video_routes, "VIDEO_QUEUE_IDLE_CONFLICTS", 2)
     _drain()
     failed = client.get(f"/v1/videos/{stuck['id']}").json()
     assert failed["status"] == "failed" and failed["error"]["code"] == "model_changed"
 
 
-# ---- no poll gap ------------------------------------------------------------------------------
-
-
 def test_the_queue_starts_the_next_video_the_moment_the_running_one_ends(
     client, backend, prompts, monkeypatch
 ):
-    # A poll would wait 30 s here: only the engine's wake-up can start the next clip in time.
+    # A 30 s poll means only the engine's wake-up can start the next clip in time.
     monkeypatch.setattr(video_routes, "VIDEO_QUEUE_POLL_S", 30.0)
     running = _busy(client, backend)
     queued = _queue(client, "next")
@@ -525,9 +573,6 @@ def test_the_queue_starts_the_next_video_the_moment_the_running_one_ends(
             loop.call_soon_threadsafe(loop.stop)
             drainer.join(5)
         loop.close()
-
-
-# ---- restyle ----------------------------------------------------------------------------------
 
 
 def test_restyle_says_how_many_videos_are_queued(client, backend, monkeypatch):
@@ -573,8 +618,7 @@ def test_a_request_on_its_way_into_the_queue_is_never_passed_by_a_later_one(
     later = {}
 
     def _display_while_the_engine_frees(request):
-        # The running clip ends while this request builds its queue entry; a later request
-        # arriving now finds an idle engine and an empty queue.
+        # The running clip ends while this request builds its queue entry, before a later request arrives.
         _finish_running(client, backend, running)
         later["response"] = client.post("/v1/videos", json = {"prompt": "second-in"})
         return real_display(request)
@@ -655,7 +699,6 @@ def test_a_queued_page_clip_never_renders_on_a_model_swapped_in_while_it_waited(
     [job] = client.get(QUEUE).json()["jobs"]
     assert (job["video_id"], job["status"]) == (page["video_id"], "failed")
     assert "model changed" in job["error"]
-    # The same resident it was judged on still renders it.
     running = _busy(client, backend, "again")
     page = client.post(PAGE, json = {"prompt": "same model"}).json()
     _finish_running(client, backend, running)
@@ -710,7 +753,7 @@ def test_a_queued_page_clip_never_renders_with_adapters_baked_in_while_it_waited
     running = _busy(client, backend)
     page = client.post(PAGE, json = {"prompt": "judged with one adapter"}).json()
     _finish_running(client, backend, running)
-    # Same repo, kind, quant, task and family: only the baked adapter weight changed.
+    # Only the baked adapter weight changed.
     _resident([("org/style-lora", 0.5)])
     _drain()
     assert [row["prompt"] for row in prompts] == ["running"]
@@ -767,7 +810,7 @@ def test_a_queued_page_clip_never_renders_on_another_checkpoint_of_the_same_repo
     running = _busy(client, backend)
     page = client.post(PAGE, json = {"prompt": "judged on the dev checkpoint"}).json()
     _finish_running(client, backend, running)
-    # Same repo, kind and quant: only the checkpoint file differs.
+    # Only the checkpoint file differs.
     _resident("distilled/ltx-2.5-distilled-Q4_K_M.gguf")
     _drain()
     assert [row["prompt"] for row in prompts] == ["running"]
@@ -784,7 +827,7 @@ def test_another_account_clearing_its_gallery_keeps_this_accounts_outcome(client
     _drain()
     _wait_idle(backend)
     backend.gate.clear()
-    _drain()  # the successor holds the shared record
+    _drain()
     progress = "/api/inference/video/generate-progress"
     with _client_as(_OTHER) as other:
         assert other.delete("/api/inference/video/gallery").status_code == 200

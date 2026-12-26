@@ -6,10 +6,7 @@ import type { DiffusionStatus } from "../api";
 export const HELD_BY_OTHER_ACCOUNT_NOTICE =
   "Another account has an image model loaded. Select and load a model to generate with your own.";
 
-/**
- * The status as this account sees it. Another account's resident answers `{loaded: true, yours: false}`
- * with nothing else (#16178): generating or ejecting against it fails, so the page reads it as idle.
- */
+/** Another account's model (yours: false) reads as idle, since generating or ejecting against it fails. */
 export function ownDiffusionStatus(status: DiffusionStatus): DiffusionStatus {
   return status.yours === false ? { ...status, loaded: false } : status;
 }

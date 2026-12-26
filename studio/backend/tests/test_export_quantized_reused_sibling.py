@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A quantized (torchao / compressed-tensors) export writes the "<dir>-<suffix>" sibling and pushes it; when that
-sibling already holds an earlier export, only the files this save wrote may go to the Hub."""
+"""Only files this save wrote may go to the Hub from a reused sibling."""
 
 from __future__ import annotations
 
@@ -355,7 +354,7 @@ def test_stopping_the_export_worker_also_stops_its_converter(tmp_path, monkeypat
         orch = orchestrator_module.ExportOrchestrator()
         orch._proc = worker
         if stop == "cancel":
-            assert orch._terminate_worker() is True
+            assert orch.cancel_export() is True
         else:
             monkeypatch.setattr(orch, "_drain_queue", lambda: None)
             orch._cmd_queue = type("Q", (), {"put": lambda self, item: None})()

@@ -23,9 +23,7 @@ import unsloth.tokenizers_v1 as tv1
 
 RC_DIR = os.path.expanduser(os.environ.get(tv1._PATH_ENV) or tv1._DEFAULT_DIR)
 HAS_RC = bool(glob.glob(os.path.join(RC_DIR, "tokenizers", "tokenizers*")))
-needs_rc = pytest.mark.skipif(
-    not HAS_RC, reason = f"tokenizers release candidate not installed in {RC_DIR}"
-)
+needs_rc = pytest.mark.skipif(not HAS_RC, reason = f"tokenizers v1 not installed in {RC_DIR}")
 
 CORPUS = [
     "Hello world! This is a tiny corpus for a test tokenizer.",
@@ -43,7 +41,6 @@ TEXTS = [
 ]
 
 
-# Qwen2's pretokenizer; the RC implements real models' patterns, not arbitrary regex.
 QWEN2_PATTERN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 
 
@@ -231,9 +228,38 @@ def test_probe_mismatch_keeps_0x(rc_on, monkeypatch):
 
 
 @needs_rc
-def test_tokenizer_the_rc_cannot_load_stays_on_0x(rc_on):
-    build = lambda: _byte_level(r"\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+|\s+")
-    plain, fast = _pair(build)
+def test_large_added_vocab_keeps_short_marker_calls_cheap(rc_on, monkeypatch):
+    import tokenizers
+
+    monkeypatch.setattr(tokenizers, "__version__", "0.22.2")
+    backend = _byte_level()
+    backend.add_tokens([f"<extra_{i}>" for i in range(300)])
+    plain, fast = _pair(lambda: backend)
+    assert fast.encode("marker") == plain.encode("marker")
+    assert fast._tokenizer._unsloth_state.snapshot is None
+    got = fast(TEXTS)
+    assert got.input_ids == plain(TEXTS).input_ids
+    assert all(isinstance(e, tv1._CompatEncoding) for e in got.encodings)
+
+
+@needs_rc
+@pytest.mark.parametrize(
+    "raw, encoded", [("\ufe0f", "\u00ef\u00b8\u0131"), ("|\u25ca|", "|\u00e2\u0139\u012c|")]
+)
+def test_ambiguous_byte_tokens_keep_original_ids(rc_on, raw, encoded):
+    backend = _byte_level()
+    backend.add_tokens([raw, encoded])
+    plain, fast = _pair(lambda: backend)
+    got = fast(raw)
+    assert got.input_ids == plain(raw).input_ids
+    assert not isinstance(got.encodings[0], tv1._CompatEncoding)
+
+
+@needs_rc
+def test_bpe_dropout_stays_on_0x(rc_on):
+    backend = _byte_level()
+    backend.model.dropout = 1.0
+    plain, fast = _pair(lambda: backend)
     got = fast(TEXTS)
     assert got["input_ids"] == plain(TEXTS)["input_ids"]
     assert not any(isinstance(e, tv1._CompatEncoding) for e in got.encodings)
@@ -297,6 +323,9 @@ def test_mutations_outside_the_wrapper_are_seen(rc_on):
     plain, fast = _pair(_byte_level)
     raw = fast._tokenizer._unsloth_base
     fast(TEXTS)
+    raw.add_tokens(["<outside>"])
+    plain._tokenizer.add_tokens(["<outside>"])
+    assert fast.encode("<outside>") == plain.encode("<outside>")
     new = processors.TemplateProcessing(single = "$A </s>", special_tokens = [("</s>", 2)])
     raw.post_processor = new
     plain._tokenizer.post_processor = new

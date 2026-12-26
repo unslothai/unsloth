@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Async handlers must not build the singleton on the event loop, which stalls the torch import."""
-
 from __future__ import annotations
 
 import ast
@@ -15,14 +13,11 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-# Pin utf-8: locale default (cp1252) cannot decode routes/inference.py.
+# Locale default cp1252 cannot decode routes/inference.py.
 _ROUTE_FILES = ("routes/inference.py", "routes/models.py")
 
 
 def _async_call_sites(rel: str) -> list[str]:
-    """Bare get_inference_backend() invocations inside an async def.
-    `asyncio.to_thread(get_inference_backend)` passes the function object, an ast.Name and
-    never an ast.Call, so only real on-loop invocations are reported."""
     tree = ast.parse((_BACKEND / rel).read_text(encoding = "utf-8"))
     found = []
     for fn in ast.walk(tree):
@@ -44,7 +39,6 @@ def test_no_async_handler_builds_the_singleton_inline():
 
 
 def test_the_offload_is_actually_present():
-    """Counted from the AST: a literal-string count would miss calls a formatter wraps."""
     total = 0
     for rel in _ROUTE_FILES:
         tree = ast.parse((_BACKEND / rel).read_text(encoding = "utf-8"))
@@ -56,18 +50,17 @@ def test_the_offload_is_actually_present():
             and node.func.attr == "to_thread"
             and any(isinstance(a, ast.Name) and a.id == "get_inference_backend" for a in node.args)
         )
-    # Lower the floor only when a site becomes a non-constructing peek.
+    # Lower the floor only when a site becomes a plain peek.
     assert total >= 13, f"expected the offloaded call sites to survive, found {total}"
 
 
 def _sync_helpers_that_build_the_singleton(rel: str) -> set[str]:
-    """Sync functions in this module that call get_inference_backend() inline."""
     tree = ast.parse((_BACKEND / rel).read_text(encoding = "utf-8"))
     names = set()
     for fn in ast.walk(tree):
         if not isinstance(fn, ast.FunctionDef):
             continue
-        # Peek helper only calls the getter when patched by a test double.
+        # Peek helper calls the getter only when a test patches it.
         if fn.name == "_peek_inference_backend":
             continue
         for sub in ast.walk(fn):
@@ -80,7 +73,6 @@ def _sync_helpers_that_build_the_singleton(rel: str) -> set[str]:
     return names
 
 
-# to_thread workers known to invoke a passed callback on the worker thread.
 _WORKERS_THAT_RUN_THEIR_CALLBACK = {
     "model_slots.in_slot": ("core/inference/model_slots.py", "fn", 1),
 }
@@ -107,12 +99,11 @@ def _nodes_in_scope(roots: list[ast.AST]) -> list[ast.AST]:
 
 
 def _calls_run_in_scope(roots: list[ast.AST]) -> list[ast.Call]:
-    """Own-scope calls only: nested lambdas, defs and genexps may be returned and run later."""
+    """Nested lambdas, defs and genexps may run later, so they are skipped."""
     return [n for n in _nodes_in_scope(roots) if isinstance(n, ast.Call)]
 
 
 def _calls_inside_offloaded_lambdas(fn: ast.AST) -> set[int]:
-    """Call nodes inside lambdas that to_thread runs on a worker; other lambdas get no exemption."""
     inside = set()
     for node in ast.walk(fn):
         if not (
@@ -142,9 +133,6 @@ def _calls_inside_offloaded_lambdas(fn: ast.AST) -> set[int]:
 
 
 def test_no_async_handler_reaches_the_singleton_through_a_sync_helper():
-    """The direct sweep is not enough: a sync helper hides the same stall. _loaded_satisfies
-    calls get_inference_backend() inline, so an async handler calling it on the loop pays
-    the cold build all the same, and walking only ast.AsyncFunctionDef misses that."""
     offenders = []
     for rel in _ROUTE_FILES:
         helpers = _sync_helpers_that_build_the_singleton(rel)
@@ -156,7 +144,6 @@ def test_no_async_handler_reaches_the_singleton_through_a_sync_helper():
                 continue
             off_loop = _calls_inside_offloaded_lambdas(fn)
             for sub in ast.walk(fn):
-                # Passing the helper to to_thread makes it a Name, never a Call.
                 if (
                     isinstance(sub, ast.Call)
                     and isinstance(sub.func, ast.Name)
@@ -165,10 +152,10 @@ def test_no_async_handler_reaches_the_singleton_through_a_sync_helper():
                 ):
                     offenders.append(f"{rel}:{sub.lineno} async {fn.name} -> {sub.func.id}()")
 
-    # Empty on purpose: do not add a name without an offload or justification.
+    # Empty on purpose: add a name only with an offload or justification.
     known: set[str] = set()
 
-    # llama_only=True never evaluates the getter, so exempt by argument.
+    # llama_only=True never evaluates the getter: exempt by argument.
     def _is_llama_only(site: str) -> bool:
         rel, rest = site.split(":", 1)
         lineno = int(rest.split(" ", 1)[0])
@@ -196,7 +183,6 @@ def test_no_async_handler_reaches_the_singleton_through_a_sync_helper():
 
 
 def test_the_offload_stays_at_the_call_site():
-    """An orchestrator async accessor resolves its own global, so patches of the route module miss it."""
     orch = (_BACKEND / "core/inference/orchestrator.py").read_text(encoding = "utf-8")
     assert "async def get_inference_backend_async" not in orch, (
         "an async accessor in orchestrator.py bypasses callers that patch the "
@@ -204,7 +190,7 @@ def test_the_offload_stays_at_the_call_site():
     )
 
 
-# Read-only sites must never import torch (UNSLOTH_STUDIO_DISABLE_TORCH_WARM).
+# Read-only sites must not import torch (UNSLOTH_STUDIO_DISABLE_TORCH_WARM).
 _READ_ONLY_SITES = (
     ("routes/inference.py", "_monitor_active_model"),
     ("routes/inference.py", "get_status"),
@@ -213,7 +199,6 @@ _READ_ONLY_SITES = (
 
 
 def test_read_only_endpoints_never_construct_the_singleton():
-    """Peek, not build. A peek is a plain global read, so it needs no offload either."""
     offenders = []
     for rel, name in _READ_ONLY_SITES:
         tree = ast.parse((_BACKEND / rel).read_text(encoding = "utf-8"))
@@ -236,8 +221,6 @@ def test_read_only_endpoints_never_construct_the_singleton():
 
 
 def test_a_lambda_handed_to_to_thread_is_off_the_loop_but_an_inline_call_is_not():
-    """The exemption is exactly as wide as the offload: the same helper call on the loop, in a
-    stored lambda, or in a lambda handed to a worker that may only return it is still reported."""
     fn = ast.parse(
         "async def handler(model):\n"
         "    await asyncio.to_thread(slots.in_slot, None, lambda: helper(model))\n"
@@ -275,7 +258,6 @@ def test_a_lambda_handed_to_to_thread_is_off_the_loop_but_an_inline_call_is_not(
 
 @pytest.mark.parametrize("worker", sorted(_WORKERS_THAT_RUN_THEIR_CALLBACK))
 def test_each_listed_worker_still_runs_the_callable_it_is_handed(worker):
-    """The exemption trusts these workers to call their callback; read that off their source."""
     rel, param, position = _WORKERS_THAT_RUN_THEIR_CALLBACK[worker]
     tree = ast.parse((_BACKEND / rel).read_text(encoding = "utf-8"))
     module, name = worker.split(".")
@@ -300,7 +282,6 @@ def test_each_listed_worker_still_runs_the_callable_it_is_handed(worker):
         for target in n.targets
         if isinstance(target, ast.Name)
     }
-    # Forwarding it elsewhere could return it uncalled.
     runs = [
         n
         for n in _calls_run_in_scope(fn.body)

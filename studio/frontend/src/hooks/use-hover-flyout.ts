@@ -47,8 +47,7 @@ export function useHoverFlyout(
       cancel();
       if (open) return;
       const trigger = event.currentTarget;
-      // A modal opened inside the delay (a shortcut while the pointer rests here) sends WebKit no
-      // pointerleave, so the timer would open the flyout over the dialog.
+      // A modal opened during the delay sends WebKit no pointerleave.
       timerRef.current = window.setTimeout(() => {
         if (!isBlockedByActiveModal(trigger)) setOpen(true);
       }, intent.openDelay);

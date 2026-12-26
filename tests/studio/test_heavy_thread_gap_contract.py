@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep the method names and gapMetrics keys; probe_compact_tail_gap.py preflights for them."""
+"""probe_compact_tail_gap.py preflights for the method names and gapMetrics keys."""
 
 import re
 from pathlib import Path
@@ -21,7 +21,6 @@ def test_the_compact_tail_seed_keeps_its_name_and_arity() -> None:
 
 
 def test_the_compact_tail_seed_reuses_the_ordinary_fixture_builder() -> None:
-    # Census parity comes from calling the same buildThread() seed() calls.
     body = entry()
     tail = body[body.index("seedCompactTail(") : body.index("gapMetrics()")]
     assert "buildThread(targetChars)" in tail, (
@@ -52,7 +51,6 @@ def test_gap_metrics_keeps_every_key_the_probe_reads() -> None:
 
 
 def test_the_gap_below_is_measured_against_the_viewport_edge() -> None:
-    # Against the box bottom, not scrollHeight.
     body = entry()
     gap = body[body.index("gapMetrics()") :]
     gap = gap[: gap.index("\n      },")]

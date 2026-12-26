@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""External media path helpers."""
-
 from __future__ import annotations
 
 import getpass
@@ -21,14 +19,13 @@ from utils.paths.sensitive import (
 
 
 def is_local_filesystem_root(path: str, *, _pathmod = os.path) -> bool:
-    """Bare drive, volume or POSIX roots, which sit above denied system dirs; UNC share roots are not."""
-    # \\?\ and \\.\ local-volume spellings are bare volume roots (rejected); only UNC is a share.
+    """Bare drive, volume or POSIX roots; UNC share roots are not."""
+    # \\?\ and \\.\ volume roots count as bare roots; only their UNC form is a share.
     if path[:4].lower() in ("\\\\?\\", "\\\\.\\"):
         rest = path[4:]
         if rest[:4].lower() == "unc\\":
             path = "\\\\" + rest[4:]
         else:
-            # A device volume root is just the volume specifier (C:, Volume{GUID}) with no further component; a deeper path is an ordinary folder.
             core = rest.rstrip("\\/")
             return "\\" not in core and "/" not in core
     if _pathmod.dirname(path) != path:
@@ -56,7 +53,6 @@ def _is_linux_media_mount_path(
 
 
 def is_linux_run_media_path(path: str) -> bool:
-    """True for Linux removable-media paths under /run/media/<user>/<volume>."""
     if platform.system() != "Linux":
         return False
     return _is_linux_media_mount_path(path, "/run/media")
@@ -86,7 +82,6 @@ def _accept_linux_volume(
     seen: set[str],
     alias_root: Path | str | None = None,
 ) -> Path | None:
-    """*volume_dir*'s real path when it is a readable, non-sensitive mount root under *scanned_base* (or *alias_root*)."""
     if is_sensitive_path_component(volume_dir.name):
         return None
     try:
@@ -111,7 +106,6 @@ def _accept_linux_volume(
 def linux_run_media_mount_roots(
     base: Path | str = "/run/media", *, user: str | None = None
 ) -> list[Path]:
-    """Readable /run/media/<user>/<volume> roots for the folder browser."""
     if platform.system() != "Linux":
         return []
     user = user or _current_username()
@@ -145,7 +139,6 @@ def linux_media_mount_roots(
     user: str | None = None,
     run_media: Path | str = "/run/media",
 ) -> list[Path]:
-    """Readable ``/media/<user>/<volume>`` and legacy ``/media/<volume>`` roots; entries may symlink into *run_media*."""
     if platform.system() != "Linux":
         return []
     user = user or _current_username()
@@ -178,7 +171,7 @@ def linux_media_mount_roots(
 
 
 def linux_mnt_mount_roots(base: Path | str = "/mnt") -> list[Path]:
-    """Readable ``/mnt/<name>`` roots; probed with a timeout so a stale network mount cannot stall the browser."""
+    """Probed with a timeout so a stale network mount cannot stall the browser."""
     if platform.system() != "Linux":
         return []
     base_path = Path(base)
@@ -203,7 +196,6 @@ def linux_mnt_mount_roots(base: Path | str = "/mnt") -> list[Path]:
 
 
 def linux_external_mount_roots() -> list[Path]:
-    """``/run/media``, ``/media`` and ``/mnt`` roots, deduped by real path."""
     roots: list[Path] = []
     seen: set[str] = set()
     for root in (
@@ -219,8 +211,6 @@ def linux_external_mount_roots() -> list[Path]:
 
 
 def macos_volume_roots(base: Path | str = "/Volumes") -> list[Path]:
-    """Readable mounted volumes for the macOS folder browser."""
-
     if platform.system() != "Darwin":
         return []
     base_path = Path(base)
@@ -242,7 +232,7 @@ def macos_volume_roots(base: Path | str = "/Volumes") -> list[Path]:
 
 
 def _active_windows_drive_bitmask() -> int:
-    """Active-logical-drive bitmask from ``GetLogicalDrives`` (bit 0 = A:), or ``0`` when unavailable. A fast non-blocking call that lets :func:`windows_drive_roots` skip the ``os.path.isdir`` probe on unmapped letters. A disconnected network mapping stays set here, so it does not guard the reconnect stall on its own; :func:`windows_drive_roots` bounds each surviving probe too. Returns ``0`` (probe every letter) when ctypes/``windll`` is missing."""
+    """Returns 0 if unavailable; disconnected mappings stay set, so probes still need a timeout."""
     try:
         import ctypes
         return int(ctypes.windll.kernel32.GetLogicalDrives())
@@ -250,14 +240,13 @@ def _active_windows_drive_bitmask() -> int:
         return 0
 
 
-# A disconnected mapped drive stays set in the GetLogicalDrives bitmask, so ``os.path.isdir`` on it can block for tens of seconds. Bound each drive probe so one stale mapping cannot stall a whole folder-browser request.
 _DRIVE_PROBE_TIMEOUT_S = 2.0
 _probes_lock = threading.Lock()
 _probes_started: dict[str, float] = {}
 
 
 def _readable_dirs_within(paths: Iterable[str], timeout: float) -> set[str]:
-    """Which of *paths* are readable directories, probed concurrently under one overall *timeout* (seconds). Each path is checked (``os.path.isdir`` + ``os.access(R_OK)``) in its own daemon thread and the call waits at most *timeout* total, not per path, so N stalled network drives add ~timeout instead of N*timeout. A path not answering ``True`` by the deadline is treated as unreadable. The daemon threads are never joined past the deadline, so a stuck OS call cannot delay interpreter exit or block the caller (``os.path.isdir`` releases the GIL)."""
+    """One overall timeout, not per path; a path that has not answered is unreadable."""
     paths = list(paths)
     results: dict[str, bool] = {}
 
@@ -287,17 +276,15 @@ def _readable_dirs_within(paths: Iterable[str], timeout: float) -> set[str]:
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
 
-    # Iterate the fixed input, not results.items(): a probe that timed out is still alive and may insert its key here, which would raise "dictionary changed size during iteration". results.get() is an atomic read.
+    # Iterate paths, not results: a timed-out probe may still insert and break iteration.
     return {path for path in paths if results.get(path)}
 
 
 def _readable_dir_within(path: str, timeout: float) -> bool:
-    """``os.path.isdir(path) and os.access(path, R_OK)``, bounded by *timeout* seconds; single-path wrapper over :func:`_readable_dirs_within`."""
     return path in _readable_dirs_within((path,), timeout)
 
 
 def windows_drive_roots(drive_letters: Iterable[str] = string.ascii_uppercase) -> list[Path]:
-    """Probes drives concurrently under one timeout, since a disconnected mapped drive can stall."""
     if platform.system() != "Windows":
         return []
 
@@ -317,6 +304,5 @@ def windows_drive_roots(drive_letters: Iterable[str] = string.ascii_uppercase) -
         seen.add(key)
         candidates.append(root_text)
 
-    # Bounded concurrent probe: an active bitmask bit can still be a disconnected mapping whose os.path.isdir blocks, so probe all at once.
     readable = _readable_dirs_within(candidates, _DRIVE_PROBE_TIMEOUT_S)
     return [Path(root_text) for root_text in candidates if root_text in readable]

@@ -24,6 +24,7 @@ A100 = ((8, 0), 166912)
 H100 = ((9, 0), 232448)
 B200 = ((10, 0), 232448)
 RTX_PRO_6000 = ((12, 0), 101376)
+GB10 = ((12, 1), 101376)
 
 
 @pytest.fixture
@@ -57,7 +58,9 @@ def devices(monkeypatch):
         ((ORIN,), False),
         ((H100,), False),
         ((B200,), False),
-        ((RTX_PRO_6000,), False),
+        ((RTX_PRO_6000,), True),
+        ((RTX_PRO_6000, L4), True),
+        ((GB10,), False),
         ((L4, A100), False),
         ((), False),
     ],
@@ -341,6 +344,7 @@ def test_wrapper_untouched_off_class_and_outside_range(monkeypatch):
 
 
 def test_a100_keeps_its_tuned_backward(monkeypatch):
+    monkeypatch.setattr(u.torch.version, "hip", None, raising = False)
     wrapped, seen = _wrapped(monkeypatch, small_ok = False, tuned_ok = True)
     monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: True)
     wrapped(_Causal(), *_qkv(256), object())

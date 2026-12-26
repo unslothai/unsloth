@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Source-level since the page builds this flow inline: the task choice keeps the staged plan (disk
- * preflight for ~66 GB), local copies reach the dialog, and hiding the page cancels.
- */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -14,10 +9,9 @@ import { readSrc } from "./helpers/kit.ts";
 const source = readSrc("features/video/video-page.tsx");
 
 test("only a non-hub pick skips the plan, so a cached hub pick still gets one", () => {
-  // A curated artifact on disk is still source "hub", so it keeps the plan; H3 repos can be half downloaded.
+  // A curated artifact on disk is still source "hub"; H3 repos can be half downloaded.
   assert.match(source, /if \(source !== "hub"\) return handleLoadRef\.current\(repoId, opts, advanced\);/);
   assert.doesNotMatch(source, /if \(isDownloaded !== false\) return handleLoadRef\.current/);
-  // The deferred choice re-enters loadOrStage so the plan is redone with the chosen partition.
   const choose = source.slice(
     source.indexOf("const chooseH3Task = useCallback("),
     source.indexOf("const cancelH3TaskChoice = useCallback("),

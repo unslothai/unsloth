@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Render counts while one node is dragged across a large Recipe Studio graph.
-
-A drag step moves one node, so it must not re-render the graph's other nodes. Counts come from a
-React DevTools hook installed before the page loads, using DevTools' rule for which fibers
-rendered. The recipe API is answered from the page, so no backend runs.
-"""
+"""Dragging one node must not re-render the others; the API is mocked, no backend."""
 
 from __future__ import annotations
 
@@ -184,7 +179,7 @@ def run(page, expected_nodes: int) -> dict[str, int]:
             if attempt == 2:
                 raise
             info(f"graph did not load ({type(error).__name__}), retrying")
-    # Node rects are only meaningful once fit-view has moved the viewport and it stopped moving.
+    # Node rects mean nothing until fit-view has moved the viewport and it stopped.
     page.wait_for_function(
         """() => {
           const t = document.querySelector('.react-flow__viewport')?.style.transform;

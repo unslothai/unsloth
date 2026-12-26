@@ -22,7 +22,7 @@ ASSISTANT = [0, 0, 0, 0, 1, 1]
 
 
 def _collator_labels(row, completion_only_loss):
-    # The shards run without trl; the trl-pinned step of studio-backend-ci.yml runs this parity check.
+    # Shards lack trl; studio-cross-tests-ci.yml runs this file with the trl pin.
     DataCollatorForLanguageModeling = pytest.importorskip(
         "trl.trainer.sft_trainer"
     ).DataCollatorForLanguageModeling

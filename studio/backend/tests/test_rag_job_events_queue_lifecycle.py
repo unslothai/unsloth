@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep a running job's event queue on early SSE disconnect; dropping it marks a live job complete."""
+"""Dropping a running job's event queue on early SSE disconnect marks a live job complete."""
 
 import queue
 import sqlite3
@@ -48,7 +48,7 @@ def test_terminal_sentinel_removes_queue(monkeypatch):
 
 def test_disconnect_after_terminal_event_removes_queue(monkeypatch):
     monkeypatch.setattr(ing, "_SSE_POLL_SECONDS", 0.01)
-    # The UI disconnects on the complete event before the None sentinel; the queue must still drop.
+    # The UI disconnects on "complete", before the None sentinel; the queue must still drop.
     monkeypatch.setattr(ing, "get_job_status", lambda _jid: {"status": "completed"})
     jid = "job-disconnect-after-complete"
     q = queue.Queue()
@@ -81,20 +81,30 @@ def test_disconnect_after_cancelled_event_removes_queue(monkeypatch):
         ing._jobs.pop(jid, None)
 
 
-def test_reaper_removes_cancelled_queue(monkeypatch):
-    monkeypatch.setattr(ing, "get_job_status", lambda _jid: {"status": "cancelled"})
-    jid = "job-reap-cancelled"
-    ing._jobs[jid] = queue.Queue()
-    try:
-        ing._reap_finished_jobs()
-        assert jid not in ing._jobs, "a cancelled job must not remain in the queue registry"
-    finally:
-        ing._jobs.pop(jid, None)
+def test_reaper_removes_cancelled_queue(tmp_path, monkeypatch):
+    db_path = tmp_path / "jobs.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE ingestion_jobs(id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+    jobs = {"job-reap-cancelled": "cancelled", "job-reap-1": "running", "job-reap-2": "pending"}
+    conn.executemany("INSERT INTO ingestion_jobs(id, status) VALUES(?, ?)", jobs.items())
+    conn.commit()
+    conn.close()
+    opened = []
+
+    def connect():
+        opened.append(sqlite3.connect(db_path))
+        return opened[-1]
+
+    monkeypatch.setattr(ing.rag_db, "get_connection", connect)
+    monkeypatch.setattr(ing, "_jobs", {jid: queue.Queue() for jid in jobs})
+    ing._reap_finished_jobs()
+    assert list(ing._jobs) == ["job-reap-1", "job-reap-2"]
+    assert len(opened) == 1, "an import holds back hundreds of jobs, and each new one reaps"
 
 
 def test_transient_status_read_failure_does_not_end_stream(monkeypatch):
     monkeypatch.setattr(ing, "_SSE_POLL_SECONDS", 0.01)
-    # A locked DB on heartbeat must not raise: the SSE route would emit a terminal error frame.
+    # A locked DB on heartbeat must not raise: SSE would emit a terminal error frame.
     calls = {"n": 0}
 
     def flaky_status(_jid):

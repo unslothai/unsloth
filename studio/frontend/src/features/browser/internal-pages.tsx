@@ -41,6 +41,8 @@ import { hostOf } from "./address";
 import { BookmarkEditPopover, bookmarkTitle, removeBookmarkWithUndo } from "./bookmarks";
 import { type Bookmark, useBrowserBookmarksStore } from "./bookmarks-store";
 import { ClearBrowsingDataDialog } from "./clear-data-dialog";
+import { threadOfChatKey } from "./editor-preview-tab";
+import { EditorPreviewPanel } from "@/features/chat/editor-preview/editor-preview-panel";
 import { type DownloadItem, type HistoryItem, useBrowserHistoryStore } from "./history-store";
 import { formatSize, revealLabelKey } from "./download-format";
 import { openTarget } from "./download-open";
@@ -162,7 +164,7 @@ function Row({
           type="button"
           aria-label={t("browser.pages.remove")}
           onClick={onRemove}
-          className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100"
+          className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
         </button>
@@ -941,8 +943,14 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   );
 }
 
+function EditorPage({ tabId }: { tabId: string }) {
+  const chat = useBrowserStore((state) => state.tabs.find((tab) => tab.id === tabId)?.chat ?? "");
+  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} />;
+}
+
 export function InternalPageView({ page, tabId }: { page: InternalPage; tabId: string }) {
   if (page === "history") return <HistoryPage tabId={tabId} />;
   if (page === "bookmarks") return <BookmarksPage tabId={tabId} />;
+  if (page === "editor") return <EditorPage tabId={tabId} />;
   return <DownloadsPage />;
 }

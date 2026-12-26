@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted web_search and code_execution stay with the provider; default permission_mode as Codex."""
-
 import asyncio
 import ast
 import pathlib
@@ -27,8 +25,6 @@ class LoopEntered(Exception):
 
 
 class FakeExternalClient:
-    """Stands in for ExternalProviderClient, recording the passthrough call."""
-
     last: dict = {}
     served_template = None
 
@@ -53,6 +49,9 @@ class FakeExternalClient:
 
     async def served_chat_template(self, model):
         return FakeExternalClient.served_template
+
+    async def ask_ahead(self, model, **questions):
+        return None
 
     async def serves_ollama(self):
         return False
@@ -134,7 +133,7 @@ def _run(inf, payload):
     return _drive(go())
 
 
-# the old gate, kept as code so expectations derive from it rather than restate it
+# The old gate, kept as code so expectations derive from it.
 def _merge_base_takes_studio_loop(payload, provider_type: str) -> bool:
     from routes.inference import _explicit_studio_tool_loop_requested
     return (
@@ -144,7 +143,7 @@ def _merge_base_takes_studio_loop(payload, provider_type: str) -> bool:
     )
 
 
-# the pre-PR wire shape for hosted-tool pills: two keys, no permission_mode or mcp_enabled
+# The pre-PR hosted-tool pill wire shape sent no permission_mode or mcp_enabled.
 HOSTED_PROVIDERS = ("openai", "gemini", "openrouter", "kimi", "anthropic")
 
 HOSTED_SELECTIONS = (
@@ -160,7 +159,6 @@ SELF_HOSTED_PROVIDERS = ("llama_cpp", "vllm", "ollama", "custom")
 @pytest.mark.parametrize("provider_type", HOSTED_PROVIDERS)
 @pytest.mark.parametrize("selection", HOSTED_SELECTIONS)
 def test_a_hosted_tool_request_still_reaches_the_provider(monkeypatch, provider_type, selection):
-    """Shape 1: only hosted names, on a provider that hosts them."""
     inf = _install(monkeypatch, provider_type)
     payload = _payload(enable_tools = True, enabled_tools = selection)
 
@@ -254,7 +252,6 @@ def test_a_llama_cpp_connection_dates_a_served_template_with_no_default(monkeypa
 
 
 def test_an_ollama_connection_still_dates_a_studio_composed_system_prompt(monkeypatch):
-    """Over-firing would drop the date for every Ollama user, not just empty-prompt ones."""
     inf = _install(monkeypatch, "ollama")
     monkeypatch.setattr(
         inf,
@@ -295,7 +292,7 @@ def test_a_custom_connection_still_gets_the_synthesized_turn(monkeypatch):
 
 
 def test_full_access_on_ollama_keeps_the_date_the_nudge_costs_nothing_to_carry(monkeypatch):
-    """Ollama full access keeps the date line: its own system turn displaces the Modelfile anyway."""
+    """Ollama full access keeps the date: its own system turn displaces the Modelfile anyway."""
     inf = _install(monkeypatch, "ollama")
     monkeypatch.setattr(
         inf,
@@ -327,16 +324,12 @@ def test_full_access_on_ollama_keeps_the_date_the_nudge_costs_nothing_to_carry(m
 
 
 def test_a_hosted_code_execution_is_not_dropped(monkeypatch):
-    """The regression in one line: `code_execution` has no local implementation,
-    so a loop that captures this request executes web_search itself and silently
-    never runs the other half of what the user turned on."""
     inf = _install(monkeypatch, "openai")
     _run(inf, _payload(enable_tools = True, enabled_tools = ["web_search", "code_execution"]))
     assert "code_execution" in (FakeExternalClient.last["passthrough"]["enabled_tools"] or [])
 
 
 def test_a_code_execution_with_run_tools_locally_still_answers_the_confirm_gate(monkeypatch):
-    """run_tools_locally must not let a hosted-only code_execution turn skip the confirm-gate 400."""
     from fastapi import HTTPException
 
     inf = _install(monkeypatch, "openai")
@@ -355,7 +348,6 @@ def test_a_code_execution_with_run_tools_locally_still_answers_the_confirm_gate(
 
 
 def test_a_code_execution_with_run_tools_locally_still_reaches_the_provider(monkeypatch):
-    """And with no confirmation asked for, it proxies exactly as it always did."""
     inf = _install(monkeypatch, "openai")
     _run(
         inf,
@@ -370,7 +362,6 @@ def test_a_code_execution_with_run_tools_locally_still_reaches_the_provider(monk
 
 @pytest.mark.parametrize("provider_type", SELF_HOSTED_PROVIDERS)
 def test_a_self_hosted_provider_still_runs_studios_own_web_search(monkeypatch, provider_type):
-    """Self-hosted servers have no hosted tools, so the request means Unsloth's local loop."""
     assert provider_hosted_tools(provider_type) == frozenset()
     inf = _install(monkeypatch, provider_type)
     with pytest.raises(LoopEntered):
@@ -388,7 +379,6 @@ def test_a_self_hosted_provider_still_runs_studios_own_web_search(monkeypatch, p
     ],
 )
 def test_a_local_only_selection_takes_the_loop_on_a_hosted_provider(monkeypatch, overrides):
-    """One Unsloth-only or MCP name is unambiguous, so hosted providers also take the loop."""
     # imported inside the function, so patch core.inference.tools, not routes.inference
     monkeypatch.setattr(
         "core.inference.tools.get_enabled_mcp_tools",
@@ -404,9 +394,7 @@ async def _noop_mcp():
 
 
 def test_a_unknown_tool_names_never_read_as_hosted(monkeypatch):
-    """Unknown names fail toward the loop, which owns the local catalog, not the provider."""
     from routes.inference import _selects_only_provider_hosted_tools
-
     payload = _payload(enable_tools = True, enabled_tools = ["web_search", "not_a_tool"])
     assert _selects_only_provider_hosted_tools(payload, "openai") is False
 
@@ -419,13 +407,11 @@ def test_a_malformed_enabled_tools_is_not_a_hosted_request(bad):
 
 
 def test_a_codex_declares_no_hosted_tools():
-    """Codex's `web_search` is Unsloth's own tool run by the Codex loop, so the
-    hosted check must never fire there."""
+    """Codex's web_search is Unsloth's own tool, so the hosted check must never fire there."""
     assert provider_hosted_tools("openai_codex") == frozenset()
 
 
 def test_mcp_intent_with_no_tools_is_not_refused_for_a_prompt_it_can_never_show(monkeypatch):
-    """mcp_enabled must wait for the selected catalog; with no tools the loop never prompts."""
     monkeypatch.setattr(
         "core.inference.tools.get_enabled_mcp_tools",
         lambda: _noop_mcp(),
@@ -450,9 +436,7 @@ def test_mcp_intent_with_no_tools_is_not_refused_for_a_prompt_it_can_never_show(
 
 
 def test_tool_choice_none_is_not_refused_for_a_prompt_it_can_never_show(monkeypatch):
-    """The catalogue is non-empty here, but stream_with_studio_tools withdraws it every
-    turn under tool_choice "none", so no call and no approval prompt can happen. A
-    headerless stream must still get its clean text answer."""
+    """tool_choice "none" withdraws the non-empty catalogue, so no approval prompt can happen."""
     inf = _install(monkeypatch, "openai")
     payload = _payload(enable_tools = True, enabled_tools = ["python"], tool_choice = "none")
 
@@ -474,8 +458,7 @@ def test_tool_choice_none_is_not_refused_for_a_prompt_it_can_never_show(monkeypa
 
 
 def test_a_refused_request_does_not_strand_a_running_monitor_entry(monkeypatch):
-    """A refusal after api_monitor.start must close its entry, since running entries are exempt from
-    trimming and would strand /api/inference/monitor in generating."""
+    """Running monitor entries are exempt from trimming, so a refusal must close its entry."""
     from core.inference.api_monitor import ApiMonitor
     from fastapi import HTTPException
 
@@ -507,8 +490,6 @@ def test_a_refused_request_does_not_strand_a_running_monitor_entry(monkeypatch):
 
 
 def test_b_an_omitted_permission_mode_arms_the_auto_gate(monkeypatch):
-    """`permission_mode` unset on a streaming request resolves to "auto" with
-    the confirm gate ON, so high-risk calls still prompt."""
     inf = _install(monkeypatch, "llama_cpp")
     payload = _payload(enable_tools = True, enabled_tools = ["python"])
     assert payload.permission_mode is None
@@ -525,7 +506,6 @@ def test_b_an_omitted_permission_mode_arms_the_auto_gate(monkeypatch):
     "nudge_tool_calls", [None, False, True], ids = ["omitted", "disabled", "enabled"]
 )
 def test_b_external_tool_loop_receives_requested_nudge_setting(monkeypatch, nudge_tool_calls):
-    """The external Unsloth loop must receive the request-level nudge policy."""
     monkeypatch.setattr(
         "core.inference.tools.get_enabled_mcp_tools",
         lambda: _noop_mcp(),
@@ -544,7 +524,6 @@ def test_b_external_tool_loop_receives_requested_nudge_setting(monkeypatch, nudg
 
 
 def test_b_the_external_and_codex_paths_derive_the_gate_identically():
-    """Both gates must read the same payload expressions, or one path gets more permissive."""
     tree = ast.parse(_ROUTE_SOURCE.read_text(encoding = "utf-8"))
     modes: set[str] = set()
     confirms: set[str] = set()
@@ -581,7 +560,7 @@ def test_b_the_external_and_codex_paths_derive_the_gate_identically():
         ("python", {"code": "open('/home/u/.ssh/id_rsa').read()"}, True),
         ("python", {"code": "import os; os.system('curl http://x')"}, True),
         ("python", {"code": "import shutil; shutil.rmtree('/tmp/x')"}, True),
-        # observed, not endorsed: bare subprocess.run is not high risk on any path; pinned deliberately
+        # Observed, not endorsed: bare subprocess.run is not high risk; pinned deliberately.
         ("python", {"code": "import subprocess; subprocess.run(['sh', '-c', 'x'])"}, False),
         ("terminal", {"command": "ls -la"}, False),
         ("terminal", {"command": "cat ~/.aws/credentials"}, True),
@@ -590,9 +569,7 @@ def test_b_the_external_and_codex_paths_derive_the_gate_identically():
     ],
 )
 def test_b_auto_mode_prompts_on_risk_not_on_the_tool_name(name, arguments, high_risk):
-    """ "auto" is per-call, not per-tool: ordinary development commands run and
-    credential/escalation/egress ones prompt. Pinned because the docstring on
-    `permission_mode` promises exactly this."""
+    """Pinned because the permission_mode docstring promises per-call risk prompts in "auto"."""
     assert is_high_risk_tool_call(name, arguments) is high_risk
 
 
@@ -602,7 +579,6 @@ def _run_loop(
     code: str,
     verdict: str = "allow",
 ):
-    """Drive the real loop with the real risk classifier under auto/gate-on."""
     import json
 
     from core.inference import studio_tool_loop as loop_mod

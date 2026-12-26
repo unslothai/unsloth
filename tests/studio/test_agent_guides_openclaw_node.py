@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The openclaw legs of the agent-guides workflow resolve the newest Node 24, not the runner's cache.
-
-openclaw@2026.10.6 raised its engines floor to node >=24.22.1 while ubuntu-latest still cached
-24.21.0, so `npm install -g openclaw@latest` and the curl installer both refused and every
-`connection (openclaw, ...)` leg failed before reaching Studio.
-"""
+"""openclaw@latest's Node engines floor can exceed the runner's cached Node 24."""
 
 import re
 from pathlib import Path
@@ -44,7 +39,6 @@ def test_openclaw_legs_ask_setup_node_for_the_latest_release():
 
 
 def _sharded_openclaw_jobs():
-    """Jobs whose matrix rows name the agents a runner loops over (`agents: "a b c"`)."""
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
     for name, job in jobs.items():
         rows = ((job.get("strategy") or {}).get("matrix") or {}).get("include") or []
@@ -56,12 +50,10 @@ OPENCLAW_GATE = "contains(matrix.agents, 'openclaw')"
 
 
 def _contains(haystack: str, needle: str) -> bool:
-    """GitHub's contains() on a string: case-insensitive substring."""
     return needle.lower() in haystack.lower()
 
 
 def test_sharded_openclaw_runs_on_the_latest_node_24_and_the_rest_on_22():
-    """Shards loop agents on one runner: openclaw gets the latest Node 24, the rest Node 22."""
     found = list(_sharded_openclaw_jobs())
     assert found, "the connection job no longer runs openclaw in a shard"
     for name, job in found:
@@ -98,13 +90,11 @@ def test_sharded_openclaw_runs_on_the_latest_node_24_and_the_rest_on_22():
         assert len(node22_capture) == 1 and "if" not in node22_capture[0], name
         assert steps.index(node22) < steps.index(node22_capture[0]) < steps.index(node24), name
 
-        # The loop: Node 22 by default, Node 24 for openclaw only, and the selected node first on
-        # the agent's PATH (after the agent's own npm bin, which holds no node).
         run = "\n".join(str(s.get("run", "")) for s in steps)
         assert 'node_bin="$NODE22_BIN"' in run, name
         assert '[ "$agent" = openclaw ] && node_bin="${NODE24_BIN:-}"' in run, name
         assert re.search(
             r'^\s+PATH="\$AGENT_DIR/npm/bin:\$node_bin:\$PATH" \\$', run, re.M
         ), f"{name}: the agent launch must put $node_bin ahead of the job PATH"
-        # No node, no openclaw run: a named error instead of falling back to Node 22.
+        # A missing Node 24 must be a named error, not a fallback to Node 22.
         assert 'if [ -z "$node_bin" ]; then' in run and "Node 24 setup failed" in run, name

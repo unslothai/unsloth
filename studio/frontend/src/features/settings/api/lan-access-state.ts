@@ -28,7 +28,6 @@ export type LanAccessStatus = {
   configuredPort: number | null;
   activePort: number | null;
   addressConfigurationSupported: boolean;
-  // null is Automatic: every detected address, public ones included
   configuredAddresses: string[] | null;
   availableAddresses: LanAccessAddress[];
   configuredPublicAddresses: string[];
@@ -145,7 +144,6 @@ export function normalizeLanAccessStatus(
     blockReason: status.block_reason ?? null,
     bindHost: status.bind_host ?? null,
     wildcardBind: status.wildcard_bind === true,
-    // older backends omit this field but still serve the web UI
     servesWebUi: status.serves_web_ui !== false,
     keylessLanEligible: status.keyless_lan_eligible === true,
     keylessScope,
@@ -153,12 +151,10 @@ export function normalizeLanAccessStatus(
   };
 }
 
-// launch binds (-H 0.0.0.0, Docker) often use forwarded localhost ports
 export function lanApiUrls(status: LanAccessStatus): string[] {
   return status.managedBy === "settings" ? status.urls : [];
 }
 
-// A listener keeps the address it bound after Wi-Fi changes or DHCP renews, while detection is fresh.
 export function staleLanUrls(status: LanAccessStatus): string[] {
   if (
     status.managedBy !== "settings" ||
@@ -235,7 +231,6 @@ export function lanAccessAddressChoices(
   selected: string[],
 ): LanAccessAddressChoice[] {
   const detected = status?.availableAddresses ?? [];
-  // a -H launch skips detection, so an address missing from the list is unknown, not down
   const detectionSkipped = status?.managedBy === "launch";
   const choices: LanAccessAddressChoice[] = detected.map((entry) => ({
     ...entry,

@@ -2,8 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { publicAssetUrl } from "@/components/mascot-img";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { UserAvatar } from "@/features/profile/components/user-avatar";
 import {
   PROFILE_TEXT_MAX_LENGTH,
@@ -12,21 +12,25 @@ import {
 import { initialsFromName } from "@/features/profile/utils/avatar-initials";
 import { resizeImageFileToDataUrl } from "@/features/profile/utils/resize-image-file";
 import { type TranslationKey, useT } from "@/i18n";
-import { ChipIcon } from "@/lib/hugeicons-derived";
+import { AssistantIcon, ChipIcon } from "@/lib/hugeicons-derived";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
   CpuIcon,
   CursorInfo02Icon,
+  ImageIcon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion } from "motion/react";
 import { type ReactNode, useRef, useState } from "react";
+import { LIGHT_CARD } from "../lib/card";
 import { greetingName } from "../lib/pages";
+import type { ChatImport } from "../use-chat-import";
 import type { DeviceSummary } from "../use-device-summary";
 import { ConnectAccounts } from "./connect-accounts";
-import { Group, Mascot, Row, Tile } from "./onboarding-ui";
+import { ImportChats } from "./import-chats";
+import { Mascot, Row, Tile } from "./onboarding-ui";
 
 const AVATARS = [
   "Sloth emojis/large sloth wave.png",
@@ -71,7 +75,10 @@ function AvatarChoice({
   );
 }
 
-export function WelcomeStep({ onSubmit }: { onSubmit: () => void }) {
+export function WelcomeStep({
+  onSubmit,
+  chatImport,
+}: { onSubmit: () => void; chatImport: ChatImport }) {
   const t = useT();
   const displayName = useUserProfileStore((s) => s.displayName);
   const setDisplayName = useUserProfileStore((s) => s.setDisplayName);
@@ -226,6 +233,7 @@ export function WelcomeStep({ onSubmit }: { onSubmit: () => void }) {
           </p>
         ) : null}
       </div>
+      <ImportChats state={chatImport} />
     </div>
   );
 }
@@ -368,19 +376,21 @@ function Capabilities({ summary }: { summary: ReadySummary }) {
 
 export function DoneStep({
   device,
-  tour,
-  onTourChange,
+  onTour,
+  onPickModel,
+  onCreateImage,
 }: {
   device: DeviceSummary;
-  tour: boolean;
-  onTourChange: (next: boolean) => void;
+  onTour: () => void;
+  onPickModel: () => void;
+  onCreateImage: () => void;
 }) {
   const t = useT();
   const displayName = useUserProfileStore((s) => s.displayName);
   const name = greetingName(displayName);
   return (
     <div className="my-auto">
-      <div className="mt-2 mb-10 space-y-2.5 text-center">
+      <div className="mt-2 mb-8 space-y-2.5 text-center">
         <div className="flex items-center justify-center gap-3">
           <span className="bg-control-accent text-control-accent-foreground flex size-8 shrink-0 items-center justify-center rounded-full">
             <HugeiconsIcon
@@ -402,23 +412,81 @@ export function DoneStep({
       <div aria-live="polite">
         <AcceleratorRow summary={device} />
       </div>
-      <ConnectAccounts />
-      <Group className="mt-10">
-        <Row
-          lead={<Tile icon={CursorInfo02Icon} />}
-          label={
-            <span id="onboarding-tour-label">{t("onboarding.done.tour")}</span>
-          }
-          description={t("onboarding.done.tourBody")}
-          trailing={
-            <Switch
-              aria-labelledby="onboarding-tour-label"
-              checked={tour}
-              onCheckedChange={onTourChange}
-            />
-          }
+      <div
+        className={cn(
+          "mt-8 flex items-center gap-4 rounded-2xl px-5 py-4 dark:bg-muted/40 dark:shadow-none",
+          LIGHT_CARD,
+        )}
+      >
+        <HugeiconsIcon
+          icon={AssistantIcon}
+          className="size-6 shrink-0"
+          strokeWidth={1.75}
         />
-      </Group>
+        <div className="min-w-0 flex-1">
+          <div className="text-[0.9375rem] font-semibold">
+            {t("onboarding.done.pickModel")}
+          </div>
+          <div className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
+            {t("onboarding.done.pickModelBody")}
+          </div>
+        </div>
+        <Button
+          variant="dark"
+          className="h-9 shrink-0 rounded-full px-4 text-sm font-semibold"
+          onClick={onPickModel}
+        >
+          {t("onboarding.done.pickModelAction")}
+        </Button>
+      </div>
+      <ConnectAccounts>
+        <div
+          className={cn(
+            "flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 dark:bg-muted/40 dark:shadow-none",
+            LIGHT_CARD,
+          )}
+        >
+          <HugeiconsIcon
+            icon={CursorInfo02Icon}
+            className="size-5 shrink-0"
+            strokeWidth={1.75}
+          />
+          <span className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium">
+            {t("onboarding.done.tour")}
+          </span>
+          <Button
+            variant="muted"
+            size="sm"
+            className="h-8 shrink-0 rounded-full px-3.5 text-sm font-medium"
+            onClick={onTour}
+          >
+            {t("onboarding.done.tourAction")}
+          </Button>
+        </div>
+        <div
+          className={cn(
+            "flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 dark:bg-muted/40 dark:shadow-none",
+            LIGHT_CARD,
+          )}
+        >
+          <HugeiconsIcon
+            icon={ImageIcon}
+            className="size-5 shrink-0"
+            strokeWidth={1.75}
+          />
+          <span className="min-w-0 flex-1 -translate-y-px truncate text-[0.9375rem] font-medium">
+            {t("onboarding.done.createImage")}
+          </span>
+          <Button
+            variant="muted"
+            size="sm"
+            className="h-8 shrink-0 rounded-full px-3.5 text-sm font-medium"
+            onClick={onCreateImage}
+          >
+            {t("onboarding.done.createImageAction")}
+          </Button>
+        </div>
+      </ConnectAccounts>
     </div>
   );
 }

@@ -181,8 +181,7 @@ def _wait_terminal(
 
 
 def _reference_image_bytes(fmt: str, size: tuple[int, int] = (8, 8)) -> bytes:
-    """A real, decodable image. The route decodes the reference before any model
-    switch, so a magic-byte stub is refused before it can reach begin_generate."""
+    """The route decodes the image before any switch."""
     import io
 
     from PIL import Image

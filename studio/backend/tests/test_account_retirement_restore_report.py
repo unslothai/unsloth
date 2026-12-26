@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A retirement rollback that cannot rename a root back says so and keeps the root listed,
-instead of reporting a clean rollback with the data stranded under its deleted name."""
-
 import os
 
 from auth import storage

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The NPU memory window and which catalog models fit it; RAM and OS are pinned, never the host's."""
+"""RAM and OS are pinned, never the host's."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 from core.inference import npu_backend as nb
 from core.inference import npu_memory as nm
 
-# Approximate Lemonade catalog sizes of the flagship FastFlowLM models, plus a small one.
+# Approximate Lemonade catalog sizes.
 _SIZES_GB = {
     "qwen3.8-mtp:27b": 18.0,
     "qwen3.8-dflash2:27b": 18.0,

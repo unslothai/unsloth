@@ -30,6 +30,7 @@ import {
   updateBannerAllowed,
   updateBannerComponents,
   updateComponentKey,
+  updateComponentName,
   updateComponentsLabel,
   updateToastTag,
 } from "@/lib/llama-job-lifecycle";
@@ -136,6 +137,7 @@ interface UpdateRow {
   latestTag: string | null;
   sizeBytes: number | null;
   versionChanged: boolean;
+  withdrawn: boolean;
 }
 
 function VersionLine({
@@ -154,11 +156,14 @@ function VersionLine({
   ];
   const rowSize = bundled ? sizeLabelOf(row.sizeBytes) : null;
   const sizeSuffix = rowSize ? ` · ${rowSize}` : "";
-  // no audio.cpp runtime yet, so the offer is a first install.
   const lead =
-    row.component === "audio.cpp" && row.installedTag === null
-      ? t("runtimeUpdate.installAudio")
-      : null;
+    row.installedTag !== null
+      ? null
+      : row.component === "audio.cpp"
+        ? t("runtimeUpdate.installAudio")
+        : row.component === "whisper.cpp"
+          ? updateComponentName(row.component)
+          : null;
   return (
     <p
       // one row per line keeps the changelog height calculation exact.
@@ -168,14 +173,16 @@ function VersionLine({
       )}
       title={
         bundled
-          ? `${lead ?? `${row.component} ${from} \u2192`} ${to}${sizeSuffix}`
+          ? `${lead ?? `${updateComponentName(row.component)} ${from} \u2192`} ${to}${sizeSuffix}`
           : undefined
       }
       data-testid="llama-update-version-line"
     >
       {lead ? `${lead} ` : null}
       {bundled && !lead ? (
-        <span className="text-foreground">{row.component} </span>
+        <span className="text-foreground">
+          {updateComponentName(row.component)}{" "}
+        </span>
       ) : null}
       {lead ? null : <>{from} &rarr; </>}
       <span className="font-medium text-foreground">{to}</span>
@@ -217,13 +224,15 @@ export function LlamaUpdateBanner({
     trackEngineUpdate(trackerId, applying);
     return () => trackEngineUpdate(trackerId, false);
   }, [trackerId, applying]);
-  // whisper.cpp rides along with llama.cpp and audio.cpp; it opens the card only to retry its own failed phase.
+  // whisper.cpp rides along; it opens the card only to retry its failed phase or to leave a withdrawn release.
   const whisperRetry =
-    status?.job.state === "error" && status.job.whisperFailed;
+    Boolean(status?.whisper?.withdrawn) ||
+    (status?.job.state === "error" && status.job.whisperFailed);
+  // a release with a fault does not wait for the next weekly reminder; "off" still hides it.
   const due: UpdateComponentFlags = {
-    llama: llamaDue,
+    llama: llamaDue || Boolean(status?.llama.withdrawn),
     whisper: whisperRetry,
-    audio: audioDue,
+    audio: audioDue || Boolean(status?.audio?.withdrawn),
   };
   const muted: UpdateComponentFlags = {
     llama: llamaMuted,
@@ -256,6 +265,7 @@ export function LlamaUpdateBanner({
         installedTag,
         latestTag,
       ),
+      withdrawn: Boolean(offer?.withdrawn),
     };
   });
   // treat errors as in flight so a failed phase keeps its retry visible.
@@ -272,7 +282,9 @@ export function LlamaUpdateBanner({
   const toastLabel = updateComponentsLabel(components);
   const label =
     components.length > 1
-      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(components)
+      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(
+          components.map(updateComponentName),
+        )
       : toastLabel;
   const bundled = rows.length > 1;
   const llamaRow = rows.find((row) => row.component === "llama.cpp") ?? null;
@@ -396,7 +408,9 @@ export function LlamaUpdateBanner({
     llamaRow?.versionChanged && llamaRow.installedTag && llamaRow.latestTag
       ? { installedTag: llamaRow.installedTag, latestTag: llamaRow.latestTag }
       : null;
-  const changelogAvailable = Boolean(changelogTags && !status?.source_build);
+  const changelogAvailable = Boolean(
+    changelogTags && !status?.source_build && !llamaRow?.withdrawn,
+  );
   // a different offer starts collapsed.
   const detailsKey = [
     ...rows.map(
@@ -417,8 +431,8 @@ export function LlamaUpdateBanner({
   // Bundles leave versions and the restart note to What's new so the line fits.
   const releaseOf = (row: UpdateRow) =>
     !bundled && row.versionChanged && row.latestTag
-      ? `${row.component} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
-      : row.component;
+      ? `${updateComponentName(row.component)} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
+      : updateComponentName(row.component);
   const releases = new Intl.ListFormat(locale, { type: "conjunction" }).format(
     rows.map(releaseOf),
   );
@@ -449,7 +463,7 @@ export function LlamaUpdateBanner({
     title =
       phaseIndex >= 0
         ? t("runtimeUpdate.installingPhase", {
-            component: rows[phaseIndex].component,
+            component: updateComponentName(rows[phaseIndex].component),
             current: phaseIndex + 1,
             total: rows.length,
           })
@@ -548,6 +562,21 @@ export function LlamaUpdateBanner({
             >
               {summary}
             </p>
+            {rows
+              .filter((row) => row.withdrawn)
+              .map((row) => (
+                <p
+                  key={row.component}
+                  className="mt-1 text-xs text-foreground"
+                  data-testid="llama-update-withdrawn"
+                >
+                  {t("runtimeUpdate.takenBack", {
+                    component: updateComponentName(row.component),
+                    version: row.installedTag ?? "",
+                    target: row.latestTag ?? "",
+                  })}
+                </p>
+              ))}
             {applying ? null : (
               <button
                 type="button"

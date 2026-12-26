@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""`load_in_fp8=True` on a model with no pre-quantized FP8 repo must quantize it: get_model_name
-hands back the caller's own name in that case, so the loader's `is None` check never fired and
-the model loaded in bf16 with no message. Nothing is downloaded or loaded."""
 
 from __future__ import annotations
 
@@ -58,7 +55,7 @@ def _fake_vllm(monkeypatch, version):
 @pytest.mark.parametrize(
     "resolved, fast_inference, vllm, expected",
     [
-        ("unsloth/x-fp8", False, None, False),  # a pre-quantized repo was mapped
+        ("unsloth/x-fp8", False, None, False),
         ("my-org/x", False, "0.12.0", True),  # vLLM installed but not the one loading
         ("my-org/x", True, "0.12.0", False),  # vLLM quantizes on the fly
         ("my-org/x", True, "0.11.0", True),  # too old to quantize on the fly
@@ -74,7 +71,6 @@ def test_who_quantizes(monkeypatch, resolved, fast_inference, vllm, expected):
 
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
 def test_an_already_quantized_checkpoint_skips_the_fp8_gate(monkeypatch, tmp_path, entry):
-    # Base loaded such a checkpoint as it is; the H100 gate must not newly refuse it.
     import json
 
     (tmp_path / "config.json").write_text(
@@ -106,7 +102,7 @@ def test_an_already_quantized_checkpoint_skips_the_fp8_gate(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
 def test_an_adapter_skips_the_fp8_gate(monkeypatch, tmp_path, entry):
-    # Its base is resolved later; converting the adapter dir itself fails on its missing config.json.
+    # The base is resolved later; converting the adapter dir fails without config.json.
     import json
 
     (tmp_path / "adapter_config.json").write_text(
@@ -210,7 +206,7 @@ def test_float8_tensor_linear_backward_matches_dense():
 
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
 def test_an_unreadable_config_skips_the_fp8_gate(monkeypatch, tmp_path, entry):
-    # A Mistral-format checkpoint has no config.json; the loader's own fallback builds the view later.
+    # Mistral-format checkpoints have no config.json; the loader's fallback builds it later.
     (tmp_path / "params.json").write_text("{}")
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(loader, "get_model_name", lambda name, **_kwargs: name)

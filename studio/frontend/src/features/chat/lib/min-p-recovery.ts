@@ -21,7 +21,7 @@ export function shouldOfferMinPRecovery(
 
 const pendingGuards = new Set<() => void>();
 
-/** A newer send supersedes an old error action, even if its settings are identical. */
+/** A new send supersedes an old error action, even with equal settings. */
 export function invalidateMinPRecoveries(): void {
   for (const invalidate of pendingGuards) invalidate();
 }

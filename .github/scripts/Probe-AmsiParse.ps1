@@ -75,15 +75,11 @@ function Submit-ToCompiler {
         reason    = ''
     }
     try {
-        # Parse first, so a syntax error is reported as one.
         $null = [scriptblock]::Create($Text)
-        # AMSI scans a block when it is first invoked, not parsed. The wrapper only DEFINES a
-        # function holding the text, so AMSI sees all of it while none of it runs.
         $wrapper = "function __unsloth_amsi_probe {`n" + $Text + "`n}"
         & ([scriptblock]::Create($wrapper))
     } catch {
         $result.errorType = $_.Exception.GetType().FullName
-        # The outer error id is a generic 'ParseException'; the real reason is on the inner Errors.
         $ids = New-Object System.Collections.Generic.List[string]
         $ids.Add([string]$_.FullyQualifiedErrorId)
         $inner = $_.Exception
@@ -96,7 +92,6 @@ function Submit-ToCompiler {
             $inner = $inner.InnerException
         }
         $result.errorId = ($ids | Where-Object { $_ } | Select-Object -Unique) -join '/'
-        # Truncated so we do not write echoed suspicious script text to files.
         $msg = [string]$_.Exception.Message
         if ($msg.Length -gt 400) { $msg = $msg.Substring(0, 400) + ' ...' }
         $result.message = $msg
@@ -117,7 +112,6 @@ function Submit-ToCompiler {
 $results = New-Object System.Collections.ArrayList
 
 if ($Control) {
-    # Assembled from fragments so this repo does not itself carry the AMSI test signature.
     $sample = 'AMSI Test Sample: ' + '7e72c3ce-' + '861b-4339-' + '8740-' + '0ac1484c1386'
     [void]$results.Add((Submit-ToCompiler -Label 'control (AMSI test sample)' -Text $sample))
 }
@@ -131,7 +125,6 @@ foreach ($file in @($Path) | Where-Object { $_ }) {
     }
     $text = $null
     try {
-        # Decode as UTF-8 explicitly: PS 5.1 Get-Content assumes ANSI for BOM-less files.
         $text = [System.IO.File]::ReadAllText($file, [System.Text.UTF8Encoding]::new($false))
     } catch {
         [void]$results.Add([ordered]@{
@@ -162,5 +155,4 @@ foreach ($r in $results) {
     if ($r.errorId) { Write-Host "            id: $($r.errorId)" }
 }
 
-# Always zero; the caller decides whether a block is a failure.
 exit 0

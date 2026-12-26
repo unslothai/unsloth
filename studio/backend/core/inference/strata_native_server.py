@@ -85,7 +85,6 @@ def supervise(argv):
         if launcher.returncode:
             return launcher.returncode
         observe()
-        # A successful launch returns once the listener is ready; tolerate a transient failed connect.
         misses = 0
         while not stop.wait(1):
             try:

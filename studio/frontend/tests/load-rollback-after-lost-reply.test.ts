@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load whose reply was lost (e.g. page reload) keeps running on the backend,
-// so rolling back would replace it with the previous model.
+// Rolling back would replace a running load.
 
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -118,7 +117,13 @@ function realLoadModel(auth: AuthApi): ChatApi {
     "../utils/load-warning-toast": { showLoadWarning: () => {} },
     "../lib/load-request": loadWithStubs(
       new URL("../src/features/chat/lib/load-request.ts", import.meta.url),
-      { "./server-tuning-fields": {} },
+      {
+        "./server-tuning-fields": {},
+        "../../../lib/managed-engine.ts": loadWithStubs(
+          new URL("../src/lib/managed-engine.ts", import.meta.url),
+          {},
+        ),
+      },
     ),
     "./generation-length.ts": {},
     "./gguf-variants-request": {},

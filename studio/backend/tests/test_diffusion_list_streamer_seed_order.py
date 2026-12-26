@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The pinned ModuleList streamer prefetches from its first forward (list order), on CPU with stub copies: an
-out-of-order forward stops prefetching at once, wastes at most ``depth`` copies and teaches the order it ran."""
-
 from __future__ import annotations
 
 import contextlib
@@ -38,7 +35,7 @@ class _Stack(torch.nn.Module):
         super().__init__()
         torch.manual_seed(0)
         self.layers = torch.nn.ModuleList(torch.nn.Linear(width, width) for _ in range(n))
-        self.run = None  # indices to run, in this order (None: list order)
+        self.run = None
 
     def forward(self, x):
         for i in self.run if self.run is not None else range(len(self.layers)):
@@ -48,7 +45,6 @@ class _Stack(torch.nn.Module):
 
 @pytest.fixture
 def stub(monkeypatch):
-    """stream_module_list on CPU: no pinning, no CUDA stream; copies are logged, not made."""
     monkeypatch.delenv(SEED_ENV, raising = False)
     monkeypatch.setattr(op, "_list_stream_refusal", lambda device: None)
     monkeypatch.setattr(op, "_go", lambda: type("_Go", (), {"ModuleGroup": _Group}))
@@ -159,10 +155,10 @@ def test_the_kill_switch_keeps_the_recording_first_forward(stub, monkeypatch):
 @pytest.mark.parametrize(
     "run",
     [
-        [1, 0, 2, 3, 4, 5],  # swapped head
-        [0, 1, 3, 2, 4, 5],  # swapped middle
+        [1, 0, 2, 3, 4, 5],
+        [0, 1, 3, 2, 4, 5],
         [0, 1, 2, 3],  # stops early (an encoder read from a middle layer)
-        [0, 2, 4],  # skips members
+        [0, 2, 4],
         [0, 0, 1, 2, 3, 4, 5],  # a shared member runs twice
     ],
 )
@@ -181,7 +177,6 @@ def test_an_out_of_order_first_forward_falls_back_and_learns_its_order(stub, run
     assert set(run) <= set(copies)
     assert len(copies) - len(set(run)) <= pf.depth + 1
     assert pf.inflight_bytes == 0 and not pf.ready
-    # the first mismatch stopped the seeded order: no copy ahead after it
     first_off = next((i for i, (a, b) in enumerate(zip(run, range(6))) if a != b), len(run))
     ahead = [n for n in copies[first_off + 2 :] if n not in run]
     assert not ahead
@@ -197,7 +192,6 @@ def test_an_out_of_order_first_forward_falls_back_and_learns_its_order(stub, run
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 @pytest.mark.parametrize("seed", ["1", "0"])
 def test_cuda_first_forward_is_bit_identical_and_prefetched(monkeypatch, seed):
-    """Real pinned copies and events: the seeded first forward matches the resident result bit for bit."""
     monkeypatch.setenv(SEED_ENV, seed)
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 1 << 20)
     ref = _Stack(n = 6, width = 64).cuda().eval()
@@ -217,3 +211,26 @@ def test_cuda_first_forward_is_bit_identical_and_prefetched(monkeypatch, seed):
     assert streamer.stats()["prefetched"] - first["prefetched"] == 5
     assert streamer.prefetcher.inflight_bytes == 0 and not streamer.prefetcher.ready
     streamer.remove()
+
+
+def test_the_list_ends_where_the_caller_runs_out_of_room(stub):
+    stack = _Stack()
+    want = _Stack()(torch.ones(1, 8))
+    asked = []
+
+    def two(block):
+        asked.append(block)
+        return len(asked) < 3
+
+    streamer = op.stream_module_list(stack, stack.layers, "cpu", 1, keep_going = two)
+    assert streamer.streamed == 2 and len(streamer.groups) == 2 and asked == list(stack.layers)[1:4]
+    assert streamer.streamed_indices == [1, 2]
+    assert streamer.pinned_bytes == sum(op._group_nbytes(g) for g in streamer.groups)
+    hooked = [bool(layer._forward_pre_hooks) for layer in stack.layers]
+    assert hooked == [False, True, True, False, False, False]
+    assert torch.equal(_run(stack, stub), want)
+    streamer.remove()
+    # No room or an error (cancelled load): the caller's own streamer takes the members.
+    assert op.stream_module_list(stack, stack.layers, "cpu", 1, keep_going = lambda b: False) is None
+    assert op.stream_module_list(stack, stack.layers, "cpu", 1, keep_going = lambda b: 1 / 0) is None
+    assert not any(layer._forward_pre_hooks for layer in stack.layers)

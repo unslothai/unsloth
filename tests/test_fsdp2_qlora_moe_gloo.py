@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 + bitsandbytes 4-bit MoE experts: the all-gathered weight must look like the Params4bit it
-was sharded from. The unsloth-zoo 4-bit MoE paths pick their kernel with `isinstance(w, Params4bit)`
-(ModuleList experts: moe_grouped_modulelist `_expert_weight` / `_lin_compute_dtype`; transformers v5
-3D experts: moe_utils_bnb4bit `_is_bnb4bit_param`) and read a 3D stack's logical shape from
-`w._original_shape`. FSDP2 rebuilds the gathered weight as a plain nn.Parameter, so without the
-fsdp2_qlora wrapper those paths fed packed bytes to a dense matmul ("contraction dimension of mat_a
-and mat_b must match", "size mismatch").
-
-GPU-free: real bitsandbytes 4-bit weights (CPU backend) sharded over 2 gloo ranks by fully_shard.
-"""
-
 import importlib.util
 import os
 import sys
@@ -50,7 +39,6 @@ def _free_port():
 
 
 def _stack_params4bit(shape, seed, module):
-    """A 3D expert stack quantized as one tensor, as zoo `_make_expert_params4bit` builds it."""
     from bitsandbytes.functional import quantize_4bit
     from bitsandbytes.nn import Params4bit
 
@@ -90,8 +78,7 @@ def _is_4bit(w):
 
 
 def _dense(w, shape = None):
-    """What the zoo 4-bit MoE readers do: dequantize a Params4bit to its logical shape, else use the
-    tensor as a dense weight (which, for gathered packed bytes, is the crash this file guards)."""
+    """Mimics the zoo 4-bit MoE readers, which use a non-Params4bit tensor as a dense weight."""
     if _is_4bit(w):
         out = bnb.functional.dequantize_4bit(w.data, w.quant_state)
         shape = getattr(w, "_original_shape", None) or shape
@@ -100,7 +87,7 @@ def _dense(w, shape = None):
 
 
 class _Experts3D(torch.nn.Module):
-    """transformers v5 layout: one gate_up_proj [E, 2I, H] and one down_proj [E, H, I]."""
+    """transformers v5 layout: gate_up_proj [E, 2I, H] and down_proj [E, H, I]."""
 
     def __init__(self, seed):
         super().__init__()
@@ -135,8 +122,6 @@ class _ExpertMLP(torch.nn.Module):
 
 
 class _ExpertsList(torch.nn.Module):
-    """transformers 4.x layout: a ModuleList of Linear4bit experts, read by zoo's grouped MoE."""
-
     def __init__(self, seed):
         super().__init__()
         self.experts = torch.nn.ModuleList([_ExpertMLP(seed + 10 * e) for e in range(E)])
@@ -207,7 +192,6 @@ def _worker(rank, world_size, port, case, queue):
         x = x.clone().requires_grad_(True)
         out = model(x)
         out.sum().backward()
-        # Outside forward the module holds FSDP2's sharded DTensor again, whatever the gathered class.
         from torch.distributed.tensor import DTensor
 
         resharded = isinstance(model.stack.gate_up_proj, DTensor)
@@ -284,7 +268,6 @@ def test_gathered_4bit_experts_keep_params4bit_class_and_shape(case):
             assert seen["gathered_mark"], r
             assert seen["chunk"] == 2, r
         assert all(seen["is_4bit"] for seen in r["list_seen"]), r
-        # Same packed bytes, same dequantization: bit-exact vs the unsharded model in forward.
         assert r["max_diff"] == 0.0, r
         assert r["grad_close"], r
         assert r["adapter_grad"], r
@@ -301,7 +284,6 @@ def test_restore_param_class_leaves_other_tensors_alone():
     m._restore_param_class(plain, Params4bit, owner)
     assert type(plain) is Params4bit and plain.data_ptr() == ptr
     assert plain.module is owner
-    # Not a plain Parameter (a DTensor or another subclass), or no recorded class: untouched.
     sub = torch.Tensor._make_subclass(Params4bit, torch.zeros(4), False)
 
     class Other(torch.nn.Parameter):

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 3 generate(): prefill stays on flex, one-token decode steps run the non-flex path."""
+"""Gemma 3 generate(): a long prompt stays on flex, short prompts and one-token decode steps run the non-flex path."""
 
 import ast
 import inspect
@@ -19,6 +19,8 @@ from unsloth.models.vision import _NonFlexGenerate, _flex_generate_configs
 @pytest.fixture(autouse = True)
 def _no_opt_out(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FLEX_ATTENTION_GENERATE", raising = False)
+    # The prompts here are tiny: count them as long, except where a test sets the limit itself.
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", 0, raising = False)
 
 
 def _text_model(model_type = "gemma3_text", attn = "flex_attention"):
@@ -234,8 +236,7 @@ def test_opt_out(monkeypatch):
 
 
 def _scope_entries(fn) -> list:
-    """`_NonFlexGenerate(...)` calls in `fn` whose first argument is `self`, by AST so extra keyword
-    arguments (flex_decode = ...) or a reflow do not hide the scope."""
+    """Matched by AST so extra keywords or a reflow don't hide the scope."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     return [
         node
@@ -339,6 +340,77 @@ def test_real_generate_prefills_on_flex_and_decodes_off_flex():
     assert model.config._attn_implementation == "flex_attention"
     model.config._attn_implementation = "sdpa"
     assert torch.equal(out, model.generate(**kw))
+
+
+@pytest.mark.parametrize("prompt_len, expected", [(20, "eager"), (21, "flex_attention")])
+def test_short_prompt_skips_flex(monkeypatch, prompt_len, expected):
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", 80, raising = False)  # two rows, two heads
+    model = _text_model()
+    with _NonFlexGenerate(model):
+        _steps(model, prompt_len = prompt_len)
+    assert model.seen == [expected, "eager", "eager"]
+    assert model.config._attn_implementation == "flex_attention"
+
+
+@pytest.mark.parametrize("read", [{"prefill_chunk_size": 6}, {"prompt_lookup_num_tokens": 3}])
+@pytest.mark.parametrize("limit, short", [(39, False), (4096, True)])
+def test_a_prompt_read_in_parts_counts_whole(monkeypatch, read, limit, short):
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", limit, raising = False)
+    model = _tiny_gemma3()
+    model.generate = types.MethodType(vision.unsloth_base_fast_generate, model)
+    model._old_generate = types.MethodType(type(model).generate, model)
+    kw = _generate_kwargs()
+    kw = dict(kw, **read, **{k: v[:1] for k, v in kw.items() if isinstance(v, torch.Tensor)})
+    if not short:
+        _skip_without_flex_prefill(model, kw)
+    seen = _record_paths(model, model.model.layers[0])
+    model.generate(**kw)
+    parts = {path for path, q_len, _ in seen if q_len > 1}
+    assert parts == {"eager" if short else "flex_attention"}
+
+
+@pytest.mark.parametrize("cache", ["static", "dynamic"])
+def test_real_generate_with_a_short_prompt_past_the_window(monkeypatch, cache):
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", 4096, raising = False)
+    model = _tiny_gemma3()
+    kw = dict(_generate_kwargs(), cache_implementation = cache)
+    seen = _record_paths(model, model.model.layers[0])
+    with _NonFlexGenerate(model):
+        out = model.generate(**kw)
+    assert seen == [("eager", 20, "Tensor")] + [("eager", 1, "Tensor")] * 4
+    assert model.config._attn_implementation == "flex_attention"
+    model.config._attn_implementation = "sdpa"
+    assert torch.equal(out, model.generate(**kw))
+
+
+def test_a_short_prompt_with_images_answers_as_on_flex(monkeypatch):
+    from transformers import Gemma3Config, Gemma3ForConditionalGeneration
+
+    torch.manual_seed(0)
+    text = _tiny_gemma3().config.to_dict()
+    config = Gemma3Config(
+        text_config = {**text, "vocab_size": 300},
+        vision_config = dict(
+            hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2,
+            image_size = 56, patch_size = 14,
+        ),
+        mm_tokens_per_image = 4, image_token_index = 299, boi_token_index = 297, eoi_token_index = 298,
+    )  # fmt: skip
+    config._attn_implementation = "flex_attention"
+    model = Gemma3ForConditionalGeneration(config).eval()
+    kw = _generate_kwargs()
+    kw["input_ids"][:, 5:9] = kw["input_ids"][:, 12:16] = 299
+    kw.update(
+        token_type_ids = (kw["input_ids"] == 299).long(), pixel_values = torch.randn(4, 3, 56, 56)
+    )
+    kw.update(output_logits = True, return_dict_in_generate = True)
+    _skip_without_flex_prefill(model, kw)
+    logits = []
+    for limit in (0, 2048):
+        monkeypatch.setattr(vision, "_SHORT_PROMPT", limit, raising = False)
+        with _NonFlexGenerate(model):
+            logits.append(torch.stack(model.generate(**kw).logits))
+    assert torch.allclose(*logits, atol = 1e-5)
 
 
 @pytest.mark.parametrize("base_patched", [False, True], ids = ["peft-only", "peft-and-base"])

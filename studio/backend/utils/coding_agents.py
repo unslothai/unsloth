@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Detects which unsloth start <agent> CLIs are on PATH so the UI can default to a runnable one"""
-
 import os
 import shutil
 import subprocess
@@ -17,9 +15,7 @@ _DEEPSEEK_HARNESS_FILE_MARKERS = (
     b"@deepseek-ai+dsh",
 )
 
-# Keep in sync with the `unsloth start <agent>` subcommands defined in
-# unsloth_cli/commands/start.py, in the order the Settings pickers list them. Each
-# entry is the executable that subcommand needs on PATH (see _EXECUTABLES).
+# Keep in sync with unsloth_cli/commands/start.py; order is the Settings picker order.
 CODING_AGENTS: tuple[str, ...] = (
     "claude",
     "codex",
@@ -33,12 +29,10 @@ CODING_AGENTS: tuple[str, ...] = (
     "antigravity",
 )
 
-# `unsloth start vscode` edits VS Code's settings; `code` is the launcher an install puts on PATH.
 _EXECUTABLES = {"vscode": "code", "antigravity": "agy"}
 
 
 def is_deepseek_harness_executable(executable: str, *, allow_execution: bool = True) -> bool:
-    """Return whether ``executable`` identifies itself as DeepSeek Harness."""
     try:
         with open(executable, "rb") as launcher:
             contents = launcher.read(256 * 1024).lower()
@@ -65,7 +59,6 @@ def is_deepseek_harness_executable(executable: str, *, allow_execution: bool = T
 
 
 def deepseek_harness_executables_on_path(path: Optional[str] = None) -> list[str]:
-    """Return every distinct ``dsh`` executable in PATH order."""
     if path is None:
         path = os.environ.get("PATH")
     if path is None:
@@ -88,7 +81,6 @@ def deepseek_harness_executables_on_path(path: Optional[str] = None) -> list[str
 
 
 def _is_on_path(agent: str) -> bool:
-    # PATH lookups can still raise; this is advisory, so a failure reads as not installed, not an error.
     try:
         executable = shutil.which(_EXECUTABLES.get(agent, agent))
         if executable is None:
@@ -109,5 +101,5 @@ def _is_on_path(agent: str) -> bool:
 
 
 def detect_installed_coding_agents() -> list[str]:
-    """Ordered as CODING_AGENTS, so the first installed entry is the preferred default."""
+    """The first installed entry is the preferred default."""
     return [agent for agent in CODING_AGENTS if _is_on_path(agent)]

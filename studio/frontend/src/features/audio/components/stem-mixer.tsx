@@ -44,7 +44,8 @@ import {
 } from "./clips-card";
 import { WaveformBars } from "./waveform";
 import { formatSeconds } from "./waveform-peaks";
-import { ArrowUpIcon, PlayIcon } from "lucide-react";
+import { ArrowUpIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SEEK_STEP_SECONDS = 5;
 

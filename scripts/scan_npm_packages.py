@@ -175,7 +175,7 @@ class PackageEntry:
 # ─────────────────────────────────────────────────────────────────────
 # Keep IOC patterns short and factual: speculative patterns dull the signal.
 KNOWN_IOC_STRINGS: dict[str, tuple[str, str]] = {
-    # Shai-Hulud TanStack wave (2026-05-11, GHSA-g7cv-rxg3-hmpx).
+    # Shai-Hulud TanStack wave (2026-05-11).
     "router_init.js": (HIGH, "filename associated with TanStack worm"),
     "tanstack_runner.js": (HIGH, "filename associated with TanStack worm"),
     "router_runtime.js": (HIGH, "filename associated with TanStack worm"),
@@ -218,7 +218,7 @@ KNOWN_IOC_STRINGS: dict[str, tuple[str, str]] = {
 # Confirmed malicious versions; matched at the lockfile walk, so no tarball is fetched.
 # Keep in sync with scripts/lockfile_supply_chain_audit.py.
 BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
-    # GHSA-g7cv-rxg3-hmpx -- TanStack May-11 2026 (84 versions).
+    # TanStack May-11 2026 (84 versions).
     "@tanstack/arktype-adapter": {"1.166.12", "1.166.15"},
     "@tanstack/eslint-plugin-router": {"1.161.9", "1.161.12"},
     "@tanstack/eslint-plugin-start": {"0.0.4", "0.0.7"},

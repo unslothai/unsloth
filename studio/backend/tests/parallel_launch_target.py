@@ -1,12 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training-worker stand-in for test_parallel_launch.py: gloo group, one sync_stop per step."""
+"""Training-worker stand-in for test_parallel_launch.py (gloo group)."""
 
 import json
 import os
 import queue
 import time
+
+
+def _core_row_sharded_embedding_requested():
+    """Load from the file: importing the package runs import-time patching."""
+    import importlib.util
+
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "unsloth", "models", "fsdp2_row_embedding.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "_core_fsdp2_row_embedding", os.path.abspath(path)
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.row_sharded_embedding_requested()
 
 
 def train(event_queue, stop_queue, config):
@@ -31,6 +46,7 @@ def train(event_queue, stop_queue, config):
             "UNSLOTH_STUDIO_TEST_NOT_ALLOWED",
         )
     }
+    info["core_row_sharded_embedding"] = _core_row_sharded_embedding_requested()
     from core.training import worker
 
     info["data_parallel_world_size"] = worker._data_parallel_world_size()
