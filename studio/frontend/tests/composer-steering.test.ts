@@ -1679,13 +1679,19 @@ for (const [how, read] of [
   ["reads as nothing", async () => []],
 ] as const) {
   test(`a file that ${how} for the queue goes back to the composer with its message`, async () => {
-    const { w, draft, notes, start, submit } = await composerWith("image", new File(["pixels"], "cat.jpg"), read);
+    const { w, draft, notes, start, submit, replyEnds } = await composerWith("image", new File(["pixels"], "cat.jpg"), read);
     submit(true, "queue");
     start(["And this?"], true);
     await settle();
     assert.deepEqual([draft.text, draft.attachments.length], ["What is this?", 1]);
-    assert.deepEqual(w.run().items.map(({ prompt }) => prompt), ["And this?"]);
     assert.deepEqual(notes, ["Message was not queued"]);
+    const run = w.run();
+    assert.deepEqual(run.items.map(({ prompt }) => prompt), ["And this?"]);
+    replyEnds();
+    await w.dispatchQueuedPrompt(run, run.items[0]);
+    assert.deepEqual([w.isPromptQueueRunReadyToDispatch(run), w.appended], [false, []], "what follows it waits for Resume");
+    w.resumePromptQueueRun(["chat"]);
+    assert.equal(w.isPromptQueueRunReadyToDispatch(run), true);
   });
 }
 
@@ -1761,7 +1767,19 @@ for (const ending of ["finished", "stopped", "failed"] as const) {
   });
 }
 
-test("a photo whose read a reload cut short comes back to the composer, not as an empty queued prompt", async () => {
+test("a file that fails to read behind another queued prompt does not hold that one", async () => {
+  const { w, start, submit, replyEnds } = await composerWith("image", new File(["pixels"], "cat.jpg"), async () => []);
+  start(["First"], true);
+  submit(true, "queue");
+  start(["And this?"], true);
+  await settle();
+  const run = w.run();
+  assert.deepEqual(run.items.map(({ prompt, held }) => [prompt, Boolean(held)]), [["First", false], ["And this?", true]]);
+  replyEnds();
+  assert.equal(w.isPromptQueueRunReadyToDispatch(run), true);
+});
+
+test("photos whose read a reload cut short come back to the composer in order, not as empty queued prompts", async () => {
   let effect: ts.Node | undefined;
   (function visit(node: ts.Node) {
     if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect" && node.getText(source).includes("claimPromptQueue(")) {
@@ -1773,9 +1791,10 @@ test("a photo whose read a reload cut short comes back to the composer, not as a
   const { outputText } = ts.transpileModule(`return (${effect.getText(source)});`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   });
-  const file = new File(["pixels"], "cat.jpg");
+  const [file, second] = [new File(["pixels"], "cat.jpg"), new File(["pixels"], "dog.jpg")];
   const saved = [
     { prompt: "What is this?", attachments: [{ content: [] }], attachmentFiles: [file] },
+    { prompt: "And that?", attachments: [{ content: [] }], attachmentFiles: [second] },
     { prompt: "And this?", attachments: [{ content: [{ type: "image" }] }], attachmentFiles: [file] },
   ];
   const back: unknown[] = [];
@@ -1795,7 +1814,7 @@ test("a photo whose read a reload cut short comes back to the composer, not as a
   };
   new Function(...Object.keys(deps), outputText)(...Object.values(deps))();
   await settle();
-  assert.deepEqual(back, [{ text: "What is this?", attachments: [{ file }] }]);
+  assert.deepEqual(back, [{ text: "What is this?\n\nAnd that?", attachments: [{ file }, { file: second }] }]);
   assert.deepEqual(queued.map(({ prompt }) => prompt), ["And this?"]);
 });
 

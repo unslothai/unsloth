@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { strFromU8, strToU8 } from "fflate";
+import { readChatImageDataURL } from "../image-normalize.ts";
 import { dropSavedPromptQueueMarks } from "../stores/prompt-queue-ui-store.ts";
 import {
   cachedTextAttachment,
@@ -143,7 +144,9 @@ function serializeItem(threadId: string, item: QueueItem, inline: boolean) {
   }
   if (attachmentFiles?.length) {
     itemsInFileStore.add(id);
-    const content = new File([JSON.stringify(attachments)], "attachments.json", { lastModified: 0 });
+    // An image's content is its file again, a third larger.
+    const withoutImages = JSON.stringify(attachments, (key, value) => (key === "image" ? undefined : value));
+    const content = new File([withoutImages], "attachments.json", { lastModified: 0 });
     void keepDraftFiles(fileKey(id), [...attachmentFiles, content]).then(() => {
       // Another tab deleted the chat before this write landed.
       if (isPromptQueueTakenOver(threadId)) dropStoredFiles([id]);
@@ -186,6 +189,11 @@ async function loadStoredFiles(keys: readonly string[]) {
     try {
       const attachments = JSON.parse((await files.pop()?.text()) ?? "");
       if (attachments.length === files.length) {
+        for (const [index, { content }] of attachments.entries()) {
+          for (const part of content ?? []) {
+            if (part.type === "image") part.image = await readChatImageDataURL(files[index]);
+          }
+        }
         loaded.set(id, { prompt: "", attachments, attachmentFiles: files });
       }
     } catch {

@@ -1771,7 +1771,11 @@ async function readQueuedPromptFiles(item: PromptQueueItem) {
   try {
     item.attachments = await item.read();
   } catch (error) {
-    if (removePromptQueueItem(item.id)) item.unsent?.(item.editDraft || item.prompt, error);
+    const match = findPromptQueueRunByItemId(item.id);
+    if (!match) return;
+    for (const later of match.run.items.slice(match.itemIndex + 1)) later.held = true;
+    removePromptQueueItem(item.id);
+    item.unsent?.(item.editDraft || item.prompt, error);
     return;
   }
   syncPromptQueueUI();
@@ -6334,8 +6338,12 @@ const Composer: FC<{
           });
         }
         // Reloaded before its files were read: it was never ready to send.
-        for (const { prompt, attachmentFiles = [] } of saved.filter(queuedPromptUnread)) {
-          captureUnsent({ text: prompt, attachments: attachmentFiles.map((file) => ({ file })) })();
+        const unread = saved.filter(queuedPromptUnread);
+        if (unread.length > 0) {
+          captureUnsent({
+            text: unread.flatMap(({ prompt }) => prompt || []).join("\n\n"),
+            attachments: unread.flatMap(({ attachmentFiles = [] }) => attachmentFiles.map((file) => ({ file }))),
+          })();
         }
         const prompts = saved.filter((item) => queuedPromptHasContent(item) && !queuedPromptUnread(item));
         if (prompts.length > 0) {
