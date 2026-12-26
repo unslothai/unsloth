@@ -19,8 +19,10 @@ ROW_KINDS = ["row", "torchao_row"]
 def no_fp8_kernels(monkeypatch):
     # The FP8 backward asks for a Triton kernel unless the card cannot run it.
     from unsloth.kernels import fp8
+
     monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *_a, **_k: True)
-    monkeypatch.setattr(U, "_FP8_ADD_MIN_WORK", 0)  # these layers are small
+    monkeypatch.setattr(fp8, "_FP8_ADD_MIN_WORK", 0)  # these layers are small
+    monkeypatch.setattr(fp8, "_FP8_ADD_MIN_WIDTH", 0)
 
 
 def _quantize(w, kind):
@@ -172,10 +174,31 @@ def test_decoding_and_short_batches_keep_the_old_order(monkeypatch):
     monkeypatch.setattr(
         U, "fp8_linear_add", lambda X, *rest: calls.append(X.shape[0]) or real(X, *rest)
     )
-    monkeypatch.setattr(U, "_FP8_ADD_MIN_WORK", 65 * N * K)
-    for rows in (1, 17, 64, 65):
-        U.matmul_lora(x[0, :rows], W, state, A, B, 1.0, use_global_buffer = False)
-    assert calls == [65]
+    from unsloth.kernels import fp8
+
+    def rows_that_sum_once():
+        calls.clear()
+        for rows in (1, 17, 64, 65):
+            U.matmul_lora(x[0, :rows], W, state, A, B, 1.0, use_global_buffer = False)
+        return list(calls)
+
+    monkeypatch.setattr(fp8, "_FP8_ADD_MIN_WORK", 65 * N * K)
+    assert rows_that_sum_once() == [65]
+    monkeypatch.setattr(fp8, "_FP8_ADD_MIN_WIDTH", K + 1)
+    assert rows_that_sum_once() == []
+
+
+def test_a_compiled_step_asks_for_no_other_row_count(monkeypatch):
+    from unsloth.kernels import fp8
+
+    asked = []
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    monkeypatch.setattr(fp8, "_fp8_dequant_max_rows", lambda *_: asked.append(1) or 32)
+    x = torch.empty(33, K)
+    assert fp8._fp8_add_pays(x, N, K) and not asked
+    on_gpu = type("OnGpu", (torch.Tensor,), {"is_cuda": True})
+    assert fp8._fp8_add_pays(x.as_subclass(on_gpu), N, K)
+    assert not fp8._fp8_add_pays(x[:32].as_subclass(on_gpu), N, K) and len(asked) == 2
 
 
 @pytest.mark.parametrize("kind", ROW_KINDS)
@@ -221,8 +244,11 @@ def test_the_compiled_fp8_product_adds_the_lora_before_the_rounding(monkeypatch)
 )
 @pytest.mark.parametrize("compiled", [False, True])
 def test_on_a_gpu_the_small_lora_is_kept(compiled, monkeypatch):
+    from unsloth.kernels import fp8
+
     monkeypatch.undo()  # the real kernels
-    monkeypatch.setattr(U, "_FP8_ADD_MIN_WORK", 0)
+    monkeypatch.setattr(fp8, "_FP8_ADD_MIN_WORK", 0)
+    monkeypatch.setattr(fp8, "_FP8_ADD_MIN_WIDTH", 0)
     codes, scale, dense = _base("row")
     x, _, A, B = (t.detach().cuda() for t in _tensors(dense))
     codes, scale = codes.cuda(), scale.cuda()

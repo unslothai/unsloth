@@ -3242,9 +3242,19 @@ def _fp8_row_add_kernel_ok(X, weight):
     return backend != "tensorwise" or _fp8_tensorwise_wins(X.shape[0], N * K)
 
 
-# Smallest product (rows x out x in) where base and LoRA in one sum are never slower than one after the other
-# (RTX 5060 Ti, 1 to 4096 rows). A compiled step always sums once: a check of the row count would recompile it.
+# Where base and LoRA in one sum are never slower than one after the other (RTX 5060 Ti, 1 to 8192 rows): layers with
+# at least this many inputs and, outside a compiled step, products (rows x out x in) of at least this size.
+_FP8_ADD_MIN_WIDTH = 2048
 _FP8_ADD_MIN_WORK = 8_000_000_000
+
+
+def _fp8_add_pays(X, N, K):
+    if K < _FP8_ADD_MIN_WIDTH:
+        return False
+    if not torch.compiler.is_compiling():
+        return X.shape[0] * N * K >= _FP8_ADD_MIN_WORK
+    # The one row count the row-wise linear asks for as well: another one would compile the step once more.
+    return not X.is_cuda or X.shape[0] > _fp8_dequant_max_rows(X.device, N * K)
 
 
 def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
