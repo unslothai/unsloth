@@ -131,3 +131,105 @@ def test_other_tokenizer_pushes_still_upload(hub, repo, private):
     tokenizer = _patched(_Pushes)
     tokenizer.push_to_hub(repo, private = private)
     assert tokenizer.uploads == [repo]
+
+
+def test_a_404_for_an_unresolved_name_is_reported(monkeypatch, capsys):
+    """whoami failed, so the Hub was asked about `public` and not `me/public`."""
+
+    def not_found(self, repo_id, **kwargs):
+        raise RepositoryNotFoundError("404", response = SimpleNamespace(headers = {}, request = None))
+
+    def rate_limited(token = None):
+        raise RuntimeError("429")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", not_found)
+    monkeypatch.setattr(huggingface_hub, "whoami", rate_limited)
+    model = _patched(_Model)
+    model.save_pretrained("public", push_to_hub = True, private = True)
+    assert model.uploads == ["public"]
+    assert "Could not confirm the visibility of public" in capsys.readouterr().out
+
+
+@pytest.fixture
+def processor(monkeypatch):
+    """A real processor whose Hub calls are recorded."""
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, ProcessorMixin, processing_utils
+
+    class _Processor(ProcessorMixin):
+        attributes = ["tokenizer"]
+        tokenizer_class = "PreTrainedTokenizerFast"
+
+        def __init__(
+            self,
+            tokenizer = None,
+            chat_template = None,
+        ):
+            super().__init__(tokenizer, chat_template = chat_template)
+
+    uploads = []
+    monkeypatch.setattr(
+        _Processor, "_create_repo", lambda self, repo_id, **kwargs: repo_id, raising = False
+    )
+    monkeypatch.setattr(
+        processing_utils,
+        "create_repo",
+        lambda repo_id, **kwargs: SimpleNamespace(repo_id = repo_id),
+        raising = False,
+    )
+    monkeypatch.setattr(
+        _Processor,
+        "_upload_modified_files",
+        lambda self, folder, repo_id, *args, **kwargs: uploads.append(repo_id),
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1}, unk_token = "[UNK]"))
+    )
+    processor = S.patch_saving_functions(S.patch_saving_functions(_Processor(tokenizer)))
+    return processor, uploads
+
+
+def test_a_private_processor_save_into_a_public_repo_is_refused(hub, processor, tmp_path):
+    processor, uploads = processor
+    with pytest.raises(RuntimeError, match = "already exists and is public"):
+        processor.save_pretrained(
+            str(tmp_path / "out"), push_to_hub = True, repo_id = PUBLIC, private = True
+        )
+    assert uploads == []
+
+
+@pytest.mark.parametrize(
+    "repo, private", [(PUBLIC, None), (PUBLIC, False), (PRIVATE, True), (MISSING, True)]
+)
+def test_other_processor_saves_still_upload(hub, processor, tmp_path, repo, private):
+    processor, uploads = processor
+    processor.save_pretrained(
+        str(tmp_path / "out"), push_to_hub = True, repo_id = repo, private = private
+    )
+    assert uploads == [repo]
+
+
+def test_a_patched_processor_saves_the_same_files(processor, tmp_path):
+    import copy
+
+    processor, uploads = processor
+    processor.save_pretrained(str(tmp_path / "patched"))
+    type(processor).save_pretrained(processor, str(tmp_path / "plain"))
+    files = {path.name: path.read_bytes() for path in (tmp_path / "plain").iterdir()}
+    assert files
+    assert {path.name: path.read_bytes() for path in (tmp_path / "patched").iterdir()} == files
+    clone = copy.deepcopy(processor)
+    assert clone.save_pretrained.__self__ is clone
+    assert uploads == []
+
+
+def test_patching_again_after_the_tensor_parallel_wrapper_does_not_recurse(processor, tmp_path):
+    from unsloth.models.tp_replica import mark_world_save
+
+    processor, uploads = processor
+    S.patch_saving_functions(mark_world_save(processor))
+    assert (
+        processor.__dict__["_unsloth_tp_inner_save"].__name__ == "unsloth_processor_save_pretrained"
+    )
+    processor.__dict__["_unsloth_tp_inner_save"](str(tmp_path / "out"))
+    assert (tmp_path / "out").is_dir() and uploads == []

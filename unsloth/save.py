@@ -3855,9 +3855,10 @@ def _refuse_private_push_to_public_repo(
         if api is None:
             api = HfApi(token = token)
         is_private = getattr(api.repo_info(repo_id = repo_id, repo_type = "model"), "private", None)
-    except RepositoryNotFoundError:
-        return  # a public repo is always found
     except Exception as exc:
+        # A bare name was never resolved to its owner, so its 404 proves nothing.
+        if isinstance(exc, RepositoryNotFoundError) and "/" in str(repo_id):
+            return
         print(f"Unsloth: Could not confirm the visibility of {repo_id} ({exc}); continuing.")
         return
     if is_private is False:
@@ -11853,6 +11854,13 @@ class _TokenizerBoundMethod:
         return type(self)(self.__func__, copy.deepcopy(self.__self__, memo), self._unsloth_name)
 
 
+def unsloth_processor_save_pretrained(self, *args, **kwargs):
+    original = self.original_save_pretrained
+    if kwargs.get("private"):
+        _refuse_private_save_push(original, args, kwargs)
+    return original(*args, **kwargs)
+
+
 def _bind_saving_method(func, obj, name):
     import types
     if isinstance(obj, (PreTrainedTokenizerBase, ProcessorMixin)):
@@ -12069,8 +12077,22 @@ def patch_saving_functions(model, vision = False):
             model.save_pretrained = _bind_saving_method(
                 unsloth_tokenizer_save_pretrained, model, "save_pretrained"
             )
+    elif (
+        isinstance(model, ProcessorMixin)
+        # tp_replica's wrapper already holds this one: wrapping it again would recurse.
+        and getattr(model.save_pretrained, "__name__", "")
+        not in ("unsloth_processor_save_pretrained", "unsloth_tp_world_save_pretrained")
+    ):
+        model.original_save_pretrained = model.save_pretrained
+        model.save_pretrained = _bind_saving_method(
+            unsloth_processor_save_pretrained, model, "save_pretrained"
+        )
+
     # Never into a tokenizer's own .tokenizer: MistralCommonBackend's is a raw mistral_common object.
-    elif getattr(model, "tokenizer", None) is not None:
+    if (
+        not isinstance(model, PreTrainedTokenizerBase)
+        and getattr(model, "tokenizer", None) is not None
+    ):
         patch_saving_functions(model.tokenizer)
 
     # A separate attribute name so a tokenizer holder that is also model-like cannot shadow the other.
