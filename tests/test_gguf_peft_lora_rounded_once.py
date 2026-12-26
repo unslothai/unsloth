@@ -115,8 +115,6 @@ def test_peft_forward_uses_it(tmp_path, monkeypatch):
     peft = pytest.importorskip("peft")
     from unsloth_zoo import compiler
 
-    if not hasattr(compiler, "_patch_lora_first"):
-        pytest.skip("this unsloth_zoo adds the LoRA after the base output")
     monkeypatch.chdir(tmp_path)
     saved = [(cls, cls.__dict__.get("forward")) for cls, _, _ in compiler.get_lora_layer_modules()]
     compiler.patch_lora_forwards({})
