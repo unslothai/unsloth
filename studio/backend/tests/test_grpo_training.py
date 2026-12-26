@@ -2347,6 +2347,44 @@ def test_grpo_uses_correct_only_when_no_other_answer_is_there():
             g.build_prompt_dataset(rows, rewards = rewards)
 
 
+def test_grpo_question_mentions_choices_without_their_labels():
+    question = "What is the units digit of the larger value?\n12\n13"
+    rows = _dataset(
+        [
+            {"question": question, "choices": ["3", "2"], "answer": "A"},
+            {"question": question, "choices": ["2", "3"], "answer": "B"},
+            {"question": question + "\n(A) 3\n(B) 2", "choices": ["3", "2"], "answer": "A"},
+        ]
+    )
+    build = _grpo_module().build_prompt_dataset
+    train, selector, answer = build(rows)
+    assert [p[-1]["content"] for p in train["prompt"]] == [
+        question + "\n\nA. 3\nB. 2",
+        question + "\n\nA. 2\nB. 3",
+        question + "\n(A) 3\n(B) 2",
+    ]
+    assert list(train["answer"]) == ["A", "B", "A"]
+    assert build(rows.select([1]), selector, answer)[0][0] == train[1]
+
+
+@pytest.mark.parametrize(
+    ("body", "answer", "suffix"),
+    [
+        ("0.5\n1.4", 0, "\n\n0. 5\n1. 4"),
+        ("0. 5\n1. 4", 0, ""),
+        ("a) 5\r\nb) 4", "A", ""),
+        ("[A] 5\n[B] 4", "A", ""),
+        ("A.5\nB.4", "A", ""),
+        ("Option A: 5\nOption B: 4", "A", ""),
+    ],
+)
+def test_grpo_distinguishes_listed_choices_from_decimals(body, answer, suffix):
+    question = "Compare.\n" + body
+    rows = _dataset([{"question": question, "choices": ["5", "4"], "answer": answer}])
+    train, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert train[0]["prompt"][-1]["content"] == question + suffix
+
+
 def test_grpo_context_mentions_choices_without_their_labels():
     row = {"context": "Gold: Paris\nSilver: Rome", "question": "Who won gold?"}
     first = {**row, "choices": ["Paris", "Rome"], "answer": "A"}
