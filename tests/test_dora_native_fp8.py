@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""LoraConfig(use_dora = True) on a native fp8 checkpoint (transformers FineGrainedFP8 / ModelOpt FP8Linear:
-float8 weight + weight_scale_inv, FbgemmFP8Linear: weight_scale). PEFT's DoRA read the raw float8 weight, so
-get_peft_model failed (or the magnitude ignored the scales). Unsloth now hands DoRA the dequantized weight."""
+"""PEFT's DoRA read the raw float8 weight of native fp8 layers, ignoring their scales."""
 
 import ast
 import os
@@ -18,8 +16,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class _FP8Linear(torch.nn.Linear):
-    """The parameter layout transformers' FP8Linear keeps: float8 weight, block `weight_scale_inv`, block_size."""
-
     def __init__(
         self,
         in_features,
@@ -87,7 +83,6 @@ def test_dora_on_native_fp8_uses_the_dequantized_weight(kw, device):
     model = _Model(**kw)
     refs = {name: getattr(model, name).dense() for name in ("q_proj", "v_proj", "k_proj")}
     model.to(device)
-    # What FastLanguageModel / FastModel.get_peft_model now run first (missing before: the raw-fp8 crash).
     patch = getattr(loader_utils, "_patch_peft_for_native_fp8", None)
     if patch is not None:
         assert patch(model)
@@ -97,7 +92,7 @@ def test_dora_on_native_fp8_uses_the_dequantized_weight(kw, device):
     for name, ref in refs.items():
         layer = getattr(peft_model.base_model.model, name)
         magnitude = layer.lora_magnitude_vector["default"].weight
-        # lora_B starts at zero, so DoRA's magnitude is the row norm of the dense base weight.
+        # lora_B starts at zero, so the magnitude is the dense base weight's row norm.
         torch.testing.assert_close(magnitude.double().cpu(), ref.norm(dim = 1), rtol = 1e-2, atol = 1e-3)
         dense = loader_utils._routed_dense_weight(layer.get_base_layer())
         torch.testing.assert_close(dense.double().cpu(), ref, rtol = 1e-2, atol = 1e-3)

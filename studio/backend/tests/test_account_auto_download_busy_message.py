@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The single-flight auto-download slot names its repo and quant only to the account that started it."""
+"""A busy auto-download slot names repo and quant only to its starter."""
 
 import asyncio
 import time

@@ -1,6 +1,4 @@
-# Builds, signs and publishes the win_arm64 wheels PyPI lacks: pyarrow (mandatory for
-# datasets) and sqlite-vec (optional, RAG). Every PE inside is Authenticode signed with
-# release-desktop.yml's procedure. Dispatch only; `publish: false` by default.
+# PyPI lacks win_arm64 wheels for pyarrow and sqlite-vec; its pandas is unsigned.
 name: Windows on ARM wheelhouse
 
 on:
@@ -420,9 +418,33 @@ jobs:
           path: wheel/*.whl
           if-no-files-found: error
 
+  fetch-pandas:
+    name: pandas win_arm64 from PyPI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Harden runner (audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/pandas_for_woa.py
+          sparse-checkout-cone-mode: false
+
+      - run: python3 .github/scripts/pandas_for_woa.py wheel
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: unsigned-pandas
+          path: wheel/*.whl
+          if-no-files-found: error
+
   sign:
     name: Sign the native binaries
-    needs: [build-pyarrow, build-sqlite-vec]
+    needs: [build-pyarrow, build-sqlite-vec, fetch-pandas]
     # x64: trusted-signing-cli's pinned digest is for the x64 binary.
     runs-on: windows-latest
     timeout-minutes: 45
@@ -448,8 +470,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           $wheels = Get-ChildItem unsigned/*.whl
           $wheels | ForEach-Object { "{0,-52} {1,8:N0} KB" -f $_.Name, ($_.Length / 1KB) }
-          # Four pyarrow (cp311-cp314) and one sqlite-vec.
-          if ($wheels.Count -ne 5) { throw "expected 5 wheels, got $($wheels.Count)" }
+          # Four pyarrow and four pandas (cp311-cp314) and one sqlite-vec.
+          if ($wheels.Count -ne 9) { throw "expected 9 wheels, got $($wheels.Count)" }
 
       # Same digest pin as release-desktop.yml; bump URL and digest together.
       - name: Install trusted-signing-cli
@@ -621,7 +643,7 @@ jobs:
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Windows on ARM wheelhouse" \
-              --notes "Signed win_arm64 wheels for the native Windows on ARM installer: pyarrow (cp311-cp314) and sqlite-vec. Neither publishes a win_arm64 wheel on PyPI. The native binaries inside each wheel are Authenticode signed through Azure Trusted Signing; SHA256SUMS lists the digest of every wheel as published."
+              --notes "Signed win_arm64 wheels for the native Windows on ARM installer: pyarrow (cp311-cp314) and sqlite-vec, which publish no win_arm64 wheel on PyPI, and pandas (cp311-cp314), whose PyPI files are not signed. The native binaries inside each wheel are Authenticode signed through Azure Trusted Signing; SHA256SUMS lists the digest of every wheel as published."
           fi
           # --clobber: a rolling wheelhouse; rebuilt wheels replace their predecessors.
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \

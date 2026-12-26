@@ -13,7 +13,7 @@ export function toggleEditorPreviewTab(): void {
   state.openInternal("editor");
 }
 
-// The page shown now, not openKey: the tab may have navigated away.
+// Not openKey: the tab may have moved.
 export function isEditorPreviewTab(tab: BrowserTab): boolean {
   const entry = currentEntry(tab);
   return entry.kind === "internal" && entry.page === "editor";

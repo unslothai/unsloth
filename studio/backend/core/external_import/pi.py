@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pi coding agent: ``$PI_CODING_AGENT_DIR/sessions/**/<ts>_<id>.jsonl``.
-Files keep abandoned branches; the active one runs from the last entry up its parentId chain."""
+"""Active branch: last entry up its parentId chain."""
 
 from __future__ import annotations
 
@@ -15,6 +14,7 @@ from core.external_import import (
     SourceProject,
     Transcript,
     clean_text,
+    file_stamp,
     file_times_ms,
     folder_projects,
     iso_ms,
@@ -71,9 +71,7 @@ def _active_branch(entries: list[dict]) -> list[dict]:
 
 
 def _forks(entries: list[dict], branch: list[dict]) -> list[int]:
-    """Indexes of the branch's entries that have a sibling: /tree appends a new branch in place.
-    The deepest names the revision; the ledger re-bases at the shallowest, since turns past it may
-    never have been imported."""
+    """Deepest fork names the revision; re-base at the shallowest to miss no turns."""
     children: dict = {}
     for entry in entries:
         if entry.get("id"):
@@ -213,5 +211,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
     session_key = lambda path: path.stem.rsplit("_", 1)[-1],
 )

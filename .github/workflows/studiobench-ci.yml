@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Gates on STRUCTURE, never timing (a shared runner cannot resolve the effects): selftests, plus a
-# real session with --assert-liveness, since actions that never fire still exit 0.
+# Gates on structure, never timing: a shared runner cannot resolve the effects.
 
 name: studiobench CI
 
@@ -10,7 +9,6 @@ on:
   pull_request:
     paths:
       - 'tests/studio/studiobench/**'
-      # Reached by the installers this workflow triggers on.
       - 'studio/nvidia_probe.py'
       - 'studio/setup.sh'
       - 'studio/prebuilt_core.py'
@@ -21,12 +19,11 @@ on:
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
-      # The harness drives the shipped frontend through the real backend.
       - 'studio/frontend/**'
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this workflow drives.
       - '!studio/backend/tests/**'
       - 'install.sh'
       - 'pyproject.toml'
@@ -48,15 +45,14 @@ on:
       - 'studio/install_*.py'
       - 'studio/node_prebuilt_pins.json'
       - '.github/workflows/studiobench-ci.yml'
-      # Liveness boots this checkout's CLI; selftests load tests/conftest.py and tests/_shared.
       - 'unsloth_cli/*.py'
       - 'unsloth_cli/commands/*.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
       - 'studio/frontend/**'
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this workflow drives.
       - '!studio/backend/tests/**'
       - 'install.sh'
       - 'pyproject.toml'
@@ -71,8 +67,6 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Per workflow, ref and event: a merge burst runs the executing commit plus the tip.
-  # Matches studio-backend-ci.yml, for the reasons documented there.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -84,7 +78,6 @@ jobs:
     name: Selftests, lint and the single-file build
     runs-on: ubuntu-latest
     env:
-      # A release published mid-run puts an update card over the controls the scripts click.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
     timeout-minutes: 15
     steps:
@@ -106,7 +99,6 @@ jobs:
       - name: Lint
         run: python -m ruff check tests/studio/studiobench
 
-      # Heavy imports are lazy so --doctor survives a bare machine.
       - name: Doctor reports rather than crashes
         run: python -m tests.studio.studiobench --doctor
 
@@ -122,11 +114,7 @@ jobs:
     timeout-minutes: 30
     env:
       STUDIO_PORT: '18902'
-      # The llama.cpp prebuilt this job installs can be one release behind by the time the session runs
-      # (a release published mid-job), and Studio then puts an "update available" card in the bottom-right
-      # overlay rail, over the controls the scene clicks. Seen on #13986 and #14000: both installed b11669 a
-      # minute before b11681 was published and timed out on a click the card intercepted. The session
-      # measures chat, not update UI, so update checks stay off.
+      # An "update available" card would cover controls the session clicks.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -164,15 +152,14 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-c-v2
 
-      # Chromium only: the tracing and CDP instruments exist only there. No --with-deps: it
-      # runs its own unbounded `apt-get update`; download and apt are separate retries.
+      # No --with-deps: it runs its own unbounded `apt-get update`.
       - name: Install the Chromium engine
         id: pw-install
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '300'
-          # apt's internal retries are invisible and charged to our budget; the helper retries.
+          # The helper retries; apt's internal retries would use up our time budget.
           APT_ACQUIRE_RETRIES: '0'
         run: |
           if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
@@ -180,7 +167,6 @@ jobs:
               python -m playwright install chromium
           fi
 
-          # Probe whether the system libraries are actually missing before running apt.
           probe() {
             python - <<'PY'
           import sys
@@ -206,7 +192,7 @@ jobs:
           fi
 
       - name: Save the Playwright browser cache
-        # Main only, and only after a successful install: the key is immutable.
+        # The cache key is immutable, so save only after a successful install.
         if: >-
           always() && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/upstream-main' && github.repository != 'unslothai/unsloth'))
           && steps.pw-cache.outputs.cache-hit != 'true'
@@ -217,7 +203,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.os }}-${{ steps.pw.outputs.version }}-c-v2
 
-      # No --api-only: studiobench drives the real SPA. No model needed.
+      # No --api-only: studiobench drives the real SPA.
       - name: Boot Unsloth
         run: |
           bash .github/scripts/boot-studio-api-only.sh \
@@ -226,8 +212,7 @@ jobs:
       - name: Wait for health
         run: bash .github/scripts/wait-for-health.sh --port "$STUDIO_PORT" --log logs/studio.log
 
-      # Pass the bootstrap password: attached studiobench cannot find the home. 100K is the smallest
-      # rung where all but image_upload run. --windowed-arm mounts only rows near the reader.
+      # 100K is the smallest rung where every action except image_upload runs.
       - name: Run a real-path session
         run: |
           python -m tests.studio.studiobench \
@@ -238,8 +223,7 @@ jobs:
             --engine chromium \
             --out outputs/studiobench-ci
 
-      # Gate: scheduled actions need ran=true and expect_ok; an empty payload fails. image_upload is
-      # excused (no model; its control is unmounted). --allow-slot-misses 2 for slow runners.
+      # image_upload is excused: no model, so its control is unmounted.
       - name: Every scheduled action ran
         run: |
           python -m tests.studio.studiobench \
@@ -247,7 +231,6 @@ jobs:
             --allow-not-run image_upload \
             --allow-slot-misses 2
 
-      # Run --report, the documented path, which exits non-zero on an unscorable payload.
       - name: The payload renders as a report
         run: |
           python -m tests.studio.studiobench \
@@ -259,7 +242,6 @@ jobs:
         if: always()
         run: kill "${STUDIO_PID:-0}" 2>/dev/null || true
 
-      # The payload records each action's reason for not running.
       - name: Upload the payload and the Unsloth log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

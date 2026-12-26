@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* Upstream 0.5.10's tapMemo, tapRef and tapConst without the reducer they never use; commit, rollback and strict-mode double calls match upstream. */
+/* Upstream 0.5.10 tapMemo/tapRef/tapConst without the unused reducer */
 
 import { isDevelopment } from "../../node_modules/@assistant-ui/tap/dist/core/helpers/env.js";
 import { getCurrentResourceFiber } from "../../node_modules/@assistant-ui/tap/dist/core/helpers/execution-context.js";
@@ -12,7 +12,7 @@ import { tapHook } from "../../node_modules/@assistant-ui/tap/dist/hooks/utils/t
 
 type Memoized = { value: unknown; deps: readonly unknown[] };
 
-/** Shared by every cell: these hooks never queue an update, and root.js only clears the queue. */
+/** Shared: these hooks never queue updates. */
 const NO_UPDATES: ReadonlySet<never> & { clear: () => void } = new Set<never>();
 
 class Cell {
@@ -41,7 +41,6 @@ export function tapMemo<T>(fn: () => T, deps: readonly unknown[]): T {
   return value;
 }
 
-/** Upstream also takes the dependency list its lint rule wants, and ignores it too. */
 export const tapConst = (<T>(getValue: T | (() => T)): T => {
   const cell = tapHook("reducer", (() => {
     if (typeof getValue !== "function") return new Cell(getValue);

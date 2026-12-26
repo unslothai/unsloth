@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Whether the native desktop window is fullscreen; the custom titlebar hides while it is.
 let fullscreen = false;
 const listeners = new Set<() => void>();
 
@@ -22,7 +21,6 @@ export function subscribeDesktopFullscreen(listener: () => void): () => void {
   };
 }
 
-/** Re-read the native state; the window manager can change it without us (e.g. its own shortcut). */
 export async function refreshDesktopFullscreen(): Promise<void> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   publish(await getCurrentWindow().isFullscreen());
@@ -31,9 +29,7 @@ export async function refreshDesktopFullscreen(): Promise<void> {
 let changing = false;
 const RESIZE_SETTLE_MS = 250;
 
-/** Enter or leave fullscreen; `next` omitted toggles. A call during a transition is dropped. */
 export async function setDesktopFullscreen(next?: boolean): Promise<void> {
-  // A second request while the native window is transitioning must not race the first.
   if (changing) return;
   changing = true;
   try {
@@ -41,16 +37,13 @@ export async function setDesktopFullscreen(next?: boolean): Promise<void> {
     const win = getCurrentWindow();
     const target = next ?? !(await win.isFullscreen());
     await win.setFullscreen(target);
-    // Some window managers apply it after the call resolves; the resize refresh corrects us then.
+    // Some window managers apply it late; a resize corrects it.
     publish(target);
   } finally {
     changing = false;
   }
 }
 
-/**
- * Toggles the desktop window on F11, not in web pages; keyTaken lets a user's own F11 binding win.
- */
 export function watchDesktopFullscreen(
   target: Window,
   keyTaken: () => boolean = () => false,
@@ -73,7 +66,7 @@ export function watchDesktopFullscreen(
       console.error("Could not toggle fullscreen", error),
     );
   });
-  // The resize can land before the window manager reports the new state, so read it once things settle.
+  // Resize can precede the new state.
   let settle: ReturnType<typeof setTimeout> | undefined;
   target.addEventListener("resize", () => {
     clearTimeout(settle);

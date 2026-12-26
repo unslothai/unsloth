@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Event-fenced prefetch of streamed offload groups, no host sync; a freed block is reused only
-after the compute that read it; bytes in flight never pass window; carry held off under slot
-ring, step graph or capture"""
+"""A freed block is reused only after the compute that read it; bytes in flight never pass the window."""
 
 from __future__ import annotations
 
@@ -14,6 +12,8 @@ import weakref
 from collections import deque
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional, Sequence
+
+from .diffusion_load_stop import raise_if_load_stopped
 
 ASYNC_PREFETCH_ENV = "UNSLOTH_DIFFUSION_ASYNC_PREFETCH"
 PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
@@ -26,9 +26,9 @@ SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
 SEED_GROUP_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_GROUP_ORDER"
 # "0": checkpoint pages a streamed member's pinned copies replaced stay mapped until their tensors die
 PIN_RELEASE_MAPPED_ENV = "UNSLOTH_DIFFUSION_PIN_RELEASE_MAPPED"
-# "0": a background pin leaves the checkpoint pages it copied in the page cache; "1": drops them on any Linux host
+# "0": a background pin keeps copied checkpoint pages in the page cache; "1": drops them on any Linux host
 PIN_DROP_PAGES_ENV = "UNSLOTH_DIFFUSION_PIN_DROP_PAGES"
-# Groups carried while the last streamed block still runs (see GroupPrefetcher._carry).
+# Groups carried while the last streamed block still runs.
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
 MAX_PREFETCH_DEPTH = 8
@@ -89,9 +89,7 @@ def pin_release_mapped_needed(
     budget_mib: Optional[int],
     reserve_bytes: int = 0,
 ) -> bool:
-    """Release only where the host could not also hold the mapped source beside ``need`` pinned bytes: unmapping
-    costs the load ~2% (page table teardown beside the pin copies), and on a host with room the kernel never needs
-    those pages back. Unknown budget releases; ``UNSLOTH_DIFFUSION_PIN_RELEASE_MAPPED=1`` always releases."""
+    """Unmapping slows the load, so by default release only when the host may lack room beside the pins."""
     if (os.environ.get(PIN_RELEASE_MAPPED_ENV) or "").strip().lower() in (
         "1",
         "on",
@@ -107,8 +105,7 @@ def pin_release_mapped_needed(
 
 
 def _cpu_leaves(module: Any) -> list:
-    """Views of the pageable host tensors of ``module`` a pin copies (inner tensors of wrapper subclasses): detached,
-    so they still name the old storage after a pin repoints the parameter."""
+    """Detached views still name the old storage after a pin repoints the parameter."""
     from .diffusion_pinned_arena import _plain_leaves
 
     out = []
@@ -120,12 +117,6 @@ def _cpu_leaves(module: Any) -> list:
 
 
 class _MappedSourceReleaser:
-    """Unmaps, off the load thread, the clean checkpoint pages behind sources a pinned member no longer points at.
-
-    The caller only reads /proc/self/maps once and filters each member's sources to file-backed ones the module dropped;
-    one worker thread reads /proc/self/smaps (once, on the first file-backed source) and runs the madvise calls while the
-    next members pin. ``finish()`` waits for it and returns the bytes released."""
-
     def __init__(self, files: list):
         import bisect
 
@@ -184,12 +175,7 @@ class _MappedSourceReleaser:
 
 
 def mapped_source_releaser() -> Optional[_MappedSourceReleaser]:
-    """A ``_MappedSourceReleaser``, or None (off, not Linux, no file mapping).
-
-    A pin copies each weight out of its safetensors mmap view, and the views stay mapped while anything still holds
-    them, so pins plus the hot mapped source peak at twice the pinned bytes under a memory limit (MiniMax-H3-Image on a
-    50.7 GiB container: 31.4 GiB pinned beside 17.2 GiB still mapped, then 2 GiB swapped). MADV_DONTNEED on a clean file
-    mapping only drops the page table entries: a later read faults the same bytes back from the file."""
+    """MADV_DONTNEED on a clean file mapping is safe: a later read faults the same bytes back from the file."""
     import sys
 
     if not pin_release_mapped_enabled() or not sys.platform.startswith("linux"):
@@ -203,7 +189,6 @@ def mapped_source_releaser() -> Optional[_MappedSourceReleaser]:
 
 
 def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
-    """Whether a pin of ``need`` bytes drops its copied checkpoint pages: by default only where the cache can't hold the unread sources beside the pins."""
     import sys
 
     raw = (os.environ.get(PIN_DROP_PAGES_ENV) or "").strip().lower()
@@ -219,10 +204,7 @@ def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
 
 
 class _SourcePageDropper:
-    """Unmaps (MADV_DONTNEED) then drops (POSIX_FADV_DONTNEED) copied sources' pages on a clean file mapping, rounded
-    inward to the run of byte-contiguous copied tensors, so a page holding an uncopied byte stays (neither its
-    neighbour's read nor a copy-on-write page written after the smaps snapshot is lost); a folio straddling two copied
-    tensors leaves once both are copied."""
+    """Ranges round inward: a page holding an uncopied byte must stay, or copy-on-write data may be lost."""
 
     _FOLIO_SLACK = 2 << 20
 
@@ -268,7 +250,7 @@ class _SourcePageDropper:
         for i, ranges in spans.items():
             start, map_end, offset, path = self._mappings[i]
             old = self._dropped.get(i, [])
-            # a tied source copied for a second group was already dropped: neither advised nor counted again
+            # a tied source copied for a second group was already dropped
             new = [r for r in ranges if not _span_covers(old, r)]
             if not new:
                 continue
@@ -375,7 +357,6 @@ def prefetch_depth() -> int:
 
 
 def prefetch_depth_override() -> Optional[int]:
-    """The depth ``UNSLOTH_DIFFUSION_PREFETCH_DEPTH`` pins (clamped), or None when unset or unparsable."""
     raw = (os.environ.get(PREFETCH_DEPTH_ENV) or "").strip()
     if not raw:
         return None
@@ -392,11 +373,7 @@ def tight_prefetch_depth(
     largest_group_mib: int,
     planned_depth: Optional[int] = None,
 ) -> int:
-    """Groups to copy ahead for one request. ``required_mib`` is the request's admission need with ONE group copied
-    ahead (the placement floor prices the running group plus one, diffusers' own footprint); every further group of
-    depth adds ``largest_group_mib`` in flight. The deepest depth up to ``planned_depth`` (default ``prefetch_depth``)
-    whose need fits ``available_mib``; 1 when even that does not (memory-tight: the budget cannot hold a second group
-    ahead beside the plan's margin). An ``UNSLOTH_DIFFUSION_PREFETCH_DEPTH`` override always wins."""
+    """required_mib already includes one group copied ahead; each further group adds largest_group_mib."""
     override = prefetch_depth_override()
     if override is not None:
         return override
@@ -411,7 +388,6 @@ def tight_prefetch_depth(
 
 
 def module_prefetchers(module: Any) -> list:
-    """The ``GroupPrefetcher`` objects driving ``module``'s offload groups (installed or block-streamer), once each."""
     found: dict = {}
     pf = getattr(module, PREFETCHER_ATTR, None) if module is not None else None
     if pf is not None:
@@ -429,7 +405,6 @@ def module_prefetchers(module: Any) -> list:
 
 
 def streamed_group_mib(prefetchers: Sequence[Any]) -> int:
-    """MiB of the largest group the prefetchers still stream (resident groups never fill the window)."""
     largest = 0
     for pf in prefetchers:
         for group in getattr(pf, "groups", ()) or ():
@@ -440,9 +415,7 @@ def streamed_group_mib(prefetchers: Sequence[Any]) -> int:
 
 
 def set_request_prefetch_depth(prefetchers: Sequence[Any], depth: int) -> int:
-    """Run the next forwards ``depth`` groups ahead (never deeper than each prefetcher was built for), the window
-    shrunk by the groups dropped; restores the built depth when ``depth`` reaches it. A prefetcher replaying through
-    fixed slots (CUDA graphs) keeps its ring. Returns how many prefetchers changed."""
+    """Never deeper than built; a prefetcher replaying through fixed slots (CUDA graphs) keeps its ring."""
     changed = 0
     for pf in prefetchers:
         if getattr(pf, "slot_of", None):
@@ -467,7 +440,7 @@ def _go() -> Any:
 
 
 def _group_tensors(group: Any) -> list:
-    """The tensors diffusers' stream onload moves, in its order (module params, module buffers, then the group's)."""
+    """In the order diffusers' stream onload moves them: module params, module buffers, then the group's."""
     out: list = []
     seen: set = set()
     for module in getattr(group, "modules", None) or ():
@@ -492,9 +465,7 @@ _GENERIC_TO_COPY_DROPS_NON_BLOCKING: dict = {}
 
 
 def _generic_to_copy_drops_non_blocking(cls: Any) -> bool:
-    """torchao < 0.18's common ``aten._to_copy`` (every tensor class declaring ``tensor_data_names``, e.g. ``Int8Tensor``)
-    moves the inner tensors with ``.to(device)``, dropping ``non_blocking``: one host wait per inner tensor. 0.18 passes
-    it through. True only for that generic handler on such a torchao, never for a class with its own ``_to_copy``."""
+    """torchao < 0.18's generic _to_copy drops non_blocking: one host wait per inner tensor."""
     hit = _GENERIC_TO_COPY_DROPS_NON_BLOCKING.get(cls)
     if hit is not None:
         return hit
@@ -534,8 +505,6 @@ def _normal_tensors() -> Iterator[None]:
 
 
 def _generic_to_device(src: Any, device: Any) -> Any:
-    """torchao 0.18's common ``_to_copy`` (same constructor call, inner tensors moved with ``non_blocking=True``)."""
-
     def move(t: Any) -> Any:
         return None if t is None else t.to(device, non_blocking = True)
 
@@ -550,7 +519,7 @@ def _generic_to_device(src: Any, device: Any) -> Any:
 
 
 def _to_device(src: Any, device: Any) -> Any:
-    """``src.to(device, non_blocking=True)``; torchao <= 0.17 int8 payloads (whose ``to`` drops it) are moved directly."""
+    """torchao <= 0.17 int8 payloads drop non_blocking in to(), so they are moved directly."""
     if _generic_to_copy_drops_non_blocking(type(src)):
         return _generic_to_device(src, device)
     name = type(src).__name__
@@ -583,7 +552,6 @@ _SLOT_ALIGN = 512
 
 
 def _plain_leaves(t: Any) -> list:
-    """The plain tensors holding ``t``'s data, depth first (a wrapper subclass's inner tensors)."""
     inner = _inner(t)
     if not inner:
         return [t]
@@ -594,7 +562,6 @@ def _plain_leaves(t: Any) -> list:
 
 
 def _packed_bytes(sources: list) -> Optional[int]:
-    """Bytes a group's tensors take packed into one slot (each leaf aligned); None if a leaf cannot be viewed in."""
     total = 0
     for src in sources:
         for leaf in _plain_leaves(src):
@@ -606,7 +573,6 @@ def _packed_bytes(sources: list) -> Optional[int]:
 
 
 def _carve(raw: Any, offset: int, like: Any) -> tuple:
-    """A view of ``raw`` (uint8) shaped like ``like`` at the next aligned offset; returns (view, end offset)."""
     offset = (offset + _SLOT_ALIGN - 1) // _SLOT_ALIGN * _SLOT_ALIGN
     n = like.numel() * like.element_size()
     view = raw[offset : offset + n].view(like.dtype).view(like.shape)
@@ -614,8 +580,7 @@ def _carve(raw: Any, offset: int, like: Any) -> tuple:
 
 
 def _slot_views(raw: Any, sources: list, device: Any) -> list:
-    """Device tensors laid out in ``raw`` mirroring ``sources`` (plain views, or wrapper subclasses whose inner
-    tensors are views), so a fill is an in-place copy and every fill of this group lands at the same addresses."""
+    """Device views in `raw` mirroring `sources`, so each fill is an in-place copy at the same addresses."""
     offset = 0
     views: list = []
 
@@ -645,7 +610,6 @@ def _copy_into(dst: Any, src: Any) -> None:
 
 
 def _rewrap(buf: Any) -> Any:
-    """A new wrapper around ``buf``'s inner tensors (no copy), for ``swap_tensors`` to consume."""
     names, ctx = buf.__tensor_flatten__()
     return type(buf).__tensor_unflatten__(
         {n: getattr(buf, n) for n in names}, ctx, buf.size(), buf.stride()
@@ -653,7 +617,6 @@ def _rewrap(buf: Any) -> Any:
 
 
 def _point_at(t: Any, buf: Any, torchao: bool, swap: Any) -> None:
-    """Make parameter / buffer ``t`` read ``buf``'s storage, leaving ``buf`` itself untouched."""
     if not torchao:
         t.data = buf
         return
@@ -666,7 +629,7 @@ def _point_at(t: Any, buf: Any, torchao: bool, swap: Any) -> None:
         for name, _ in _inner(buf):
             setattr(t, name, getattr(buf, name))
         return
-    # First time on the device: the wrapper itself must report it, so swap in a fresh wrapper over the slot.
+    # First time on the device: the wrapper itself must report it, so swap in a fresh one over the slot.
     if swap is not None:
         swap(t, _rewrap(buf))
     else:
@@ -695,7 +658,7 @@ def _detach_from_slot(group: Any, buffers: list) -> None:
 
 
 def _pin_or_pageable(src: Any) -> Any:
-    """``src`` in pinned memory, or ``src`` itself where WSL2 refuses to pin more (a slower copy, never a failed one)."""
+    """WSL2 may refuse to pin more: fall back to a slower pageable copy."""
     if src.is_pinned():
         return src
     try:
@@ -722,14 +685,12 @@ def _kept_noop(*_a: Any, **_k: Any) -> None:
 
 
 def forward_raised(out: Any) -> bool:
-    """For an always-called forward hook: torch calls it with None from its ``except`` block when the forward raised.
-    A module that returns None did not raise."""
+    """torch calls an always-called forward hook with None from its except block when the forward raised."""
     return out is None and sys.exc_info()[0] is not None
 
 
 class GroupPrefetcher:
-    """``ready``: group id -> CUDA event of its queued copy (None once waited on); a group is on the device exactly
-    while its id is in ``ready``."""
+    """ready: group id -> CUDA event of its copy (None once waited on); an id in it means on the device."""
 
     def __init__(
         self,
@@ -764,7 +725,7 @@ class GroupPrefetcher:
         streams = [g.stream for g in self.groups if getattr(g, "stream", None) is not None]
         self.stream = streams[0] if streams else None
         self.fence_first = False
-        # True while diffusion_cuda_graph records a forward; copy stream joins the capture as graph nodes.
+        # While diffusion_cuda_graph records, the copy stream joins the capture as graph nodes.
         self.capturing = False
         self.stats = {"forwards": 0, "copies": 0, "prefetched": 0, "missed": 0, "dropped": 0}
         self.carried: set = set()
@@ -772,8 +733,7 @@ class GroupPrefetcher:
         self.armed = False
         self.interleaved = False
         self.graph_hold = False
-        # Slot ring (``enable_slots``): group id -> slot index; a streamed group's copy lands in place in that slot,
-        # always at the same offsets, so the blocks a CUDA graph recorded read the same addresses every step.
+        # Group id -> slot index; fixed offsets, so recorded CUDA graphs read the same addresses every step.
         self.slot_of: dict = {}
         self.slot_buffers: dict = {}  # group id -> its views into its slot
         self.slot_raw: dict = {}  # slot index -> uint8 device buffer
@@ -793,8 +753,7 @@ class GroupPrefetcher:
         return torch.cuda.current_stream(self.device)
 
     def _slot_free(self, group: Any, must: bool) -> Optional[bool]:
-        """Whether ``group``'s slot can take its copy now: True, False (wait: the occupant is on the device), or None
-        (no slot / a forced onload whose slot is busy: copy to fresh memory instead)."""
+        """True: free; False: wait, the occupant is on the device; None: copy to fresh memory."""
         where = self.slot_of.get(id(group))
         if where is None:
             return None
@@ -816,8 +775,6 @@ class GroupPrefetcher:
         group: Any,
         must: bool = True,
     ) -> bool:
-        """Queue ``group``'s host-to-device copy on its copy stream and point its tensors at the destinations.
-        False (nothing queued) only when ``must`` is False and the group's slot is still occupied."""
         import torch
 
         slot = self._slot_free(group, must) if getattr(self, "slot_of", None) else None
@@ -892,13 +849,12 @@ class GroupPrefetcher:
         return True
 
     def _staging(self) -> deque:
-        # lazy: prefetchers built without __init__ (tests) still stage
         if "staged" not in self.__dict__:
             self.staged, self.staged_bytes = deque(), 0
         return self.staged
 
     def _bound_staging(self, nbytes: int) -> None:
-        """Drop landed copies (no wait), then wait on the oldest until ``nbytes`` fits; each is queued, so waits end."""
+        """Drop landed copies, then wait on the oldest until `nbytes` fits; all are already queued, so waits end."""
         staged = self._staging()
         while staged and staged[0][0].query():
             self.staged_bytes -= staged.popleft()[1]
@@ -910,7 +866,7 @@ class GroupPrefetcher:
 
     def onload(self, group: Any) -> None:
         gid = id(group)
-        self.kick()  # first block of the forward: this group is order[pos], so it is queued first
+        self.kick()
         if self.active:
             self.seen.append(gid)
             if self.on_order and self.pos < len(self.order) and self.order[self.pos] == gid:
@@ -967,14 +923,14 @@ class GroupPrefetcher:
             self.stats["dropped"] += 1
         done = torch.cuda.Event()
         done.record(compute)
-        # later copy-stream work runs after the compute that read this group, so its freed blocks are reusable at once
+        # Later copy-stream work waits for the compute that read this group, so its freed blocks are reusable.
         group.stream.wait_event(done)
         if counted:
             self.inflight_bytes -= self.nbytes.get(id(group), 0)
         type(group).offload_(group)
 
     def _forget_disowned(self) -> None:
-        """Groups made resident while on the device (their onload_ replaced) leave the window without a release."""
+        """Groups made resident while on the device leave the window without a release."""
         import torch
 
         compute = None
@@ -1010,7 +966,7 @@ class GroupPrefetcher:
                 return
             group = self.by_id.get(gid)
             if group is None or not self.owns(group):
-                continue  # made resident since the order was recorded
+                continue
             if gid in self.ready:
                 ahead += 1
                 continue
@@ -1018,7 +974,7 @@ class GroupPrefetcher:
                 return
             if getattr(self, "slot_of", None):
                 if not self._issue(group, must = False):
-                    return  # its slot still holds a group the compute has not finished with
+                    return
             else:
                 self._issue(group)
             ahead += 1
@@ -1026,7 +982,6 @@ class GroupPrefetcher:
             self._carry(ahead)
 
     def _keeps_for_next(self, gid: int) -> bool:
-        """``keep_first``: keep the top-level group on device; the next forward needs it first."""
         order = self.order
         return bool(
             getattr(self, "keep_first", False)
@@ -1055,7 +1010,7 @@ class GroupPrefetcher:
         )
 
     def _carry(self, ahead: int) -> None:
-        """While the last block runs, carry at most TAIL_CARRY_GROUPS: a second group lifts the peak."""
+        """Carry at most TAIL_CARRY_GROUPS while the last block runs: a second group lifts the peak."""
         carried = self.__dict__.setdefault("carried", set())
         running = any(gid not in carried for gid in self.ready)
         limit = min(self.depth, TAIL_CARRY_GROUPS) if running else self.depth
@@ -1079,7 +1034,7 @@ class GroupPrefetcher:
             ahead += 1
 
     def drop_carried(self) -> int:
-        """Release carried copies (outside a capture). Returns how many."""
+        """Call outside a capture."""
         carried = getattr(self, "carried", None)
         if not carried:
             return 0
@@ -1094,7 +1049,6 @@ class GroupPrefetcher:
         return n
 
     def keep_through_phase(self, gids: Sequence[int]) -> int:
-        """Keep streamed groups until ``release_kept``; only between forwards, never under a slot ring or capture."""
         if (
             getattr(self, "active", False)
             or getattr(self, "slot_of", None)
@@ -1172,7 +1126,7 @@ class GroupPrefetcher:
         return where is not None and self.slot_owner.get(where) == id(group)
 
     def enable_slots(self, logger: Any = None) -> int:
-        """Round-robin depth+1 slots sized to the largest group keep copy offsets fixed for graph replay; returns ring MiB; top-level group stays fresh."""
+        """Fixed slots keep copy offsets stable for graph replay; the top-level group stays fresh."""
         if self.slot_of:
             return self.slot_bytes_planned >> 20
         if not self.active:
@@ -1193,14 +1147,12 @@ class GroupPrefetcher:
             size = max(size, need)
         if not members:
             return 0
-        # a ring built after a memory-tight request (set_request_prefetch_depth) is sized for the built depth, which
-        # it runs from now on: requests never resize a ring, so a depth-1 ring would pin every later request at 1
+        # Size for the built depth, not a memory-tight request's: requests never resize a ring, so depth 1 would stick.
         base_depth = int(getattr(self, "_unsloth_base_depth", self.depth))
         if base_depth != self.depth:
             self.depth = base_depth
             self.window = int(getattr(self, "_unsloth_base_window", self.window))
         count = min(self.depth + 1, len(members))
-        # pinned groups never fill their slot unless a release streams them again; the ring is allocated on first use
         self.slot_streamed = sum(1 for g in members if not getattr(g, "_unsloth_resident", False))
         for i, group in enumerate(members):
             self.slot_of[id(group)] = i % count
@@ -1242,10 +1194,10 @@ class GroupPrefetcher:
         return raw
 
     def materialize_slots(self) -> None:
-        """Allocate every slot of the ring now (a whole-step capture must not carve one out of its graph pool)."""
+        """A whole-step capture must not carve a slot out of its graph pool."""
         if not self.slot_of or not self.slot_size:
             return
-        # Only the slots a streamed group fills: a resident group that is released later allocates its own on use.
+        # A resident group released later allocates its own slot on use.
         streamed = {
             self.slot_of[id(g)]
             for g in self.groups
@@ -1256,7 +1208,6 @@ class GroupPrefetcher:
                 self._alloc_slot(where)
 
     def drop_slots_after_forward(self) -> None:
-        """Drop the ring once the current forward ends (``end``), or now between forwards."""
         if self.active:
             self._drop_slots_at_end = True
             return
@@ -1266,17 +1217,16 @@ class GroupPrefetcher:
         from .diffusion_cuda_graph import flush_now_locked, hold_off_capture
         with hold_off_capture() as safe:
             if not safe:
-                # Another thread is recording: its capture prohibits these syncs and frees. Retry after a later forward.
+                # Another thread's capture prohibits these syncs and frees: retry after a later forward.
                 self._drop_slots_at_end = True
                 return
             self._drop_slots_at_end = False
             self.disable_slots()
-            # The ring's segments go back to the device, not just to the cache, with a declined step graph's
-            # recordings (their pool, and the workspace cuBLAS made for their capture stream): acknowledged as flushed.
+            # Return the ring's segments to the device, not just to the cache.
             flush_now_locked(clear_cublas = True)
 
     def disable_slots(self) -> None:
-        """Drop the ring. Only between forwards: every streamed group is back on the host by then."""
+        """Only between forwards: every streamed group is back on the host by then."""
         import torch
 
         if self.active:
@@ -1316,7 +1266,7 @@ class GroupPrefetcher:
         self.pending = True
         self.capturing = False
         if self.__dict__.pop("seeded", False):
-            # groups made resident since the order was seeded never reach ``onload``: the recorded order skips them
+            # Groups made resident since seeding never reach `onload`, so drop them from the recorded order.
             self.order = [
                 gid for gid in self.order if gid in self.by_id and self.owns(self.by_id[gid])
             ]
@@ -1338,7 +1288,6 @@ class GroupPrefetcher:
             _LAST_BEGUN.pf = None
 
     def kick(self) -> None:
-        """First block onload of a forward (streamed or resident): queue the first ``depth`` streamed groups."""
         if self.pending:
             self.pending = False
             if self.fence_first and self.stream is not None and self.on_order:
@@ -1350,10 +1299,10 @@ class GroupPrefetcher:
             self._fill()
 
     def end(self, aborted: bool = False) -> None:
-        """``aborted``: the forward raised. The groups it reached are no order: the next forward keeps the one before."""
+        """An aborted forward's groups are no order: the next forward keeps the previous one."""
         if not self.active:
             return
-        # carried copies survive only an on-order (or skipped) forward: otherwise the next may read other groups
+        # Carried copies survive only an on-order or skipped forward: otherwise the next may read other groups.
         finished = bool(self.on_order and self.pos == len(self.order)) or not self.seen
         self.active = False
         self.on_order = False
@@ -1385,8 +1334,7 @@ class GroupPrefetcher:
             self._drop_ring()
 
     def abandon(self) -> None:
-        """A capture failed mid-forward: the events and device copies it queued died with it. Forget them (never wait
-        on a captured event outside its graph) and put every streamed group back on its host copy. Outside capture."""
+        """Call outside capture after a failed one: never wait on a captured event outside its graph."""
         import torch
 
         self.active = self.on_order = self.pending = self.capturing = False
@@ -1415,8 +1363,7 @@ def _adopt_top_group(
     logger: Any = None,
     device: Any = None,
 ) -> Optional[Any]:
-    """Give a torchao top-level group (no stream in diffusers: synchronous upload, copy-back every forward) pinned host
-    copies and the module's copy stream, so the prefetcher drives it like a block. None if left as it was."""
+    """Give a torchao top-level group (synchronous in diffusers) pinned copies and the copy stream; None if unchanged."""
     import torch
 
     from .diffusion_memory import (
@@ -1434,7 +1381,6 @@ def _adopt_top_group(
         return None
     from .host_pinning import host_pinning_allowed
 
-    # ``device``: the module's onload target (None: the current device)
     if not host_pinning_allowed(device):
         return None
     go = _go()
@@ -1513,9 +1459,7 @@ def seeded_group_order(
     groups: list,
     top: Any = None,
 ) -> list:
-    """Group ids in run order when the groups other than ``top`` are, in order, one each of the members of
-    ``module``'s only block list (diffusers ``block_level``): ``top`` first, then the blocks. Anything else (leaf_level
-    groups, several block lists, a group spanning blocks or outside the list): [], the first forward records it."""
+    """Empty unless the non-`top` groups match the only block list one to one, in order; else the forward records it."""
     import torch
 
     lists = [
@@ -1546,9 +1490,7 @@ def install_group_prefetch(
     depth: Optional[int] = None,
     carry: bool = True,
 ) -> int:
-    """Drive ``module``'s streamed diffusers offload groups with a ``GroupPrefetcher``. Returns the number of groups
-    covered (0: unchanged, e.g. kill switch, no CUDA, disk offload, or an older diffusers without stream groups).
-    ``carry = False``: nothing is copied for a next forward (an encoder's would sit on the card through the denoise)."""
+    """`carry = False` copies nothing for a next forward: an encoder's copies would sit on the card while denoising."""
     if not async_prefetch_enabled():
         return 0
     top = None
@@ -1584,7 +1526,7 @@ def install_group_prefetch(
                 return "record_stream off"
             return None
 
-        # All or nothing: a stream group left to diffusers would onload itself with no fence once the chain is cut.
+        # All or nothing: a group left to diffusers would onload itself unfenced once the chain is cut.
         refused = (
             next((r for r in map(_refusal, groups) if r), None) if groups else "no stream groups"
         )
@@ -1606,7 +1548,6 @@ def install_group_prefetch(
         pf.carries = carry
         pf.fence_first = top is None
         if seed_group_order_enabled():
-            # block_level runs the top group, then the list in order: prefetch from the first forward
             pf.order = seeded_group_order(module, groups, top)
             pf.seeded = bool(pf.order)
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
@@ -1691,7 +1632,7 @@ def module_prefetcher(module: Any) -> Optional[GroupPrefetcher]:
 
 
 def match_skipped_order(module: Any, skipped: list, *, skipping: bool) -> None:
-    """Call after ``begin``: drop (``skipping``) or restore the groups wholly inside ``skipped`` in the order."""
+    """Call after ``begin``."""
     pf = module_prefetcher(module)
     if pf is None or not pf.active or pf.seen or pf.pos or not pf.order:
         return
@@ -1721,7 +1662,7 @@ def _pinned_done(pinner: Any, group: Any) -> bool:
 
 
 def capture_refusal(module: Any) -> Optional[str]:
-    """Replays repeat recorded host addresses: streamed copies must come from stable pinned hosts, and every group must be prefetcher-driven or pinned."""
+    """Replays reuse host addresses: every group must be prefetcher-driven or pinned, with stable pinned hosts."""
     pf = module_prefetcher(module)
     if pf is None:
         return "block streaming without the event-fenced prefetch (its stream waits are host synchronizations)"
@@ -1776,7 +1717,7 @@ def _disarm(pf: Any) -> None:
 
 @contextmanager
 def cross_forward_render(pipe: Any, enabled: bool = True) -> Iterator[list]:
-    """Arm carry for one pipeline call; nothing carried stays on exit. Not beside a ControlNet (runs between forwards)."""
+    """Arm carry for one pipeline call; not beside a ControlNet, which runs between forwards."""
     comps = getattr(pipe, "components", None)
     beside = isinstance(comps, dict) and any(
         "controlnet" in str(name).lower() and value is not None for name, value in comps.items()
@@ -1800,7 +1741,6 @@ def cross_forward_render(pipe: Any, enabled: bool = True) -> Iterator[list]:
 
 
 def end_cross_forward(pipe: Any) -> int:
-    """Disarm ``pipe``'s prefetchers, drop their carry; returns carried copies read so far."""
     hits = 0
     for pf in _pipe_prefetchers(pipe):
         try:
@@ -1815,14 +1755,13 @@ _UNKNOWN = object()
 
 
 def _experts(pipe: Any) -> Any:
-    """``(transformer, transformer_2)`` under diffusers' Wan loop, None for one denoiser, else ``_UNKNOWN``."""
     second = getattr(pipe, "transformer_2", None)
     first = getattr(pipe, "transformer", None)
     if second is None or second is first:
         return None
     if first is None:
         return _UNKNOWN
-    # the routing read below is diffusers' Wan loop: an overriding ``__call__`` makes it unknown
+    # The routing below is diffusers' Wan loop: an overriding ``__call__`` makes it unknown.
     caller = next((c for c in type(pipe).__mro__ if "__call__" in vars(c)), None)
     if caller is None or not str(caller.__module__).startswith("diffusers.pipelines.wan."):
         return _UNKNOWN
@@ -1830,7 +1769,6 @@ def _experts(pipe: Any) -> Any:
 
 
 def _expert_router(pipe: Any, step_index: int, timestep: Any, total: int) -> Any:
-    """Step -> denoiser by the pipeline's ``t >= boundary`` rule; None for one denoiser, ``_UNKNOWN`` if unreadable."""
     experts = _experts(pipe)
     if experts is None or experts is _UNKNOWN:
         return experts
@@ -1843,7 +1781,7 @@ def _expert_router(pipe: Any, step_index: int, timestep: Any, total: int) -> Any
         timesteps = pipe.scheduler.timesteps
         if timesteps is None or len(timesteps) != total:
             return _UNKNOWN
-        # the loop's ``t`` is a view into this schedule (no device read); any other schedule is unreadable
+        # The loop's ``t`` is a view into this schedule: comparing pointers avoids a device read.
         if timestep is not None and (
             not hasattr(timestep, "data_ptr")
             or timestep.data_ptr() != timesteps[step_index].data_ptr()
@@ -1864,7 +1802,6 @@ def _high_noise_steps(timesteps: Any, boundary: float) -> list:
     hit = _ROUTES.get(key)
     if hit is not None and hit[0]() is timesteps:
         return hit[1]
-    # the pipeline's own ``t >= boundary_timestep`` comparison
     high = [bool(v) for v in (timesteps.detach().to("cpu") >= boundary)]
     _ROUTES.clear()
     _ROUTES[key] = (weakref.ref(timesteps), high)
@@ -1877,8 +1814,7 @@ def cross_forward_step(
     total: Optional[int] = None,
     timestep: Any = None,
 ) -> None:
-    """From ``callback_on_step_end``: the final step drops carried copies so nothing is on the card at decode (also
-    interrupted or unknown-length renders). Two experts: carry only into the same expert's next forward."""
+    """Call from ``callback_on_step_end``: the final step drops carried copies so none remain at decode."""
     pfs = [
         pf
         for pf in _pipe_prefetchers(pipe)
@@ -1910,13 +1846,13 @@ def cross_forward_step(
         if stop or step_index + 1 >= total:
             _disarm(pf)
         elif step_index + 2 >= total:
-            pf.armed = False  # the last step reads what this one carried, and carries nothing on
+            pf.armed = False
             if router is not None and pf is not nxt and not getattr(pf, "active", False):
-                pf.drop_carried()  # the last step runs another expert
+                pf.drop_carried()
         elif router is not None:
             if pf is not nxt:
                 if not getattr(pf, "active", False):
-                    pf.drop_carried()  # the next step runs another expert: these copies would not be read
+                    pf.drop_carried()
             elif nxt2 is not pf:
                 pf.armed = False  # the expert switches after the next step: carry nothing past it
 
@@ -1929,9 +1865,7 @@ def spread_stream_indices(
     count: int,
     keep: Sequence[int] = (),
 ) -> list:
-    """Sorted indices of the ``count`` of ``total`` list members to stream, spaced evenly and ending on the last one,
-    so each streamed copy overlaps the resident members run before it (a streamed tail leaves the copy engine idle
-    through the resident head). A superset of ``keep`` (members already streamed) when it fits in ``count``."""
+    """Even spacing overlaps each copy with resident compute; a streamed tail idles the copy engine."""
     total = max(0, int(total))
     count = max(0, min(total, int(count)))
     keep = sorted({int(i) for i in keep if 0 <= int(i) < total})
@@ -1942,28 +1876,22 @@ def spread_stream_indices(
         return keep
     taken = set(keep)
     free = [i for i in range(total) if i not in taken]
-    # floor(j * len(free) / extra) strictly increases (len(free) >= extra): distinct, the last free member first
+    # floor(j * len(free) / extra) strictly increases since len(free) >= extra: picks are distinct.
     picked = [free[len(free) - 1 - (j * len(free)) // extra] for j in range(extra)]
     return sorted(taken.union(picked))
 
 
 class PrefetchedListStreamer:
-    """Streams ``blocks[resident:]`` (or as many members spread among the resident ones) via pinned slabs and
-    event-fenced copies ``depth`` members ahead, in list order from the first forward (``SEED_LIST_ORDER_ENV`` = 0:
-    from the second, the first records the order); a forward that raises still releases its queued copies."""
-
     def __init__(self) -> None:
         self.handles: list = []
         self.groups: list = []
         self.prefetcher: Optional[GroupPrefetcher] = None
         self.streamed = 0
-        # positions of the streamed members in the list (``stream_module_list(..., spread = True)`` spaces them out)
         self.streamed_indices: list = []
         self.spread = False
         self.pinned_bytes = 0
         self.replaced_bytes = 0
         self.arena: Any = None
-        # earlier arenas whose slabs reused groups still hold (``stream_module_list(..., reuse = ...)``)
         self.arenas: list = []
         self._fresh: list = []
         # matches ModuleListStreamer, whose release path clears ``_host``
@@ -1983,8 +1911,7 @@ class PrefetchedListStreamer:
         self.arenas = []
 
     def detach(self) -> dict:
-        """Unhook, keeping pinned copies as ``{id(block): group}`` for ``stream_module_list(reuse = ...)``
-        (pass ``arenas`` as ``reuse_arenas``)."""
+        """Pass the result as `reuse` and `arenas` as `reuse_arenas` to `stream_module_list`."""
         out = self._unhook(offload = True)
         self.streamed = 0
         return out
@@ -2013,14 +1940,14 @@ class PrefetchedListStreamer:
         if pf is not None and getattr(pf, "kept", None):
             pf.release_kept()
         if offload and pf is not None and callable(getattr(pf, "drop_carried", None)):
-            pf.drop_carried()  # a copy carried into the next forward goes back with the rest
+            pf.drop_carried()
         out = {}
         for group in self.groups:
             for name in ("onload_", "offload_", "_unsloth_prefetch_onload", "_unsloth_prefetcher"):
                 group.__dict__.pop(name, None)
             if offload:
                 try:
-                    type(group).offload_(group)  # every member back on its host copy
+                    type(group).offload_(group)
                 except Exception:  # noqa: BLE001 - already offloaded
                     pass
             leader = getattr(group, "offload_leader", None)
@@ -2098,18 +2025,7 @@ def stream_module_list(
     spread: bool = False,
     keep_going: Any = None,
 ) -> Optional[PrefetchedListStreamer]:
-    """A ``PrefetchedListStreamer`` over ``blocks``, or None (nothing changed) when it does not apply or cannot pin.
-    Pins must fit ``_pin_budget_mib`` less ``reserve_bytes``, and ``max_pin_bytes`` if given. ``replaces_counted``:
-    pins replace host copies the caller already counts, so only the live budget bounds them.
-    ``release_after_forward``: empty the copy stream's cache after each forward (once-per-request owners).
-    ``reuse``: ``PrefetchedListStreamer.detach()`` of an earlier streamer over the same blocks: its groups keep their
-    pinned copies (only the blocks new to the streamed set are pinned and counted), ``reuse_arenas`` their slabs.
-    ``spread``: stream ``len(blocks) - resident`` members spaced evenly among the resident ones
-    (``spread_stream_indices``, a superset of the reused ones) instead of ``blocks[resident:]``: the same weights and
-    the same number of copies in flight, but each copy overlaps resident compute.
-    ``keep_going(block)``: asked before each member is pinned. False ends the list there (``streamed`` says how many
-    made it, the rest are left as they are); an error from it gives everything back, as any failure. Not with
-    ``reuse`` or ``spread``."""
+    """None if not applicable or unable to pin. `keep_going` cannot be combined with `reuse` or `spread`."""
     import torch
 
     refused = _list_stream_refusal(device)
@@ -2141,7 +2057,7 @@ def stream_module_list(
         kept_bytes = sum(int(_group_nbytes(reuse[id(b)])) for b in streamed if id(b) in reuse)
         budget = _pin_budget_mib()
         replaced = need if replaces_counted and pin_replaces_host_enabled() else 0
-        # Only where the credit lets the pin fit; pinned owners keep their cache as before.
+        # Empty the cache after each forward only if the pin fits `max_pin_bytes` just through the replaced-host credit.
         release_after_forward = bool(
             release_after_forward
             and replaced
@@ -2174,13 +2090,12 @@ def stream_module_list(
         return None
     onload = torch.device(device)
     streamer = PrefetchedListStreamer()
-    # a failure puts newly streamed members back here
     origin: dict = {}
     release = None
     try:
         from .diffusion_memory import install_group_offload_buffer_restore
 
-        # diffusers restores only parameters; buffer weights (int8 encoder) would otherwise stay on the device
+        # diffusers restores only parameters: buffer weights would otherwise stay on the device.
         install_group_offload_buffer_restore()
         from .diffusion_pinned_arena import packable_bytes, pinned_arena_for_group_offload
 
@@ -2204,6 +2119,7 @@ def stream_module_list(
         )
         with pinned_arena_for_group_offload(expected_bytes = expected) as arena:
             for block in streamed:
+                raise_if_load_stopped()
                 if keep_going is not None and not keep_going(block):
                     streamed = streamed[: len(streamer.groups)]
                     if not streamed:
@@ -2233,6 +2149,7 @@ def stream_module_list(
                     # per member, so the mapped source never piles up beside the pins
                     release(block, sources)
                     sources = ()
+        raise_if_load_stopped()  # cancelled in the last copy: the resident members stay off the card
         streamer.arena = arena
         released = release.finish() if release is not None else 0
         release = None
@@ -2247,7 +2164,7 @@ def stream_module_list(
         pf = GroupPrefetcher(owner, streamer.groups, onload, depth)
         pf.fence_first = True
         if seed_list_order_enabled():
-            # a forward leaving list order stops prefetching (``onload``); ``end`` records the order that ran
+            # A forward leaving list order stops prefetching; ``end`` records the order that ran.
             pf.order = [id(g) for g in streamer.groups]
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
 
@@ -2283,7 +2200,7 @@ def stream_module_list(
 
         def _begin(*_a: Any, **_k: Any) -> None:
             pf.begin()
-            pf.kick()  # the first streamed members copy while the resident ones run
+            pf.kick()
 
         def _end(_module: Any, _args: Any, out: Any) -> None:
             _end_stream_forward(pf, release_after_forward, aborted = forward_raised(out))
@@ -2311,6 +2228,7 @@ def stream_module_list(
                 block.to(origin.get(id(block)) or "cpu")
             except Exception:  # noqa: BLE001
                 pass
+        raise_if_load_stopped()  # after the cleanup, instead of the caller's pageable streamer
         if logger is not None:
             logger.warning(
                 "diffusion.memory: pinned prefetch streaming unavailable for %s (%s)",

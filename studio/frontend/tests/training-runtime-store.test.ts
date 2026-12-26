@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   isTrainingStartPending,
+  mergeRlHistory,
   useTrainingRuntimeStore,
 } from "../src/features/training/stores/training-runtime-store.ts";
 import { trainingStopScope } from "../src/features/training/lib/training-stop-scope.ts";
@@ -375,6 +376,28 @@ test("accepting a job already adopted from status preserves live progress", () =
   assert.equal(current.resetGeneration, generation);
 });
 
+test("reopening a very long run takes its whole history in one merge", () => {
+  const steps = Array.from({ length: 200_000 }, (_, index) => index + 1);
+  const values = steps.map(() => 1);
+  useTrainingRuntimeStore.setState({
+    jobId: "job-long",
+    lossHistory: [{ step: 1, value: 1 }],
+  });
+  useTrainingRuntimeStore.getState().applyMetrics({
+    job_id: "job-long",
+    step_history: steps,
+    loss_history: values,
+    lr_history: values,
+    grad_norm_step_history: steps,
+    grad_norm_history: values,
+    current_step: 200_000,
+    current_loss: 1,
+    current_lr: 1,
+  });
+  assert.equal(useTrainingRuntimeStore.getState().lossHistory.length, 200_000);
+  useTrainingRuntimeStore.getState().resetRuntime();
+});
+
 test("same-job updates cannot roll live progress backward", () => {
   useTrainingRuntimeStore.getState().resetRuntime();
   useTrainingRuntimeStore.getState().setStartPending("job-current", "Starting");
@@ -657,4 +680,40 @@ test("resolved download repo follows status and clears between loads and jobs", 
   runtime.applyStatus(status);
   runtime.resetRuntime();
   assert.equal(useTrainingRuntimeStore.getState().modelDownloadRepoId, null);
+});
+
+test("a status poll that repeats the RL history keeps the same array", () => {
+  const current = [
+    { step: 1, reward: 0.5, rewards: { format: 1, correct: 0 } },
+    { step: 2, reward: 0.7, rewards: { format: 1, correct: 1 }, eval_reward: 2 },
+  ];
+  const poll = () => JSON.parse(JSON.stringify(current)) as typeof current;
+  assert.equal(mergeRlHistory(current, poll()), current);
+  assert.equal(mergeRlHistory(current, poll().slice(0, 1)), current);
+  assert.equal(
+    mergeRlHistory(current, [{ step: 2, reward: 0.7 }]),
+    current,
+  );
+});
+
+test("a changed or new RL point still merges and leaves the others alone", () => {
+  const current = [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 3, reward: 0.7, rewards: { format: 1 } },
+  ];
+  const merged = mergeRlHistory(current, [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 3, eval_reward: 2, rewards: { format: 1, correct: 0 } },
+    { step: 2, reward: 0.6 },
+  ]);
+  assert.deepEqual(merged, [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 2, reward: 0.6 },
+    { step: 3, reward: 0.7, eval_reward: 2, rewards: { format: 1, correct: 0 } },
+  ]);
+  assert.equal(merged[0], current[0]);
+  assert.notEqual(
+    mergeRlHistory(current, [{ step: 1, reward: 0.5, rewards: {} }]),
+    current,
+  );
 });

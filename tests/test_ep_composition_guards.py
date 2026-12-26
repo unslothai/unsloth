@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel composition and launch guards (gloo CPU, 2 ranks)."""
 
 import multiprocessing
 import os
@@ -49,33 +48,40 @@ def _package_modules(*names):
     return out
 
 
-_AXES = {
-    "tp": ("UNSLOTH_TP_SIZE", "2", "tp=2"),
-    "pp": ("UNSLOTH_PP_SIZE", "2", "pp=2"),
-    "fsdp": ("UNSLOTH_FSDP2", "1", "fsdp=1"),
-}
-
-
 @pytest.mark.parametrize("form", ["legacy", "inherited_ep", "canonical_ep"])
-@pytest.mark.parametrize("axis", sorted(_AXES))
-def test_launch_refuses_ep_with_another_axis(axis, form):
+@pytest.mark.parametrize("axis", ["TP", "PP"])
+def test_launch_refuses_ep_with_a_third_axis(axis, form):
     (pe,) = _package_modules("parallel_env")
-    var, value, key = _AXES[axis]
-    environ = {"WORLD_SIZE": "4"}
+    var, value, key = f"UNSLOTH_{axis}_SIZE", "2", f"{axis.lower()}=2"
+    environ = {"WORLD_SIZE": "8", "UNSLOTH_CP_SIZE": "2"}
     if form == "legacy":  # no UNSLOTH_PARALLEL: both legacy variables
         environ.update({"UNSLOTH_EP_SIZE": "2", var: value})
     elif form == "inherited_ep":  # the other axis in the flag, UNSLOTH_EP_SIZE exported by a parent
-        environ.update({"UNSLOTH_PARALLEL": key, "UNSLOTH_EP_SIZE": "2"})
+        environ.update({"UNSLOTH_PARALLEL": f"{key},cp=2", "UNSLOTH_EP_SIZE": "2"})
     else:  # ep in the flag, the other axis exported
-        environ.update({"UNSLOTH_PARALLEL": "ep=2", var: value})
+        environ.update({"UNSLOTH_PARALLEL": f"ep=2,{key},cp=2"})
     before = dict(environ)
     with pytest.raises(ValueError, match = "expert parallel \\(ep\\) cannot be combined"):
         pe.apply_parallel_env(environ)
-    assert environ == before  # nothing written
+    assert environ == before
+
+
+def test_launch_composes_ep_with_tp():
+    (pe,) = _package_modules("parallel_env")
+    var, key = "UNSLOTH_TP_SIZE", "tp=2"
+    for environ in (
+        {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", var: "2"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": key, "UNSLOTH_EP_SIZE": "2"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": f"ep=2,{key}"},
+    ):
+        environ = dict(environ)
+        pe.apply_parallel_env(environ)
+        assert environ["UNSLOTH_EP_SIZE"] == "2" and environ[var] == "2", environ
+    with pytest.raises(ValueError, match = f"{var}=2 asks for something else"):
+        pe.apply_parallel_env({"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2", var: "2"})
 
 
 def test_launch_composes_ep_with_cp():
-    # Expert parallel x context parallel (the registry's ep x cp cells decide the backend and model).
     (pe,) = _package_modules("parallel_env")
     for environ in (
         {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", "UNSLOTH_CP_SIZE": "2"},
@@ -92,6 +98,24 @@ def test_launch_composes_ep_with_cp():
         )
 
 
+def test_launch_composes_ep_with_fsdp2_but_not_with_cp_too():
+    (pe,) = _package_modules("parallel_env")
+    for environ in (
+        {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", "UNSLOTH_FSDP2": "1"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "fsdp=1", "UNSLOTH_EP_SIZE": "2"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2,fsdp=1"},
+    ):
+        environ = dict(environ)
+        pe.apply_parallel_env(environ)
+        assert environ["UNSLOTH_EP_SIZE"] == "2" and environ["UNSLOTH_FSDP2"] == "1", environ
+    for environ in (
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2,cp=2,fsdp=1"},
+        {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", "UNSLOTH_CP_SIZE": "2", "UNSLOTH_FSDP2": "1"},
+    ):
+        with pytest.raises(ValueError, match = "cannot be combined with both"):
+            pe.apply_parallel_env(environ)
+
+
 def test_launch_keeps_ep_alone_and_size_one_axes():
     (pe,) = _package_modules("parallel_env")
     for environ in (
@@ -104,18 +128,18 @@ def test_launch_keeps_ep_alone_and_size_one_axes():
 
 
 @pytest.mark.parametrize("axis", ["tp", "pp"])
-def test_parallelize_refuses_an_inherited_ep(monkeypatch, axis):
+def test_parallelize_refuses_an_inherited_ep_with_two_axes(monkeypatch, axis):
     (pe,) = _package_modules("parallel_env")
     for name in _ENV:
         monkeypatch.delenv(name, raising = False)
-    monkeypatch.setenv("WORLD_SIZE", "4")
+    monkeypatch.setenv("WORLD_SIZE", "8")
     monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
     monkeypatch.setattr(pe, "_SET_BY_PARALLELIZE", [None, {}])
     monkeypatch.setattr(pe, "_reinstall_after_import", lambda: None)
     before = dict(os.environ)
     try:
         with pytest.raises(ValueError, match = "expert parallel \\(ep\\) cannot be combined"):
-            pe.parallelize(**{axis: 2})
+            pe.parallelize(**{axis: 2, "cp": 2})
         assert dict(os.environ) == before  # nothing written
         assert pe._SET_BY_PARALLELIZE == [None, {}]
     finally:  # an accepted call must not leak what it wrote into the later (spawned) tests
@@ -212,48 +236,82 @@ def test_ep_env_load_refuses_unsupported_precision_before_loading(monkeypatch, f
     assert calls == []
 
 
-@pytest.mark.parametrize(
-    "key, value", [("offload_layers", 2), ("offload_layers", "auto"), ("block_swap_layers", 1)]
-)
-def test_ep_env_refuses_offload_layers_before_loading_or_attaching(monkeypatch, key, value):
+def test_low_precision_loads_say_what_runs_instead(monkeypatch):
+    import types
+
+    from unsloth.models import tp_env
+
+    for name in _ENV:
+        monkeypatch.delenv(name, raising = False)
+
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        load_in_8bit = False,
+        load_in_fp8 = False,
+        **kwargs,
+    ):
+        raise AssertionError("refused before the load")
+
+    def said(tp, pp, **asked):
+        layout = types.SimpleNamespace(tp = tp, pp = pp, env_vars = f"tp={tp},pp={pp}")
+        monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+        with pytest.raises(NotImplementedError) as info:
+            tp_env.tensor_parallel_env_load(from_pretrained)("x", **asked)
+        return str(info.value)
+
+    assert 'use load_in_8bit = "int8"' in said(2, 1, load_in_8bit = True)
+    assert "use a model stored in FP8" in said(2, 1, load_in_fp8 = True)
+    assert "use a model stored in FP8" in said(2, 2, load_in_fp8 = True)
+    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora")):
+        text = said(1, 2, **asked)  # the int8 base has no pipeline stages: it is not offered there
+        assert "load in 4-bit or 16-bit" in text and "use load_in_8bit" not in text, text
+        assert "fp8" not in text.split("Unset")[0], text
+    values = dict(float8_training = "int8_lora")
+    assert tp_env._refused_under_ep(values) == []
+    assert "the int8 base" in tp_env._refused_flags(tp_env._REFUSED_EP_LOAD_FLAGS, values)[0]
+
+
+@pytest.mark.parametrize("key, value", [("offload_layers", 2), ("block_swap_layers", "auto")])
+def test_ep_env_swaps_after_the_experts_are_cut(monkeypatch, key, value):
     from unsloth_models_loader import load_models_module
 
     for name in _ENV:
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     tp_env = load_models_module("tp_env")
+    ep_native = load_models_module("ep_native")
+    offload = load_models_module("layout_offload")
     calls = []
+    monkeypatch.setattr(
+        ep_native, "ep_env_load", lambda fn, args, kwargs, sharded: fn(*args, **kwargs)
+    )
+    monkeypatch.setattr(
+        ep_native, "ep_env_apply", lambda model, preflight = None: calls.append("cut")
+    )
+    monkeypatch.setattr(offload, "install", lambda model: calls.append(offload.asked(model)))
 
     def from_pretrained(
         model_name,
-        load_in_4bit = True,
-        offload_layers = None,
+        load_in_4bit = False,
         **kwargs,
     ):
-        calls.append(model_name)
+        calls.append(dict(kwargs))
         return torch.nn.Linear(2, 2)
 
     def get_peft_model(
         model,
         r = 16,
-        offload_layers = None,
         **kwargs,
     ):
-        calls.append(model)
+        calls.append(dict(kwargs))
         return model
 
-    with pytest.raises(NotImplementedError, match = "offload_layers \\(block swap\\)"):
-        tp_env.tensor_parallel_env_load(from_pretrained)("x", **{key: value})
-    with pytest.raises(NotImplementedError, match = f"got {key} = "):
-        tp_env.tensor_parallel_env_peft(get_peft_model)(torch.nn.Linear(2, 2), **{key: value})
-    assert calls == []
-    epn = load_models_module("ep_native")  # the registry rule says the same
-    from unsloth import parallel_capabilities as registry
-
-    with pytest.raises(NotImplementedError, match = "ep x memory"):
-        registry.check(registry.Query(dp = 2, ep = 2, moe = True, block_swap = True))
-    assert "block swap (offload_layers) under expert parallel" in registry.markdown_table("rules")
-    assert epn.ep_refuse_offload_layers({key: 0, "offload_layers": None}) is None
+    model = tp_env.tensor_parallel_env_load(from_pretrained)("x", **{key: value})
+    assert calls == [{}] and offload.asked(model) == (value, 2)
+    tp_env.tensor_parallel_env_peft(get_peft_model)(model)
+    assert calls[1:] == [{}, "cut", (value, 2)]
 
 
 def test_registry_counts_ep_as_an_axis():

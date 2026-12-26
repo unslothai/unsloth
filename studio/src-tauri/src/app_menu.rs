@@ -110,8 +110,7 @@ const HELP_ROWS: &[Row] = &[
 #[cfg(target_os = "macos")]
 const ID_PREFIX: &str = "app-menu:";
 
-/// Not an action row: main.rs reloads the window itself, so it works when the renderer is gone.
-/// No accelerator: a key equivalent would also fire from a focused browser panel page.
+/// No accelerator, or it also fires in a focused panel page.
 #[cfg(target_os = "macos")]
 pub const RELOAD_WINDOW_MENU_ID: &str = "reload-window";
 
