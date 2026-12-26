@@ -3,6 +3,7 @@
 
 import {
   Clock04Icon,
+  DiceFaces05Icon,
   ScanImageIcon,
   TextIndentMoreIcon,
 } from "@hugeicons/core-free-icons";
@@ -10,6 +11,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -27,14 +29,18 @@ import { BulbIcon } from "@/lib/bulb-icon";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { fitImageDataUrl } from "@/lib/image-fit";
 import { toast } from "@/lib/toast";
+import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 
 import { COMPOSER_CHIP, ComposerPopover } from "./composer";
+import tiles from "./idea-tiles.webp";
 import { PictureGrid, useNearThumbnail } from "./picture-thumbs";
 import {
   type IdeaKind,
   PART_GROUPS,
+  type PromptPart,
   hasPart,
+  shuffleParts,
   takesParts,
   togglePart,
 } from "./prompt-parts";
@@ -203,15 +209,12 @@ function StartCard({
   title,
   note,
   disabled,
-  alone,
   onClick,
 }: {
   icon: IconSvgElement;
   title: string;
   note: string;
   disabled?: boolean;
-  /** The only card, lying across the row. */
-  alone?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -219,19 +222,18 @@ function StartCard({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className={cn(
-        "group/idea flex min-w-0 gap-2.5 rounded-2xl bg-wash-5 p-3 text-left outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none max-sm:flex-row max-sm:items-center",
-        alone ? "items-center" : "flex-col items-start",
-      )}
+      className="group/idea flex min-w-0 items-center gap-2.5 rounded-2xl bg-wash-5 px-3 py-2.5 text-left max-sm:flex-col max-sm:items-start max-sm:gap-1.5 outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
     >
-      <span className="grid size-9 shrink-0 place-items-center rounded-full bg-control-accent/15 text-control-accent transition-transform duration-200 group-hover/idea:scale-105 group-disabled/idea:bg-wash-8 group-disabled/idea:text-muted-foreground motion-reduce:transition-none">
-        <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
-      </span>
-      <span className="min-w-0">
-        <span className="block text-ui-13 font-medium group-disabled/idea:text-muted-foreground">
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.75}
+        className="size-5 shrink-0 text-control-accent group-disabled/idea:text-muted-foreground/60"
+      />
+      <span className="min-w-0 max-w-full">
+        <span className="block truncate text-ui-13 font-medium max-sm:text-ui-12 group-disabled/idea:text-muted-foreground">
           {title}
         </span>
-        <span className="block text-ui-12 leading-snug text-muted-foreground">
+        <span className="block truncate text-ui-12 text-muted-foreground max-sm:hidden">
           {note}
         </span>
       </span>
@@ -239,34 +241,132 @@ function StartCard({
   );
 }
 
-/** Chips that add words to the prompt under them, and take them out again. */
+// The picture every tile is cut from, in cells.
+const SHEET = { columns: 8, rows: 4 };
+
+function PartTile({
+  part,
+  on,
+  onClick,
+}: { part: PromptPart; on: boolean; onClick: () => void }) {
+  const [column, row] = part.tile;
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      title={part.words}
+      onClick={onClick}
+      className="group/part min-w-0 rounded-2xl text-center outline-none"
+    >
+      <span
+        className={cn(
+          "relative block aspect-[4/3] overflow-hidden rounded-2xl bg-muted transition-shadow group-focus-visible/part:ring-2 group-focus-visible/part:ring-ring",
+          on &&
+            "ring-2 ring-control-accent ring-offset-2 ring-offset-popover group-focus-visible/part:ring-control-accent",
+        )}
+      >
+        <span
+          data-move={part.move}
+          className="idea-tile absolute inset-0 transition-transform duration-300 ease-out group-hover/part:scale-105 motion-reduce:transition-none"
+          style={{
+            backgroundImage: `url(${tiles})`,
+            backgroundSize: `${SHEET.columns * 100}% ${SHEET.rows * 100}%`,
+            backgroundPosition: `${(column / (SHEET.columns - 1)) * 100}% ${(row / (SHEET.rows - 1)) * 100}%`,
+            filter: part.tint,
+          }}
+        />
+        {part.icon && (
+          <span className="absolute inset-0 grid place-items-center">
+            <span className="grid size-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm">
+              <HugeiconsIcon
+                icon={part.icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            </span>
+          </span>
+        )}
+        {on && (
+          <span className="create-pop absolute right-1.5 top-1.5 grid size-5 place-items-center rounded-full bg-control-accent text-control-accent-foreground">
+            <HugeiconsIcon
+              icon={Tick02Icon}
+              strokeWidth={2.5}
+              className="size-3"
+            />
+          </span>
+        )}
+      </span>
+      <span
+        className={cn(
+          "block truncate pt-1.5 text-ui-12 transition-colors group-hover/part:text-foreground",
+          on ? "font-medium text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {part.label}
+      </span>
+    </button>
+  );
+}
+
+/** Pictures that add words to the prompt under them, and take them out again. */
 function PromptParts({ ideas }: { ideas: Ideas }) {
   const { prompt, setPrompt } = ideas;
-  return PART_GROUPS[ideas.kind].map((group) => (
-    <fieldset key={group.label} className="min-w-0">
-      <legend className="mb-2 flex items-center gap-1.5 px-1 text-ui-13 text-muted-foreground">
-        <HugeiconsIcon
-          icon={group.icon}
-          strokeWidth={1.75}
-          className="size-3.5"
-        />
-        {group.label}
-      </legend>
-      <div className="flex flex-wrap gap-1.5">
-        {group.parts.map((part) => (
-          <button
-            key={part.label}
+  const groups = PART_GROUPS[ideas.kind];
+  const [shown, setShown] = useState(groups[0].label);
+  const group = groups.find(({ label }) => label === shown) ?? groups[0];
+  const tabs = groups.map(({ label, parts }) => ({
+    value: label,
+    label: (
+      <span className="flex items-center gap-1.5">
+        {label}
+        {parts.some((part) => hasPart(prompt, part)) && (
+          <span className="size-1.5 rounded-full bg-control-accent" />
+        )}
+      </span>
+    ),
+  }));
+  return (
+    <div className="grid min-w-0 gap-3">
+      <div className="flex min-h-8 items-center justify-between gap-2">
+        {tabs.length > 1 ? (
+          <SegmentedControl
+            ariaLabel="What to add"
+            value={group.label}
+            options={tabs as [(typeof tabs)[number], (typeof tabs)[number]]}
+            onValueChange={setShown}
+          />
+        ) : (
+          <p className="px-1 text-ui-13 text-muted-foreground">{group.label}</p>
+        )}
+        {!group.many && (
+          <Button
             type="button"
-            aria-pressed={hasPart(prompt, part)}
-            onClick={() => setPrompt(togglePart(prompt, part, group))}
-            className="h-8 rounded-full bg-wash-5 px-3 text-ui-13 text-foreground/85 outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-control-accent/15 aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-control-accent/60"
+            variant="ghost"
+            className="h-8 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground"
+            title="Pick one of each"
+            onClick={() => setPrompt(shuffleParts(prompt, groups))}
           >
-            {part.label}
-          </button>
+            <HugeiconsIcon
+              icon={DiceFaces05Icon}
+              strokeWidth={1.75}
+              className="size-4"
+            />
+            Surprise me
+          </Button>
+        )}
+      </div>
+      <div className="grid grid-cols-4 gap-x-2 gap-y-2.5">
+        {group.parts.map((part) => (
+          <PartTile
+            key={part.label}
+            part={part}
+            on={hasPart(prompt, part)}
+            onClick={() => setPrompt(togglePart(prompt, part, group))}
+          />
         ))}
       </div>
-    </fieldset>
-  ));
+    </div>
+  );
 }
 
 function WriterSelect({
@@ -445,26 +545,19 @@ export function IdeasButton({
   const views: Record<View, () => ReactNode> = {
     home: () => (
       <>
-        <div
-          className={cn(
-            "grid gap-2",
-            onFile ? "grid-cols-3 max-sm:grid-cols-1" : "grid-cols-1",
-          )}
-        >
+        <div className={cn("grid gap-2", onFile && "grid-cols-3")}>
           {onFile && (
             <>
               <StartCard
                 icon={ScanImageIcon}
                 title="From a picture"
-                note="Get a prompt that recreates it"
+                note="Recreate its look"
                 onClick={() => setView("picture")}
               />
               <StartCard
                 icon={TextIndentMoreIcon}
                 title="Add detail"
-                note={
-                  typed ? "Fill out what you wrote" : "Type a few words first"
-                }
+                note={typed ? "Fill it out" : "Type a bit first"}
                 disabled={!typed || writers === null}
                 onClick={() =>
                   able(words)
@@ -477,18 +570,18 @@ export function IdeasButton({
           <StartCard
             icon={Clock04Icon}
             title="Use again"
-            note={
-              past.length > 0
-                ? "Bring back an earlier prompt"
-                : "Your prompts collect here"
-            }
-            alone={!onFile}
+            note={past.length > 0 ? "Earlier prompts" : "None yet"}
             disabled={past.length === 0}
             onClick={() => setView("again")}
           />
         </div>
         {parts && <PromptParts ideas={ideas} />}
-        {onFile && typed && <WriterSelect ideas={ideas} source={words} />}
+        {/* Nothing to say while one model on this computer does it. */}
+        {onFile &&
+          typed &&
+          (writers ?? []).some(({ provider }) => provider !== null) && (
+            <WriterSelect ideas={ideas} source={words} />
+          )}
       </>
     ),
     picture: () =>

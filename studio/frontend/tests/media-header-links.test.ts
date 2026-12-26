@@ -59,9 +59,13 @@ test("filter and settings are two circles in the top bar, and an open panel hold
   const panel = layout.slice(layout.indexOf("export function CreatePanel("));
   assert.match(panel, /<SettingsButton \/>/);
   // Both places take their offsets from the same constants, so the icon stays put.
-  assert.match(controls + layout, /paddingRight: `calc\(\$\{HEADER_RIGHT\}\)`/);
-  assert.match(panel, /paddingRight: `calc\(\$\{HEADER_RIGHT\} - var\(--panel-edge\)\)`/);
-  assert.match(panel, /paddingTop: `calc\(\$\{HEADER_TOP\} - var\(--panel-top\)\)`/);
+  assert.equal(layout.match(/paddingRight: `calc\(\$\{HEADER_RIGHT\}\)`/g)?.length, 2);
+  assert.equal(layout.match(/paddingTop: HEADER_TOP/g)?.length, 2);
+  // Flat and full height with Chat's own sections, no card around it.
+  assert.match(panel, /border-l border-panel-edge bg-panel-surface/);
+  assert.doesNotMatch(panel, /rounded-\[/);
+  assert.match(readSrc("features/create/panel-parts.tsx"), /<CollapsibleSection/);
+  assert.match(readSrc("features/chat/chat-settings-sheet.tsx"), /from "@\/components\/collapsible-section"/);
   assert.match(layout, /const label = open \? "Hide settings" : "Show settings";[\s\S]{0,300}aria-label=\{label\}/);
 });
 

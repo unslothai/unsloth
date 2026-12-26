@@ -20,7 +20,6 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   type ReactNode,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -46,6 +45,7 @@ import {
   type MediaRailKind,
   useMediaRailWidth,
 } from "@/hooks/use-media-rail-width";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
@@ -540,66 +540,8 @@ export function RatioTiles({
 export const TOOL_STRIP_PANE =
   "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
 
-/** The settings few people change, at the end of the list. Closed until asked for. */
-export function AdvancedSettings({
-  about,
-  changed = false,
-  children,
-}: {
-  /** What is inside, since the word alone says nothing. */
-  about: string;
-  /** Something in here is off its default, which a closed section would hide. */
-  changed?: boolean;
-  children: ReactNode;
-}) {
-  const open = useCreateView((s) => s.advancedOpen);
-  const setOpen = useCreateView((s) => s.setAdvancedOpen);
-  const id = useId();
-  return (
-    <section className="grid min-w-0 grid-cols-1 gap-5">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={({ currentTarget }) => {
-          setOpen(!open);
-          // It opens below the fold.
-          if (!open)
-            requestAnimationFrame(() =>
-              currentTarget.scrollIntoView({ block: "start" }),
-            );
-        }}
-        className="flex scroll-mt-4 items-center gap-3 rounded-[20px] bg-wash-5 px-3.5 py-3 text-left outline-none transition-colors hover:bg-wash-8 focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className="grid min-w-0 flex-1 gap-0.5">
-          <span className="text-ui-13 font-medium">Advanced</span>
-          <span className="truncate text-ui-12 text-muted-foreground">
-            {about}
-          </span>
-        </span>
-        {changed && !open && (
-          <span className="rounded-full bg-control-accent/15 px-2 py-0.5 text-ui-11">
-            Changed
-          </span>
-        )}
-        <HugeiconsIcon
-          icon={ChevronDownStandardIcon}
-          strokeWidth={1.75}
-          className={cn(
-            "size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
-            open && "rotate-180",
-          )}
-        />
-      </button>
-      <div id={id} className="grid grid-cols-1 gap-5 empty:hidden">
-        {open && children}
-      </div>
-    </section>
-  );
-}
-
-/** The settings below the panel's title. A classic scrollbar comes out of the padding, not the content. */
-export const CREATE_PANEL_BODY = `${EVEN_LABELS} hover-scrollbar flex min-h-0 flex-1 flex-col gap-5 overflow-x-hidden overflow-y-auto pt-4 [mask-image:linear-gradient(to_bottom,transparent,#000_1.25rem)] [&>*]:min-w-0 px-3 pb-6 [scrollbar-gutter:stable] @[56rem]:pr-[calc(var(--spacing)*3-var(--classic-scrollbar-width,0px))]`;
+/** What the panel's sections sit in. The first needs no line over it. */
+export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden px-[calc(18px*var(--ui-space-scale,1))] pb-6 [&>:first-child]:border-t-0`;
 
 const MAIN_MIN = 440;
 
@@ -607,14 +549,12 @@ const MAIN_MIN = 440;
 export function CreatePanel({
   kind,
   title,
-  action,
   children,
   tour,
   empty = false,
 }: {
   kind: MediaRailKind;
   title: string;
-  action?: ReactNode;
   children: ReactNode;
   tour?: string;
   /** The page has no settings right now. */
@@ -645,6 +585,7 @@ export function CreatePanel({
     page.style.setProperty("--create-panel-cap", `${max * rail.scale}px`);
     return () => void page.style.removeProperty("--create-panel-cap");
   }, [open, max, rail.scale]);
+  const fades = useScrollFades();
   return (
     <>
       {open && (
@@ -653,9 +594,10 @@ export function CreatePanel({
           tabIndex={-1}
           aria-label="Close settings"
           onClick={() => setOpen(false)}
-          className="absolute inset-0 z-30 hidden cursor-default bg-background/60 @max-[56rem]:block @max-[44rem]:hidden"
+          className="absolute inset-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
         />
       )}
+      {/* Chat's run settings: flat, full height, a hairline from the page. */}
       <aside
         ref={ref}
         aria-label={title}
@@ -667,54 +609,59 @@ export function CreatePanel({
           marginTop: `calc(-1*${HEADER_HEIGHT})`,
         }}
         className={cn(
-          "relative z-50 w-[var(--media-rail-width,376px)] shrink-0 pb-2 pr-(--panel-edge) pt-(--panel-top) [--panel-edge:0.5rem] [--panel-top:0.25rem]",
-          // Over the results where it cannot sit beside them, and all there is on a phone.
-          "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0",
-          "@max-[44rem]:inset-0 @max-[44rem]:w-full @max-[44rem]:!max-w-none @max-[44rem]:bg-background @max-[44rem]:p-0 @max-[44rem]:[--panel-edge:0px] @max-[44rem]:[--panel-top:0px]",
-          open ? "flex items-start" : "hidden",
+          "run-settings-neutral hint-on-hover relative z-50 w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          // Over the results where it cannot sit beside them.
+          "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
+          "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
+          open ? "flex flex-col" : "hidden",
         )}
       >
-        <div className="relative flex max-h-full min-w-0 flex-1 @max-[44rem]:h-full">
-          <PanelResizeHandle
-            edge="left"
-            open={true}
-            width={width}
-            stored={rail.stored}
-            min={Math.min(MEDIA_RAIL_WIDTH_MIN, max)}
-            max={max}
-            scale={rail.scale}
-            clamp={(px) => Math.min(rail.clamp(px), max)}
-            setWidth={(px) => rail.setWidth(Math.min(px, max))}
-            resetWidth={rail.resetWidth}
-            onToggle={() => {}}
-            target={() =>
-              ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`) ??
-              null
-            }
-            cssVar="--media-rail-width"
-            measure={() => width}
-            label="Resize settings panel"
-            toggleLabel="Resize settings panel"
-            hideTooltip={true}
-            dataSlot="media-rail-resize-handle"
-            className="inset-y-7 @max-[56rem]:hidden after:inset-y-auto after:left-1.5 after:top-1/2 after:h-9 after:w-1 after:-translate-y-1/2 after:rounded-full after:opacity-0 after:transition-opacity hover:after:bg-muted-foreground/50 hover:after:opacity-100 focus-visible:after:opacity-100 data-dragging:after:bg-muted-foreground data-dragging:after:opacity-100"
-          />
-          <div className="create-rise flex max-h-full min-w-0 flex-1 flex-col overflow-hidden rounded-[28px] bg-card/50 ring-1 ring-inset ring-border/60 @max-[56rem]:bg-card @max-[56rem]:shadow-2xl @max-[44rem]:h-full @max-[44rem]:rounded-none @max-[44rem]:bg-transparent @max-[44rem]:shadow-none @max-[44rem]:ring-0">
-            <div
-              style={{
-                paddingTop: `calc(${HEADER_TOP} - var(--panel-top))`,
-                paddingRight: `calc(${HEADER_RIGHT} - var(--panel-edge))`,
-              }}
-              className="flex shrink-0 items-center gap-2 pb-1 pl-6"
-            >
-              <h2 className="min-w-0 flex-1 truncate font-heading text-lg font-medium">
-                {title}
-              </h2>
-              {action}
-              <SettingsButton />
-            </div>
-            {children}
-          </div>
+        <PanelResizeHandle
+          edge="left"
+          open={true}
+          width={width}
+          stored={rail.stored}
+          min={Math.min(MEDIA_RAIL_WIDTH_MIN, max)}
+          max={max}
+          scale={rail.scale}
+          clamp={(px) => Math.min(rail.clamp(px), max)}
+          setWidth={(px) => rail.setWidth(Math.min(px, max))}
+          resetWidth={rail.resetWidth}
+          onToggle={() => {}}
+          target={() =>
+            ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`) ??
+            null
+          }
+          cssVar="--media-rail-width"
+          measure={() => width}
+          label="Resize settings panel"
+          toggleLabel="Resize settings panel"
+          hideTooltip={true}
+          dataSlot="media-rail-resize-handle"
+          className="@max-[56rem]:hidden"
+        />
+        <div
+          style={{
+            height: HEADER_HEIGHT,
+            paddingTop: HEADER_TOP,
+            paddingRight: `calc(${HEADER_RIGHT})`,
+          }}
+          className="flex shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))]"
+        >
+          <h2 className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
+            <span className="truncate">{title}</span>
+          </h2>
+          <SettingsButton />
+        </div>
+        <div
+          ref={fades.attach}
+          onScroll={fades.onScroll}
+          className={cn(
+            "run-settings-scroll panel-scroll-fade min-h-0 flex-1 overflow-y-auto",
+            fades.className,
+          )}
+        >
+          {children}
         </div>
       </aside>
     </>

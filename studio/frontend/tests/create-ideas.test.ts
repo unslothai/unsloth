@@ -6,9 +6,8 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-const { PART_GROUPS, hasPart, takesParts, togglePart } = await import(
-  "../src/features/create/prompt-parts.ts"
-);
+const { PART_GROUPS, hasPart, shuffleParts, takesParts, togglePart } =
+  await import("../src/features/create/prompt-parts.ts");
 
 const [look, light] = PART_GROUPS.image;
 const [photo, film] = look.parts;
@@ -43,19 +42,36 @@ test("a part with nothing typed stands alone, and leaves nothing behind", () => 
 
 test("words that only contain a part's are not that part", () => {
   const close = PART_GROUPS.image[2].parts[0];
-  assert.equal(hasPart("an extreme close-up of a fox", close), false);
+  assert.equal(hasPart("not an extreme close-up of a fox", close), false);
   assert.equal(
-    togglePart("an extreme close-up of a fox", close, PART_GROUPS.image[2]),
-    "an extreme close-up of a fox, close-up",
+    togglePart("not an extreme close-up of a fox", close, PART_GROUPS.image[2]),
+    "not an extreme close-up of a fox, extreme close-up",
   );
 });
 
 test("changes to a picture add up, as sentences", () => {
   const [changes] = PART_GROUPS.edit;
-  const [background, people] = changes.parts;
-  const both = togglePart(togglePart("", background, changes), people, changes);
-  assert.equal(both, "Remove the background. Remove the people");
-  assert.equal(togglePart(both, background, changes), "Remove the people");
+  const [background, night] = changes.parts;
+  const both = togglePart(togglePart("", background, changes), night, changes);
+  assert.equal(both, "Remove the background. Make it night");
+  assert.equal(togglePart(both, background, changes), "Make it night");
+});
+
+test("a surprise takes one part from every group, never the ones already there", () => {
+  const groups = PART_GROUPS.video;
+  const first = shuffleParts("A fox", groups, () => 0);
+  const second = shuffleParts(first, groups, () => 0);
+  for (const text of [first, second]) {
+    assert.match(text, /^A fox, /);
+    for (const group of groups)
+      assert.equal(group.parts.filter((part) => hasPart(text, part)).length, 1);
+  }
+  for (const group of groups)
+    assert.ok(
+      group.parts.every(
+        (part) => !(hasPart(first, part) && hasPart(second, part)),
+      ),
+    );
 });
 
 test("every part has its own words, and a filled-in form takes none", () => {

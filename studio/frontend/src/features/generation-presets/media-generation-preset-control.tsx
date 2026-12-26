@@ -34,6 +34,8 @@ interface MediaGenerationPresetControlProps {
   onImportFromFile?: () => void;
   importLabel?: string;
   onPasteParameters?: () => void;
+  /** A field across the settings panel instead of a chip. */
+  wide?: boolean;
 }
 
 export function MediaGenerationPresetControl({
@@ -48,6 +50,7 @@ export function MediaGenerationPresetControl({
   onImportFromFile,
   importLabel = "Load settings from an image",
   onPasteParameters,
+  wide = false,
 }: MediaGenerationPresetControlProps) {
   const [open, setOpen] = useState(false);
   const purpose = kind === "training" ? "image training" : `${kind} generation`;
@@ -117,23 +120,31 @@ export function MediaGenerationPresetControl({
           className={cn(
             "relative size-8 shrink-0 gap-1.5 rounded-full border-border/60 bg-background/70 p-0 text-xs font-medium shadow-none backdrop-blur-sm hover:bg-muted/70 sm:h-8 sm:w-auto sm:max-w-40 sm:px-2.5",
             open && "border-border bg-muted/70",
+            wide &&
+              "!h-9 w-full border-border !bg-background !px-3.5 text-ui-13 text-nav-fg hover:!bg-wash-5 dark:border-transparent dark:!bg-[var(--panel-input-surface)] dark:hover:!bg-[var(--panel-input-surface-hover)] justify-start backdrop-blur-none sm:w-full sm:max-w-none",
           )}
           data-testid={`${kind}-generation-presets`}
         >
-          <HugeiconsIcon icon={BookmarkIcon} strokeWidth={1.75} className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="hidden min-w-0 truncate sm:block">
+          {!wide && (
+            <HugeiconsIcon icon={BookmarkIcon} strokeWidth={1.75} className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className={cn("min-w-0 truncate", !wide && "hidden sm:block")}>
             {activePreset}
           </span>
           {hasUnsavedChanges ? (
             <span
-              className="absolute right-1 top-1 size-1.5 shrink-0 rounded-full bg-amber-500 ring-2 ring-background sm:static sm:ring-0"
+              className={cn(
+                "size-1.5 shrink-0 rounded-full bg-amber-500",
+                !wide && "absolute right-1 top-1 ring-2 ring-background sm:static sm:ring-0",
+              )}
               aria-label="Modified"
             />
           ) : null}
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             className={cn(
-              "hidden size-3.5 shrink-0 text-muted-foreground transition-transform sm:block",
+              "size-3.5 shrink-0 text-muted-foreground transition-transform",
+              wide ? "ml-auto" : "hidden sm:block",
               open && "rotate-180",
             )}
           />
@@ -144,7 +155,10 @@ export function MediaGenerationPresetControl({
         align="end"
         sideOffset={8}
         collisionPadding={12}
-        className="max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-24px))] gap-0 overflow-hidden rounded-xl border-border/70 p-0 shadow-xl"
+        className={cn(
+          "max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-24px))] gap-0 overflow-hidden rounded-xl border-border/70 p-0 shadow-xl",
+          wide && "w-(--radix-popover-trigger-width) rounded-3xl",
+        )}
       >
         <div className="shrink-0 border-b border-border/60 px-4 py-3.5">
           <div className="flex items-center justify-between gap-3">

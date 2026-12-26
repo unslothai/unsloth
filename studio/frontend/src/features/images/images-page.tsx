@@ -7833,24 +7833,25 @@ export function ImagesPage({
           <CreatePanel
             kind="images"
             title={workflow === "create" ? "Image settings" : `${activeWorkflowTab.label} settings`}
-            action={
-              workflow === "create" && (
-                <MediaGenerationPresetControl
-                  kind="image"
-                  presets={imagePresets.presets}
-                  activePreset={imagePresets.activePreset}
-                  ready={imagePresets.presetsReady}
-                  hasUnsavedChanges={imagePresets.hasUnsavedChanges}
-                  onSelect={imagePresets.selectPreset}
-                  onSave={imagePresets.savePreset}
-                  onDelete={imagePresets.deletePreset}
-                  onImportFromFile={() => importFileRef.current?.click()}
-                  onPasteParameters={() => setPasteOpen(true)}
-                />
-              )
-            }
           >
             <div className={CREATE_PANEL_BODY}>
+              {workflow === "create" && (
+                <PanelGroup title="Preset">
+                  <MediaGenerationPresetControl
+                    wide={true}
+                    kind="image"
+                    presets={imagePresets.presets}
+                    activePreset={imagePresets.activePreset}
+                    ready={imagePresets.presetsReady}
+                    hasUnsavedChanges={imagePresets.hasUnsavedChanges}
+                    onSelect={imagePresets.selectPreset}
+                    onSave={imagePresets.savePreset}
+                    onDelete={imagePresets.deletePreset}
+                    onImportFromFile={() => importFileRef.current?.click()}
+                    onPasteParameters={() => setPasteOpen(true)}
+                  />
+                </PanelGroup>
+              )}
               <PasteParametersDialog
                 open={pasteOpen}
                 onOpenChange={setPasteOpen}
@@ -8516,7 +8517,6 @@ export function ImagesPage({
                 )}
               {(!external || samplerOptions.length > 1 || detailerReady || fastCfgShown || hiresVisible(hiresCapability, workflow)) && (
               <AdvancedSettings
-                about="Sampling, batches, speed, memory and files"
                 changed={detailerOn || samplerChoice.sampler !== (samplerOptions[0]?.id ?? samplerChoice.sampler)}
               >
                 <PanelGroup title="Sampling">

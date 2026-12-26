@@ -303,9 +303,9 @@ test("tiles grow on a very wide wall, slower than it does, and never shrink", ()
   assert.equal(wideScale(9000), 1.6);
 });
 
-test("the settings panel sits beside the results, over them, or alone, by the room there is", () => {
+test("the settings panel sits beside the results, or over them, by the room there is", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   assert.match(layout, /"@max-\[56rem\]:absolute [^"]*@max-\[56rem\]:right-0/);
-  assert.match(layout, /"@max-\[44rem\]:inset-0 @max-\[44rem\]:w-full/);
-  assert.match(layout, /aria-label="Close settings"[\s\S]{0,200}@max-\[56rem\]:block @max-\[44rem\]:hidden/);
+  assert.match(layout, /"@max-\[44rem\]:w-\[min\([^"]*90%\)\]/);
+  assert.match(layout, /aria-label="Close settings"[\s\S]{0,200}@max-\[56rem\]:block/);
 });

@@ -23,7 +23,6 @@ export {
 } from "./composer";
 export {
   COMPOSER_MODEL,
-  AdvancedSettings,
   CREATE_PANEL_BODY,
   CreateDock,
   CreateHeader,
@@ -72,6 +71,7 @@ export { fileIdOf } from "./wall-actions";
 export { type WallMedia, wallMedia, wallPrompt } from "./wall-items";
 export { WallViewer } from "./wall-viewer";
 export {
+  AdvancedSettings,
   PANEL_SELECT,
   PanelCount,
   PanelField,

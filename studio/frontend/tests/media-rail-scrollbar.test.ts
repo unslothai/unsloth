@@ -6,12 +6,12 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-test("the settings panels take a classic scrollbar out of their right padding, not their content", () => {
-  assert.match(
-    readSrc("features/create/create-layout.tsx"),
-    /px-3 pb-6 \[scrollbar-gutter:stable\] @\[56rem\]:pr-\[calc\(var\(--spacing\)\*3-var\(--classic-scrollbar-width,0px\)\)\]/,
-  );
-  assert.match(readSrc("features/create/create-layout.tsx"), /CREATE_PANEL_BODY = `[^`]*overflow-x-hidden[^`]*mask-image/);
+test("the media settings scroll as Chat's run settings do, the scrollbar's room always kept", () => {
+  for (const file of ["features/create/create-layout.tsx", "features/chat/chat-settings-sheet.tsx"]) {
+    assert.match(readSrc(file), /"run-settings-scroll panel-scroll-fade [^"]*overflow-y-auto"/, file);
+  }
+  assert.match(readSrc("index.css"), /\.run-settings-scroll \{\s*scrollbar-gutter: stable;/);
+  assert.match(readSrc("features/create/create-layout.tsx"), /CREATE_PANEL_BODY = `[^`]*overflow-x-hidden/);
   for (const page of ["images/images-page.tsx", "video/video-page.tsx", "audio/audio-page.tsx"]) {
     assert.match(readSrc(`features/${page}`), /className=\{(?:cn\()?CREATE_PANEL_BODY/, page);
   }

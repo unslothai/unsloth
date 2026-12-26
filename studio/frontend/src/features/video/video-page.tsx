@@ -4993,22 +4993,23 @@ function VideoGenerator({
           <CreatePanel
             kind="video"
             title="Video settings"
-            action={
-              <MediaGenerationPresetControl
-                kind="video"
-                presets={videoPresets.presets}
-                activePreset={videoPresets.activePreset}
-                ready={videoPresets.presetsReady}
-                hasUnsavedChanges={videoPresets.hasUnsavedChanges}
-                onSelect={videoPresets.selectPreset}
-                onSave={videoPresets.savePreset}
-                onDelete={videoPresets.deletePreset}
-                onImportFromFile={() => importFileRef.current?.click()}
-                importLabel="Load settings from a video"
-              />
-            }
           >
             <div className={CREATE_PANEL_BODY}>
+              <PanelGroup title="Preset">
+                <MediaGenerationPresetControl
+                  wide={true}
+                  kind="video"
+                  presets={videoPresets.presets}
+                  activePreset={videoPresets.activePreset}
+                  ready={videoPresets.presetsReady}
+                  hasUnsavedChanges={videoPresets.hasUnsavedChanges}
+                  onSelect={videoPresets.selectPreset}
+                  onSave={videoPresets.savePreset}
+                  onDelete={videoPresets.deletePreset}
+                  onImportFromFile={() => importFileRef.current?.click()}
+                  importLabel="Load settings from a video"
+                />
+              </PanelGroup>
               {runOnFirst && <PanelGroup>{runOnRow}</PanelGroup>}
               {supportsKeyframes && (
                 <PanelGroup
@@ -5545,7 +5546,6 @@ function VideoGenerator({
                 )}
               {!hosted && (
                 <AdvancedSettings
-                  about="Motion, speed, memory and model"
                   changed={flowShift !== null || audioFlowShift !== null}
                 >
                   <PanelGroup title="Sampling">

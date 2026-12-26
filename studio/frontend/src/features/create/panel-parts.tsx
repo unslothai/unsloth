@@ -7,8 +7,18 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { MinusIcon, PlusIcon, Shuffle } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import {
+  type ReactNode,
+  createContext,
+  useContext,
+  useId,
+  useRef,
+} from "react";
 
+import {
+  CollapsibleSection,
+  SECTION_LINE,
+} from "@/components/collapsible-section";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import {
@@ -21,9 +31,16 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { ParamSlider } from "@/features/chat";
 import { cn } from "@/lib/utils";
+import { useCreateView } from "./create-store";
 import { ResetValue } from "./model-settings";
 
-/** Settings that belong together, on one card. Gone while nothing in it applies. */
+/** Inside Advanced a group is a plain heading: nothing in there folds twice. */
+const Folded = createContext(false);
+
+const GROUP_BODY =
+  "grid min-w-0 grid-cols-1 gap-4 [&>*]:min-w-0 [&_.panel-number-input]:-mr-3";
+
+/** Settings that belong together: a section of the panel, as in Chat's run settings. Gone while nothing in it applies. */
 export function PanelGroup({
   title,
   hint,
@@ -35,31 +52,89 @@ export function PanelGroup({
   action?: ReactNode;
   children: ReactNode;
 }) {
-  return (
-    <section
-      aria-label={title}
-      className="grid min-w-0 grid-cols-1 gap-1.5 has-[>[data-panel-card]:empty]:hidden"
-    >
-      {(title || action) && (
-        <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 px-3.5">
-          <h3 className="flex items-center gap-1 text-ui-12 font-medium text-muted-foreground">
-            {title}
-            {hint && <InfoHint>{hint}</InfoHint>}
-          </h3>
-          {action}
-        </div>
-      )}
-      <div
-        data-panel-card=""
-        className="grid min-w-0 grid-cols-1 gap-2.5 rounded-[20px] bg-wash-5 px-3.5 py-3 [&_.panel-number-input]:-mr-3"
-      >
+  const folded = useContext(Folded);
+  if (!title)
+    return (
+      <div className={cn(GROUP_BODY, SECTION_LINE, "py-5 empty:hidden")}>
         {children}
       </div>
-    </section>
+    );
+  const extras = (hint || action) && (
+    <>
+      {action}
+      {hint && <InfoHint>{hint}</InfoHint>}
+    </>
+  );
+  if (folded)
+    return (
+      <section
+        aria-label={title}
+        className="grid min-w-0 grid-cols-1 gap-4 has-[>[data-section-body]:empty]:hidden"
+      >
+        <div className="flex items-center justify-between text-ui-12 font-medium leading-none tracking-[0.04em] text-nav-fg-muted">
+          <h3>{title}</h3>
+          <span className="flex items-center gap-1">{extras}</span>
+        </div>
+        <div data-section-body="" className={GROUP_BODY}>
+          {children}
+        </div>
+      </section>
+    );
+  return (
+    <CollapsibleSection
+      label={title}
+      stateKey={`media.${title}`}
+      defaultOpen={true}
+      keepMounted={true}
+      headerAction={extras || undefined}
+      bodyClassName={GROUP_BODY}
+    >
+      {children}
+    </CollapsibleSection>
   );
 }
 
-const LABEL = "text-ui-13 font-medium leading-tight text-nav-fg";
+/** The settings few people change, at the end of the list. Closed until asked for. */
+export function AdvancedSettings({
+  changed = false,
+  children,
+}: {
+  /** Something in here is off its default, which a closed section would hide. */
+  changed?: boolean;
+  children: ReactNode;
+}) {
+  const open = useCreateView((s) => s.advancedOpen);
+  const setOpen = useCreateView((s) => s.setAdvancedOpen);
+  const ref = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={ref} className="min-w-0">
+      <CollapsibleSection
+        label="Advanced"
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          // It opens below the fold.
+          if (next)
+            requestAnimationFrame(() =>
+              ref.current?.scrollIntoView({ block: "start" }),
+            );
+        }}
+        headerAction={
+          changed && !open ? (
+            <span className="-my-1 rounded-full bg-control-accent/15 px-2 py-1 leading-none text-foreground">
+              Changed
+            </span>
+          ) : undefined
+        }
+        bodyClassName="grid min-w-0 grid-cols-1 gap-7"
+      >
+        <Folded.Provider value={true}>{children}</Folded.Provider>
+      </CollapsibleSection>
+    </div>
+  );
+}
+
+const LABEL = "text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg";
 
 /** A name on the left, its control on the right. */
 export function PanelRow({

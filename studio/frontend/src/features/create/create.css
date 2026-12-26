@@ -106,12 +106,102 @@
   transform-origin: center;
 }
 
-html.force-reduced-motion :is(.create-rise, .create-pop, .create-develop) {
+/* Each camera tile plays its own move, there and back; with motion off it rests where the move ends. */
+@keyframes idea-push {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.5);
+  }
+}
+@keyframes idea-pan {
+  from {
+    transform: scale(1.4) translateX(12%);
+  }
+  to {
+    transform: scale(1.4) translateX(-12%);
+  }
+}
+@keyframes idea-tilt {
+  from {
+    transform: scale(1.4) translateY(-12%);
+  }
+  to {
+    transform: scale(1.4) translateY(12%);
+  }
+}
+@keyframes idea-orbit {
+  from {
+    transform: perspective(300px) scale(1.45) rotateY(-22deg) translateX(6%);
+  }
+  to {
+    transform: perspective(300px) scale(1.45) rotateY(22deg) translateX(-6%);
+  }
+}
+@keyframes idea-drone {
+  from {
+    transform: scale(1.7) translateY(-12%);
+  }
+  to {
+    transform: scale(1.1) translateY(3%);
+  }
+}
+@keyframes idea-handheld {
+  0%,
+  100% {
+    transform: scale(1.15) translate(0, 0) rotate(0);
+  }
+  20% {
+    transform: scale(1.15) translate(2%, -1.5%) rotate(0.8deg);
+  }
+  45% {
+    transform: scale(1.15) translate(-1.5%, 2%) rotate(-0.7deg);
+  }
+  70% {
+    transform: scale(1.15) translate(1.5%, 1%) rotate(0.5deg);
+  }
+}
+.idea-tile[data-move] {
+  animation: 3.2s ease-in-out infinite alternate;
+}
+.idea-tile[data-move="push"] {
+  transform: scale(1.6);
+  animation-name: idea-push;
+}
+.idea-tile[data-move="pull"] {
+  animation-name: idea-push;
+  animation-direction: alternate-reverse;
+}
+.idea-tile[data-move="pan"] {
+  transform: scale(1.4) translateX(-12%);
+  animation-name: idea-pan;
+}
+.idea-tile[data-move="tilt"] {
+  transform: scale(1.4) translateY(12%);
+  animation-name: idea-tilt;
+}
+.idea-tile[data-move="orbit"] {
+  transform: perspective(300px) scale(1.45) rotateY(22deg);
+  animation-name: idea-orbit;
+}
+.idea-tile[data-move="drone"] {
+  transform: scale(1.7) translateY(-12%);
+  animation-name: idea-drone;
+}
+.idea-tile[data-move="handheld"] {
+  transform: scale(1.2) rotate(-4deg);
+  animation-name: idea-handheld;
+}
+
+html.force-reduced-motion
+  :is(.create-rise, .create-pop, .create-develop, .idea-tile[data-move]) {
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html:not(.force-motion) :is(.create-rise, .create-pop, .create-develop) {
+  html:not(.force-motion)
+    :is(.create-rise, .create-pop, .create-develop, .idea-tile[data-move]) {
     animation: none;
   }
 }
