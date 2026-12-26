@@ -16,13 +16,13 @@ import { usePlatformStore } from "@/config/env";
 import { bootstrapPersistedCredentials } from "@/features/credentials/bootstrap";
 import { refreshHardwareInfo } from "@/hooks/use-hardware-info";
 import { useT } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   type DeveloperModePatch,
-  type DeveloperModeSettings,
   loadDeveloperModeSettings,
   updateDeveloperModeSettings,
 } from "../api/developer-mode";
+import { useServerSetting } from "../hooks/use-server-setting";
 import {
   videoCpuRamCheck,
   videoCpuToggleNeedsConfirm,
@@ -32,53 +32,23 @@ import { SettingsSection } from "./settings-section";
 
 export function DeveloperModeSection() {
   const t = useT();
-  const [settings, setSettings] = useState<DeveloperModeSettings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const setting = useServerSetting({
+    load: loadDeveloperModeSettings,
+    loadError: t("settings.general.developerMode.loadError"),
+    saveError: t("settings.general.developerMode.saveError"),
+  });
+  const { settings, error, saving } = setting;
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    void loadDeveloperModeSettings()
-      .then((next) => {
-        if (cancelled) return;
-        setSettings(next);
-        setError(null);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : t("settings.general.developerMode.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
   const save = async (patch: DeveloperModePatch) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const next = await updateDeveloperModeSettings(patch);
-      setSettings(next);
-      if (patch.videoCpu !== undefined) {
-        // Sidebar reads /api/health, Video page /api/system/hardware: update one, re-read the other.
-        usePlatformStore.setState({ videoCpuOptIn: next.videoCpu });
-        void refreshHardwareInfo();
-      }
-      if (patch.claudeAgent !== undefined) void bootstrapPersistedCredentials();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("settings.general.developerMode.saveError"),
-      );
-    } finally {
-      setSaving(false);
+    const next = await setting.save(() => updateDeveloperModeSettings(patch));
+    if (!next) return;
+    if (patch.videoCpu !== undefined) {
+      // Sidebar reads /api/health, Video page /api/system/hardware: update one, re-read the other.
+      usePlatformStore.setState({ videoCpuOptIn: next.videoCpu });
+      void refreshHardwareInfo();
     }
+    if (patch.claudeAgent !== undefined) void bootstrapPersistedCredentials();
   };
 
   const onToggle = (next: boolean) => {

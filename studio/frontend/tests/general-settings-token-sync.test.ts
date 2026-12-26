@@ -249,6 +249,15 @@ function generalTab(initialToken: string) {
         value: false,
       }),
     },
+    "../hooks/use-server-setting": {
+      useServerSetting: () => ({
+        error: null,
+        save: never,
+        saving: false,
+        setError: noop,
+        settings: null,
+      }),
+    },
     "../stores/keyboard-shortcuts-store": {
       KEYBOARD_SHORTCUTS_STORAGE_KEY: "shortcuts",
     },
