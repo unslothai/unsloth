@@ -5,10 +5,16 @@ import assert from "node:assert/strict";
 import test, { afterEach, beforeEach } from "node:test";
 import { watchCanBeSeen } from "../src/lib/watch-can-be-seen.ts";
 
-const globals = ["document", "window", "IntersectionObserver"] as const;
+const globals = [
+  "document",
+  "window",
+  "IntersectionObserver",
+  "ResizeObserver",
+] as const;
 const saved = new Map<string, PropertyDescriptor | undefined>();
 let page: EventTarget & { hidden: boolean };
 let view: EventTarget & { innerHeight: number };
+let resized: () => void;
 let intersect: (isIntersecting: boolean) => void;
 let rect: { top: number; bottom: number; width: number };
 let calls: boolean[];
@@ -35,6 +41,16 @@ beforeEach(() => {
     class {
       constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
         intersect = (isIntersecting) => callback([{ isIntersecting }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  setGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resized = callback;
       }
       observe() {}
       disconnect() {}
@@ -105,6 +121,13 @@ test("an element that is not displayed is not shown by a scroll", () => {
   rect = { top: 0, bottom: 0, width: 0 };
   page.dispatchEvent(new Event("scroll"));
   assert.deepEqual(calls, [false]);
+});
+
+test("a hidden page that is shown again is reported by its new size", () => {
+  intersect(false);
+  rect = { top: 100, bottom: 300, width: 600 };
+  resized();
+  assert.deepEqual(calls, [false, true]);
 });
 
 test("nothing is reported after the cleanup", () => {

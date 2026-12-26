@@ -44,6 +44,12 @@ export function watchCanBeSeen(
     update();
   }, options);
   observer.observe(element);
+  // A hidden page that is shown again only changes the size.
+  const sizes =
+    typeof ResizeObserver === "undefined"
+      ? null
+      : new ResizeObserver(showIfInView);
+  sizes?.observe(element);
   const early = { capture: true, passive: true };
   document.addEventListener("scroll", showIfInView, early);
   window.addEventListener("resize", showIfInView);
@@ -53,6 +59,7 @@ export function watchCanBeSeen(
 
   return () => {
     observer.disconnect();
+    sizes?.disconnect();
     document.removeEventListener("scroll", showIfInView, early);
     window.removeEventListener("resize", showIfInView);
     document.removeEventListener("visibilitychange", onVisibility);
