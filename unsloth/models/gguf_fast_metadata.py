@@ -298,16 +298,21 @@ def complete_gguf_config(config, notes):
             config["query_pre_attn_scalar"] = int(head_dim)
     if "rope_scaling" in config:
         return config
-    kind, factor = str(get("rope.scaling.type") or "none").lower(), get("rope.scaling.factor")
+    # As llama.cpp reads them: no type means linear, and files of 2023 state the factor as `rope.scale_linear`.
+    kind = str(get("rope.scaling.type") or "linear").lower()
+    factor = get("rope.scaling.factor") or get("rope.scale_linear")
     window = get("rope.scaling.original_context_length")
     if kind == "linear" and factor:
         config["rope_scaling"] = {"rope_type": "linear", "factor": float(factor)}
-    elif kind == "yarn" and factor and window:
+    elif kind == "yarn" and factor and (window or get("context_length")):
         config["rope_scaling"] = {
             "rope_type": "yarn",
             "factor": float(factor),
-            "original_max_position_embeddings": int(window),
+            "original_max_position_embeddings": int(window or get("context_length")),
         }
+        for beta in ("beta_fast", "beta_slow"):
+            if get(f"rope.scaling.yarn_{beta}") is not None:
+                config["rope_scaling"][beta] = float(get(f"rope.scaling.yarn_{beta}"))
     elif arch == "phi3" and width and heads:
         rotary, head_dim = get("rope.dimension_count"), width // heads
         if rotary and rotary < head_dim:

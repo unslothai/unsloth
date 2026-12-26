@@ -218,3 +218,21 @@ def test_llama_yarn_and_linear_scaling():
     assert complete_gguf_config({}, notes) == {"rope_scaling": want}
     # What transformers already read (gpt-oss) stays.
     assert complete_gguf_config({"rope_scaling": 1}, notes) == {"rope_scaling": 1}
+    notes |= {"llama.rope.scaling.yarn_beta_fast": 16.0, "llama.rope.scaling.yarn_beta_slow": 2.0}
+    want |= {"beta_fast": 16.0, "beta_slow": 2.0}
+    assert complete_gguf_config({}, notes) == {"rope_scaling": want}
+    del notes["llama.rope.scaling.original_context_length"]
+    notes["llama.context_length"] = 32768
+    want["original_max_position_embeddings"] = 32768
+    assert complete_gguf_config({}, notes) == {"rope_scaling": want}
+
+
+def test_scaling_without_a_type_is_linear():
+    from unsloth.models.gguf_fast_metadata import complete_gguf_config
+
+    want = {"rope_scaling": {"rope_type": "linear", "factor": 4.0}}
+    for key in ("rope.scale_linear", "rope.scaling.factor"):
+        notes = {"general.architecture": "llama", f"llama.{key}": 4.0}
+        assert complete_gguf_config({}, notes) == want
+        assert complete_gguf_config({}, notes | {"llama.rope.scaling.type": "none"}) == {}
+    assert complete_gguf_config({}, {"general.architecture": "llama"}) == {}
