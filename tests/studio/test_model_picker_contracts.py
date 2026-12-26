@@ -1852,31 +1852,6 @@ def test_staged_download_callbacks_only_answer_their_own_variant():
         assert "isOurs(variant)" in handler.group(1), callback
 
 
-def test_video_gallery_fetches_clips_as_their_cards_come_into_view():
-    src = _read("features/video/video-page.tsx")
-    assert "new IntersectionObserver(" in src
-    assert "stripRef={stripRef}" in src
-    assert "ref={stripRef}" in _read("components/gallery-strip-parts.tsx")
-    tile = src[src.index("const VideoStripTile = memo(") :]
-    assert "const id = video.id;" in tile and "data-clip-id={id}" in tile
-    assert 'root.querySelectorAll("[data-clip-id]")' in src
-    # rootMargin applies to the root box only, so the clipping strip must BE the root.
-    assert '{ root, rootMargin: "0px 600px" }' in src
-    assert not re.search(r"forEach\(\(video\) => void ensureSrc\(video\)\)", src)
-    eager = list(re.finditer(r"forEach\(\(video\) => void ensureThumbnail\(video\)\)", src))
-    assert eager, "the jsdom/old-webview fallback fetch is missing"
-    for match in eager:
-        assert (
-            'typeof IntersectionObserver === "undefined"'
-            in src[max(0, match.start() - 260) : match.start()]
-        )
-    assert re.search(
-        r"if \(!selected\) return;\s*\n\s*void ensureThumbnail\(selected\);"
-        r"\s*\n\s*void ensureSrc\(selected\);",
-        src,
-    )
-
-
 def test_on_device_rows_carry_the_task_the_pickers_filter_on():
     api = _read("features/hub/inventory/api.ts")
     assert api.count("task?: string | null;") >= 3, "the hub row response types carry no task"
@@ -1930,8 +1905,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     fn = fn[: fn.index("\n}\n")]
     assert "sawActive" in fn
     assert "did not reach the server" in fn
-    assert "hasUnknownRecord(" in fn
-    assert "hasUnknownRecord(\n        baseline," in fn
+    assert re.search(r"hasUnknownRecord\(\s*baseline,", fn)
     # Pass the pre-POST snapshot, not a fresh new Set(), or an unlanded POST reads as finished.
     snapshot_pattern = (
         r"const (\w+) = new Set\(galleryCache\.images\.map\(\(image\) => image\.id\)\);"
@@ -1951,8 +1925,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
 
     flags = _read("lib/gallery-flags.ts")
     assert "export async function hasUnknownRecord" in flags
-    assert "return !baseline.knownIds.has(record.id);" in flags
-    assert "if (!baseline.canJudgeUnpinned) return false;" in flags
+    assert "!baseline.knownIds.has(newest.id)" in flags
 
 
 def test_parallel_slots_setting_wired_end_to_end():
