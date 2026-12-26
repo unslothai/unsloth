@@ -3,8 +3,8 @@
 
 import { useState } from "react";
 
-// Above this a live drag shows under 13 steps a second and its thumb stutters: wait for a pause instead.
-export const LIVE_COST_MS = 75;
+// Up to here a drag still changes the page 10 times a second, so an ordinary computer keeps its live preview.
+export const LIVE_COST_MS = 100;
 export const REST_MS = 100;
 
 /** Hands a drag's values to the page: at each frame while that is cheap, else when the drag pauses. */

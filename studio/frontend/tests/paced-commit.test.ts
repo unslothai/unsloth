@@ -42,9 +42,8 @@ test("a slow page waits for a pause after two slow frames", (t) => {
   move(2);
   paint(SLOW);
   assert.deepEqual(seen, [1, 2], "the first step alone does not decide");
-  move(3);
   paint(SLOW);
-  for (const value of [4, 5, 6]) {
+  for (const value of [3, 4, 5, 6]) {
     move(value);
     wait(REST_MS - 1);
   }
