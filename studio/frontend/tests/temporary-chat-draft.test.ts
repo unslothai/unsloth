@@ -574,6 +574,26 @@ test("turning Temporary off restores a file shared by both tabs just once", asyn
   assert.deepEqual([mine.shown(), stored()], [["", "first.pdf", "second.pdf"], ["first.pdf", "second.pdf"]]);
 });
 
+test("returning files from Temporary includes another tab's edit during the copy", async () => {
+  const open = () => import(`../src/features/chat/utils/draft-files.ts?tab=${++tabs}`);
+  const [a, b] = await Promise.all([open(), open()]);
+  const key = "chat-draft:__new__";
+  const other = file("b.pdf");
+  await b.keepDraftFiles(key, [other]);
+  const copy = other.arrayBuffer.bind(other);
+  other.arrayBuffer = async () => {
+    other.arrayBuffer = copy;
+    await b.keepDraftFiles(key, [other, file("c.pdf")]);
+    return copy();
+  };
+  a.returnDraftFiles(key, Promise.resolve([file("a.pdf")]));
+  const shown = await a.draftFiles(key);
+  await a.keepDraftFiles(key, shown);
+  const expected = ["b.pdf", "c.pdf", "a.pdf"];
+  assert.deepEqual(shown.map((f: File) => f.name), expected);
+  assert.deepEqual(stored(), expected);
+});
+
 test("two different files with the same name, size and modification time survive the merge", async () => {
   const [mine, other] = [await openTab(), await openTab()];
   await mine.attach(file("scan.pdf"));
