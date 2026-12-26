@@ -56919,7 +56919,7 @@ class LlamaCppBackend:
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib
                         logger.info(
-                            "Windows CUDA: raising --fit-target by %.0f MiB to account for "
+                            "CUDA under WDDM: raising --fit-target by %.0f MiB to account for "
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
