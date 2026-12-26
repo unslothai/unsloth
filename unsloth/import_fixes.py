@@ -2549,9 +2549,11 @@ _ENDS_THE_LAST_ANSWER = (
         "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
     ),
     (
-        "{% endfor %}{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
-        "{% endfor %}{% if add_generation_prompt %}{{ 'ASSISTANT:' }}"
-        "{% elif "
+        # Up to the generation block: Vicuna ends in the same way but already writes the end token.
+        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
+        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% elif "
         + _LAST_IS_ANSWER
         + " %}{% generation %}{{ eos_token }}{% endgeneration %}{% endif %}",
     ),

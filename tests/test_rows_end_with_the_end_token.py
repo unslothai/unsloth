@@ -37,7 +37,9 @@ REKA = (
     "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}{% endif %}"
 )
 LLAVA_1_5 = (
-    "{% for message in messages %}{{ message['role'].upper() + ': ' + message['content'] + ' ' }}"
+    "{% for message in messages %}{{ message['role'].upper() + ': ' }}"
+    "{% if message['role'] != 'assistant' %}{{ message['content'] + ' ' }}{% else %}"
+    "{% for text in [message['content']] %}{% generation %}{{ text + ' ' }}{% endgeneration %}{% endfor %}{% endif %}"
     "{% endfor %}{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}"
 )
 LLAVA_1_6 = (
@@ -104,6 +106,15 @@ def test_the_last_answer_has_an_end(template, first, last):
     assert (
         _loaded(tokenizer.chat_template).chat_template == tokenizer.chat_template
     ), "repaired once"
+
+
+def test_vicuna_writes_its_end_token_once():
+    from unsloth.chat_templates import CHAT_TEMPLATES
+
+    template = CHAT_TEMPLATES["vicuna"][0]
+    tokenizer = _loaded(template)
+    assert tokenizer.chat_template == template
+    assert _text(tokenizer, "Q", "A").endswith("ASSISTANT: A</s>")
 
 
 def test_apertus_ends_a_tool_call_with_its_own_token():
