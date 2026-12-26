@@ -30,7 +30,7 @@ function browser(t: { mock: typeof test.mock }, { locks = true } = {}) {
     { ownKeys: () => [...data.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) },
   );
   const held = new Map<string, object>();
-  const state = { account: "owner", kept: [] as string[], ok: true, token: true };
+  const state = { account: "owner", kept: [] as string[], ok: true, token: true, replying: {} as Record<string, unknown> };
   const asked: string[][] = [];
   const define = (name: string, value: unknown) =>
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -62,6 +62,7 @@ function browser(t: { mock: typeof test.mock }, { locks = true } = {}) {
         },
       },
       "@/lib/account-transition": { TEMPORARY_CHAT_PREFIX, browserAccountKey: () => state.account },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ cancelByThreadId: state.replying }) } },
       "./chat-history-storage": { isThreadIncognito: (id: string) => !saved.has(id) },
     });
     return {
@@ -94,6 +95,40 @@ test("a chat that is over is ended once, and its record goes", async (t) => {
   await b.settle();
   assert.deepEqual(b.asked, [["a"]]);
   assert.equal(b.data.size, 0);
+});
+
+test("a chat left before its reply reached the server is ended after the reply", async (t) => {
+  const b = browser(t);
+  const page = b.open();
+  page.holdTemporaryChat("a");
+  b.state.replying = { a: () => undefined };
+  page.endTemporaryChat("a");
+  t.mock.timers.tick(60_000);
+  await b.settle();
+  assert.deepEqual(b.asked, []);
+  b.state.replying = {};
+  t.mock.timers.tick(1000);
+  await b.settle();
+  assert.deepEqual(b.asked, [["a"]]);
+});
+
+test("a chat left before it was held is ended after the reply, one saved meanwhile is not", async (t) => {
+  const b = browser(t);
+  const page = b.open();
+  b.state.replying = { a: () => undefined, b: () => undefined };
+  page.endTemporaryChat("a");
+  page.endTemporaryChat("b");
+  page.holdTemporaryChat("a");
+  page.holdTemporaryChat("b");
+  t.mock.timers.tick(5000);
+  await b.settle();
+  page.saved.add("b");
+  b.state.replying = {};
+  t.mock.timers.tick(1000);
+  await b.settle();
+  t.mock.timers.tick(10 ** 7);
+  await b.settle();
+  assert.deepEqual(b.asked, [["a"]]);
 });
 
 test("a closed or reloaded page ends its chats, one the browser may bring back does not", async (t) => {

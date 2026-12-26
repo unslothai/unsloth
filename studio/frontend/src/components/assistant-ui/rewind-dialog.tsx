@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  collectHiddenTurnIds,
   collectRewindTurnIds,
   defaultRewindMode,
   isThreadIncognito,
@@ -155,6 +156,7 @@ const RewindFlow: FC<{
   const [messageId, setMessageId] = useState(initialMessageId);
   // Read once: subscribing would re-render on every streamed token.
   const branch = useMemo(() => aui.thread().getState().messages, [aui]);
+  const versions = useMemo(() => aui.thread().export().messages, [aui]);
   const entries = useMemo(() => rewindPickerEntries(branch), [branch]);
 
   if (messageId === null) {
@@ -172,6 +174,7 @@ const RewindFlow: FC<{
       messageId={messageId}
       preview={entries.find((entry) => entry.id === messageId)?.text ?? ""}
       turnIds={collectRewindTurnIds(branch, messageId)}
+      hiddenTurnIds={collectHiddenTurnIds(branch, messageId, versions)}
       onBack={initialMessageId === null ? () => setMessageId(null) : undefined}
       onClose={onClose}
     />
@@ -221,9 +224,10 @@ const RewindChoices: FC<{
   messageId: string;
   preview: string;
   turnIds: string[];
+  hiddenTurnIds: string[];
   onBack?: () => void;
   onClose: () => void;
-}> = ({ messageId, preview, turnIds, onBack, onClose }) => {
+}> = ({ messageId, preview, turnIds, hiddenTurnIds, onBack, onClose }) => {
   const t = useT();
   const aui = useAui();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
@@ -237,11 +241,16 @@ const RewindChoices: FC<{
   const [mode, setMode] = useState<RewindMode>("conversation");
   const [busy, setBusy] = useState(false);
   const turnKey = turnIds.join("\n");
+  const hiddenKey = hiddenTurnIds.join("\n");
 
   useEffect(() => {
     if (!remoteId || !tracked || turnKey === "") return;
     let cancelled = false;
-    rewindChatThread(remoteId, { turn_ids: turnKey.split("\n"), dry_run: true }).then(
+    rewindChatThread(remoteId, {
+      turn_ids: turnKey.split("\n"),
+      hidden_turn_ids: hiddenKey ? hiddenKey.split("\n") : [],
+      dry_run: true,
+    }).then(
       (result) => {
         if (cancelled) return;
         setDryRun({ state: "done", result });
@@ -254,7 +263,7 @@ const RewindChoices: FC<{
     return () => {
       cancelled = true;
     };
-  }, [remoteId, tracked, turnKey]);
+  }, [remoteId, tracked, turnKey, hiddenKey]);
 
   const result = dryRun.state === "done" ? dryRun.result : null;
   // Rows can exist with nothing left to restore: that is no change.
@@ -271,6 +280,7 @@ const RewindChoices: FC<{
       try {
         const restored = await rewindChatThread(remoteId, {
           turn_ids: turnIds,
+          hidden_turn_ids: hiddenTurnIds,
           dry_run: false,
         });
         if (!toastRestoreResult(t, remoteId, restored)) {

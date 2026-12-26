@@ -2502,6 +2502,17 @@ def _local_pipeline_component_is_complete(
     )
 
 
+def _names_a_share(spec: Sequence[Any]) -> bool:
+    from utils.datasets.remote_images import is_network_share, private_sources_allowed
+
+    source = spec[2] if len(spec) >= 3 and isinstance(spec[2], dict) else {}
+    repos = (source.get("pretrained_model_name_or_path"), source.get("repo"))
+    return (
+        any(isinstance(repo, str) and is_network_share(repo.strip()) for repo in repos)
+        and not private_sources_allowed()
+    )
+
+
 def local_pipeline_components_are_complete(
     root: Path | str,
     filename: str,
@@ -2537,15 +2548,14 @@ def local_pipeline_components_are_complete(
     twin_only = False
     try:
         for name, spec in payload.items():
-            if (
-                name.startswith("_")
-                or not isinstance(spec, (list, tuple))
-                or len(spec) < 2
-                or not (isinstance(spec[0], str) and isinstance(spec[1], str))
-            ):
+            if name.startswith("_") or not isinstance(spec, (list, tuple)):
                 continue
             if name in {"", ".."} or "\\" in name or Path(name).name != name:
                 return False
+            if _names_a_share(spec):
+                return False
+            if len(spec) < 2 or not (isinstance(spec[0], str) and isinstance(spec[1], str)):
+                continue
             if (
                 name in excluded_components
                 or name in unloaded

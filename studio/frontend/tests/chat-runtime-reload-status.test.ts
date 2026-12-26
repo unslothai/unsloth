@@ -331,13 +331,14 @@ test("recovery distinguishes interrupted runs from generic failures without hidi
   const status = restoredAssistantStatus(restart);
   assert.equal(isInterruptedGeneration(restart, status), true);
   assert.equal(isInterruptedGeneration(restart, { type: "running" }), false);
+  // The tab that watched the cut keeps the error it threw.
   assert.equal(
     isInterruptedGeneration(restart, {
       type: "incomplete",
       reason: "error",
-      error: "Model failed to load",
+      error: "Unsloth restarted during generation",
     }),
-    false,
+    true,
   );
 
   // Both cases carry the same incomplete reason. Only the run distinguishes them.

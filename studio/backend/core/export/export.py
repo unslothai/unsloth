@@ -2290,6 +2290,13 @@ class ExportBackend:
                 torchao_info = None
         is_torchao = torchao_info is not None
         is_compressed = compressed_alias is not None and not is_torchao
+        # Merged by Unsloth into the folder itself, without llm-compressor.
+        gpt_oss_mxfp4 = (
+            compressed_alias == "mxfp4"
+            and self.is_peft
+            and getattr(getattr(self.current_model, "config", None), "model_type", None)
+            == "gpt_oss"
+        )
         try:
             if _IS_MLX and (is_compressed or is_torchao):
                 return (
@@ -2331,7 +2338,7 @@ class ExportBackend:
                     # Same rule as the consent probe: the dialog names the shadow whenever it can be provisioned.
                     _shadow_offered = not _llmcompressor_main_disabled() and not hf_env_offline()
                     _shadow_pp = llmcompressor_shadow_pythonpath(
-                        allow_provision = install_missing_dependencies,
+                        allow_provision = install_missing_dependencies and not gpt_oss_mxfp4,
                     )
                 except Exception as e:
                     logger.warning(f"llm-compressor-main shadow unavailable: {e}")
@@ -2344,7 +2351,7 @@ class ExportBackend:
                     # The workspace llm-compressor has a transformers ceiling, so fail fast for models that exceed it.
                     os.environ.pop(_us._COMPRESSED_QUANTIZE_PYTHONPATH_ENV, None)
                     _exceeds, _tf_ver = _us._transformers_exceeds_llm_compressor_ceiling()
-                    if _exceeds:
+                    if _exceeds and not gpt_oss_mxfp4:
                         return (
                             False,
                             "FP8/FP4 compressed-tensors export is not available for this model: it "
@@ -2443,7 +2450,11 @@ class ExportBackend:
                             **consent_kw,
                             **merged_token_kw,
                         )
-                        compressed = staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        compressed = (
+                            staged
+                            if gpt_oss_mxfp4
+                            else staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        )
                         if not compressed.is_dir():
                             raise RuntimeError(
                                 "Compressed export did not produce its output folder"
@@ -2549,7 +2560,9 @@ class ExportBackend:
                                     **consent_kw,
                                     **merged_token_kw,
                                 )
-                                upload_dir = f"{rebuilt}-{compressed_suffix}"
+                                upload_dir = (
+                                    rebuilt if gpt_oss_mxfp4 else f"{rebuilt}-{compressed_suffix}"
+                                )
                                 self._package_drafter_merged(upload_dir, repo_id, allow_mtp = False)
                                 self._sync_reap_report(upload_dir)
                             # Without weights, fall through to the merging push below.
@@ -2881,6 +2894,12 @@ class ExportBackend:
                             )
                         shutil.move(str(src), dest)
                         relocated_ggufs.append(dest)
+                        # Older exports named the projector `X-mmproj.gguf`: this one replaces it.
+                        renamed = re.match(r"mmproj-(.+?)(-\d{5}-of-\d{5})?\.gguf$", src.name)
+                        if renamed:
+                            old = f"{renamed[1]}-mmproj{renamed[2] or ''}.gguf"
+                            with contextlib.suppress(OSError):
+                                Path(abs_save_dir, old).unlink()
                         logger.info(f"Relocated GGUF: {src.name} → {abs_save_dir}/")
                     if not relocated_ggufs:
                         raise RuntimeError(

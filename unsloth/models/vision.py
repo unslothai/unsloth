@@ -251,6 +251,7 @@ from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
+    enable_fp8_lora_for_training,
     fp8_lora_attached,
     reattach_fp8_lora_on_train,
     fp8_checkpoint_before_peft,
@@ -419,6 +420,7 @@ try:
 except:
     from huggingface_hub.utils._token import get_token
 from .._gc_passes import collect_garbage
+from ._gc_load_scope import gc_freeze_during_peft
 from .fp8_to_nf4 import UNSLOTH_FP8_TO_NF4_ATTR
 from .nf4_hybrid import (
     nf4_hybrid_auto_offload_decision,
@@ -7167,6 +7169,7 @@ class FastBaseModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @gc_freeze_during_peft
     @seed_default_lora_init
     def get_peft_model(
         model,
@@ -8115,7 +8118,7 @@ class FastBaseModel:
             m = m.model
         _for_training(m)
         apply_training_mode()
-        enable_fp8_lora(model)
+        enable_fp8_lora_for_training(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)
