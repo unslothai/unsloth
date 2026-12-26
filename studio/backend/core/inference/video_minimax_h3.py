@@ -425,7 +425,9 @@ def h3_host_ram_shortfall(
     released_gb: float = 0.0,
     clip_gb: float = 0.0,
     budgeted_pins: bool = False,
+    fits: Any = None,
 ) -> Optional[str]:
+    """``fits()`` names a smaller clip that this PC renders, as (width, height, frames), or None."""
     required_host_gb = estimate_h3_diffusers_host_ram_gb(
         available_vram_gb,
         text_encoder_gb = text_encoder_gb,
@@ -441,10 +443,19 @@ def h3_host_ram_shortfall(
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
         need, free = h3_whole_gb(required_host_gb, host_capacity_gb)
+        advice = h3_gguf_host_advice(h3_gguf_host_room_bytes())
+        clip = fits() if fits is not None else None
+        if clip is not None:
+            width, height, frames = clip
+            gguf = (
+                " Or" + advice.replace("Load", "load", 1)
+                if advice.startswith(" Load the GGUF")
+                else ""
+            )
+            advice = f" A clip of {frames / H3_FPS:.0f} s at {width}x{height} fits.{gguf}"
         return (
             f"MiniMax-H3 needs about {need} GB available "
-            f"system RAM at this VRAM tier; {free} GB is "
-            f"available.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
+            f"system RAM at this VRAM tier; {free} GB is available.{advice}"
         )
     return None
 
@@ -2391,8 +2402,12 @@ def vulkan_device_is_amd(description: Optional[str]) -> bool:
     return any(token in text for token in ("radv", "amd", "radeon"))
 
 
-class H3NativeMemoryRefusal(RuntimeError):
-    """The message is built only from fixed text and sizes."""
+class H3MemoryRefusal(RuntimeError):
+    """The message is built only from fixed text and sizes, so it is shown in full."""
+
+
+class H3NativeMemoryRefusal(H3MemoryRefusal):
+    pass
 
 
 def h3_native_offloaded_render_flags(
