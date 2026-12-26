@@ -180,7 +180,9 @@ function harness(
   const cancelled: string[] = [];
   const cancelledAdds = new WeakSet<File>();
   let incognito = temporary;
+  let saved = false;
   const aui = {
+    threadListItem: () => ({ getState: () => ({ remoteId: temporary ? "thread" : undefined }) }),
     composer: () => ({
       addAttachment: async (file: File) => {
         cancelledAdds.delete(file);
@@ -233,6 +235,7 @@ function harness(
         wasAttachmentAddCancelled: (file: File) => cancelledAdds.has(file),
       },
       "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito }) } },
+      "@/features/chat/utils/chat-history-storage": { isThreadIncognito: () => !saved },
       "@/features/chat/utils/image-input-support": {
         ImageInputUnavailableError,
       },
@@ -309,6 +312,10 @@ function harness(
     },
     mount,
     turnTemporaryOff() {
+      incognito = false;
+    },
+    saveToHistory() {
+      saved = true;
       incognito = false;
     },
     enable() {
@@ -536,7 +543,18 @@ test("OpenDocument: an image the chat cannot take does not lose a later document
   }
 });
 
-for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const)
+for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
+  test(`${kind} finishes importing when the same temporary chat is saved to history`, async () => {
+    const h = harness(kind, "native read", { temporary: true });
+    try {
+      await h.suspended;
+      h.saveToHistory();
+      await h.finishRead();
+      assert.deepEqual([h.attached.map(({ key }) => key), h.cancelled], [[original.key], []]);
+    } finally {
+      h.cleanup();
+    }
+  });
   for (const stage of ["native read", "adapter add"] as const)
     test(`${kind} dropped on a temporary chat does not land in the ordinary one that follows during ${stage}`, async () => {
       const h = harness(kind, stage, { temporary: true });
@@ -549,3 +567,4 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const)
         h.cleanup();
       }
     });
+}

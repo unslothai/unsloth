@@ -5,6 +5,7 @@
 
 import { wasAttachmentAddCancelled } from "@/features/chat/draft-attachment-adapter";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { isThreadIncognito } from "@/features/chat/utils/chat-history-storage";
 import { ImageInputUnavailableError } from "@/features/chat/utils/image-input-support";
 import {
   type NativeIntent,
@@ -110,7 +111,11 @@ export function useNativeAttachmentDrain(
               return;
             }
             const temporary = useChatRuntimeStore.getState().incognito;
-            const temporaryEnded = () => temporary && !useChatRuntimeStore.getState().incognito;
+            const threadId = temporary ? aui.threadListItem().getState().remoteId : null;
+            const temporaryEnded = () => {
+              if (!temporary || useChatRuntimeStore.getState().incognito) return false;
+              return !threadId || isThreadIncognito(threadId) || aui.threadListItem().getState().remoteId !== threadId;
+            };
             let file: File;
             try {
               file = await nativeAttachmentIntentToFile(intent);
