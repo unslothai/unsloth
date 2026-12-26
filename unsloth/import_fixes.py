@@ -2177,6 +2177,65 @@ def _text_blocks_as_the_template_reads(conversations, chat_template, render, wit
     return result
 
 
+_READS_CHANNEL = re.compile(r"""(?:\.|[\[(]\s*["'])channel\b""")
+
+
+def _reads_harmony_thinking(chat_template):
+    """gpt-oss: reasoning is the `thinking` field of the answer, and only the first message can hold instructions."""
+    return (
+        "<|channel|>analysis<|message|>" in chat_template
+        and "message.thinking" in chat_template
+        and not _READS_CHANNEL.search(chat_template)
+    )
+
+
+def _harmony_messages_as_fields(turns):
+    """Harmony transcripts have a message per channel and a system plus a developer message. The gpt-oss template writes
+    the analysis message as one more final answer, and leaves the second instruction message out."""
+
+    def set_fields(turn):
+        return {key for key, value in turn.items() if value is not None and value != []}
+
+    def is_text(
+        turn,
+        role,
+        channel = None,
+    ):
+        if not isinstance(turn, dict) or turn.get("role") != role or turn.get("channel") != channel:
+            return False
+        return isinstance(turn.get("content"), str) and set_fields(turn) <= {
+            "role",
+            "channel",
+            "content",
+        }
+
+    def is_call(turn):
+        # The template refuses a call that has both content and thinking.
+        return (
+            isinstance(turn, dict)
+            and turn.get("role") == "assistant"
+            and bool(turn.get("tool_calls"))
+            and not turn.get("content")
+            and set_fields(turn) <= {"role", "channel", "content", "tool_calls"}
+        )
+
+    if not isinstance(turns, (list, tuple)):
+        return turns
+    result = []
+    for turn in turns:
+        last = result[-1] if result else None
+        if len(result) == 1 and is_text(last, "system") and is_text(turn, "developer"):
+            texts = filter(None, (last["content"], turn["content"]))
+            result[0] = {**last, "content": "\n\n".join(texts)}
+        elif is_text(last, "assistant", "analysis") and (
+            is_text(turn, "assistant", "final") or is_call(turn)
+        ):
+            result[-1] = {**turn, "thinking": last["content"]}
+        else:
+            result.append(turn)
+    return result
+
+
 # Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
 _CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
 _RESULT_ROLES = ("tool", "tool_results")
@@ -2433,6 +2492,38 @@ def _mistral_system_in_last_user_turn(template):
     )
 
 
+# DeepSeek R1 Distill, R1-0528-Qwen3 and DeepScaleR cut the reasoning out of every answer. [1] is the condition.
+_R1_CUTS_REASONING = re.compile(
+    r"\{%-? if ('</think>' in content) %\}\s*"
+    r"\{%-? set content = \(?content\.split\('</think>'\)(?:\[-1\]|\|last)\)? %\}\s*(?=\{%-? endif %\})"
+)
+_R1_KEEPS_LAST_REASONING = (
+    "{%- elif loop.last and '</think>' in content and '<think>' not in content %}"
+    "{%- set content = '<think>\\n' + content %}"
+    "{%- elif loop.last and message['reasoning_content'] and '</think>' not in content %}"
+    "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}"
+)
+_REKA_CUTS_REASONING = (
+    "if message['role'] == 'assistant' and '</reasoning>' in message['content'] else"
+)
+# With a system message first, writes the fixed system prompt for every turn and none of the chat.
+_PHI4_TESTS_FIRST_ROLE = (
+    "{% for message in messages %}{% if messages[0]['role'] == 'system' %}{{'<|im_start|>system"
+)
+
+
+def _reasoning_of_the_last_answer(template):
+    """Earlier turns lose their reasoning on purpose. The last answer is what a training row teaches: it keeps it."""
+    template = template.replace(
+        _REKA_CUTS_REASONING, _REKA_CUTS_REASONING.replace(" else", " and not loop.last else")
+    )
+    cut = _R1_CUTS_REASONING.search(template) if "<｜Assistant｜>" in template else None
+    if cut is None:
+        return template
+    kept = cut[0].replace(cut[1], cut[1] + " and not loop.last", 1) + _R1_KEEPS_LAST_REASONING
+    return template[: cut.start()] + kept + template[cut.end() :]
+
+
 _LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
 # (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
 _ENDS_THE_LAST_ANSWER = (
@@ -2464,10 +2555,14 @@ _ENDS_THE_LAST_ANSWER = (
 def _repaired_chat_template(template):
     """The template without the known faults that drop text, or the end of the last answer, from a training row."""
     template = _mistral_system_in_last_user_turn(template)
+    template = _reasoning_of_the_last_answer(template)
     for text, repaired in _ENDS_THE_LAST_ANSWER:
         if repaired not in template:
             template = template.replace(text, repaired)
-    return template
+    return template.replace(
+        _PHI4_TESTS_FIRST_ROLE,
+        _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),
+    )
 
 
 def fix_gemma4_string_tool_arguments():
@@ -2502,6 +2597,8 @@ def fix_gemma4_string_tool_arguments():
                 conversations = _text_blocks_as_the_template_reads(
                     conversations, chat_template, original, bool(tools)
                 )
+            if isinstance(chat_template, str) and _reads_harmony_thinking(chat_template):
+                conversations = [_harmony_messages_as_fields(turns) for turns in conversations]
             check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
             if check:
                 conversations = [
@@ -6477,18 +6574,24 @@ def patch_enable_input_require_grads():
             )
         return handles
 
+    def _set_input_grad_hooks(model, hooks):
+        # TRL re-enables checkpointing per rollout; without removing old hooks, transformers 5 stacks them.
+        previous = vars(model).get("_require_grads_hooks")
+        model._require_grads_hooks = hooks + register_inputs_embeds_hooks(model)
+        if hooks:
+            model._require_grads_hook = hooks[0]
+        if previous and os.environ.get("UNSLOTH_DEDUP_INPUT_GRAD_HOOKS", "1") != "0":
+            for handle in previous:
+                handle.remove()
+
     # functools.wraps keeps inspect.getsource on transformers' source for later source checks.
     original = PreTrainedModel.enable_input_require_grads
     if "for module in self.modules()" not in original_source:
 
         @functools.wraps(original)
         def _patched_single_enable_input_require_grads(self):
-            self._require_grads_hook = self.get_input_embeddings().register_forward_hook(
-                make_inputs_require_grads
-            )
-            self._require_grads_hooks = [self._require_grads_hook] + register_inputs_embeds_hooks(
-                self
-            )
+            handle = self.get_input_embeddings().register_forward_hook(make_inputs_require_grads)
+            _set_input_grad_hooks(self, [handle])
 
         original_disable = PreTrainedModel.disable_input_require_grads
 
@@ -6583,9 +6686,7 @@ def patch_enable_input_require_grads():
 
         if owners:
             hooks.append(self.register_forward_pre_hook(_refresh_tower_trains(owners)))
-        self._require_grads_hooks = hooks + register_inputs_embeds_hooks(self)
-        if hooks:
-            self._require_grads_hook = hooks[0]
+        _set_input_grad_hooks(self, hooks)
 
     PreTrainedModel.enable_input_require_grads = _patched_enable_input_require_grads
 

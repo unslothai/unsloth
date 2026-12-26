@@ -264,10 +264,11 @@ RULES = (
     ),
     Rule(
         "pp x precision",
-        "pipeline parallel with FP8 / NVFP4 / MXFP8 training",
+        "pipeline parallel with float8_training (FP8 / INT8 layers made from a 16-bit model while it trains)",
         lambda q: q.pp > 1 and q.mode in ("fp8", "nvfp4", "mxfp8"),
-        "the low precision linear layers are not split by pipeline parallel",
-        "UNSLOTH_FSDP2=1 (dp) or tp for FP8 / NVFP4, or 16-bit LoRA with pp",
+        "the layers float8_training converts are not split over the stages",
+        "LoRA on a model stored in FP8, NVFP4 or packed GGUF, or in 16-bit, with pp; or float8_training with tp or "
+        "UNSLOTH_FSDP2=1 (dp)",
     ),
     Rule(
         "MoE x pp / cp",
