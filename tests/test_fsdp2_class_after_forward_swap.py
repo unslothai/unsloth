@@ -24,7 +24,7 @@ def mesh(tmp_path):
         store = tmp_path / "store"
         dist.init_process_group("gloo", init_method = f"file://{store}", rank = 0, world_size = 1)
     try:
-        yield init_device_mesh("cpu", (1,))
+        yield init_device_mesh("cpu", (1,), mesh_dim_names = ("dp_shard",))
     finally:
         if owned:
             dist.destroy_process_group()
@@ -55,6 +55,58 @@ def test_the_second_model_runs_the_current_forward(mesh):
     assert run()[1] == [6, 6]
     Layer.forward = stock
     assert run()[1] == [1, 1]
+
+
+def test_the_second_model_through_accelerate(mesh):
+    accelerator_module = pytest.importorskip("accelerate.accelerator")
+    from accelerate.utils import FullyShardedDataParallelPlugin
+    from unsloth.models import fsdp2
+
+    class Layer(layers.GradientCheckpointingLayer):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(2, 2, bias = False)
+            torch.nn.init.eye_(self.proj.weight)
+
+        def forward(self, x):
+            return self.proj(x)
+
+    class Model(torch.nn.Module):
+        _no_split_modules = ["Layer"]
+
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList([Layer(), Layer()])
+
+        def forward(self, x):
+            for layer in self.layers:
+                x = layer(x)
+            return x
+
+    accelerator = types.SimpleNamespace(
+        state = types.SimpleNamespace(
+            fsdp_plugin = FullyShardedDataParallelPlugin(
+                fsdp_version = 2,
+                auto_wrap_policy = "TRANSFORMER_BASED_WRAP",
+                transformer_cls_names_to_wrap = ["Layer"],
+            )
+        ),
+        torch_device_mesh = mesh,
+        parallelism_config = types.SimpleNamespace(fsdp_dim_names = ("dp_shard",)),
+        mixed_precision = "no",
+        device = torch.device("cpu"),
+        is_main_process = True,
+    )
+    assert fsdp2.install_fsdp2_prepare_hook()
+
+    def run():
+        model = accelerator_module.fsdp2_prepare_model(accelerator, Model())
+        assert all(isinstance(layer, fsdp.FSDPModule) for layer in model.layers)
+        return model(torch.ones(1, 2)).tolist()
+
+    assert run() == [[1, 1]]
+    Layer.forward = lambda self, x: self.proj(x) + 5
+    assert run() == [[11, 11]]
 
 
 def test_lora_layers_after_full_finetuning(mesh, monkeypatch):
