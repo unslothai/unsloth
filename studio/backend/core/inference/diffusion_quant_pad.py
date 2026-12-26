@@ -203,7 +203,7 @@ def padding_is_bitwise_exact(
     *,
     pad_to: int = DEFAULT_PAD_TO,
 ) -> bool:
-    """Test-only: too costly for a per-module load gate, and cannot replace the granularity check."""
+    """Test-only: too costly for a load gate, and cannot replace the granularity check."""
     weight = getattr(module, "weight", None)
     device = getattr(weight, "device", "cpu")
     dtype = getattr(weight, "dtype", torch.bfloat16)

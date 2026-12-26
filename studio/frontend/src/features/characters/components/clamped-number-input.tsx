@@ -27,7 +27,7 @@ export function ClampedNumberInput({
   ...rest
 }: ClampedNumberInputProps) {
   const [text, setText] = useState(String(value));
-  // When committing on blur, typed text beats a stored value that arrives meanwhile.
+  // On blur commit, typed text beats a newly arrived stored value.
   const typed = useRef(false);
   useEffect(() => {
     if (!commitOnBlur || !typed.current) setText(String(value));

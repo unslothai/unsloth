@@ -25,7 +25,6 @@ def _notice_first_write(stream):
     def write(text):
         global quiet
         quiet = False
-        # Never a function the script put there itself.
         if vars(stream).get("write") is write:
             del stream.write
         return type(stream).write(stream, text)
@@ -50,7 +49,6 @@ try:
 except SystemExit:
     raise
 except BaseException as error:
-    # Drop the two frames above the script, so the traceback reads as if it ran alone.
     trace = error.__traceback__.tb_next
     error.__traceback__ = trace and trace.tb_next
     sys.excepthook(type(error), error, error.__traceback__)

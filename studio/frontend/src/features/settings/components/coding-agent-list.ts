@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Data-only for Node tests.
-
 export const UNSLOTH_START_DOCS_URL =
   "https://unsloth.ai/docs/integrations/unsloth-start";
 
@@ -70,7 +68,7 @@ export const SUPPORTED_AGENTS: AgentDetails[] = [
     id: "pi",
     name: "Pi",
     docsUrl: UNSLOTH_START_DOCS_URL,
-    // The monochrome mark from https://pi.dev/favicon.svg, in its light and dark fills.
+    // Light/dark marks: https://pi.dev/favicon.svg
     icon: "pi-light.svg",
     darkIcon: "pi-dark.svg",
     compact: true,
@@ -86,7 +84,7 @@ export const SUPPORTED_AGENTS: AgentDetails[] = [
     id: "antigravity",
     name: "Google Antigravity",
     docsUrl: "https://antigravity.google/docs/getting-started?tab=cli",
-    // Full-color mark from https://antigravity.google/press.
+    // From https://antigravity.google/press
     icon: "antigravity.svg",
   },
 ];

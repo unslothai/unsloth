@@ -10465,8 +10465,7 @@ def _oom_kills() -> "int | None":
 
 
 def _killed_note(proc) -> str:
-    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
-    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    """Exit code -9 or 137 alone does not prove a memory kill."""
     before = getattr(proc, "_unsloth_oom_kills", None)
     if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
         return ""
@@ -17271,6 +17270,7 @@ def build_conversation_recall(
     top_k: int | None = None,
     branch_messages: list[dict] | None = None,
     query_messages: list[dict] | None = None,
+    call_prefix: str = "conv_recall_",
 ) -> dict | None:
     """style=inline avoids forged tool_calls, which break strict templates."""
     if not thread_id:
@@ -17334,7 +17334,7 @@ def build_conversation_recall(
         }
     built = build_synthetic_search_exchange(
         tool_name = "search_conversation",
-        call_prefix = "conv_recall_",
+        call_prefix = call_prefix,
         status_label = "Recalling earlier conversation",
         query = query,
         text = text,

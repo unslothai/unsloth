@@ -150,7 +150,6 @@ INTENT_SIGNAL = re.compile(
     r"\b(i['\u2019](ll|m going to|m gonna)|i am (going to|gonna)|i will|i shall)\b"
     r"(?!\s+(?:not|never)\b)(?!\s+" + _HELP_OFFER + r")"
     r"|"
-    # "let me know" hands control back rather than announcing an action.
     r"\b(?:let me|allow me)\b(?!\s+(?:not|never|know)\b)"
     r"(?!\s+" + _SIGN_OFF + r")(?!\s+to\s+" + _HELP_OFFER + r")"
     r"|"
@@ -301,7 +300,7 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     return True
 
 
-# Their results tell the user nothing, so a reply written before them can stand as the answer.
+# Their results tell the user nothing, so a reply before them can stand as the answer.
 _RECORD_ONLY_TOOLS = frozenset({"edit_file", "update_memory", "update_todos", "create_skill"})
 _NARRATION = re.compile(
     r"(?i)(?:^|[.!?\n])\s*(?:now\s+)?[a-z]+ing\b(?:[^.!?\n]|[.!?](?=\w))*[.!?…]*\Z|(?:[:…]|\.\.\.)\Z"
@@ -653,7 +652,7 @@ def blocked_markerless_prefix_end(text: str, start: int, enabled_tool_names) -> 
 # The equal-length mask keeps offsets exact; the private-use char is valid in JSON.
 _BLOCKED_BODY_MASK = ""
 _BLOCKED_BODY_MASK_RUN_RE = re.compile("+")
-# The aliases ``_parse_bare_json_call`` accepts for the argument object.
+# Argument-object aliases ``_parse_bare_json_call`` accepts.
 _BARE_JSON_ARGS_KEYS = ("arguments", "parameters", "args")
 
 
@@ -1516,7 +1515,6 @@ _GEMMA_BARE_SENTINEL = "call"
 _SENTINEL_MAX_LEN = max(len(sentinel) for sentinel in _STRIP_SENTINELS)
 _EXTENSION_SAMPLE = 64
 
-# Literals that can change the strip of an open ``<tool_call>`` body.
 _OPEN_CALL_OPENER = "<tool_call>"
 _OPEN_CALL_TRIGGERS = (
     "<tool_call",
@@ -2148,7 +2146,6 @@ class StreamingMarkupStripper:
 
         while True:
             if self._first < 0:
-                # Overlap the last scan point so a sentinel split across appends is caught.
                 resume = self._scanned_upto - _SENTINEL_MAX_LEN + 1
                 found = _first_sentinel(
                     text,
@@ -2194,7 +2191,7 @@ class StreamingMarkupStripper:
 
     def _unchanged(self, text: str) -> str:
         self._note(text)
-        # With nothing removed, return the passed string and keep no reference, or the caller cannot grow it in place.
+        # With nothing removed, return the passed string, keeping no reference so the caller can grow it in place.
         return text if self._floor_identity else self._floor_out + text[self._floor :]
 
 
@@ -2810,7 +2807,6 @@ def _parse_tool_call_json(
     return out
 
 
-# Identical to the healer's copy; imported so the two cannot drift.
 _trim_param_value = _tool_healing._trim_param_value
 _strip_param_close = _tool_healing._strip_param_close
 _PARAM_CLOSE_TAGS = ("</parameter>", "</param>")
@@ -3659,7 +3655,6 @@ def strip_leading_bare_json_call(
         sep = remainder[: len(remainder) - len(probe)] if kept else ""
         if not (probe.startswith("{") and ('"name"' in probe or '"function"' in probe)):
             return _out(sep + probe)
-        # Top-level name only: a nested ``"name"`` is data.
         name = _top_level_bare_json_name(probe)
         blocked = _markerless_blocked_execution(name, enabled_tool_names)
         if not blocked and not _markerless_promotable(name, enabled_tool_names):

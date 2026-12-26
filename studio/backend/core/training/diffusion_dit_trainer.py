@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import gc
 import math
 import os
@@ -109,7 +110,6 @@ from core.training.diffusion_train_extras import (
     save_ema_adapter,
 )
 
-# FLUX / Qwen double-stream blocks also carry added-kv projections; Z-Image is single-stream.
 _FLUX_TARGETS = (
     "to_q",
     "to_k",
@@ -121,7 +121,7 @@ _FLUX_TARGETS = (
     "to_add_out",
 )
 _QWEN_TARGETS = _FLUX_TARGETS
-# Attention + SwiGLU (DiffSynth-Studio's Z-Image recipe); resumed attention-only runs keep their own targets.
+# DiffSynth-Studio's Z-Image recipe; resumed attention-only runs keep their own targets.
 _ZIMAGE_TARGETS = ("to_q", "to_k", "to_v", "to_out.0", "w1", "w2", "w3")
 # Krea 2 authors' defaults.
 _KREA2_TARGETS = (
@@ -146,7 +146,6 @@ _KREA2_TARGETS = (
 def _select_lora_targets(
     cfg_targets: tuple[str, ...], spec_targets: tuple[str, ...]
 ) -> tuple[str, ...]:
-    """DEFAULT_LORA_TARGETS means unset, so the family's targets apply."""
     if tuple(cfg_targets) == DEFAULT_LORA_TARGETS:
         return tuple(spec_targets)
     return tuple(cfg_targets)
@@ -158,7 +157,7 @@ class _FamilySpec:
     lora_targets: tuple[str, ...]
     # Z-Image overflows fp16.
     force_bf16: bool
-    # A family covering several sizes (flux.2-klein 4B/9B) must use _dense_bf16_gb.
+    # A family covering several sizes must use _dense_bf16_gb.
     dense_bf16_gb: float
     # Phased load: the transformer never coexists with the text encoders + VAE.
     load_conditioners: Callable[..., tuple[Any, Any]]
@@ -192,7 +191,7 @@ class _FamilySpec:
     timestep_density: str = "logit_normal"
     # Runs after add_adapter so LoRA init draws stay unchanged, before quantization and the optimizer.
     after_adapter: Optional[Callable[..., Any]] = None
-    # MOSS stays None: its encoder load draws random numbers, so skipping it would change the run.
+    # MOSS stays None: skipping its encoder load would change the RNG draws.
     load_vae: Optional[Callable[..., Any]] = None
 
 
@@ -307,12 +306,10 @@ def _bnb_4bit_config():
         load_in_4bit = True,
         bnb_4bit_quant_type = "nf4",
         bnb_4bit_compute_dtype = torch.bfloat16,
-        # Also quantizes the absmax scales to 8-bit, saving ~0.4 bits/param.
         bnb_4bit_use_double_quant = True,
     )
 
 
-# Alias kept for callers.
 _repo_is_prequantized = repo_is_prequantized
 
 
@@ -409,7 +406,6 @@ def _load_dit_transformer(
 
 
 def _load_fp8_prequant_transformer(transformer_cls, cfg, device):
-    """None if unmapped or the load fails."""
     import logging
 
     from core.training.diffusion_fp8_prequant import load_fp8_transformer, resolve_fp8_checkpoint
@@ -485,7 +481,6 @@ def _apply_int8_w8a8(
     try:
         dev = torch.device(device) if device is not None else next(transformer.parameters()).device
         if dev.type == "cuda":
-            # A probe failure falls back before any layer is touched.
             decline = _int8_gemm_decline(dev)
             if decline:
                 raise RuntimeError(decline)
@@ -507,7 +502,7 @@ def _apply_int8_w8a8(
         return True
     except Exception as exc:  # noqa: BLE001 -- no int8 GEMM here: fall back to the torchao weight-only base
         if any(isinstance(m, FrozenInt8Linear) for m in transformer.modules()):
-            # Partial int8 conversion must raise: a mixed base would pass as weight-only int8.
+            # A mixed base would pass as weight-only int8.
             raise ValueError(
                 f"int8 W8A8 failed after converting part of the base ({exc}); "
                 "use base_precision='nf4' or 'auto'."
@@ -600,7 +595,6 @@ def _lowp_targets(transformer, base_filter, family: Optional[str]) -> list:
 
 
 def _require_lowp_modules(transformer, mode: str) -> bool:
-    """Raises when nothing converted, so bf16 is recorded."""
     if not any(getattr(mod, "_studio_lowp", None) == mode for mod in transformer.modules()):
         raise RuntimeError("no eligible linear layers")
     return True
@@ -707,7 +701,6 @@ class Fp8FallbackDoesNotFit(RuntimeError):
     """The fp8 conversion failed and the rest of the base, still on the host in bf16, does not fit the card."""
 
 
-# Headroom beyond the host-resident weights, for activations and optimizer.
 _FP8_FALLBACK_MARGIN = 1.15
 _FP8_FALLBACK_RESERVE = 1 << 30
 
@@ -766,7 +759,6 @@ def _apply_fp8_training(
         dequantize_placeholders(transformer)
         if device is not None:
             if not _bf16_fallback_fits(transformer, device):
-                # The caller reloads nf4 on this error.
                 raise Fp8FallbackDoesNotFit(str(exc)) from exc
         if any(getattr(m, "_studio_lowp", None) == "fp8" for m in transformer.modules()):
             # A partly converted base must not return False: the caller would record it as bf16.
@@ -790,7 +782,7 @@ def _mx_module_filter(
 
 
 def _mxfp8_training_config():
-    """torchao 0.17+ uses hp wgrad: grad_weight is computed even when frozen, and its cast asserts tokens % 32 == 0."""
+    """torchao 0.17+ computes grad_weight even when frozen, and its cast asserts tokens % 32 == 0."""
     try:
         from torchao.prototype.mx_formats import MXLinearConfig
         return MXLinearConfig.from_recipe_name("mxfp8_cublas_rceil")
@@ -913,6 +905,8 @@ def _auto_fp8_enabled() -> bool:
 
 def _auto_run_compiles(cfg) -> bool:
     if (getattr(cfg, "compile_transformer", None) or "auto").strip().lower() == "off":
+        return False
+    if _compile_switched_off():
         return False
     try:
         import importlib.util
@@ -1053,7 +1047,6 @@ _INT8_MM_PROBE_OK: dict[str, bool] = {}
 
 
 def _concrete_device(device):
-    """Fills in the index so a probe's cache key names the actual card."""
     import torch
 
     dev = device if isinstance(device, torch.device) else torch.device(device)
@@ -1095,7 +1088,7 @@ def _int8_mm_probe_ok(device) -> bool:
                 a = torch.ones((32, 32), dtype = torch.int8, device = dev)
                 ok = bool(torch._int_mm(a, a.t())[0, 0].item() == 32)
             except torch.cuda.OutOfMemoryError:
-                # A full card says nothing about the GEMM: answer False for now and do not cache that answer.
+                # A full card says nothing about the GEMM, so this False is not cached.
                 return False
             except Exception:  # noqa: BLE001 -- no int8 GEMM: the run would fall back to weight-only
                 ok = False
@@ -1142,7 +1135,6 @@ def _checkpoint_mode(swapping: bool):
 
 
 def _block_swap_tokens(spec, cfg) -> int:
-    """Sequence length the block-swap reserve is sized for."""
     _ = spec
     side = max(1, int(cfg.resolution) // 16)
     return side * side + 512
@@ -1218,7 +1210,6 @@ def _resolve_base_precision(cfg, spec, device) -> str:
                     "Use base_precision='bf16', 'int8', 'nf4', or 'auto'."
                 )
         return mode
-    # Dense modes need bf16 compute.
     if getattr(cfg, "mixed_precision", "bf16") != "bf16":
         return "nf4"
     prequant = repo_is_prequantized(cfg.base_model)
@@ -1544,7 +1535,7 @@ def _zimage_load_conditioners(cfg, device, weight_dtype):
     from diffusers import ZImagePipeline, ZImageTransformer2DModel
 
     pipe, vae = _load_pipe_without_transformer(ZImagePipeline, cfg, device)
-    # The transformer loads after the encoders are freed; its text length limit is needed now.
+    # The text length limit is needed before the transformer loads.
     config = ZImageTransformer2DModel.load_config(
         cfg.base_model, subfolder = "transformer", token = cfg.hf_token
     )
@@ -1705,7 +1696,6 @@ def _krea2_collate(
     import torch
     import torch.nn.functional as F
 
-    # Old caches pad to 512.
     rows = [_krea2_text_rows(pe, mask) for pe, mask in entries]
     target = max(pad_to or 0, max(pe.shape[1] for pe, _ in rows))
     # Decided on the host: a device .all() would sync every step.
@@ -1815,7 +1805,6 @@ def _qwen21_encode_prompts(pipe, captions, device):
     out = []
     with torch.no_grad():
         for cap in captions:
-            # One prompt per call avoids padding.
             pe, mask, _image_pad = pipe.encode_prompt(
                 prompt = cap, device = device, num_images_per_prompt = 1
             )
@@ -1913,7 +1902,7 @@ def _qwen21_forward(transformer, noisy, timesteps, sigmas, embeds_batch, cfg, de
             order.extend(idx)
         inverse = torch.argsort(torch.tensor(order, device = packed.device))
         pred = torch.cat(parts)[inverse]
-    # Inverts _pack_latents ([B, C, h*w] -> [B, h*w, C]), back to the [B, C, 1, h, w] target layout.
+    # Inverts _pack_latents: [B, h*w, C] -> [B, C, 1, h, w].
     return pred.transpose(1, 2).reshape(bsz, pred.shape[-1], 1, h, w)
 
 
@@ -2087,7 +2076,6 @@ def _flux2_forward(
         return_dict = False,
     )[0]
     pred = pred[:, : packed.size(1)]
-    # Some diffusers builds return a list.
     unpacked = Flux2Pipeline._unpack_latents_with_ids(pred, img_ids)
     if isinstance(unpacked, (list, tuple)):
         unpacked = torch.stack(unpacked)
@@ -2189,7 +2177,7 @@ def _flux3_load_transformer(cfg, device, weight_dtype, base_precision):
     return transformer
 
 
-# Text-to-image training never runs the image_cond stream; =1 keeps it.
+# Text-to-image training never runs the image_cond stream.
 FLUX3_TRAIN_IMAGE_COND_ENV = "UNSLOTH_FLUX3_TRAIN_IMAGE_COND"
 _FLUX3_IMAGE_COND_DICTS = (
     "x_embedders",
@@ -2209,7 +2197,6 @@ def _flux3_keeps_image_cond() -> bool:
 
 
 def _resume_bundle_keeps(cfg, marker: str) -> bool:
-    """True if the resume bundle may hold marker params (recorded, unknown or unreadable); its state needs them."""
     path = getattr(cfg, "resume_from_checkpoint", None) if cfg is not None else None
     if not path:
         return False
@@ -2415,7 +2402,7 @@ _MOSS_TARGETS = (
     "proj.ffn_up_gate",
     "proj.ffn_down",
 )
-# Kept dense under nf4; bitsandbytes matches "<name>.", so names are whole.
+# bitsandbytes matches "<name>.", so names are whole.
 _MOSS_NF4_KEEP = (
     "text_embedder",
     "time_embedding",
@@ -2556,7 +2543,7 @@ def _ltx2_load_conditioners(cfg, device, weight_dtype):
     LTX2Pipeline = _ltx2_pipeline_cls()
 
     pipe, vae = _load_pipe_without_transformer(LTX2Pipeline, cfg, device)
-    # The connectors are not a text_encoder attribute, so _encoders_to_device never reaches them.
+    # _encoders_to_device never reaches the connectors.
     if getattr(pipe, "connectors", None) is not None:
         pipe.connectors.to(device)
     return pipe, vae
@@ -2990,7 +2977,7 @@ def _ltx25_load_transformer(cfg, device, weight_dtype, base_precision):
 
 
 def _ltx25_training_scheduler(cfg):
-    """The pack's scheduler is the distilled DiT's (unshifted); the dev DiT uses LTX-2's dynamic shift."""
+    """The pack's scheduler is the distilled DiT's; the dev DiT uses LTX-2's dynamic shift."""
     from diffusers import FlowMatchEulerDiscreteScheduler
 
     from core.inference.video_ltx25 import LTX25_DEV_SCHEDULER_OVERRIDES
@@ -3037,7 +3024,7 @@ def _wan_load_conditioners(cfg, device, weight_dtype):
         torch_dtype = torch.bfloat16,
         token = cfg.hf_token,
     )
-    # The VAE stays on the host; the shared loop moves it after UMT5-XXL is freed.
+    # The shared loop moves the VAE after UMT5-XXL is freed.
     return pipe, pipe.vae
 
 
@@ -3116,7 +3103,6 @@ def _wan_collate(
     import torch
     import torch.nn.functional as F
 
-    # Pad on the device: host-side padding stalls steps.
     length = max(_WAN_MAX_SEQUENCE_LENGTH, *(e[0].shape[1] for e in entries))
     padded = [
         F.pad(
@@ -3382,7 +3368,7 @@ _SPECS: dict[str, _FamilySpec] = {
         save_takes_metadata = True,
         latent_shape = _flux2_latent_shape,
         decode_latents = _flux2_decode_latents,
-        # Flux2Pipeline's default guidance_scale, which Studio's FLUX.2-dev inference also uses.
+        # Flux2Pipeline's default guidance_scale.
         sample_forward_kwargs = {"guidance_value": 4.0},
     ),
     "ltx-2": _FamilySpec(
@@ -3448,7 +3434,6 @@ def _assert_gated_access(base_model: str, hf_token: Optional[str]) -> None:
     from core.inference.diffusion_families import _is_local_path
 
     name = str(base_model or "").strip().lower()
-    # A local clone named like the vendor repo is weights on disk, not a Hub fetch.
     if _is_local_path(base_model):
         return
     if name in _GATED_TRAIN_REPOS and not (hf_token and str(hf_token).strip()):
@@ -3525,9 +3510,7 @@ def _skip_pixel_draws(path, resolution, center_crop, random_flip, rng):
 
 @contextmanager
 def _rank_private_rng(device, seed):
-    """The shared stream every rank draws from is left untouched."""
     import torch
-
     dev = torch.device(device)
     if dev.type == "cuda":
         index = dev.index if dev.index is not None else torch.cuda.current_device()
@@ -3578,7 +3561,7 @@ def _build_latent_cache(
     plan = None,
     canvases = None,
 ):
-    """Precompute the latent cache; returns None if a stop request interrupts the build."""
+    """Returns None if a stop request interrupts the latent cache build."""
 
     if plan is None:
         plan = _plan_cache_variants(
@@ -3644,7 +3627,6 @@ def _build_latent_cache(
                         pass
             a, b = _hold(a), _hold(b)
             if not forced and not gated:
-                # Size-gated on the first real variant: the cache can exhaust pinned RAM.
                 per_variant = a.numel() * a.element_size()
                 if b is not None:
                     per_variant += b.numel() * b.element_size()
@@ -3839,7 +3821,7 @@ def _sample_cached_latents(cache, idxs, variant_rng, device, weight_dtype):
 
 
 def _to_device_cat(parts, device):
-    """Copy pinned parts before the cat: a host cat yields pageable memory and a sync copy."""
+    """Copy pinned parts before the cat: a host cat yields pageable memory."""
     import torch
 
     moved = [p.to(device, non_blocking = True) for p in parts]
@@ -3884,7 +3866,7 @@ def _should_compile(
     mode = (cfg.compile_transformer or "auto").strip().lower()
     if device != "cuda" or mode == "off":
         return False
-    # torch.compile cannot trace torchao's weight-only int8 subclass in training; W8A8 traces.
+    # torch.compile cannot trace torchao's weight-only int8 subclass in training.
     if base_precision == "int8":
         return _int8_w8a8(cfg) and mode != "off"
     if mode == "on":
@@ -3895,7 +3877,7 @@ def _should_compile(
     return base_precision in ("bf16", "fp8", "mxfp8")
 
 
-# Minimum versions where bnb 4-bit ops are torch custom ops (no graph breaks); ROCm is unmeasured, stays eager.
+# Minimum versions where bnb 4-bit ops don't break the graph; ROCm is unmeasured and stays eager.
 NF4_COMPILE_MIN_TORCH = "2.10"
 NF4_COMPILE_MIN_BNB = "0.46.1"
 NF4_COMPILE_MIN_STEPS = 200
@@ -3946,6 +3928,87 @@ def _compile_toolchain_missing() -> Optional[str]:
     return None
 
 
+def _compile_switched_off() -> Optional[str]:
+    try:
+        from core._triton_guard import triton_off_reason
+
+        reason = triton_off_reason()
+        if reason is not None:
+            return f"it needs Triton, which is off here ({reason})"
+        if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
+            return "TORCHDYNAMO_DISABLE is set"
+        import torch._dynamo
+
+        if torch._dynamo.config.disable:
+            return "torch.compile is switched off in this process"
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+_COMPILE_FELL_BACK: list[bool] = []
+
+
+class _TrainingCompileGuard:
+    """Falls back to eager per block: suppress_errors does nothing with fullgraph=True."""
+
+    def __init__(self, on_event) -> None:
+        self.on_event = on_event
+        self.failed = False
+        _COMPILE_FELL_BACK.clear()
+
+    def wrap(self, compiled, eager):
+        from core._triton_guard import is_refusal
+        from core.inference.diffusion_speed import is_compile_failure
+
+        # A block that ran compiled stays so: checkpointing fails if its recompute saves other tensors than its forward.
+        ran = False
+
+        @functools.wraps(eager)
+        def guarded(*args, **kwargs):
+            nonlocal ran
+            if ran or not self.failed:
+                try:
+                    out = compiled(*args, **kwargs)
+                    ran = True
+                    return out
+                except Exception as exc:  # noqa: BLE001
+                    if not (is_compile_failure(exc) or is_refusal(exc)):
+                        raise
+                    ran = False
+                    self._report(exc)
+                    from core.inference.diffusion_vae_oom import drop_tracebacks
+
+                    # Tracebacks keep the traced tensors alive through the eager retry.
+                    drop_tracebacks(exc)
+            return eager(*args, **kwargs)
+
+        return guarded
+
+    def _report(self, exc) -> None:
+        if self.failed:
+            return
+        self.failed = True
+        _COMPILE_FELL_BACK.append(True)
+        cause = getattr(exc, "inner_exception", None) or exc
+        first = (str(cause).strip().splitlines() or [""])[0]
+        _emit(
+            self.on_event,
+            "warning",
+            message = (
+                f"torch.compile failed ({type(cause).__name__}: {first[:200]}). "
+                "Training continues without it, only slower."
+            ),
+        )
+
+    def watch(self, transformer) -> None:
+        modules = getattr(transformer, "modules", None)
+        for module in modules() if callable(modules) else ():
+            compiled = getattr(module, "_compiled_call_impl", None)
+            if compiled is not None:
+                module._compiled_call_impl = self.wrap(compiled, module._call_impl)
+
+
 def _maybe_compile_transformer(
     transformer,
     cfg,
@@ -3967,6 +4030,14 @@ def _maybe_compile_transformer(
                     f"enable compile for the speedup."
                 ),
             )
+        return False
+    off = _compile_switched_off()
+    if off:
+        _emit(
+            on_event,
+            "warning",
+            message = f"torch.compile cannot run: {off}. Training continues without it, only slower.",
+        )
         return False
     missing = _compile_toolchain_missing()
     if missing:
@@ -3991,21 +4062,23 @@ def _maybe_compile_transformer(
                 dynamo_cfg.suppress_errors = True
         # dynamic=False failed on torch 2.10 / B200 with CUBLAS_STATUS_EXECUTION_FAILED.
         try:
-            # Works around the torch 2.12 / 2.13 inductor CantSplit in the dynamic joint-stream cat backward.
+            # Works around the torch 2.12 / 2.13 inductor CantSplit in the dynamic cat backward.
             from core.inference.diffusion_inductor_backports import install as _install_backports
             _install_backports()
         except Exception:  # noqa: BLE001 -- the backport is best-effort
             pass
-        # Without this, a caption token count that is a multiple of 8 recompiles every block mid-run.
+        # Without this, a caption token count divisible by 8 recompiles every block.
         from core.training.diffusion_sdpa_align import install_sdpa_align_without_guard
 
         install_sdpa_align_without_guard()
         compile_kwargs = {"fullgraph": not base_is_bnb, "dynamic": True}
         _pin_reduction_choices(compile_kwargs)
+        guard = _TrainingCompileGuard(on_event)
         if block_swap:
             # Swap hooks sit in each block's _call_impl: compile forward so they stay outside the graph.
-            return compile_swapped_blocks(transformer, **compile_kwargs) > 0
+            return compile_swapped_blocks(transformer, guard = guard, **compile_kwargs) > 0
         fn(**compile_kwargs)
+        guard.watch(transformer)
         return True
     except Exception as exc:  # noqa: BLE001 -- optimisation only, never fatal
         _emit(on_event, "warning", message = f"torch.compile disabled (eager fallback): {exc}")
@@ -4027,6 +4100,8 @@ def _pin_reduction_choices(compile_kwargs: dict) -> None:
 
 
 def _dynamo_compile_counters() -> Optional[tuple[int, int, int]]:
+    if _COMPILE_FELL_BACK:
+        return None
     try:
         from torch._dynamo.utils import counters
         frames = counters["frames"]
@@ -4145,7 +4220,7 @@ def run_dit_lora_training(
     pairs = discover_image_caption_pairs(
         cfg.data_dir, instance_prompt = cfg.instance_prompt, caption_column = cfg.caption_column
     )
-    # Plan the world before resolving epochs: each micro-step draws train_batch_size images per rank.
+    # Plan the world before resolving epochs, which depend on it.
     from core.training import diffusion_ddp
 
     ddp = diffusion_ddp.current()
@@ -4161,7 +4236,7 @@ def run_dit_lora_training(
         ),
         num_epochs = 0,
     )
-    # Validate resume before the multi-GB load, using the resolved LoRA targets.
+    # Validate resume before the multi-GB load.
     identity = identity_for_config(
         cfg,
         dataset_pairs = pairs,
@@ -4188,7 +4263,7 @@ def run_dit_lora_training(
             lora_path = None,
             stopped = True,
             steps_run = 0,
-            # A stop with save=false is a discard, or the resume fallback would offer the source bundle again.
+            # A stop without save is a discard, or the resume fallback would offer the source bundle again.
             discarded = not save_on_stop,
         )
         return str(out_dir)
@@ -4264,13 +4339,13 @@ def _train_dit(
 
     use_lora_targets = _select_lora_targets(cfg.lora_target_modules, spec.lora_targets)
     out_dir = Path(cfg.output_dir).expanduser()
-    # Fetch from the mirror; cfg.base_model stays canonical for the sidecar and resume identity.
+    # cfg.base_model stays canonical for the sidecar and resume identity.
     fetch_cfg = replace(cfg, base_model = cfg.fetch_base_model or cfg.base_model)
 
     image_paths = [p for p, _ in pairs]
     captions = [c for _, c in pairs]
     uniq = sorted(set(captions))
-    # CFG dropout needs the empty-prompt embedding precomputed before the encoders are freed.
+    # CFG dropout needs the empty-prompt embedding before the encoders are freed.
     cfg_dropout = float(getattr(cfg, "cfg_dropout", 0.0) or 0.0)
     to_encode = uniq + ([""] if cfg_dropout > 0 and "" not in uniq else [])
     # Kept separate: caption_embeds sizes the qwen pad bucket, which a preview prompt must not grow.
@@ -4281,7 +4356,7 @@ def _train_dit(
         ddp.wait_for("conditioning")
     sample_texts = sample_plan.encode_texts if sample_plan is not None else []
     sample_embeds: dict = {}
-    # Kept after a failed round drops sample_plan, so a discard still removes what was written.
+    # Kept when sample_plan is dropped, so a discard still removes its files.
     sample_owner = sample_plan
     use_cache = cfg.cache_latents and os.environ.get(
         "UNSLOTH_DIFFUSION_NO_LATENT_CACHE", ""
@@ -4379,7 +4454,7 @@ def _train_dit(
             vae.to(device)
             _guard_vae_attention(vae)
 
-        # The cache keeps posterior parameters, so per-step sampling noise is preserved.
+        # The cache keeps posterior parameters, so sampling noise is preserved.
         if use_cache:
             latent_cache = _build_latent_cache(
                 spec,
@@ -4423,7 +4498,7 @@ def _train_dit(
             torch.cuda.empty_cache()
         elif device == "xpu":
             torch.xpu.empty_cache()
-    # Separate stream so the training loop's index/noise draws stay seed-deterministic.
+    # Separate stream so the training loop's draws stay seed-deterministic.
     variant_rng = random.Random(cfg.seed + 1)
     caption_embeds = _pin_caption_embeds(caption_embeds, device)
 
@@ -4550,7 +4625,6 @@ def _train_dit(
             )
     gc_budget = None
     if cfg.gradient_checkpointing:
-        # None means every block is checkpointed.
         gc_budget = enable_budgeted_checkpointing(transformer, device)
         if gc_budget is None:
             enable_diffusion_gradient_checkpointing(transformer, mode = _checkpoint_mode(swapping))
@@ -4721,7 +4795,7 @@ def _train_dit(
         fast_lora_lowp_layers = sum(fast_lora_lowp.values()),
         **(_fp16_load_fields(fp16_report) if fp16_amp else {}),
     )
-    # Read the commit after the base is on disk: before that, it is unresolved.
+    # The commit is unresolved until the base is on disk.
     identity = with_resolved_revision(identity, fetch_cfg.base_model)
     identity = with_cache_mode(identity, latent_cache is not None)
     identity = with_resolved_base_precision(identity, base_precision)
@@ -4755,7 +4829,7 @@ def _train_dit(
     skipped_steps = (
         _restore_scaler(restored.progress, scaler) if fp16_amp and restored is not None else 0
     )
-    # Bundles of another run in a reused dir must be cleared or they outrank this run.
+    # Another run's bundles in a reused dir must be cleared or they outrank this run.
     resumed_here = bool(resumed) and resumed_into_this_dir(cfg, out_dir)
     preexisting_checkpoints = snapshot_checkpoints(out_dir)
     if restored is not None:
@@ -4790,7 +4864,7 @@ def _train_dit(
             ema = ema,
             sampler = index_sampler,
             rng_streams = rng_streams,
-            # The identity records the REQUESTED mode, which cannot tell nf4 from bf16 under "auto".
+            # The identity's requested mode cannot tell nf4 from bf16 under "auto".
             progress = _resume_progress(
                 {"running_loss": running_loss, "resolved_base_precision": base_precision},
                 scaler,
@@ -4799,7 +4873,7 @@ def _train_dit(
             ),
             # True would let a cancelled retrain destroy the run being retrained.
             discard_existing = False,
-            # A branched resume must not prune the higher-numbered checkpoints it did not write.
+            # A branched resume must not prune checkpoints it did not write.
             preexisting = preexisting_checkpoints,
         )
 
@@ -4916,7 +4990,7 @@ def _train_dit(
         return loss
 
     def _retry_fully_checkpointed():
-        # Partial gradients are already accumulated, so the whole step reruns from its inputs.
+        # Partial gradients are already accumulated, so the whole step reruns.
         while True:
             gc_budget.step_down()
             if fp8_backward is not None:
@@ -4971,11 +5045,11 @@ def _train_dit(
     # Every rank draws the global batch from the same streams and trains its own slice.
     draw_size = batch_size * (ddp.world if ddp is not None else 1)
     if ddp is not None:
-        # A stop seen during the opening preview (rank 0 only) must end every rank together.
+        # A stop seen during rank 0's preview must end every rank together.
         stop_latched = ddp.any_flag(stop_latched)
-        # Resume restored each card's generator; the noise stream must continue from rank 0's.
+        # Resume restored each card's generator; noise must continue from rank 0's.
         ddp.sync_rng()
-    # while, not range: an fp16 overflow step applies no update and is not counted.
+    # while, not range: an fp16 overflow step is not counted.
     opt_step = resumed
     while opt_step < cfg.train_steps:
         if stop_latched:
@@ -5018,7 +5092,7 @@ def _train_dit(
                 if ddp is None:
                     latents = spec.encode_latents(vae, px).to(weight_dtype)
                 else:
-                    # A rank-private stream keeps the shared one (noise, timesteps) in step across ranks.
+                    # A rank-private stream keeps the shared one in step across ranks.
                     with _rank_private_rng(device, rng.getrandbits(62) + ddp.rank):
                         latents = spec.encode_latents(vae, px).to(weight_dtype)
 
@@ -5076,7 +5150,7 @@ def _train_dit(
                 step_acc = accumulate_loss(step_acc, loss, cfg.gradient_accumulation_steps)
 
         if ddp is not None:
-            # Before unscale / clip: every rank then sees the same averaged, still loss-scaled gradients.
+            # Before unscale / clip, so every rank clips the same averaged gradients.
             step_acc = ddp.all_reduce_grads(lora_params, step_acc)
         if fp16_amp:
             scaler.unscale_(optimizer)
@@ -5122,7 +5196,6 @@ def _train_dit(
         now = time.time()
         ran_here = done - resumed
         if ran_here == 1:
-            # Step 1 pays one-time costs (cudnn autotune, compile warmup), so the reported rate starts after it.
             t_steady = now
         if compile_watch is not None:
             reason = _compile_engagement_warning(compile_watch, _dynamo_compile_counters())
@@ -5266,7 +5339,6 @@ def _train_dit(
         try:
             out_dir.rmdir()
         except OSError:
-            # The directory may hold a previous run's adapter.
             pass
     _emit(
         on_event,
@@ -5360,7 +5432,6 @@ def _dequant_cache_wanted(
     from core.training.diffusion_gc_budget import rocm_windows_discrete
     from core.training.diffusion_lora_fast import dequant_cache_enabled, int8_dequant_cache_enabled
 
-    # Off by default on a discrete Windows ROCm card: unmeasured there.
     opted_in = os.environ.get("UNSLOTH_DIFFUSION_DEQUANT_CACHE", "").strip().lower() in (
         "1",
         "true",
@@ -5377,7 +5448,6 @@ def _dequant_cache_wanted(
 
 
 def _optimizer_update(optimizer, lr_sched, scaler, fp16_amp) -> bool:
-    """False when the fp16 GradScaler skipped the update."""
     if not fp16_amp:
         optimizer.step()
         lr_sched.step()
@@ -5398,7 +5468,7 @@ def _resume_progress(progress: dict, scaler, skipped_steps: int, fp16_amp: bool)
 
 
 def _restore_scaler(progress: dict, scaler) -> int:
-    """Restore the backed-off scale (2**16 would overflow again); returns the skipped-step count."""
+    """Restore the backed-off scale: 2**16 would overflow again."""
     state = (progress or {}).get("grad_scaler")
     if isinstance(state, dict) and state:
         scaler.load_state_dict(state)
