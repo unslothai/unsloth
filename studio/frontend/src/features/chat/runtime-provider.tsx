@@ -442,6 +442,10 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
     return this.delegate.remove(attachment);
   }
 
+  read(attachment: PendingAttachment): Promise<CompleteAttachment> {
+    return this.delegate.send(attachment);
+  }
+
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);
@@ -472,8 +476,7 @@ const MCP_TOOL_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp"];
 const MCP_LOOKUP_FAILED =
   "Could not read your MCP servers, so the image was not attached. Try again.";
 
-async function mcpToolOnlyEnabled(): Promise<boolean | null> {
-  const state = useChatRuntimeStore.getState();
+export async function mcpToolOnlyEnabled(state = useChatRuntimeStore.getState()): Promise<boolean | null> {
   const checkpoint = state.params.checkpoint;
   const toolsSupported = parseExternalModelId(checkpoint)
     ? externalModelSupportsStudioTools(checkpoint)

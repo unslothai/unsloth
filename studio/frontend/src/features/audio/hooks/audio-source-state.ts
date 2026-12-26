@@ -43,6 +43,7 @@ type AudioSourceAction =
       durationS: number | null;
       url: string | null;
     }
+  | { type: "link"; key: string; url: string | null }
   | { type: "fail"; message: string }
   | { type: "expire" }
   | { type: "reset" };
@@ -133,6 +134,10 @@ export function audioSourceReducer(
           url: action.url ?? state.preview.url,
         },
       };
+    case "link":
+      return state.preview.key === action.key
+        ? { ...state, preview: { ...state.preview, url: action.url } }
+        : state;
     case "fail":
       return { ...state, status: { phase: "error", message: action.message } };
     case "expire":

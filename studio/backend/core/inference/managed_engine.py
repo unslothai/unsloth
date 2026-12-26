@@ -160,7 +160,7 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
     from utils.hardware import hardware
 
     def key(name):
-        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+        return hardware._normalize_adapter_name(str(name or ""))
 
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []

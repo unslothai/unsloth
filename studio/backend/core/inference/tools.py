@@ -10789,7 +10789,11 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
 
 def _vetted_host_grant(path: str, writing: bool) -> "str | None":
     from storage.studio_db import is_denied_system_path
+    from utils.paths.path_utils import is_share_outside
 
+    # This also runs for the approval card, before the user answers; MXC never grants a share.
+    if is_share_outside(path, pathmod = os.path):
+        return None
     try:
         named = os.path.abspath(os.path.expanduser(path))
         target = os.path.realpath(named)
@@ -13061,7 +13065,7 @@ def _edit_file_resolve(
     if not disable_sandbox and not already_inside:
         for prefix in _MISSING_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                inner = candidate[len(prefix) :].lstrip("/")
+                inner = candidate[len(prefix) :].lstrip("/\\")
                 mounted = os.path.exists(prefix)
                 if not mounted:
                     candidate = inner
@@ -13070,7 +13074,8 @@ def _edit_file_resolve(
         return None, "Error: 'path' is required."
     target = candidate if os.path.isabs(candidate) else os.path.join(workdir, candidate)
     try:
-        target = os.path.realpath(target)
+        if disable_sandbox or not _is_share_outside_workdir(target, workdir):
+            target = os.path.realpath(target)
     except (OSError, ValueError):
         return None, f"Error: cannot resolve path '{raw}'."
     # Full access already runs python/terminal unsandboxed; confining this only pushes models to cat.
@@ -25644,9 +25649,18 @@ def _extract_missing_abs_path(output: str) -> str | None:
     return None
 
 
+def _is_share_outside_workdir(path: str, workdir: str) -> bool:
+    from utils.paths.path_utils import is_share_outside
+
+    # The real workdir too: a mapped drive resolves to its share.
+    return is_share_outside(path, workdir, os.path.realpath(workdir), pathmod = os.path)
+
+
 def _is_outside_workdir(abs_path: str, workdir: str | None = None) -> bool:
     """Judged against the real workdir, since project sessions run outside ~/studio_sandbox."""
     try:
+        if _is_share_outside_workdir(abs_path, workdir or sandbox_root()):
+            return True
         root = os.path.realpath(workdir or sandbox_root())
         rp = os.path.realpath(abs_path)
     except (OSError, ValueError):
@@ -25685,9 +25699,17 @@ _SCRIPT_RUNNERS = {".py": "python", ".sh": "bash", ".js": "node", ".mjs": "node"
 
 
 def _with_script_runner(command: str) -> str:
+    from utils.paths.path_utils import is_share_outside
+
     target = command.strip().split(None, 1)[0] if command.strip() else ""
     runner = _SCRIPT_RUNNERS.get(os.path.splitext(target)[1].lower())
-    if runner is None or not os.path.isabs(target) or os.access(target, os.X_OK):
+    if runner is None or not os.path.isabs(target):
+        return command
+    if is_share_outside(target, pathmod = os.path) and is_share_outside(
+        target, *os_sandbox.trusted_tool_folder_roots(), pathmod = os.path
+    ):
+        return command
+    if os.access(target, os.X_OK):
         return command
     real = os.path.realpath(target)
     if not os.path.isfile(real) or not any(
@@ -25971,7 +25993,9 @@ def _drain_process_output(
 
 _MAX_REPORTED_FILES = 25
 # In path segments, matching the download route, so cards never advertise refused files.
-_MAX_SANDBOX_PATH_SEGMENTS = 4
+_MAX_SANDBOX_PATH_SEGMENTS = 16
+# Files deeper than this get a walk of their own, so they never take the place of nearer ones.
+_NEAR_PATH_SEGMENTS = 4
 _MAX_SNAPSHOT_FILES = 2000
 _MAX_SNAPSHOT_DIRS = 2000
 _MAX_HISTORY_FILES = 20000
@@ -25987,6 +26011,10 @@ def _user_path_parts(parts: "list[str]", root: "str | None" = None) -> "list[str
     ):
         return parts
     return parts[1:]
+
+
+def _is_deeper(name: str) -> bool:
+    return len(_user_path_parts(name.split("/"))) > _NEAR_PATH_SEGMENTS
 
 
 # Must match the download route's per-segment allowlist.
@@ -26067,18 +26095,48 @@ _MAX_SNAPSHOT_HASH_BYTES = 64 * 1024 * 1024
 
 # These trees would use up the walk budget, hiding new files.
 _SNAPSHOT_SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
+# Where tools keep caches below HOME, which is the chat's folder.
+_HOME_CACHES = frozenset({"Library/Caches", "pip/cache", "npm-cache", "go/pkg/mod", "go/pkg/sumdb"})
+_VENV_DIRS = frozenset({"bin", "etc", "include", "lib", "lib64", "scripts", "share"})
 
 
 def _snapshot_skips_dir(base: str, name: str) -> bool:
     return name in _SNAPSHOT_SKIP_DIRS or os.path.isfile(os.path.join(base, name, "pyvenv.cfg"))
 
 
+def _deeper_walk_skips_dir(parent: str, name: str, beside: "list[str]") -> bool:
+    if name.lower() in _VENV_DIRS and "pyvenv.cfg" in beside:
+        return True
+    return name == "site-packages" or parent + name in _HOME_CACHES
+
+
+def _is_compiled(name: str) -> bool:
+    return name.endswith(".class")
+
+
+_DEEPER = None
+
+
 def _snapshot_workdir_files(workdir: str | None, history: bool = False) -> "dict[str, tuple]":
-    return _snapshot_workdir_views(workdir, (history,))[0]
+    if history:
+        return _snapshot_workdir_views(workdir, (True,))[0]
+    return _with_deeper(*_snapshot_workdir_views(workdir, (False, _DEEPER)))
+
+
+def _snapshot_card_and_history(workdir: "str | None") -> "tuple[dict, dict]":
+    near, deeper, history = _snapshot_workdir_views(workdir, (False, _DEEPER, True))
+    return _with_deeper(near, deeper), history
+
+
+def _with_deeper(near: dict, deeper: dict) -> dict:
+    if isinstance(deeper, _CappedSnapshot):
+        deeper.update(near)
+        return deeper
+    return {**near, **deeper}
 
 
 def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
-    """In views, False is the files card and True is file history."""
+    """In views, False is the files card, _DEEPER more of it and True is file history."""
     snapshots: "list[dict[str, tuple]]" = [{} for _ in views]
     if not workdir or not os.path.isdir(workdir):
         return snapshots
@@ -26096,6 +26154,13 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
     live = set(range(len(views)))
     owners: "dict[str, list[int]]" = {workdir: sorted(live)}
     digests: "dict[str, str | None]" = {}
+
+    scanned: set[str] = set()
+
+    def cap(v: int) -> None:
+        snapshots[v] = _CappedSnapshot(snapshots[v], scanned if views[v] is _DEEPER else None)
+        live.discard(v)
+
     for base, dirs, names in os.walk(workdir):
         here = []
         for v in owners.pop(base, ()):
@@ -26103,8 +26168,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                 continue
             visited[v] += 1
             if visited[v] > caps[v][1]:
-                snapshots[v] = _CappedSnapshot(snapshots[v])
-                live.discard(v)
+                cap(v)
             else:
                 here.append(v)
         if not live:
@@ -26120,14 +26184,21 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
             for d in dirs
             if (not d.startswith(".") or (base == workdir and d == _ATTACHMENTS_DIR))
             and _servable_segment(d)
-            and not _snapshot_skips_dir(base, d)
+            and d not in _SNAPSHOT_SKIP_DIRS
         ]
+        venvs = {d for d in kept if _snapshot_skips_dir(base, d)}
         children: "dict[str, list[int]]" = {}
         for v in here:
             history = views[v]
-            if not history and depth >= _MAX_SANDBOX_PATH_SEGMENTS - 1:
+            limit = _MAX_SANDBOX_PATH_SEGMENTS if history is _DEEPER else _NEAR_PATH_SEGMENTS
+            if not history and depth >= limit - 1:
                 continue
             for d in kept:
+                if history is _DEEPER:
+                    if _deeper_walk_skips_dir(prefix, d, names):
+                        continue
+                elif d in venvs:
+                    continue
                 # history drops scratch anyway; a torch.compile cache there would spend the whole budget.
                 if history and base == workdir and not file_history.tracked(d + "/", ()):
                     continue
@@ -26135,8 +26206,10 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
         dirs[:] = [d for d in kept if d in children]
         for d in dirs:
             owners[os.path.join(base, d)] = children[d]
+        if depth < _NEAR_PATH_SEGMENTS:
+            here = [v for v in here if views[v] is not _DEEPER]
         joined = os.path.join(base, "")
-        for name in names:
+        for name in names if here else ():
             if base == workdir and name in _INTERNAL_SANDBOX_FILES:
                 continue
             if not _servable_segment(name):
@@ -26150,7 +26223,7 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                 continue
             relative = prefix + name
             for v in here:
-                if v not in live:
+                if v not in live or (views[v] is _DEEPER and _is_compiled(name)):
                     continue
                 content = None
                 if hash_budget[v] and hash_budget[v] >= stat.st_size:
@@ -26161,10 +26234,11 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
                         hash_budget[v] -= stat.st_size
                 snapshots[v][relative] = (stat.st_mtime_ns, stat.st_size, content)
                 if len(snapshots[v]) >= caps[v][0]:
-                    snapshots[v] = _CappedSnapshot(snapshots[v])
-                    live.discard(v)
+                    cap(v)
             if live.isdisjoint(here):
                 break
+        if any(views[v] is _DEEPER and v in live for v in here):
+            scanned.add(prefix)
         if not live:
             break
     return snapshots
@@ -26172,6 +26246,29 @@ def _snapshot_workdir_views(workdir: "str | None", views: "tuple") -> "list":
 
 class _CappedSnapshot(dict):
     """A walk cut short by a cap: a file missing from it is not known to be gone."""
+
+    def __init__(
+        self,
+        files: dict,
+        scanned: "set[str] | None" = None,
+    ):
+        super().__init__(files)
+        self.scanned = scanned or set()
+        self.taken = time.time_ns()
+
+    def was_there(self, workdir: str, name: str, written: int) -> bool:
+        if (
+            written >= self.taken
+            or not _is_deeper(name)
+            or posixpath.dirname(name) + "/" in self.scanned
+        ):
+            return False
+        # Copies and extracted files can retain the source's modification time.
+        try:
+            info = os.lstat(os.path.join(workdir, name))
+        except OSError:
+            return True
+        return max(info.st_ctime_ns, getattr(info, "st_birthtime_ns", 0)) < self.taken
 
 
 # Chats in one project share a workdir, so another call's scratch script must not become a file card.
@@ -26271,7 +26368,7 @@ def _snapshot_and_history_begin(
         before = _snapshot_workdir_files(workdir)
         _history_begin(call_token, session_id)
         return before
-    before, walked = _snapshot_workdir_views(workdir, (False, True))
+    before, walked = _snapshot_card_and_history(workdir)
     _history_begin(call_token, session_id, walked)
     return before
 
@@ -26354,10 +26451,19 @@ def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> s
     if workdir and ".py" in sentinels and "SyntaxError" not in result:
         files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
         names = [entry["name"] for entry in files if entry["name"].endswith(".py")]
-        for name in names[:_MAX_SYNTAX_CHECKS]:
+        for name in sorted(names, key = _is_deeper)[:_MAX_SYNTAX_CHECKS]:
             with contextlib.suppress(OSError):
                 result = _with_syntax_error(result, name, _read_changed_file(workdir, name))
     return result + sentinels
+
+
+def _card_rows(names: "list[str]", after: "dict[str, tuple]") -> "list[str]":
+    if len(names) > _MAX_REPORTED_FILES:
+        # Deeper ones as they were written: what a build makes comes after what it is made from.
+        names = sorted(
+            names, key = lambda name: (True, after[name][0]) if _is_deeper(name) else (False,)
+        )
+    return names[:_MAX_REPORTED_FILES]
 
 
 def _created_file_sentinels(
@@ -26372,7 +26478,7 @@ def _created_file_sentinels(
         # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
         return folder
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
-        after, walked = _snapshot_workdir_views(workdir, (False, True))
+        after, walked = _snapshot_card_and_history(workdir)
         _history_end(token, walked)
     else:
         after = _snapshot_workdir_files(workdir)
@@ -26383,12 +26489,17 @@ def _created_file_sentinels(
     with _scratch_lock:
         scratch = set(_active_scratch)
     scratch.discard(exclude)
+    capped = isinstance(before, _CappedSnapshot)
     changed = sorted(
         name
         for name, key in after.items()
         if name != exclude
         and name not in scratch
-        and (name not in before or _snapshot_differs(before[name], key))
+        and (
+            _snapshot_differs(before[name], key)
+            if name in before
+            else not (capped and before.was_there(workdir, name, key[0]))
+        )
     )
     if not changed:
         return folder
@@ -26396,9 +26507,9 @@ def _created_file_sentinels(
     import json as _json
 
     images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
-    images = images[:_MAX_REPORTED_FILES]
+    images = _card_rows(images, after)
     entries = []
-    for name in changed[:_MAX_REPORTED_FILES]:
+    for name in _card_rows(changed, after):
         try:
             size = os.stat(os.path.join(workdir, name)).st_size
         except OSError:

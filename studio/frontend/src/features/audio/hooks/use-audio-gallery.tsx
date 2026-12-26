@@ -24,6 +24,8 @@ import {
   clearAudioGallery,
   deleteAudioClip,
   deleteAudioGroup,
+  fetchAudioBlobWithin,
+  fetchAudioPeaks,
   fetchClipBlob,
   fetchGalleryAudioSignedUrl,
   listAudioGallery,
@@ -37,7 +39,7 @@ import {
   PAGE_SIZE,
 } from "../audio-workspace-constants";
 import { clipFileName } from "../components/stem-zip";
-import { decodePeaks } from "../components/waveform-decode";
+import { DECODE_MAX_BYTES, decodePeaks } from "../components/waveform-decode";
 import { saveAudio } from "../save-audio";
 import { clipWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
@@ -95,9 +97,9 @@ export function useAudioGallery({
     if (pending) return pending;
     const load = (async () => {
       try {
-        const blob = await fetchClipBlob(clip.url);
+        const blob = await fetchAudioBlobWithin(clip.url, DECODE_MAX_BYTES);
         if (!galleryCache.clips.some((candidate) => candidate.id === clip.id)) return;
-        const { peaks } = await decodePeaks(blob);
+        const { peaks } = await decodePeaks(blob, () => fetchAudioPeaks(clip.url));
         if (!galleryCache.clips.some((candidate) => candidate.id === clip.id)) return;
         galleryCache.peaksById.set(clip.id, peaks);
         setPeaksById(new Map(galleryCache.peaksById));
