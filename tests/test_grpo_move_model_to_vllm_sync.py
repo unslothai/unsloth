@@ -378,7 +378,7 @@ def _perturb_trainable(model):
 def _merged_state(model):
     import copy
 
-    # The sync rounds to nearest; a merge for a saved model may round otherwise to keep a light LoRA.
+    # The sync rounds to nearest; a merge for a saved model may round otherwise.
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
         merged = copy.deepcopy(model).merge_and_unload().state_dict()
