@@ -13343,6 +13343,12 @@ def refuse_block_swap_load(offload_layers, reason):
     raise ValueError(f"Unsloth: from_pretrained(offload_layers = ...) {reason}")
 
 
+TORCHAO_SWAP_NEEDS_ZOO = (
+    "needs a newer unsloth_zoo for load_in_fp8 and torchao checkpoints "
+    "(`pip install --upgrade unsloth_zoo`)."
+)
+
+
 def block_swap_takes_torchao():
     return load_layers_to_host is not None and _block_swap_wrapper_bytes is not None
 

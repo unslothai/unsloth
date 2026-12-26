@@ -231,6 +231,7 @@ from ._utils import (
     _offload_embedding_for_room,
     _prepare_model_for_qat,
     load_layers_to_host,
+    TORCHAO_SWAP_NEEDS_ZOO,
     block_swap_takes_torchao,
     resolve_model_class,
     resolve_remote_code_model_class,
@@ -5947,11 +5948,7 @@ class FastBaseModel:
             and _loaded_quant_method(auto_config) == "torchao"
             and not block_swap_takes_torchao()
         ):
-            _offload_layers = refuse_block_swap_load(
-                _offload_layers,
-                "needs a newer unsloth_zoo for load_in_fp8 and torchao checkpoints "
-                "(`pip install --upgrade unsloth_zoo`).",
-            )
+            _offload_layers = refuse_block_swap_load(_offload_layers, TORCHAO_SWAP_NEEDS_ZOO)
         if (
             _offload_layers
             and not _auto_offload_multi_gpu

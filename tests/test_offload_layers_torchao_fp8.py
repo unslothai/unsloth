@@ -86,6 +86,26 @@ def test_an_older_unsloth_zoo_keeps_the_old_route(calls, monkeypatch, tmp_path):
     assert not calls
 
 
+@pytest.mark.parametrize("model_type", ["qwen3", "gemma3_text"])
+def test_an_older_unsloth_zoo_stops_and_names_the_upgrade(monkeypatch, tmp_path, model_type):
+    torch = pytest.importorskip("torch")
+    vision = pytest.importorskip("unsloth.models.vision", exc_type = ImportError)
+    card = types.SimpleNamespace(name = "GPU", total_memory = 2**34, major = 9, minor = 0)
+    for name, value in {
+        "is_available": True,
+        "device_count": 1,
+        "current_device": 0,
+        "get_device_properties": card,
+        "get_device_capability": (9, 0),
+        "mem_get_info": (2**34, 2**34),
+    }.items():
+        monkeypatch.setattr(torch.cuda, name, lambda *args, value = value: value)
+    monkeypatch.setattr(vision, "is_integrated_unified_memory_gpu", lambda: False)
+    monkeypatch.setattr(_utils, "_block_swap_wrapper_bytes", None)
+    with pytest.raises(ValueError, match = "pip install --upgrade unsloth_zoo"):
+        _load(_checkpoint(tmp_path, model_type), offload_layers = 1, device_map = {"": 0})
+
+
 @pytest.mark.parametrize(
     "free, device_map, expected",
     [
