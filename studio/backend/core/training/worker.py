@@ -6257,6 +6257,7 @@ def _create_embedding_progress_callback(
     total_steps: int,
     training_start_time: float,
     should_stop: Callable[[], bool],
+    should_save_on_stop: Optional[Callable[[], bool]] = None,
 ):
     from transformers import TrainerCallback
     from core.training.startup_progress import (
@@ -6350,6 +6351,8 @@ def _create_embedding_progress_callback(
             if should_stop():
                 logger.info("Embedding training: stop at step %d", state.global_step)
                 control.should_training_stop = True
+                if should_save_on_stop is not None:
+                    control.should_save = should_save_on_stop()
                 return control
             if message := startup.step_end(state):
                 _send_status(event_queue, message)

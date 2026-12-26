@@ -596,8 +596,18 @@ def resolve_offline_model_snapshot(
 def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     resume = bool(config.get("resume_from_checkpoint"))
     model_name = config["model_name"]
-    # The decision trainer resolves its own Laya cache, which holds no config.json to pin.
-    if is_local_path(model_name) or config.get("is_decision"):
+    local_model = is_local_path(model_name)
+    decision = config.get("is_decision")
+    if decision and resume and config.get("decision_layout") == "clef" and not local_model:
+        from .provenance import validate_exact_model_pin
+
+        # Clef recovery must reuse the recorded Hub revision.
+        snapshot = validate_exact_model_pin(config)
+        config["model_snapshot_path"] = snapshot
+        config["model_revision"] = Path(snapshot).name
+        return
+    # Fresh decision runs resolve their own cache; Laya has no root config.json to pin.
+    if local_model or decision:
         config["actual_model_repo_id"] = None
         config["model_snapshot_path"] = None
         config["model_revision"] = None

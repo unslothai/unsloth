@@ -608,6 +608,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         _start_worker_stop_poller,
         _worker_hf_token,
     )
+    from utils.paths import is_local_path
 
     def send(kind: str, **payload) -> None:
         event_queue.put({"type": kind, **payload, "ts": time.time()})
@@ -639,6 +640,17 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     subfolder = config.get("model_subfolder") or None
     llm = config.get("decision_layout") == "llm"
     clef = llm or config.get("decision_layout") == "clef"
+    mlx = _is_mlx()
+    supports_checkpoints = clef and not llm and not mlx
+    resume_checkpoint = config.get("resume_from_checkpoint")
+    if resume_checkpoint and not supports_checkpoints:
+        raise ValueError("Only PyTorch Clef runs can be resumed.")
+    pinned_root = None
+    if resume_checkpoint and not is_local_path(model_name):
+        from core.training.provenance import exact_model_snapshot_path
+        pinned_root = exact_model_snapshot_path(config.get("model_snapshot_path"), model_name)
+        if pinned_root is None:
+            raise ValueError("The original Clef model snapshot is unavailable for this checkpoint.")
     hf_token = _worker_hf_token(config)
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
@@ -655,9 +667,10 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         check_stop()
         if config.get("local_datasets"):
             pending_rows.result(check_stop)
-        pending_rows.alongside(
-            lambda: _download_decision_checkpoint(event_queue, config), check_stop
-        )
+        if pinned_root is None:
+            pending_rows.alongside(
+                lambda: _download_decision_checkpoint(event_queue, config), check_stop
+            )
         check_stop()
         status("Loading decision model...")
         if llm:
@@ -674,7 +687,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
             )
         else:
             try:
-                root = laya_runtime._checkpoint_dir(
+                root = pinned_root or laya_runtime._checkpoint_dir(
                     Checkpoint("base", model_name, subfolder, "", layout = "clef" if clef else "laya")
                 )
             except LocalEntryNotFoundError as exc:
@@ -778,6 +791,22 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         or math.ceil((config["warmup_ratio"] or 0.0) * total_steps),
         "save_strategy": "no",
     }
+    if supports_checkpoints:
+        from core.training.training import apply_save_strategy
+        from core.training.worker import _emit_resource_provenance
+
+        apply_save_strategy(arguments, config.get("save_steps"), config.get("save_total_limit", 2))
+        if not _emit_resource_provenance(
+            event_queue,
+            config,
+            model,
+            model_load_target = str(root),
+            model_load_in_4bit = use_lora and bool(config.get("load_in_4bit")),
+            dataset_loaded_from_exact_snapshot = bool(
+                config.get("_dataset_loaded_from_exact_snapshot")
+            ),
+        ):
+            return
     if max_steps > 0:
         arguments["max_steps"] = max_steps
     else:
@@ -808,7 +837,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         except Exception as exc:
             warn(f"Weights & Biases logging is off: {exc}")
     # On MLX the run's own tracking callback reports instead, into the directory and W&B run opened above.
-    arguments["report_to"] = "none" if _is_mlx() or not report_to else report_to
+    arguments["report_to"] = "none" if mlx or not report_to else report_to
 
     base_metrics = None
     if eval_items:
@@ -836,13 +865,18 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
                 total_steps = total_steps,
                 training_start_time = time.time(),
                 should_stop = lambda: stop["requested"],
+                should_save_on_stop = lambda: supports_checkpoints and stop["save"],
             )
         ]
-        + ([_mlx_tracking_callback(report_to)] if report_to and _is_mlx() else []),
+        + ([_mlx_tracking_callback(report_to)] if report_to and mlx else []),
     )
     _drop_hf_stdout_callbacks(trainer)
     start = time.time()
-    trainer.train()
+    if resume_checkpoint:
+        from core.training.resume import checked_resume_checkpoint
+        trainer.train(resume_from_checkpoint = checked_resume_checkpoint(resume_checkpoint))
+    else:
+        trainer.train()
     if stop["requested"] and not stop["save"]:
         raise _Stopped("Training cancelled")
 
