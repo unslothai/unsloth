@@ -863,7 +863,6 @@ test("leaving a Kimi Research chat for a temporary one keeps its Thinking and Re
   store.getState().setActiveThreadId(null);
   store.getState().setIncognito(false);
   await reopen();
-  // The chat's own Research too: a temporary chat changes nothing outside itself.
   assert.deepEqual(seen(), { search: false, thinking: true, research: true });
 });
 

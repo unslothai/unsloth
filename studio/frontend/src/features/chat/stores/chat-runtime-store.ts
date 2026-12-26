@@ -1482,7 +1482,7 @@ function pillDefault(key: ClampedPillKey): boolean {
   return key === "toolsEnabled" || key === "codeToolsEnabled";
 }
 
-/** The saved Deep Research choice stays saved under Create image, but does not switch itself on. */
+/** Create image holds the saved Deep Research choice off without changing it. */
 function createImageHoldsResearch(): boolean {
   return useCreateImageStore.getState().enabled;
 }
@@ -2727,7 +2727,6 @@ export function resolveToolsEnabledOnLoad(
   };
 }
 
-/** What a new chat's Deep Research pill shows once nothing holds it off any more. */
 function restoredDeepResearch(state: ChatRuntimeStore): boolean {
   return (
     state.permissionMode !== "full" &&
