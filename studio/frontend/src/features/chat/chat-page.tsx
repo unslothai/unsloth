@@ -399,9 +399,10 @@ import {
   isPendingNewThread,
   listStoredChatMessages,
   listStoredChatThreads,
+  isThreadIncognito,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
-import { isQueryDraftId, isUnsentTemporaryChat, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
+import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
@@ -3126,18 +3127,28 @@ export function ChatPage({
       replace: sameChat,
     });
   }, [navigate, search]);
-  // Leaving ends the flag, and an unsent chat has no thread to remember it: the draft in memory does.
-  const newChatsShown = useRef<(string | undefined)[]>([]);
+  // Leaving ends the flag, so each new chat's address keeps its own for Back and Forward.
+  const newChatsShown = useRef({ now: undefined as string | undefined, temporary: new Map<string, boolean>() });
   useLayoutEffect(() => {
+    const { now: left, temporary } = newChatsShown.current;
+    newChatsShown.current.now = active ? search.new : undefined;
     if (!active) return;
-    const left = newChatsShown.current.at(-1);
-    if (isUnsentTemporaryChat(search.new)) setIncognito(true);
-    // Back or Forward: everything else opens a new address and sets the flag itself.
-    else if (isUnsentTemporaryChat(left) && newChatsShown.current.includes(search.new)) {
-      setIncognito(newChatsStartTemporary());
+    if (!search.new) {
+      // The first page has no address of its own, and goes on showing a chat that was sent.
+      const { activeThreadId: shown } = useChatRuntimeStore.getState();
+      const unsent = shown === null || isPendingNewThread(shown);
+      if (left && temporary.get(left) && unsent) setIncognito(newChatsStartTemporary());
+      return;
     }
-    newChatsShown.current.push(search.new);
-  }, [active, search.new, setIncognito]);
+    const before = search.new === left ? undefined : temporary.get(search.new);
+    if (before === undefined) {
+      temporary.set(search.new, incognito);
+      return;
+    }
+    // Sent, it may have been saved to history while another page was open.
+    const sent = newChatRef.current?.nonce === search.new ? newChatRef.current.threadId : null;
+    setIncognito(before && (sent === null || isThreadIncognito(sent)));
+  }, [active, incognito, search.new, setIncognito]);
   const hydratePersistedSettings = useChatRuntimeStore(
     (s) => s.hydratePersistedSettings,
   );

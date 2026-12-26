@@ -266,10 +266,6 @@ export function temporaryDraftId(nonce: string | null | undefined): string | nul
   return nonce && beforeTemporary.has(nonce) ? TEMPORARY_DRAFT_ID_PREFIX + nonce : null;
 }
 
-export function isUnsentTemporaryChat(nonce: string | undefined): boolean {
-  return nonce !== undefined && Boolean(beforeTemporary.get(nonce));
-}
-
 export function isSentTemporaryChat(nonce: string | null | undefined): boolean {
   return Boolean(nonce) && beforeTemporary.get(nonce as string) === null;
 }

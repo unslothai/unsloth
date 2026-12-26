@@ -95,14 +95,14 @@ const composerCode = compiled(`return function render(props) {
 }`);
 const page = readSrc("features/chat/chat-page.tsx");
 const toggleCode = compiled(`${slice(page, "const toggleIncognito = useCallback(", "  }, [navigate, search]);")}
-const shown = () => { ${slice(page, "  const newChatsShown = useRef", "setIncognito]);")} };
+const shown = () => { ${slice(page, "  const newChatsShown = useRef", " setIncognito]);")} };
 return { toggleIncognito, shown };`);
 
 type Shown = { id: string; file: File };
 type Search = { new?: string; thread?: string; project?: string };
 let tabs = 0;
 
-async function openTab(initial: { search?: Search; share?: boolean; later?: boolean } = {}) {
+async function openTab(initial: { search?: Search; share?: boolean; later?: boolean; byDefault?: boolean } = {}) {
   const tab = `?tab=${(tabs += 1)}`;
   const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
   const draftFiles = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
@@ -113,6 +113,8 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     incognito: false,
     keepsChat: false,
     share: false,
+    byDefault: false,
+    active: true,
     text: "",
     attachments: [] as Shown[],
     ...initial,
@@ -122,8 +124,10 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
   const timers = new Map<number, () => void>();
   let [cursor, ids, dirty] = [0, 0, true];
   let reading: Promise<void> | undefined;
-  let address: Search | undefined;
-  const newChatsShown = { current: [] };
+  let pageShown: unknown[] = [];
+  let newChatsShown: { current: unknown } | undefined;
+  const temporaryThreads = new Set<string>();
+  const newChatRef = { current: null as { nonce: string; threadId: string } | null };
   let effects: { slot: { deps: unknown[]; cleanup?: () => void }; setup: () => void | (() => void) }[] = [];
   const show = (attachments: Shown[]) => {
     props.attachments = attachments;
@@ -193,9 +197,10 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
   async function update(changes: Partial<typeof props> = {}) {
     if (changes.share && !props.share) drafts.adoptCurrentDraft();
     Object.assign(props, changes);
-    if (props.search !== address) {
-      address = props.search;
+    for (let page = [props.active, props.search.new, props.incognito]; page.some((dep, at) => dep !== pageShown[at]); ) {
+      pageShown = page;
       chatPage().shown();
+      page = [props.active, props.search.new, props.incognito];
     }
     let quiet = 0;
     for (let pass = 0; quiet < 3; pass++) {
@@ -215,12 +220,15 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
   const chatPage = () =>
     run(toggleCode, {
       search: props.search,
-      active: true,
+      active: props.active,
+      incognito: props.incognito,
       setIncognito,
       useLayoutEffect: (effect: () => void) => effect(),
-      useRef: () => newChatsShown,
+      useRef: (value: unknown) => (newChatsShown ??= { current: value }),
+      newChatRef,
+      isThreadIncognito: (id: string) => temporaryThreads.has(id),
       requestTemporaryPromptQueueStop() {},
-      newChatsStartTemporary: () => false,
+      newChatsStartTemporary: () => props.byDefault,
       isPendingNewThread: (id: string) => id === "local-new",
       useChatPreferencesStore: { getState: () => ({ shareComposerDraft: props.share }) },
       navigate: ({ search }: { search: Search }) => void (props.search = search),
@@ -271,6 +279,19 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       await update();
       await update({ incognito: false });
       if (saved) await update({ runtimeId: saved, remoteId: saved, text: "", attachments: [] });
+    },
+    /** New chat and its shortcuts set the flag as they open an address of their own. */
+    newChat: (nonce: string, temporary = props.byDefault) => update({ search: { new: nonce }, incognito: temporary }),
+    async visitPage() {
+      await update({ active: false });
+      await update({ incognito: props.byDefault });
+      await update({ active: true });
+    },
+    /** What the page knows of a temporary chat after its first message, until it is saved to history. */
+    sent(threadId: string) {
+      newChatRef.current = { nonce: props.search.new!, threadId };
+      temporaryThreads.add(threadId);
+      return () => temporaryThreads.delete(threadId);
     },
     /** The browser's Back and Forward. */
     async back(search: Search) {
@@ -442,6 +463,56 @@ test("Back and Forward between a temporary chat and New chat show each as it was
     assert.deepEqual([tab.props.incognito, tab.shown()], [false, ["ordinary"]]);
   }
   assert.deepEqual(stored(), ["ordinary"]);
+});
+
+for (const byDefault of [true, false])
+  test(`every way back shows each new chat as it was, temporary by default=${byDefault}`, async () => {
+    const tab = await openTab({ byDefault, search: { new: "by hand" } });
+    await tab.update({ incognito: byDefault });
+    if (byDefault) await tab.press();
+    await tab.newChat("opened as temporary", true);
+    await tab.newChat("remembered", true);
+    await tab.press();
+    const remembered = tab.props.search.new!;
+    await tab.press();
+    const was: [string, boolean][] = [["by hand", false], ["opened as temporary", true], [remembered, true], ["opened as ordinary", false]];
+    await tab.newChat("opened as ordinary", false);
+    await tab.type("ordinary");
+    tab.save();
+    for (const [from] of was) {
+      for (const [to, temporary] of was) {
+        await tab.back({ new: from });
+        await tab.back({ new: to });
+        assert.equal(tab.props.incognito, temporary, `${from} to ${to}`);
+        await tab.visitPage();
+        assert.equal(tab.props.incognito, temporary, `${to} after another page`);
+        assert.equal(tab.props.text, temporary ? "" : "ordinary");
+      }
+    }
+  });
+
+test("a sent temporary chat leaves the ordinary one next to it ordinary, and stays saved once it is", async () => {
+  const tab = await openTab();
+  await tab.newChat("nonce-2", true);
+  const save = tab.sent("sent");
+  for (let round = 0; round < 2; round++) {
+    await tab.back({ new: "nonce-1" });
+    assert.equal(tab.props.incognito, false);
+    await tab.back({ new: "nonce-2" });
+    assert.equal(tab.props.incognito, true);
+  }
+  save();
+  await tab.visitPage();
+  assert.equal(tab.props.incognito, false);
+});
+
+test("Back from an unsent temporary chat to the first page starts it as new chats do", async () => {
+  for (const byDefault of [true, false]) {
+    const tab = await openTab({ byDefault, search: {} });
+    await tab.newChat("nonce-2", true);
+    await tab.back({});
+    assert.equal(tab.props.incognito, byDefault);
+  }
 });
 
 test("sharing turned on while Temporary is on does not share the private draft", async () => {
