@@ -96,7 +96,7 @@ def audio_load_runs_on_cpu(
 
 
 def mask_accelerators_for_cpu_audio(env: dict) -> None:
-    """Call before torch import: no CUDA and -1 HIP visibility; an inherited ROCR mask stays, since clearing it exposes more agents; mutates env"""
+    """Call before torch import; an inherited ROCR mask stays, since clearing it exposes more agents."""
     from utils.hidden_cuda import hidden_cuda
 
     env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()

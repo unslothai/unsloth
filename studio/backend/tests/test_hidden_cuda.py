@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A process that runs on the CPU gets no NVIDIA GPU, on Windows too: its driver reads an empty mask as no mask."""
-
 import ast
 import importlib
 import sys
@@ -33,7 +31,6 @@ def test_audio_on_the_cpu(value):
 
 
 def test_no_place_in_studio_hides_cuda_with_an_empty_text():
-    """Every one of them goes through hidden_cuda()."""
     found = []
     for path in BACKEND.rglob("*.py"):
         if "tests" in path.relative_to(BACKEND).parts or "CUDA_VISIBLE_DEVICES" not in (
