@@ -7,6 +7,7 @@ import json
 import os
 import runpy
 import sys
+import threading
 from functools import partial
 from importlib.metadata import PathDistribution
 from pathlib import Path
@@ -311,6 +312,25 @@ def test_models_inside_a_lost_data_folder_need_no_volume_of_their_own(
     inside, beside = (Path(ephemeral_home.home) / "hf", Path(f"{ephemeral_home.home}-hf"))
     assert model_volumes(home = (), HF_HOME = inside) == []
     assert model_volumes(home = (), HF_HOME = beside) == [f"unsloth-models:{beside}/hub"]
+
+
+@linux_paths
+@pytest.mark.parametrize("stuck", ["get_hf_cache_paths", "known_hf_hub_caches"])
+def test_a_model_folder_that_never_answers_does_not_hold_up_about(
+    model_volumes, monkeypatch, tmp_path, stuck
+):
+    from hub.services.models import local_inventory
+
+    answer = threading.Event()
+    real = getattr(hf_cache_settings, stuck)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(local_inventory, "_custom_folder_scans", {})
+    monkeypatch.setattr(hf_cache_settings, stuck, lambda: (answer.wait(3), real())[1])
+    cache = tmp_path / "workspace/.cache/huggingface"
+    try:
+        assert model_volumes(HF_HOME = cache) == []
+    finally:
+        answer.set()
 
 
 @linux_paths
