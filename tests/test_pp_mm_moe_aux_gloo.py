@@ -425,15 +425,19 @@ def test_registry_rows_follow_this_file():
                 )
                 status, cell = caps.cell_status(query)
                 assert status == "supported", (query, cell)
-                case = cell.parity.split("[", 1)[1].rstrip("]")
-                assert (
-                    cell.parity.startswith("tests/test_pp_mm_moe_aux_gloo.py::") and case in CELLS
-                ), cell.parity
+                # Checkpointed run (test_pp_moe_families_gloo.py) first, then this file's.
+                assert "tests/test_pp_moe_families_gloo.py::" in cell.parity, cell.parity
+                own = [
+                    c.parity.split("[", 1)[1].rstrip("]")
+                    for c in caps.CELLS
+                    if c.match.get("family") == (family,)
+                    and str(c.parity).startswith("tests/test_pp_mm_moe_aux_gloo.py::")
+                ]
+                assert len(own) == 4 and set(own) <= set(CELLS), own
                 for extra in (
                     {"memory": "unsloth_offload"},
-                    {"compile": "block"},
-                    {"mode": "full"},
+                    {"compile": "block", "torch": (2, 14)},
                 ):
-                    assert (
-                        caps.cell_status(dataclasses.replace(query, **extra))[0] != "supported"
-                    ), extra
+                    changed = dataclasses.replace(query, **extra)
+                    assert caps.cell_status(changed)[0] == "supported", extra
+                assert caps.cell_status(dataclasses.replace(query, mode = "full"))[0] != "supported"
