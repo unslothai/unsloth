@@ -495,7 +495,10 @@ def _chat_file(
     return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
 
 
-def _saved_names(copies: dict, reply: dict, session: str, project: dict) -> list[str]:
+def _saved_names(
+    thread_id: str, copies: dict, reply: dict, session: str, project: dict
+) -> list[str]:
+    from core.inference.moved_chats import _history
     from core.inference.tools import _ATTACHMENTS_DIR
     from core.rag.config import DOCUMENT_UPLOAD_EXTS, SUPPORTED_UPLOAD_EXTS
     from core.rag.conversation_archive import _sandbox_wrapper
@@ -512,6 +515,9 @@ def _saved_names(copies: dict, reply: dict, session: str, project: dict) -> list
             saved.append(edit[1])
         ran_in = result["sessionId"], result.get("folder", project.get("unmarkedFolder"))
         here = ran_in == (session, project.get("folder"))
+        if ran_in[0] != session:
+            there = _history("moved_files", thread_id, ran_in[0])
+            saved = [there.get(name, ("", None))[1] or name for name in saved]
         names += [name if here else copies.get(name, "") for name in saved]
     return [
         name
@@ -551,7 +557,7 @@ def _read_chat_files(
     # A photo at the question comes first, and can need the room.
     if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
         return
-    for name in _saved_names(copies, branch[1], session, project):
+    for name in _saved_names(thread_id, copies, branch[1], session, project):
         if time.monotonic() < until and (text := _chat_file(thread_id, session, name, name)):
             made[text] = name
 
@@ -3580,12 +3586,16 @@ class ResearchSupervisor:
                 return
             system, user = messages
             prompt = "" if attachments else _ATTACHMENTS_PROMPT
-            used = [system["content"], prompt, user["content"]]
+            used = "".join((system["content"], prompt, user["content"]))
+            # Chinese and the like take a token a character, where the budget has three to a token.
+            chars = 3 * len(used) - 2 * len(used.encode("ascii", "ignore"))
             # Last, into room that is free anyway: neither sources nor attached files get shorter.
+            room = max(
+                min((window or 0) - _prompt_cost(used), _MAX_MADE_FILES_CHARS),
+                _trimmable_budget(total_budget, chars, _MAX_ATTACHMENT_CHARS),
+            )
             made_text = _fit_attachments(
-                [("Files saved in this chat, as they are now:", *made)],
-                min((window or 0) - sum(map(_prompt_cost, used)), _MAX_MADE_FILES_CHARS),
-                _trimmable_budget(total_budget, sum(map(len, used)), _MAX_ATTACHMENT_CHARS),
+                [("Files saved in this chat, as they are now:", *made)], room, 0
             )
             if len(made_text) < min(_MIN_SYNTHESIS_EVIDENCE_CHARS, sum(map(len, made))):
                 return

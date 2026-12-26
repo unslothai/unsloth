@@ -129,15 +129,18 @@ def test_the_rest_of_the_request_stays_as_it_was(chats, monkeypatch, context_len
             assert [system, user] == [message["content"] for message in before]
 
 
-@pytest.mark.parametrize("spare, sent", [(1_000, False), (2_000, True)])
-def test_a_scrap_of_a_file_is_not_sent(chats, monkeypatch, spare, sent):
+@pytest.mark.parametrize(
+    "article, spare, sent",
+    [(ARTICLE, 1_000, False), (ARTICLE, 2_500, True), ("橋BIRCH-114", 2_500, False)],
+)
+def test_a_scrap_of_a_file_is_not_sent(chats, monkeypatch, article, spare, sent):
     from core.research.prompts import _ATTACHMENTS_PROMPT
 
     plain, _ = _research(monkeypatch, _made(), context_length = 8_192)
     _forget_run()
     used = sum(len(message["content"]) for message in plain["synthesis"][0])
     room = (8_192 - 4_096) * 3 - used - len(_ATTACHMENTS_PROMPT)
-    _write(chats, "article.md", ARTICLE * 200)
+    _write(chats, "article.md", article * 1_000)
     messages = [
         _message("user-0", "user", "Write an article and save it.", None),
         _made("article.md"),
@@ -147,6 +150,16 @@ def test_a_scrap_of_a_file_is_not_sent(chats, monkeypatch, spare, sent):
     prompts, _ = _run(monkeypatch, messages, question = question, context_length = 8_192)
 
     assert ("BIRCH-114" in _files_in(prompts)) is sent
+
+
+@pytest.mark.parametrize("context_length", [8_192, 16_384])
+def test_a_file_in_chinese_takes_no_more_than_the_free_room(chats, monkeypatch, context_length):
+    _write(chats, "article.md", "橋建於一七八八年。" * 5_000)
+    prompts, _ = _research(monkeypatch, _made("article.md"), context_length = context_length)
+    for messages in prompts["synthesis"]:
+        text = "".join(message["content"] for message in messages)
+        assert 3 * len(text) - 2 * sum(map(str.isascii, text)) <= (context_length - 4_096) * 3
+    assert "橋" in _files_in(prompts) or context_length == 8_192
 
 
 def test_a_file_cannot_close_its_own_block(chats, monkeypatch):
@@ -777,6 +790,20 @@ def test_the_numbered_copy_of_an_attachment_is_read_after_a_move_back(chats, mon
 
     text = ARTICLE.strip().replace("Peter", "Paul").replace("1788", "1791")
     assert _files_in(prompts) == f"<attachment name=draft.md>\n{text}\n</attachment>"
+
+
+def test_a_numbered_copy_edited_in_a_project_is_read_after_leaving_it(chats, monkeypatch):
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.edit("thread-2", "report.md", "LOTUS-184 is theirs.")
+    chats.edit("thread-1", "report.md", ARTICLE)
+    chats.move("thread-1", "p1")
+    text = chats.edit("thread-1", "report (2).md", "Paul", old = "Peter")
+    chats.move("thread-1", None)
+    made = _made(session = "project-p1", tool = "edit_file", text = text)
+    prompts, _ = _research(monkeypatch, made)
+
+    assert _files_in(prompts) == _block("report.md", ARTICLE.replace("Peter", "Paul"))
 
 
 def test_an_attachment_written_anew_in_a_project_is_read(chats, monkeypatch):
