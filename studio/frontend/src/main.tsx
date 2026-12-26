@@ -111,7 +111,7 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
   );
 }
 
-// Explicit yes only: older shells don't answer and keep shadows.
+// Explicit yes only: older shells don't answer.
 let renderingKnown: Promise<void> | undefined;
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
   renderingKnown = loadGpuRendering().then(
@@ -139,7 +139,7 @@ if (uaLower.includes("windows")) {
   }
 }
 
-// Arming containment after first render relayouts the first thread.
+// After first render, this relayouts the first thread.
 applyMathBlockContainment();
 watchMathBlockContainmentOverride();
 applyCodeBlockContainment();
@@ -151,7 +151,7 @@ watchMessageRowContainmentOverride();
 
 watchOverlayScrollbarGutter(window);
 watchInputModality(window);
-// Before panel groups mount, to keep WebKit's page-wide listener set fixed.
+// Before panel groups mount: keeps WebKit's listener set fixed.
 pinPointerListenerRegions(document);
 watchClosingDialogFocus(document);
 watchModalPointerLock(document);
@@ -160,7 +160,7 @@ watchSpellCheck(window);
 watchTimeFormat(window);
 watchFormulaCopy(document);
 
-// macOS app types a control character for unhandled keys (#14764).
+// macOS app types control chars for unhandled keys (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {
   watchMacStrayKeyText(window);
 }
@@ -188,7 +188,7 @@ function renderApp(): void {
   }
 }
 
-// PDFs reopened at launch pick workers by the class above; a hung shell must not hold the app.
+// Launch PDFs need the class above; a hung shell must not hold the app.
 const renderingWait =
   renderingKnown &&
   Promise.race([

@@ -37,7 +37,7 @@ export function startDictationLevelMeter(
     }
     levelRaf = 0;
     audioContext?.close().catch(() => {
-      // A closing or closed context is fine.
+      // Closing or closed: fine.
     });
     audioContext = null;
     publishLevel(0);
@@ -72,7 +72,7 @@ export function startDictationLevelMeter(
       }
       const rms = Math.sqrt(sum / data.length);
       onFrame?.(rms, performance.now());
-      // Perceptual boost to show normal speech.
+      // Boost to show normal speech.
       publishLevel(Math.min(1, rms * 3.2));
       levelRaf = requestAnimationFrame(tick);
     };
