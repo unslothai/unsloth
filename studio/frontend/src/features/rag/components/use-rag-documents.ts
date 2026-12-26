@@ -453,7 +453,7 @@ export function useRagDocuments(
     window.addEventListener(PROJECT_WORK_CHANGED_EVENT, read);
     void reconcileProjectFolderJobs(workScopeId);
     const reconcile = setInterval(() => {
-      void reconcileProjectFolderJobs(workScopeId);
+      void reconcileProjectFolderJobs(workScopeId, { quiet: true });
     }, FOLDER_RECONCILE_INTERVAL_MS);
     subscribeProjectSourcesBroadcast();
     return () => {

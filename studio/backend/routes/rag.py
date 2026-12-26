@@ -1008,6 +1008,7 @@ def _folder_job_view(row: dict) -> dict:
         "id": row["id"],
         "linkedFolderId": row["folder_id"],
         "mode": row["kind"],
+        "background": bool(row.get("periodic")),
         "status": row["status"],
         "stage": row.get("stage"),
         "progress": row.get("progress") or 0.0,
