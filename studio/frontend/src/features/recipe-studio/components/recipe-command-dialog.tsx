@@ -37,20 +37,21 @@ export function RecipeCommandDialog(): ReactElement {
             {t("recipeCommand.body")}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="max-h-60 min-w-0 space-y-3 overflow-y-auto scroll-rounded">
+        {/* No inner scroll box: Run stays below every command it starts. */}
+        <div className="min-w-0 space-y-3">
           {prompt?.commands.map((item) => (
             <div key={item.approval} className="space-y-1">
-              <p className="break-words text-sm font-medium text-foreground">
+              <p className="wrap-anywhere text-sm font-medium text-foreground">
                 {item.name}
               </p>
               <code
                 dir="ltr"
-                className="block select-text whitespace-pre-wrap break-all rounded-md bg-muted/50 p-2 font-mono text-ui-11"
+                className="block select-text whitespace-pre-wrap wrap-anywhere rounded-md bg-muted/50 p-2 font-mono text-ui-11"
               >
                 {formatCommand(item)}
               </code>
               {item.env.length > 0 && (
-                <p className="break-all text-xs text-muted-foreground">
+                <p className="wrap-anywhere text-xs text-muted-foreground">
                   {t("recipeCommand.env", { names: item.env.join(", ") })}
                 </p>
               )}
