@@ -798,7 +798,11 @@ def _dora_norm(
     if norm is not None:
         return norm
     # The traced dequant checks the input's width: X belongs to the block (the MLP input for down_proj).
-    weight = _dora._traced_base_weight(base_layer, X.new_empty((1, A.shape[1])))
+    probe = X.new_empty((1, A.shape[1]))
+    norm = _dora._traced_nf4_norm(base_layer, probe, A, B, scaling, dtype)
+    if norm is not None:
+        return norm
+    weight = _dora._traced_base_weight(base_layer, probe)
     if weight is None:
         if _is_compiling():
             return None

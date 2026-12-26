@@ -1,7 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""KV cache for DeepSeek-V4.1 generation; rows are left aligned, so a left-padded batch keeps one length per row."""
+"""KV cache for generation with the native DeepSeek-V4.1.
+
+A new token needs, from the tokens before it: the last ``sliding_window`` keys of every layer; the compressed keys of
+each KV source layer and the indexer keys of each layer that owns them; the token still waiting for its group at
+compress ratio 2; and the last ``engram_max_ngram_size - 1`` token ids for the n-gram hash. The residual stream, the
+indexer's picks and the candidate blocks belong to one forward and are not kept.
+
+Rows are stored left aligned, so a left-padded batch keeps one length per row. The prompt runs through the usual
+forward (`capture` keeps its state), each later token through `attend`."""
 
 import contextlib
 import os
@@ -12,9 +30,17 @@ import torch
 from .indexer_score import lowest_index_topk, select_candidate_blocks
 from .recorded_token import TokenRecorder
 
-__all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step"]
+__all__ = [
+    "DeepseekV41Cache",
+    "cache_enabled",
+    "compile_prompt",
+    "compile_prompts_from_now_on",
+    "one_token_step",
+    "uncompiled",
+]
 
-# Rows reserved at a time; a recorded step also scores the empty ones.
+# Rows are reserved for this many more tokens at a time: a call that may write 100,000 tokens does not take their memory
+# up front, and a recorded step scores no more than that many empty columns.
 _COLUMNS_AT_ONCE = 2048
 
 
@@ -26,15 +52,20 @@ _EAGER_LOCK = threading.Lock()
 _EAGER = {"users": 0, "stance": None}
 
 
-@contextlib.contextmanager
 def one_token_step():
-    """torch.compile never treats size 1 as dynamic, so one row or one token would each build new graphs."""
+    """`uncompiled` for one new token. One row and one token are sizes torch.compile never treats as dynamic, so each
+    would build its own set of graphs (about 25 each) for a step that is a few small kernels per layer.
+    UNSLOTH_DSV41_COMPILE_NEW_TOKENS=1 keeps them compiled."""
+    if os.environ.get("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", "0") == "1":
+        return contextlib.nullcontext()
+    return uncompiled()
+
+
+@contextlib.contextmanager
+def uncompiled():
+    """Run the modules' torch.compile regions eagerly."""
     set_stance = getattr(torch.compiler, "set_stance", None)  # torch >= 2.6
-    if (
-        set_stance is None
-        or os.environ.get("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", "0") == "1"
-        or torch.compiler.is_compiling()
-    ):
+    if set_stance is None or torch.compiler.is_compiling():
         yield
         return
     # The stance is one per process: with two models generating at once, the last step restores it.
@@ -53,19 +84,52 @@ def one_token_step():
                 _EAGER["stance"] = None
 
 
+# Prompt tokens x layers after which compiling batches of prompts has paid back: it cost about 150 s and saved
+# 11 to 14 us per token and layer (RTX 3090, batches of 4 to 16 prompts with 512 to 2,048 tokens).
+_COMPILE_PROMPTS_AFTER = 12_000_000
+
+
+def compile_prompt(model, rows, columns, in_generate):
+    """Whether this prompt runs through torch.compile. In generate it does not at first: compiling takes a minute or
+    more before the first answer, and again when the batch size changes. It is worth it for GRPO or large batches,
+    whose prompts are 30 to 50% faster compiled, so batches switch once they have run enough prompts. One prompt at a
+    time never switches: a chat would stop for minutes to save less than a second per answer. Evaluation always
+    compiles. UNSLOTH_DSV41_COMPILE_PROMPT=1 / 0 compiles every prompt / none."""
+    flag = os.environ.get("UNSLOTH_DSV41_COMPILE_PROMPT", "auto")
+    if not in_generate or flag == "1":
+        return True
+    if flag == "0":
+        return False
+    if rows * columns >= model.__dict__.get("_unsloth_prompt_too_large", float("inf")):
+        return True
+    if rows < 2:
+        return False
+    done = model.__dict__.get("_unsloth_prompt_work", 0)
+    model.__dict__["_unsloth_prompt_work"] = done + rows * columns * len(model.layers)
+    return done >= _COMPILE_PROMPTS_AFTER
+
+
+def compile_prompts_from_now_on(model, rows, columns):
+    """After a prompt that did not fit uncompiled: batches, and single prompts of at least its size. False when
+    UNSLOTH_DSV41_COMPILE_PROMPT=0 forbids it."""
+    model.__dict__["_unsloth_prompt_too_large"] = rows * columns
+    model.__dict__["_unsloth_prompt_work"] = _COMPILE_PROMPTS_AFTER
+    return os.environ.get("UNSLOTH_DSV41_COMPILE_PROMPT", "auto") != "0"
+
+
 def _take_rows(x, columns):
     """x [b, s, ...] at columns [b, n] -> [b, n, ...]."""
     return x[torch.arange(x.shape[0], device = x.device).unsqueeze(1), columns.to(x.device)]
 
 
 class _Rows:
-    """[b, n, d] rows that grow; the cache keeps each row's used length."""
+    """[b, n, d] rows that grow; the used length of each row is kept by the cache."""
 
     def __init__(self, x):
         self.data = x
 
     def reserve(self, need):
-        """Called before a step, so no write inside it moves the rows."""
+        """Room for ``need`` rows. Called before a step, so no write inside it moves the rows."""
         have = self.data.shape[1]
         if need > have:
             grown = self.data.new_zeros(self.data.shape[0], need, self.data.shape[2])
@@ -120,12 +184,14 @@ class DeepseekV41Cache:
     get_max_length = get_max_cache_shape
 
     def on_device(self, device):
+        """Whether every tensor a step reads or writes is on ``device``."""
         rows = [r.data for store in (self.compressed, self.index_keys) for r in store.values()]
         states = [*self.window_kv.values(), *self.pending.values(), *rows, self.lengths]
         return all(t.device == device for t in states)
 
     def states_a_step_reads_and_writes(self):
-        """(live, copy) of what a rerun of the step would find changed; its other writes repeat the same values."""
+        """(live, copy) of what a second run of the same step would find changed: its other writes land in the same
+        rows with the same values."""
         return [(t, t.clone()) for t in self.pending.values()]
 
     def _tensors(self, fn):
@@ -158,7 +224,8 @@ class DeepseekV41Cache:
         self.recorder, self.limit = TokenRecorder(), columns
 
     def reserve(self):
-        """Bounded by the host's column count, so no step reads a length back from the card."""
+        """Room for the next tokens' rows in one go. The bound is the host's column count, so no step reads a length
+        back from the card."""
         held = {layer: rows.data.shape[1] for layer, rows in self.compressed.items()}
         full = any(self.columns // self.ratios[layer] >= n for layer, n in held.items())
         if not full and (self.recorder.asked or self.recorder.refused):
@@ -187,7 +254,7 @@ class DeepseekV41Cache:
         self.step = {}
 
     def capture(self, attn, x, shared):
-        """x [b, s, hidden] is the attention input, right padded."""
+        """Keep what later tokens need of the prompt; x [b, s, hidden] is the attention input, right padded."""
         from .modeling import _inv_freq_on, _rope_cos_sin, apply_rotary, lora_linear
 
         layer, lengths = attn.layer_idx, self.lengths.to(x.device)
@@ -213,6 +280,7 @@ class DeepseekV41Cache:
             self.index_keys[layer] = _Rows(keys)
 
     def attend(self, attn, x):
+        """The attention of one new token per row, x [b, 1, hidden]."""
         from .modeling import (
             _inv_freq_on,
             _rope_cos_sin,
@@ -256,6 +324,7 @@ class DeepseekV41Cache:
         return lora_linear(attn.o_b_proj, o.flatten(2))
 
     def _append(self, attn, x, position, inv_freq):
+        """Add the compressed key (and indexer key) of every row whose group this token completes."""
         from .modeling import _rope_cos_sin, apply_rotary
 
         layer, ratio = attn.layer_idx, attn.compress_ratio
@@ -283,7 +352,7 @@ class DeepseekV41Cache:
             self.index_keys[layer].write(group[:, 0], apply_rotary(k, cos, sin)[:, 0], done)
 
     def _select(self, attn, x, qr, position, cos, sin):
-        """[b, k] columns of the picked compressed keys, -1 for none."""
+        """[b, k] columns of the compressed keys the indexer picks for the new token, -1 for none."""
         from .modeling import apply_rotary
 
         indexer, step = attn.indexer, self.step
@@ -305,7 +374,7 @@ class DeepseekV41Cache:
         score = score.masked_fill(
             torch.arange(width, device = x.device) >= lens, float("-inf")
         ).unsqueeze(0)
-        # The batch takes the helpers' query-row axis: each row has its own number of visible groups.
+        # The batch stands where the helpers expect query rows: each row has its own number of visible groups.
         if indexer.is_candidate_source:
             step["candidates"] = select_candidate_blocks(
                 score, lens, indexer.candidate_topk_blocks, indexer.candidate_block_size
