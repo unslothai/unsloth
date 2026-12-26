@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# TRL's ORPO and CPO trainers (and KTO before TRL 1.7) read text only. Unsloth lets them take a vision model's processor,
-# for text rows, so rows with pictures trained too: on the text alone, without a message.
+# ORPO and CPO (and KTO before TRL 1.6) read text only, but Unsloth lets them take a vision model's processor.
 
 __all__ = ["refuse_unread_pictures"]
 

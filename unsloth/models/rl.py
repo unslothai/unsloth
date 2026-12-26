@@ -3977,7 +3977,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             extra_args += max_length_check
         elif trainer_file in ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer"):
             if "images" not in old_RLTrainer_source:
-                # ORPO and CPO (SimPO) everywhere, KTO before TRL 1.7: their rows go through the text tokenizer alone.
+                # ORPO and CPO (SimPO) everywhere, KTO before TRL 1.6: their rows go through the text tokenizer alone.
                 extra_args += (
                     "from unsloth._unread_pictures import refuse_unread_pictures\n"
                     f"refuse_unread_pictures('{RLTrainer_name}', model, train_dataset, eval_dataset)\n"

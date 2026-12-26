@@ -192,8 +192,7 @@ _DPO_VISION_KEYS = (
     # Qwen2-VL / Qwen2.5-VL / Qwen3-VL: one (t, h, w) row per image; TRL < 0.29 DPO drops it.
     "image_grid_thw",
 )
-# What TRL < 0.29 keeps of a DPO row (`remove_unused_columns` is on by default) names neither of these two: the pictures
-# were dropped before the collator, and the model trained on their placeholder tokens alone.
+# TRL < 0.29 names neither of the first two, so `remove_unused_columns` (on by default) dropped the pictures.
 _DPO_PICTURE_COLUMNS = ("pixel_values", "pixel_attention_mask", *_DPO_VISION_KEYS)
 
 torch_compile_options = {
@@ -721,6 +720,8 @@ def dpo_trainer_vision_process_row(
 ):
     text = features.get("prompt", "")
     images = features.get("images")
+    if images is None and features.get("image") is not None:
+        images = [features["image"]]
     processor, tokenizer = processing_class, processing_class.tokenizer
     processed_features = processor(
         images = images,
@@ -747,7 +748,7 @@ def dpo_trainer_vision_process_row(
     if picture is not None and picture not in list(prompt_input_ids):
         if str(getattr(processor, "image_token", None)) not in str(text):
             raise ValueError(
-                "Unsloth: a row has pictures in `images`, but its prompt does not say where they belong, so the model "
+                "Unsloth: a row has pictures, but its prompt does not say where they belong, so the model "
                 'would not see them. Put {"type": "image"} into the content of the user message, once per picture.'
             )
     if max_prompt_length is not None:

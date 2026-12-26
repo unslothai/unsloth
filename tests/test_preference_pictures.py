@@ -102,6 +102,27 @@ def test_pictures_the_prompt_does_not_place_are_an_error():
         ] == [1, 2]
 
 
+def test_a_single_picture_column_reaches_the_processor():
+    class Tokenizer:
+        bos_token_id = eos_token_id = None
+
+        def __call__(self, text, **kwargs):
+            return {"input_ids": [1, 2]}
+
+    class Processor:
+        tokenizer, image_token_id = Tokenizer(), 7
+
+        def __call__(self, images, **kwargs):
+            return {"input_ids": [[7, 1]], **({"pixel_values": [images]} if images else {})}
+
+    row = {"prompt": "x", "chosen": "a", "rejected": "b"}
+    got = rl.dpo_trainer_vision_process_row({**row, "image": "picture"}, Processor())
+    assert got["pixel_values"] == "picture"
+    for empty in ({}, {"image": None}):
+        got = rl.dpo_trainer_vision_process_row({**row, **empty}, Processor())
+        assert "pixel_values" not in got
+
+
 @pytest.mark.parametrize("cells", [[[1]], [None, [], [None], [1]], [[]] * 250 + [[1, 1]]])
 def test_pictures_nobody_reads_are_an_error(cells):
     with pytest.raises(ValueError, match = "ORPOTrainer reads text only.*`images` column"):
