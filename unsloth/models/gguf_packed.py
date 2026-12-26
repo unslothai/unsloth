@@ -49,6 +49,7 @@ from ..kernels import dequant_cache as _dequant_cache
 from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 from .packed_weight_metadata import weight_metadata
+from .._module_walk import walk_modules
 
 __all__ = [
     "GGUF_PACKED_KWARG",
@@ -1291,19 +1292,20 @@ def _peft_forward_asks_base():
         return False
 
 
-def mark_gguf_fused_lora(model):
+def mark_gguf_fused_lora(model, modules = None):
     from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
+    modules = modules or walk_modules(model)
     try:
         from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model)
+        swapped = _block_swapped_modules(model, modules)
     except Exception:
         swapped = set()
     mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
     wanted = mode != "0" and _peft_forward_asks_base()
     forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
     marked = 0
-    for module in model.modules():
+    for module in modules:
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear) or "lora_A" not in module._modules:
             continue
@@ -1315,23 +1317,23 @@ def mark_gguf_fused_lora(model):
     return marked
 
 
-def _marked_gguf_bases(model):
+def _marked_gguf_bases(model, modules = None):
     return {
         id(module)
-        for module in model.modules()
+        for module in modules or walk_modules(model)
         if isinstance(module, UnslothGGUFLinear)
         and "_unsloth_fused_lora_forward" in module.__dict__
     }
 
 
-def _gguf_int8_fused_bases(model):
+def _gguf_int8_fused_bases(model, modules = None):
     """Ids of base Linears under the fused LoRA kernels, None if unknown. Auto int8s only these: the others measured less accurate."""
     try:
         from . import llama as _llama
     except Exception:
         return None
     groups = []
-    for module in model.modules():
+    for module in modules or walk_modules(model):
         if getattr(module, "apply_qkv", None) is _llama.apply_lora_qkv:
             groups.append((module, ("q_proj", "k_proj", "v_proj")))
         if getattr(module, "apply_o", None) is _llama.apply_lora_o:
@@ -1801,7 +1803,8 @@ def prepare_gguf_int8(model):
     enabled, auto = _gguf_int8_live_mode()
     if model is None:
         return 0
-    mark_gguf_fused_lora(model)
+    modules = walk_modules(model)
+    mark_gguf_fused_lora(model, modules)
     roots = _gguf_int8_roots(model)
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
@@ -1812,19 +1815,19 @@ def prepare_gguf_int8(model):
         return 0  # each rank prepares its own blocks once tensor parallel has cut them
     try:
         from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model)
+        swapped = _block_swapped_modules(model, modules)
     except Exception:
         swapped = set()
     bases = []
     returned = []
     marked = False
     fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
-    fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
+    fused = _gguf_int8_fused_bases(model, modules) if auto or fsdp else None
     if fused is not None and not fsdp:
         if not any(_GGUF_INT8_ROLLOUTS in root.__dict__ for root in roots):
-            fused = fused | _marked_gguf_bases(model)
+            fused = fused | _marked_gguf_bases(model, modules)
     unforced = []
-    for module in model.modules():
+    for module in modules:
         base = module._modules.get("base_layer")
         if not isinstance(base, UnslothGGUFLinear):
             continue
