@@ -3389,6 +3389,7 @@ def assert_pipeline_class_available(
         from loggers import get_logger
         from utils.lean_media_imports import install_lean_media_imports
         from utils.torch_warmup import close_dynamo_import_window
+
         # A load asks this before hand_media_imports_to_load runs.
         install_lean_media_imports()
         close_dynamo_import_window(get_logger(__name__))
