@@ -306,7 +306,8 @@ class NemoChonkLinearAttention(nn.Module):
             output_state = cache is not None,
         )
         if cache is not None:
-            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :], state)
+            # A copy: a slice would keep the qkv of the whole prompt alive until the next token.
+            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :].clone(), state)
         out = out.reshape(b, t, h * self.dv).to(x.dtype) * F.silu(self.output_gate(x))
         return self.o_proj(self.o_norm(out))
 

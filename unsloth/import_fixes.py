@@ -1958,9 +1958,7 @@ def _has_inline_reasoning(content):
 
 @functools.lru_cache(maxsize = 64)
 def _turns_with_a_second_think_block(chat_template, render):
-    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
-    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
-    None, "last" (only replies after the last user turn) or "all"."""
+    """Finds templates that write an empty <think></think> before reasoning left in the content."""
     if "reasoning_content" not in chat_template or "<think>" not in chat_template:
         return None
 
@@ -1982,8 +1980,6 @@ def _turns_with_a_second_think_block(chat_template, render):
 
 
 def _split_inline_reasoning(content):
-    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
-    replies whose prompt already held it."""
     if isinstance(content, (list, tuple)):
         part = content[0] if content else None
         split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
@@ -2056,8 +2052,7 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
-    gpt-oss test only key presence."""
+    """Llama 3, Mistral v0.3 and gpt-oss templates test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
@@ -2242,8 +2237,7 @@ _RESULT_ROLES = ("tool", "tool_results")
 
 
 def _with_nine_character_call_ids(turns, exact):
-    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
-    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+    """New ids for calls whose id the template refuses, and their results; Small 3.2 also needs non-null content."""
 
     def usable(value):
         return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
@@ -14042,12 +14036,7 @@ def _guard_peft_torchao_dispatcher(original):
         return getattr(importlib.import_module(module_name), name, None)
 
     def _redo_dispatch(classes, args, kwargs):
-        """Upstream's body, with `classes` standing in for the two-class isinstance tuple.
-
-        Arguments are read by POSITION because peft 0.19 renamed the third parameter from
-        `lora_config` to `config`, and forwarded as `target, adapter_name, **kwargs`, which is
-        exactly how peft <= 0.18 builds TorchaoLoraLinear.
-        """
+        """Reads arguments by position because peft 0.19 renamed `lora_config` to `config`."""
         try:
             signature = inspect.signature(original)
             bound = signature.bind(*args, **kwargs)
@@ -15157,7 +15146,6 @@ def _make_safe_int_mm(mod, original):
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
         if dynamo_is_compiling() or _is_fake_tensor(input):
             if input.device.type == "cpu":
-                # Matmul in int32 is slow on CPU and not supported well by Inductor cpp backend
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )
