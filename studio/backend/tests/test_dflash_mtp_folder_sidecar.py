@@ -350,16 +350,16 @@ def test_mtp_folder_sidecar_is_never_a_main_quant(tmp_path):
 
 
 def test_plan_prefers_root_sidecar():
-    from hub.utils.gguf_plan import preferred_dflash_sibling
+    from hub.utils.gguf_plan import dflash_plan_files
 
     siblings = [
-        SimpleNamespace(rfilename = n)
+        SimpleNamespace(rfilename = n, size = 100, lfs = {"sha256": n})
         for n in (WEIGHT, MTP_Q8, "dflash-Qwen4-35B-A3B-Q4_K_M.gguf", "quants/dflash-x.gguf")
     ]
-    assert (
-        preferred_dflash_sibling(siblings, WEIGHT).rfilename == "dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
-    )
-    assert preferred_dflash_sibling(siblings[:2], WEIGHT).rfilename == MTP_Q8
+    (root,) = dflash_plan_files(siblings, WEIGHT, max_bytes = 10_000)
+    assert root.path == "dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
+    (nested,) = dflash_plan_files(siblings[:2], WEIGHT, max_bytes = 10_000)
+    assert nested.path == MTP_Q8
 
 
 def test_remote_estimator_counts_the_mtp_folder_sidecar(monkeypatch):
@@ -579,11 +579,7 @@ def test_non_qwen4_remote_sizes_list_mtp_folder_but_launch_ignores_it(
 
 @pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
 def test_non_qwen4_download_plan_ignores_mtp_folder(repo, weight, stem):
-    from hub.utils.gguf_plan import (
-        build_gguf_variant_plans,
-        dflash_plan_files,
-        preferred_dflash_sibling,
-    )
+    from hub.utils.gguf_plan import build_gguf_variant_plans, dflash_plan_files
 
     listing = _non_qwen4_listing(weight, stem)
     siblings = [SimpleNamespace(rfilename = n, size = 100, lfs = {"sha256": n}) for n in listing]
@@ -591,10 +587,10 @@ def test_non_qwen4_download_plan_ignores_mtp_folder(repo, weight, stem):
     assert plans
     for plan in plans.values():
         assert not any(f.lower().startswith("mtp/dflash-") for f in plan.target_filenames)
-    assert preferred_dflash_sibling(siblings, weight, model_names = [repo]) is None
     assert dflash_plan_files(siblings, weight, max_bytes = 10_000, model_names = [repo]) == ()
     root = SimpleNamespace(rfilename = f"dflash-{stem}-Q8_0.gguf", size = 50, lfs = {"sha256": "r"})
-    assert preferred_dflash_sibling([*siblings, root], weight).rfilename == root.rfilename
+    (picked,) = dflash_plan_files([*siblings, root], weight, max_bytes = 10_000)
+    assert picked.path == root.rfilename
 
 
 @pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA / 4-bit QLoRA finetuning of a mixture-of-experts model with SFTTrainer over two pipeline stages
-(UNSLOTH_PARALLEL=pp=2) with gradient checkpointing on: losses, every gradient and the updated weights equal one
-process. CPU gloo, fp32, tiny random checkpoints."""
-
 import os
 import subprocess
 import time
@@ -287,7 +283,7 @@ def _train(
             )
         )
     try:
-        # A rank that stopped leaves the others waiting for it: end the run then, with every log in the message.
+        # A stopped rank leaves the others waiting, so end the run with every log.
         deadline = time.monotonic() + 600
         while None in [p.poll() for p in procs] and time.monotonic() < deadline:
             if any(p.returncode for p in procs):
@@ -308,7 +304,6 @@ def _train(
 
 
 def _close(got, want, limit):
-    """Largest difference of any tensor, relative to the norm of all of them."""
     assert set(got) == set(want), set(got) ^ set(want)
     scale = sum(float(t.double().square().sum()) for t in want.values() if t is not None) ** 0.5
     for name, tensor in want.items():
@@ -330,12 +325,12 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
         pytest.importorskip("bitsandbytes")
     path = str(tmp_path / "model")
     _checkpoint(family, path)
-    # transformers 4.x records no router logits for these two, so pipeline parallelism refuses their aux loss.
+    # transformers 4.x records no router logits for these two, so the split refuses their aux loss.
     refused = family in ("olmoe", "qwen2_moe") and int(transformers.__version__.split(".")[0]) < 5
     for aux in (True, False) if family == "qwen3_moe" else (not refused,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux)
-        # Rows of different lengths per batch size: 4-bit experts round their products differently (1e-4).
+        # Rows differ in length per batch size, so 4-bit experts round differently.
         limit = 2e-3 if four else 2e-5
         for rank, res in enumerate(two):
             assert "PipelineParallel" in res["stage"] and f"stage {rank}" in res["stage"], res[
@@ -343,9 +338,9 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
             ]
             assert res["loss"] == pytest.approx(one["loss"], abs = 1e-3 if four else 1e-5)
             assert res["memory"] == "gc"
-            assert (res["packed"] > 0) == bool(four)  # the experts trained on really are 4-bit
+            assert (res["packed"] > 0) == bool(four)
         assert (one["packed"] > 0) == bool(four)
-        # 4 steps (the last with 2 rows), 2 layers per stage, up to 4 micro-batches, each layer run twice.
+        # 4 steps (last with 2 rows), 2 layers per stage, up to 4 micro-batches, each layer run twice.
         assert min(res["calls"] for res in two) >= 2 * 2 * (3 * 4 + 2)
         assert len(one["grads"]) == 4
         for step, want in one["grads"].items():
@@ -357,9 +352,7 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
 @pytest.mark.parametrize("case", list(CASES))
 @pytest.mark.parametrize("family", ("qwen3", *FAMILIES))
 def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
-    """A first micro-batch without padding, so without a mask, then padded ones: a stage runs them all forward before
-    the first one's recompute, which then got a later batch's mask (CheckpointError). And router logits recorded inside
-    the compiled block: the trial call counted as extra routers, and a recompute compiled a graph of its own."""
+    """An unpadded first micro-batch once made its recompute get a later, padded batch's mask."""
     pytest.importorskip("torch.distributed.pipelining")
     trl = pytest.importorskip("trl")
     from packaging.version import Version
@@ -373,9 +366,8 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
     _checkpoint(family, path)
     limit = 2e-3 if four else 2e-5
     old = Version(pytest.importorskip("transformers").__version__) < Version("5.0")
-    # Transformers 4 does not record the router logits of OLMoE and Qwen2-MoE: the split refuses their router loss.
     no_aux = family == "qwen3" or (old and family in ("olmoe", "qwen2_moe"))
-    # An older TRL checkpoints reentrantly, where the split refuses the router loss: those families train without it.
+    # An older TRL checkpoints reentrantly, where the split refuses the router loss.
     no_aux |= "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {})
     for aux in (True, False) if family == "qwen3_moe" and not no_aux else (not no_aux,):
         extra = {"TEST_LONGEST_FIRST": "1"}
@@ -384,7 +376,7 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, **extra)
         for res in two:
             assert res["memory"] == "gc" and res["compiled"] == "block"
-            assert (res["packed"] > 0) == (bool(four) and family != "qwen3")  # really 4-bit experts
+            assert (res["packed"] > 0) == (bool(four) and family != "qwen3")
             [blocks] = res["blocks"].values()
             assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
             assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
@@ -415,8 +407,7 @@ def _query(**kw):
 
 @pytest.mark.parametrize("stages, failing_graph", [(1, 3), (2, 2)])
 def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_path):
-    """The failed attempt has recorded its router logits by then: they must not count as another router's (one process
-    trains without checkpointing, so without the trial call that hides them)."""
+    """Router logits from the failed compile attempt must not count as another router's."""
     trl = pytest.importorskip("trl")
     if tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13):
         pytest.skip("block compile over pipeline stages needs torch 2.13")
