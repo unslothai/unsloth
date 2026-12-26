@@ -13,7 +13,16 @@ from core.inference.orchestrator import fits_prompts
 
 from .test_chat_prompt_bos import _tokenizer
 from .test_mlx_context_compaction import _DEPOT, _count, _read_logs, archive_calls  # noqa: F401
-from .test_sf_client_tools_passthrough import _call, _fixed, _overflowing, _TrimmingBackend
+from .test_sf_client_tools_passthrough import (
+    _call,
+    _collect_sse,
+    _fixed,
+    _FittedToolLoopBackend,
+    _overflowing,
+    _request,
+    _sse_objects,
+    _TrimmingBackend,
+)
 
 _COUNTS = {"counts_prompts": True}
 _CUTS = {**_COUNTS, "truncates_past_window": True}
@@ -131,6 +140,43 @@ def test_a_chat_is_cut_only_where_the_model_would_refuse_it(monkeypatch, entry, 
     assert [fit["context_overflow"] for fit in backend.fits] == (
         ["truncate_oldest"] if fitted else [None] * len(backend.fits)
     )
+
+
+@pytest.mark.parametrize("tools_on", [True, False])
+@pytest.mark.parametrize(
+    "entry, spent, roles, refused",
+    [
+        (_CUTS, 1_048, ["user"], True),
+        (_CUTS, 1_048, ["user", "assistant", "user", "assistant"], True),
+        (_CUTS, 1_047, ["user"], False),
+        # Dropping the older turns makes room for the rest.
+        (_CUTS, 1_048, ["user", "assistant", "user"], False),
+        (_COUNTS, 1_048, ["user"], False),
+        ({"is_mlx": True}, 1_048, ["user"], False),
+    ],
+    ids = ["full", "gone on and full", "has room", "older turns", "reads on past it", "mlx"],
+)
+def test_the_page_is_not_offered_a_request_the_model_would_refuse(
+    monkeypatch, entry, spent, roles, refused, tools_on
+):
+    stats = {
+        "finish_reason": "length",
+        "usage": {"prompt_tokens": 1_000, "completion_tokens": spent},
+    }
+    backend = _FittedToolLoopBackend(_fixed("done"), stats = stats)
+    backend.models["sf-model"].update(entry)
+    payload = _request(
+        messages = [{"role": role, "content": "text"} for role in roles],
+        stream = True,
+        enable_tools = tools_on,
+        context_overflow = "truncate_oldest",
+        continue_final_message = roles[-1] == "assistant",
+    )
+    sent = _sse_objects(_collect_sse(_call(payload, monkeypatch, backend)))
+
+    [last] = [c for c in sent if c.get("choices") and c["choices"][0].get("finish_reason")]
+    assert last["choices"][0]["finish_reason"] == "length"
+    assert last.get("reasoning_checkpoint") is (False if refused else None)
 
 
 @pytest.mark.parametrize("thread_id", ["thread-1", None], ids = ["saved", "temporary"])

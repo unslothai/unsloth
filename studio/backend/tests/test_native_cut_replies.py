@@ -406,7 +406,8 @@ def test_the_parts_of_an_answer_read_as_one_and_share_the_callers_cap(monkeypatc
     whole = _story(700)
     writer = _Writer([whole], 2048, cut_as = cut_as)
     said = writer.run(monkeypatch, max_tokens = cap)[1][-1]
-    assert len(writer.prompts) > 1 and writer.caps[0] == cap
+    # The engine sizes a reply without a limit to the window.
+    assert len(writer.prompts) > 1 and writer.caps[0] == (None if cap == 2048 else cap)
     if cap == 2500:
         assert writer.caps[1] < 2500 and whole.startswith(said) and _tokens(said) == 2500
     else:
