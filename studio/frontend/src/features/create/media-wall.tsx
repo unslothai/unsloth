@@ -126,6 +126,8 @@ const TILE_NOTE =
   "pointer-events-none rounded-full bg-black/60 px-2 py-0.5 text-ui-11 font-medium tabular-nums text-white";
 const TILE_BUTTON =
   "grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-white shadow-none outline-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.6)] backdrop-blur-none transition-transform hover:scale-115 hover:bg-transparent hover:text-white focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-white aria-expanded:bg-transparent aria-expanded:text-white motion-reduce:transition-none motion-reduce:hover:scale-100 dark:hover:bg-transparent dark:focus-visible:bg-transparent";
+const ON_CARD =
+  "text-muted-foreground drop-shadow-none hover:text-foreground focus-visible:ring-ring";
 const TILE_SHADE =
   "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/10 to-black/40 pointer-coarse:hidden";
 const ON_HOVER =
@@ -140,8 +142,10 @@ const FILES: Record<WallMedia, string> = {
 };
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
 
-const formatClock = (seconds: number) =>
-  `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, "0")}`;
+const formatClock = (seconds: number) => {
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+};
 
 function PendingTile({
   tile,
@@ -505,21 +509,23 @@ const WallTile = memo(function WallTile({
                 }
               />
             </span>
-            {visual && (
-              <TileButton
-                label={favorite ? "Remove from favorites" : "Add to favorites"}
-                icon={StarPointedIcon}
-                pressed={favorite}
-                onClick={() =>
-                  void useLibraryFavoritesStore
-                    .getState()
-                    .setFavorite(item.id, !favorite)
-                }
-                className={
-                  favorite ? undefined : cn(ON_HOVER, "pointer-coarse:hidden")
-                }
-              />
-            )}
+            <TileButton
+              label={favorite ? "Remove from favorites" : "Add to favorites"}
+              icon={StarPointedIcon}
+              pressed={favorite}
+              onClick={() =>
+                void setFavorites(
+                  tileMembers(item, useLibraryStore.getState().items).map(
+                    ({ id }) => id,
+                  ),
+                  !favorite,
+                )
+              }
+              className={cn(
+                !visual && ON_CARD,
+                !favorite && [ON_HOVER, "pointer-coarse:hidden"],
+              )}
+            />
           </div>
           {versions > 1 && (
             <VersionCount count={versions} className={ON_HOVER} />
