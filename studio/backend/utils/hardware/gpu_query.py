@@ -393,7 +393,6 @@ def run_nvidia_smi(
     """cache=False always runs the CLI; only the bounded wait applies."""
     argv = list(argv)
     if argv[0] == "nvidia-smi" and sys.platform == "linux" and shutil.which(argv[0]) is None:
-        # WSL2 can keep it off PATH.
         from utils.hardware.nvidia import _nvidia_smi_executable
         argv[0] = _nvidia_smi_executable()
     if not enabled():
