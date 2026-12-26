@@ -5,6 +5,7 @@ import errno
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -100,8 +101,6 @@ def test_a_copy_another_process_uses_stays_until_it_ends(tmp_path):
 
 
 def test_a_copy_built_again_at_the_same_name_is_held_again(tmp_path):
-    import shutil
-
     folder = _copy(tmp_path, "m-fp8-row-1")
     assert copies.hold(str(folder))
     if os.name == "nt":
@@ -111,6 +110,21 @@ def test_a_copy_built_again_at_the_same_name_is_held_again(tmp_path):
     _copy(tmp_path, "m-fp8-row-1", marked = False)
     assert copies.hold(str(folder))
     assert not copies.remove(str(folder), even_unmarked = True) and folder.is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows keeps a folder with an open file")
+def test_a_copy_built_again_while_the_old_one_is_removed_stays(tmp_path, monkeypatch):
+    folder, lock = _copy(tmp_path, "m-fp8-row-1"), copies._lock
+
+    def another_process_was_faster(handle, exclusive):
+        monkeypatch.setattr(copies, "_lock", lock)
+        shutil.rmtree(folder)
+        _copy(tmp_path, "m-fp8-row-1", marked = False)
+        assert copies.hold(str(folder))
+        return lock(handle, exclusive)
+
+    monkeypatch.setattr(copies, "_lock", another_process_was_faster)
+    assert not copies.remove(str(folder)) and folder.is_dir()
 
 
 def test_a_copy_this_process_uses_stays(tmp_path):

@@ -93,7 +93,9 @@ def remove(folder, even_unmarked = False):
         ):
             return False
         with open(path, "ab") as handle:
-            if not _lock(handle, True):
+            if not _lock(handle, True) or not os.path.samestat(
+                os.fstat(handle.fileno()), os.stat(path)
+            ):
                 return False
             if os.name == "nt":
                 handle.close()
