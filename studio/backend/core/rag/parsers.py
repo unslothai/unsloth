@@ -1211,10 +1211,11 @@ def _amounts_beside_names(
             name = None
         if name and is_apart(l, name, row):
             name = None
+        last_price = next((i for i in reversed(range(len(row))) if row[i].kind == "amount"), 0)
         return (
             name,
             next((other for other in row if other is not l and is_before(l, other)), None),
-            row[-2:],
+            row[last_price : last_price + 2],
         )
 
     places = {l: place(l) for l in lines if l.kind == "amount"}

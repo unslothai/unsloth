@@ -684,6 +684,10 @@ test("the numbers of the dishes in the next column stay before their dishes", as
 const LEFT_ALONE: [what: string, placed: Placed[]][] = [
   ["the scale of a chart", [...column(40, NAILS), ...column(200, ["10", "5", "0", "-5"])]],
   ["prices printed before their names", [...column(40, NAIL_PRICES), ...column(70, NAILS), ...column(300, FACE_PRICES), ...column(370, FACE)]],
+  ["prices before names with trailing notes", [
+    ...column(40, NAILS.map((name, i) => `${name} ${NAIL_PRICES[i]}`)),
+    ...column(250, FACE_PRICES), ...column(275, FACE), ...column(450, ["Standard", "Extra", "Short", "Long"]),
+  ]],
   ["form numbers before their titles", [...column(40, NAILS), ...column(200, ["501", "503", "519", "526"]), ...column(225, FACE)]],
   ["the scale of a chart in thousands", [...column(40, NAILS), ...column(200, ["2,000", "1,500", "1,000", "500"])]],
   ["the scale of a chart in thousands with points", [...column(40, NAILS), ...column(200, ["2.000", "1.500", "1.000", "500"])]],

@@ -741,6 +741,12 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
             (330, ["Small", *_NAIL_PRICES], 85, 15),
         ],
         [(40, _NAIL_PRICES), (70, _NAILS), (330, _FACE_PRICES), (400, _FACE)],
+        [
+            (40, [f"{n} {p}" for n, p in zip(_NAILS, _NAIL_PRICES)]),
+            (250, _FACE_PRICES),
+            (275, _FACE),
+            (450, ["Standard", "Extra", "Short", "Long"]),
+        ],
         [(40, _NAILS), (330, ["501", "503", "519", "526"]), (355, _FACE)],
         [
             (40, ["The rate rose", "again, while wages", "did not", "follow"]),
@@ -774,6 +780,7 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
         "the right column of prices read first",
         "the right column of prices read and drawn first",
         "prices before names",
+        "prices before names with trailing notes",
         "form numbers",
         "running text",
         "prices between the lines",

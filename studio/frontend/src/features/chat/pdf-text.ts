@@ -476,7 +476,13 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
         name && other.y !== name.y && other.kind === "name" && other.left < name.right && other.right > name.left &&
         Math.abs(other.y - l.y) - Math.abs(name.y - l.y) < l.em * 0.3,
     );
-    return { name: isBetween || (name && isApart(l, name, row)) ? undefined : name, next: row.find((other) => other !== l && isBefore(l, other)), last: row.slice(-2) };
+    let lastPrice = row.length - 1;
+    while (lastPrice > 0 && row[lastPrice]!.kind !== "amount") lastPrice--;
+    return {
+      name: isBetween || (name && isApart(l, name, row)) ? undefined : name,
+      next: row.find((other) => other !== l && isBefore(l, other)),
+      last: row.slice(lastPrice, lastPrice + 2),
+    };
   };
   const places = new Map(words.flatMap((l) => (l.kind === "amount" ? [[l, place(l)] as const] : [])));
   const nameOf = (l: PdfLine) => places.get(l)!.name!;
