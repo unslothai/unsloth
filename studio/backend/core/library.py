@@ -37,7 +37,7 @@ from storage import library_db
 from utils.paths import relocations, storage_roots
 from utils.paths.path_utils import is_network_or_device_path, is_path_within, same_path
 from utils.paths.storage_roots import account_path
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, memoized
 
 logger = get_logger(__name__)
 
@@ -802,8 +802,10 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     finally:
         conn.close()
     thread_ids = {row["id"] for row in threads}
-    # A saved owner location lives in the DB; read it once, not once per project.
-    project_roots = project_workspaces_roots() if projects else ()
+    # A saved owner location lives in the DB; read it once per listing, not once per project.
+    project_roots = (
+        memoized("project_workspaces_roots", project_workspaces_roots) if projects else ()
+    )
     unsaved = temporary_media.unsaved_chats() if threads else ()
     return [
         _SandboxSession(row["id"], row["id"], row["title"], pair_id = row["pair_id"])
@@ -859,6 +861,10 @@ def _sandbox_session_eligible(session_id: str) -> bool:
 
 def _sandbox_names(directory: str) -> frozenset:
     from routes.inference import _sandbox_listing_names
+
+    listed = _LISTING.get(("names",), dict, _SANDBOX_TTL_SECONDS)
+    if directory in listed:
+        return listed[directory]
     return _LISTING.get(
         ("names", directory),
         lambda: frozenset(_sandbox_listing_names(directory) if os.path.isdir(directory) else []),
@@ -866,7 +872,7 @@ def _sandbox_names(directory: str) -> frozenset:
     )
 
 
-def _sandbox_path(ref: str) -> str:
+def _sandbox_path(ref: str, eligible: Optional[Callable[[str], bool]] = None) -> str:
     """Applies the listing walk's rules to one sandbox: id; raises LookupError otherwise."""
     from core.inference.tools import (
         _MAX_SANDBOX_PATH_SEGMENTS,
@@ -881,7 +887,7 @@ def _sandbox_path(ref: str) -> str:
     parts = relative.split("/")
     if not relative or any(part.startswith(".") or not _servable_segment(part) for part in parts):
         raise LookupError(ref)
-    if not _sandbox_session_eligible(session_id):
+    if not (eligible or _sandbox_session_eligible)(session_id):
         raise LookupError(ref)
     try:
         directory = os.path.realpath(managed_workdir(session_id))
@@ -974,6 +980,8 @@ def _sandbox_items() -> list[dict]:
     sessions = _sandbox_sessions()
     transcripts = {compaction_transcript.file_name(s.thread_id) for s in sessions if s.thread_id}
     items = []
+    # One entry for all chats: one each would push the listing's other entries out of the memo.
+    listed: dict[str, frozenset] = {}
     generation = _LISTING.generation
     for session_id, thread_id, title, pair_id, project_id in sessions:
         try:
@@ -982,7 +990,8 @@ def _sandbox_items() -> list[dict]:
         except Exception:
             logger.debug("library.sandbox_listing_failed", exc_info = True)
             continue
-        _LISTING.put(("names", directory), frozenset(names), generation)
+        if names:
+            listed[directory] = frozenset(names)
         # The project may work in a folder of the user's, whose files are not Studio's.
         served = quote(f"{session_id}@managed" if project_id else session_id, safe = "")
         for relative in names:
@@ -1012,6 +1021,7 @@ def _sandbox_items() -> list[dict]:
                     project_id = project_id,
                 )
             )
+    _LISTING.put(("names",), listed, generation)
     return items
 
 
@@ -1073,18 +1083,23 @@ def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
 
 
 def _cached_copy_version(original: Path, path: str, info: os.stat_result):
-    return _LISTING.get(
-        ("chat_copy", str(original), path),
+    versions = (_file_version(original.stat()), _file_version(info))
+    # A write in the same clock tick keeps the version, so a file this new is compared again later.
+    fresh = time.time() - max(max(version[3:]) for version in versions) / 1e9 < _FRESH_SECONDS
+    return _COPIES.get(
+        (str(original), path),
         lambda: _matching_copy(original, path),
-        stamp = (_file_version(original.stat()), _file_version(info)),
+        stamp = (versions, fresh),
     )
 
 
-def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Optional[str]:
+def _listed_copy_fingerprint(
+    kind: str, record_id: str, sandbox_ref: str, eligible: Callable[[str], bool]
+) -> Optional[str]:
     try:
         original = _gallery(kind).resolve(record_id)
         if original is not None:
-            path = _sandbox_path(sandbox_ref)
+            path = _sandbox_path(sandbox_ref, eligible)
             info = os.lstat(path)
             if _cached_copy_version(original, path, info) == _file_version(info):
                 return _fingerprint(info)
@@ -1093,7 +1108,28 @@ def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Opt
     return None
 
 
-def _merge_chat_copies(items: list[dict]) -> list[dict]:
+def _live_sandbox_items(items: list[dict], sessions: set[str]) -> list[dict]:
+    """The sandbox source is remembered for seconds, so a chat may be gone since."""
+
+    def live(item: dict) -> bool:
+        kind, _, ref = item["id"].partition(":")
+        return kind != "sandbox" or unquote(ref.partition(":")[0]) in sessions
+
+    return [item for item in items if live(item)]
+
+
+def _sandbox_session_ids(items: list[dict]) -> set[str]:
+    """Read once per listing; when unreadable, no chat file is listed."""
+    if not any(item["id"].startswith("sandbox:") for item in items):
+        return set()
+    try:
+        return {session.session_id for session in _sandbox_sessions()}
+    except Exception:
+        logger.warning("library.sandbox_sessions_failed", exc_info = True)
+        return set()
+
+
+def _merge_chat_copies(items: list[dict], sessions: set[str]) -> list[dict]:
     originals = {}
     for item in items:
         kind, _, ref = item["id"].partition(":")
@@ -1107,7 +1143,9 @@ def _merge_chat_copies(items: list[dict]) -> list[dict]:
         original = kind == "sandbox" and originals.get((ref.partition(":")[2], item["sizeBytes"]))
         if original:
             source_kind, _, source_ref = original["id"].partition(":")
-            copy_fingerprint = _listed_copy_fingerprint(source_kind, source_ref, ref)
+            copy_fingerprint = _listed_copy_fingerprint(
+                source_kind, source_ref, ref, sessions.__contains__
+            )
             if copy_fingerprint is None:
                 original = None
         if not original:
@@ -1349,6 +1387,10 @@ _MODEL_TTL_SECONDS = 60.0
 # Bounded, or sandboxes of chats and accounts never listed again would stay forever.
 _LISTING = _Memo(size = 1024)
 invalidate_listing = _LISTING.forget
+# An answer counts only for the exact two file versions it compared.
+_COPIES = _Memo(size = 4096)
+# FAT stores times in steps of 2 seconds.
+_FRESH_SECONDS = 3.0
 
 
 def _model_stamp() -> tuple:
@@ -1408,7 +1450,8 @@ def list_items() -> list[dict]:
             _log_unavailable(exc)
         except Exception:
             logger.warning("library.source_failed: %s", source.__name__, exc_info = True)
-    items = _merge_chat_copies(items)
+    sessions = _sandbox_session_ids(items)
+    items = _merge_chat_copies(_live_sandbox_items(items, sessions), sessions)
     adopt: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
     copies: list[tuple[str, str]] = []
