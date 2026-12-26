@@ -724,3 +724,91 @@ def test_unpublished_named_slot_is_not_routable_or_reservable(monkeypatch):
     assert slot.refs==0 and not model_slots.reserve(slot)
     slot.runtime_pending=False
     assert asyncio.run(model_slots.route("model",satisfies)) is slot
+
+
+@pytest.mark.parametrize("enabled",[True,False])
+def test_fresh_api_name_with_saved_named_choice_cannot_serve_stock_resident(tmp_path,registry_db,signed_owner,monkeypatch,enabled):
+    from fastapi import HTTPException
+    from routes import inference as ri
+    from utils import openai_auto_switch_settings as settings
+    from test_openai_auto_switch import _wired,_FakeBackend,_run_hook
+    pid,_=_register(tmp_path)
+    backend,rec=_wired(monkeypatch,_FakeBackend("org/A-GGUF","Q4_K_M"),("org/A-GGUF","Q4_K_M","org/A-GGUF"),enabled=enabled)
+    row={"llama_runtime_id":pid}
+    monkeypatch.setattr(settings,"get_model_overrides",lambda:{"org/A-GGUF":row})
+    monkeypatch.setattr(settings,"resolve_override_for_load",lambda *args,**kw:("org/A-GGUF",row))
+    claims=[]
+    monkeypatch.setattr(ri,"_claim_slot_for_non_preview",lambda *a,**kw:claims.append(True))
+    with pytest.raises(HTTPException) as exc:
+        _run_hook("org/A-GGUF")
+    assert exc.value.status_code==409 and not claims and rec.calls==[]
+
+
+def test_fresh_api_named_selection_does_not_reuse_wrong_runtime_when_switch_off(tmp_path,registry_db,signed_owner,monkeypatch):
+    from fastapi import HTTPException
+    from core.inference.llama_cpp import GgufLoadIntent,LlamaCppBackend
+    from routes import inference as ri
+    from utils import openai_auto_switch_settings as settings
+    from test_openai_auto_switch import _wired,_FakeBackend,_run_hook
+    a,_=_register(tmp_path,"A");b,_=_register(tmp_path,"B")
+    runtime_a=LlamaCppBackend.resolve_selected_runtime(a)
+    backend,rec=_wired(monkeypatch,_FakeBackend("org/A-GGUF","Q4_K_M"),("org/A-GGUF","Q4_K_M","org/A-GGUF"),enabled=False)
+    backend.last_load_intent=GgufLoadIntent(model_identifier="org/A-GGUF",runtime=runtime_a)
+    row={"llama_runtime_id":b}
+    monkeypatch.setattr(settings,"get_model_overrides",lambda:{"org/A-GGUF":row})
+    monkeypatch.setattr(settings,"resolve_override_for_load",lambda *args,**kw:("org/A-GGUF",row))
+    monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda value:None)
+    claims=[]
+    monkeypatch.setattr(ri,"_claim_slot_for_non_preview",lambda *a,**kw:claims.append(True))
+    with pytest.raises(HTTPException) as exc:
+        _run_hook("org/A-GGUF")
+    assert exc.value.status_code==409 and not claims and rec.calls==[]
+
+
+def test_fresh_api_switches_to_saved_named_runtime_but_continuation_keeps_its_build(tmp_path,registry_db,signed_owner,monkeypatch):
+    from core.inference.llama_cpp import GgufLoadIntent,LlamaCppBackend
+    from core.inference import llama_keepwarm
+    from routes import inference as ri
+    from utils import openai_auto_switch_settings as settings
+    from utils.account_context import current_account_id
+    from test_openai_auto_switch import _wired,_FakeBackend,_run_hook
+    a,_=_register(tmp_path,"A");b,_=_register(tmp_path,"B")
+    ra,rb=LlamaCppBackend.resolve_selected_runtime(a),LlamaCppBackend.resolve_selected_runtime(b)
+    backend,rec=_wired(monkeypatch,_FakeBackend("org/A-GGUF","Q4_K_M"),("org/A-GGUF","Q4_K_M","org/A-GGUF"),enabled=True)
+    backend.last_load_intent=GgufLoadIntent(model_identifier="org/A-GGUF",runtime=ra)
+    row={"llama_runtime_id":b}
+    monkeypatch.setattr(settings,"get_model_overrides",lambda:{"org/A-GGUF":row})
+    monkeypatch.setattr(settings,"resolve_override_for_load",lambda *args,**kw:("org/A-GGUF",row))
+    monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda value:None)
+    monkeypatch.setattr(ri,"_uses_chat_model",lambda *a:True)
+    monkeypatch.setattr(llama_keepwarm,"loaded_account",lambda *a:current_account_id())
+    _run_hook("org/A-GGUF")
+    assert rec.calls==[]
+    monkeypatch.setattr(ri,"_uses_chat_model",lambda *a:False)
+    _run_hook("org/A-GGUF")
+    assert len(rec.calls)==1 and rec.calls[0].llama_runtime_id==b
+    assert rec.calls[0]._resolved_llama_runtime.key==rb.key
+
+
+def test_fresh_api_saved_runtime_change_during_selection_refuses_before_claim(tmp_path,registry_db,signed_owner,monkeypatch):
+    from fastapi import HTTPException
+    from core.inference.llama_cpp import GgufLoadIntent,LlamaCppBackend
+    from routes import inference as ri
+    from utils import openai_auto_switch_settings as settings
+    from test_openai_auto_switch import _wired,_FakeBackend,_run_hook
+    a,_=_register(tmp_path,"A");b,_=_register(tmp_path,"B")
+    ra=LlamaCppBackend.resolve_selected_runtime(a)
+    backend,rec=_wired(monkeypatch,_FakeBackend("org/A-GGUF","Q4_K_M"),("org/A-GGUF","Q4_K_M","org/A-GGUF"),enabled=True)
+    backend.last_load_intent=GgufLoadIntent(model_identifier="org/A-GGUF",runtime=ra)
+    monkeypatch.setattr(settings,"get_model_overrides",lambda:{"org/A-GGUF":{"llama_runtime_id":a}})
+    calls=[]
+    def resolve(*args,**kw):
+        calls.append(args)
+        return "org/A-GGUF",{"llama_runtime_id":a if len(calls)==1 else b}
+    monkeypatch.setattr(settings,"resolve_override_for_load",resolve)
+    monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda value:None)
+    claims=[]
+    monkeypatch.setattr(ri,"_claim_slot_for_non_preview",lambda *a,**kw:claims.append(True))
+    with pytest.raises(HTTPException) as exc:
+        _run_hook("org/A-GGUF")
+    assert exc.value.status_code==409 and rec.calls==[] and claims==[]

@@ -14040,6 +14040,101 @@ async def _npu_path_for_display_name(
     raise _refuse(404, message, "model_not_found")
 
 
+@dataclass(frozen = True)
+class _ApiRuntimeSelection:
+    runtime_id: str
+    runtime: Any = None
+    resolved: Any = None
+    continuation: bool = False
+    target_id: Optional[str] = None
+    alias_id: Optional[str] = None
+    variant: Optional[str] = None
+
+
+def _has_saved_named_runtime_choice():
+    from utils.openai_auto_switch_settings import get_model_overrides
+    from utils.account_context import OWNER
+    def includes(rows):
+        return any(row.get("llama_runtime_id") not in (None, "default") for row in rows.values())
+    return includes(get_model_overrides()) or (not current_account().is_owner and includes(run_as(OWNER, get_model_overrides)))
+
+
+def _check_api_runtime_plan(plan):
+    """Re-read the effective row at admission boundaries; continuation keeps its launch."""
+    if plan is None or plan.continuation or plan.target_id is None:
+        return
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+    _, override = resolve_override_for_load(plan.target_id, plan.alias_id, plan.variant)
+    if (override.get("llama_runtime_id") or "default") != plan.runtime_id:
+        raise HTTPException(status_code = 409, detail = "Saved llama.cpp runtime changed during selection; try again")
+
+
+def _switch_runtime_matches(plan, backend = None):
+    from utils.llama_runtime_resolution import runtime_matches
+    if plan is None:
+        return True
+    backend = backend if backend is not None else get_llama_cpp_backend()
+    return runtime_matches(_successful_runtime(backend), plan.runtime)
+
+
+async def _preselect_api_runtime(requested, fastapi_request, cancel_id):
+    """Resolve a runtime-sensitive API selection before any resident shortcut/claim.
+
+    Keep the old stock fast path when neither account preferences nor residents
+    use named builds. A same-account chat continuation uses its captured build;
+    a fresh selection reads the winning saved row using the same concrete target.
+    """
+    from core.inference.llama_keepwarm import loaded_account
+    from core.inference.local_model_resolver import resolve_trusted_cached_local_gguf, resolve_local_gguf_for_switch, local_target_is_gguf
+    from core.inference.openai_auto_download import split_model_ref, looks_like_quant
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+    from utils.llama_runtime_resolution import assert_current_authority
+
+    candidates = (None, *model_slots.visible())
+    named_resident = any(_is_named_runtime(_successful_runtime(model_slots.in_slot(slot, get_llama_cpp_backend))) for slot in candidates)
+    if not named_resident and not await asyncio.to_thread(_has_saved_named_runtime_choice):
+        return None
+    if account_access.managed_account():
+        await _require_named_model_access(requested, fastapi_request)
+    if _uses_chat_model(fastapi_request, cancel_id):
+        for slot in candidates:
+            backend = model_slots.in_slot(slot, get_llama_cpp_backend)
+            gguf = getattr(backend, "gguf_path", getattr(backend, "_gguf_path", None))
+            owner = slot.account if slot is not None else loaded_account(gguf)
+            if owner != current_account_id() or not await asyncio.to_thread(model_slots.in_slot, slot, lambda: _loaded_satisfies(requested)):
+                continue
+            captured = _successful_runtime(backend)
+            if captured is not None:
+                try:
+                    await asyncio.to_thread(assert_current_authority, captured)
+                except (ValueError, OSError, RuntimeError):
+                    raise HTTPException(status_code = 409, detail = "The running llama.cpp runtime is no longer approved; select the model again") from None
+            return _ApiRuntimeSelection(captured.key.profile_id if captured is not None else "default", captured, continuation = True)
+    resolved = resolve_trusted_cached_local_gguf(requested, include_companion_scope = True)
+    if resolved is None:
+        resolved = await asyncio.to_thread(resolve_local_gguf_for_switch, requested, include_companion_scope = True)
+    if resolved is not None:
+        target, variant, alias = resolved[:3]
+    else:
+        target, suffix = split_model_ref(requested)
+        variant, alias = (suffix if looks_like_quant(suffix) else None), target
+    _, override = await asyncio.to_thread(resolve_override_for_load, target, alias, variant)
+    selected = override.get("llama_runtime_id") or "default"
+    _deny_unintegrated_runtime(selected)
+    target_is_gguf = await asyncio.to_thread(local_target_is_gguf, target, alias)
+    if not target_is_gguf and selected == "default":
+        return None  # a separate non-GGUF engine retains its existing policy
+    if selected != "default":
+        if not target_is_gguf:
+            raise HTTPException(status_code = 400, detail = "Saved llama.cpp runtime requires a GGUF chat model")
+        request = LoadRequest(model_path = target, gguf_variant = variant, llama_runtime_id = selected,
+                              engine = override.get("engine", "auto"))
+        runtime = await _capture_request_runtime(request)
+    else:
+        runtime = None
+    return _ApiRuntimeSelection(selected, runtime, resolved, target_id = target, alias_id = alias, variant = variant)
+
+
 @_serves_alias_load_settings
 async def _maybe_auto_switch_model(
     requested_model: Optional[str],
@@ -14112,6 +14207,11 @@ async def _maybe_auto_switch_model(
     switch_kind = (
         "audio" if require_audio_workflow == "music" else "tts" if require_speech else "llm"
     )
+    runtime_plan = None
+    if isinstance(named_model, str) and named_model and not _auto_switch_opted_out(fastapi_request):
+        runtime_plan = await _preselect_api_runtime(named_model, fastapi_request, cancel_id)
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
     held = routed_slot.get()
     if (
         requested_model == _RELOAD_ONLY_MODEL
@@ -14122,9 +14222,16 @@ async def _maybe_auto_switch_model(
         routed = held
     else:
         # The public preview serves its pinned checkpoint only, never a model kept alongside.
-        routed = await _route_to_extra_slot(
-            None if _auto_switch_opted_out(fastapi_request) else named_model
-        )
+        if runtime_plan is None:
+            routed = await _route_to_extra_slot(
+                None if _auto_switch_opted_out(fastapi_request) else named_model
+            )
+        else:
+            await _reap_exited_workers()
+            def _runtime_route_matches(name):
+                _check_api_runtime_plan(runtime_plan)
+                return _loaded_satisfies(name) and _switch_runtime_matches(runtime_plan)
+            routed = await model_slots.route(named_model, _runtime_route_matches)
     # An unnamed audio request may already have a healthy worker beside the recovering primary.
     if (
         routed is None
@@ -14138,10 +14245,13 @@ async def _maybe_auto_switch_model(
     await _await_crash_reload(fastapi_request, cancel_id)
     if account_access.managed_account():
         if named_model:
-            await _require_named_model_access(named_model, fastapi_request)
+            if runtime_plan is None:
+                await _require_named_model_access(named_model, fastapi_request)
         elif account_access.resident_hidden("chat", _loaded_slot_ident()):
             raise HTTPException(status_code = 404, detail = "Model not found")
     if routed is not None:
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
         return
 
     async def _refuse_foreign_resident() -> None:
@@ -14241,6 +14351,10 @@ async def _maybe_auto_switch_model(
         if not await asyncio.to_thread(_loaded_identity_satisfies, named_model):
             raise HTTPException(status_code = 404, detail = "Model not found")
         await _refuse_foreign_resident()
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
+        if not _switch_runtime_matches(runtime_plan):
+            raise HTTPException(status_code = 409, detail = "Loaded model uses a different llama.cpp runtime")
         if claim_resident:
             _claim_slot_for_non_preview(fastapi_request)
         return
@@ -14279,6 +14393,10 @@ async def _maybe_auto_switch_model(
         # Reject before claiming the slot.
         await _reject_unservable_model(requested_model, fastapi_request)
         await _refuse_foreign_resident()
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
+        if not _switch_runtime_matches(runtime_plan):
+            raise HTTPException(status_code = 409, detail = "Loaded model uses a different llama.cpp runtime; switching is disabled")
         # Auto-switch off: this non-preview turn uses the resident model, claim it.
         if claim_resident:
             _claim_slot_for_non_preview(fastapi_request)
@@ -14288,6 +14406,7 @@ async def _maybe_auto_switch_model(
     if (
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
+        and _switch_runtime_matches(runtime_plan)
         and not _alias_reload_due(fastapi_request)
         and not (
             not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
@@ -14295,6 +14414,8 @@ async def _maybe_auto_switch_model(
         )
     ):
         await _refuse_foreign_resident()
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
         warm_index_soon()
         if claim_resident:
             _claim_slot_for_non_preview(fastapi_request)
@@ -14305,6 +14426,8 @@ async def _maybe_auto_switch_model(
         auto_switch_on = False
         if not idle_unload_is_configured():
             await _reject_unservable_model(requested_model, fastapi_request)
+            if not _switch_runtime_matches(runtime_plan):
+                raise HTTPException(status_code = 409, detail = "Loaded model uses a different llama.cpp runtime; switching is disabled")
             return
 
     from core.inference.npu_backend import is_npu_model_path
@@ -14351,6 +14474,8 @@ async def _maybe_auto_switch_model(
         if auto_switch_on and not reload_only:
             # audio.cpp GGUFs load via the audio worker, not llama-server; the HF cache resolves them.
             resolved = await asyncio.to_thread(_audio_cpp_switch_target, requested_model)
+            if resolved is None and runtime_plan is not None and runtime_plan.resolved is not None:
+                resolved = runtime_plan.resolved
             if resolved is None:
                 # Trusted hits are used at once; switch resolution refreshes stale hits and unconfirmed misses.
                 resolved = resolve_trusted_cached_local_gguf(
@@ -14399,6 +14524,9 @@ async def _maybe_auto_switch_model(
                     await asyncio.to_thread(get_inference_backend), "active_model_name", None
                 )
             ):
+                # Unknown name must not implicitly use an incompatible runtime.
+                if not _switch_runtime_matches(runtime_plan):
+                    raise HTTPException(status_code = 409, detail = "Loaded model uses a different llama.cpp runtime")
                 # Unknown name, model already resident: the non-preview call uses it,
                 # so claim it for Unsloth.
                 if claim_resident:
@@ -14454,6 +14582,8 @@ async def _maybe_auto_switch_model(
             and not looks_like_audio_cpp(target_id)
             and await asyncio.to_thread(local_target_is_gguf, target_id, override_id)
         )
+        if runtime_plan is not None and runtime_plan.runtime_id != "default" and not target_is_gguf:
+            raise HTTPException(status_code = 400, detail = "Selected llama.cpp runtime requires a GGUF chat model")
         gguf_companion_roots: tuple[str, ...] = ()
         if target_is_gguf:
             if resolved is None:
@@ -14585,6 +14715,8 @@ async def _maybe_auto_switch_model(
             return target_backend
 
         def _already_serving() -> bool:
+            if not _switch_runtime_matches(runtime_plan, backend):
+                return False
             # Match the load path and advertised repo id, so either load style counts as already serving.
             if not target_is_gguf:
                 active = getattr(target_backend, "active_model_name", None)
@@ -14662,6 +14794,8 @@ async def _maybe_auto_switch_model(
             if getattr(serving, "_openai_advertised_id", None) != override_id:
                 serving._openai_advertised_id = override_id
 
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
         if _already_serving():
             # Claiming it stops a later preview swapping it out from under an active OpenAI caller.
             if claim_resident:
@@ -14912,6 +15046,8 @@ async def _maybe_auto_switch_model(
                                 _same_ollama_system, target_id, backend
                             )
                         _refuse_changed_alias(fastapi_request)
+                        if runtime_plan is not None:
+                            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
                         if _already_serving():
                             if claim_resident:
                                 _set_preview_resident(None)
@@ -14989,7 +15125,16 @@ async def _maybe_auto_switch_model(
                                     replay.pop(name, None)
                             load_kwargs.update(replay)
                         load_kwargs.update(override_kwargs)
-                        _deny_unintegrated_runtime(load_kwargs.get("llama_runtime_id"))
+                        effective_id = load_kwargs.get("llama_runtime_id") or "default"
+                        if runtime_plan is not None and runtime_plan.runtime_id != effective_id:
+                            raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed during selection; try again")
+                        _deny_unintegrated_runtime(effective_id)
+                        selected_for_load = None
+                        if effective_id != "default":
+                            planning_request = LoadRequest(**load_kwargs)
+                            if runtime_plan is not None and runtime_plan.runtime_id == effective_id:
+                                planning_request._resolved_llama_runtime = runtime_plan.runtime
+                            selected_for_load = await _capture_request_runtime(planning_request)
                         if _engine_takes_gguf(load_kwargs.get("engine")):
                             # Only llama.cpp reads a standalone Engram table; the load would refuse it.
                             load_kwargs.pop("engram_precision", None)
@@ -15009,7 +15154,10 @@ async def _maybe_auto_switch_model(
                             stored_gpu_index_kind(override)
                             if "gpu_ids" in override_kwargs
                             else None,
+                            **({"runtime": selected_for_load} if selected_for_load is not None else {}),
                         ):
+                            if selected_for_load is not None:
+                                raise HTTPException(status_code = 409, detail = "Saved GPU selection is unavailable for the selected llama.cpp runtime")
                             # Stale pin (GPU removed, another host, or a backend change
                             # renumbering these ids): drop it rather than 400 the load.
                             load_kwargs.pop("gpu_ids", None)
@@ -15083,6 +15231,7 @@ async def _maybe_auto_switch_model(
 
                             try:
                                 load_request = LoadRequest(**load_kwargs)
+                                load_request._resolved_llama_runtime = selected_for_load
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
@@ -15090,7 +15239,8 @@ async def _maybe_auto_switch_model(
                             except HTTPException as exc:
                                 # Stale gpu_ids pins must never block a request; retry without.
                                 if not (
-                                    exc.status_code == 400
+                                    selected_for_load is None
+                                    and exc.status_code == 400
                                     and load_kwargs.get("gpu_ids")
                                     and "gpu" in str(exc.detail).lower()
                                 ):
@@ -15104,6 +15254,7 @@ async def _maybe_auto_switch_model(
                                 load_kwargs.pop("gpu_ids", None)
                                 load_kwargs.pop("tensor_split", None)
                                 load_request = LoadRequest(**load_kwargs)
+                                load_request._resolved_llama_runtime = selected_for_load
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
