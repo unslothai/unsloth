@@ -141,8 +141,9 @@ if not UNSLOTH_ENABLE_LOGGING:
     import sys
 
     sys.stderr = HidePrintMessage(sys.stderr)
+    # https://github.com/pytorch/FBGEMM/blob/d99cd96490ec4aabac2ee95b1e76ea4dcfcfa628/fbgemm_gpu/experimental/gemm/triton_gemm/utils.py#L43-L52
     sys.stderr.add_filter("TMA benchmarks will be running")
-    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs
+    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
     sys.stderr.add_filter("Arch conditional MMA instruction used without targeting")
     sys.stderr.add_filter("CUTE_INVALID_CONTROL_PATH")
     sys.stderr.add_filter("Trying to use tma without CUTE_ARCH_TMA")
@@ -2075,6 +2076,107 @@ def _without_null_tool_fields(conversations):
     ]
 
 
+_TEXT_PROBE = "unsloth_probe"
+
+
+@functools.lru_cache(maxsize = 256)
+def _text_block_format(
+    chat_template,
+    render,
+    role,
+    key,
+    with_tools = False,
+):
+    """How a template reads [{"type": "text", key: ...}] of this role ("call" is an answer with tool calls): "same" (as
+    it is), "text" (under that key), "string" when it only reads strings and stops at a list, or "silent" when it drops
+    or prints the list instead."""
+    function = {"name": "f", "arguments": {}}
+    calls = {"tool_calls": [{"id": "abcdefghi", "type": "function", "function": function}]}
+    schema = {"type": "object", "properties": {}}
+    tool = {"type": "function", "function": {"name": "f", "description": "D", "parameters": schema}}
+    user = {"role": "user", "content": "Q"}
+
+    def reads(content):
+        row = [user, {"role": role, "content": content}]
+        if role == "user":
+            row = row[1:]
+        elif role in ("system", "developer"):
+            row = row[::-1]
+        elif role == "call":
+            row[1].update(role = "assistant", **calls)
+        elif role == "tool":
+            row.insert(1, {"role": "assistant", "content": "", **calls})
+            row[2].update(name = "f", tool_call_id = "abcdefghi")
+        try:
+            text = render(
+                [row],
+                tools = [tool] if with_tools else None,
+                chat_template = chat_template,
+                bos_token = "",
+                eos_token = "",
+            )[0][0]
+        except Exception:
+            return None
+        printed = re.search(f"""['"](text|value)['"]: *['"]{_TEXT_PROBE}""", text)
+        return _TEXT_PROBE in text and not printed
+
+    as_it_is = reads([{"type": "text", key: _TEXT_PROBE}])
+    if as_it_is:
+        return "same"
+    if key != "text" and reads([{"type": "text", "text": _TEXT_PROBE}]):
+        return "text"
+    if not reads(_TEXT_PROBE):
+        return "same"
+    return "string" if as_it_is is None else "silent"
+
+
+def _text_blocks(content):
+    """(key, texts) of a list that holds nothing but text blocks, else None. Datasets fills other keys with None."""
+    first = content[0]
+    key = "text" if isinstance(first, dict) and isinstance(first.get("text"), str) else "value"
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            return None
+        if not isinstance(block.get(key), str):
+            return None
+        if any(v is not None for k, v in block.items() if k not in ("type", key)):
+            return None
+    return key, [block[key] for block in content]
+
+
+def _text_blocks_as_the_template_reads(conversations, chat_template, render, with_tools):
+    """Templates that only read strings: with a content like [{"type": "text", "text": ...}] Llama 3 prints the Python
+    list, Qwen's own Qwen3 template writes an empty turn and most others stop. Chats with pictures and templates that read
+    the list stay as they are."""
+
+    def adapted(message):
+        if not has_blocks(message):
+            return message
+        key, texts = _text_blocks(message["content"])
+        role = message.get("role")
+        role = "call" if role == "assistant" and message.get("tool_calls") else role
+        form = _text_block_format(chat_template, render, role, key, with_tools)
+        if form == "same":
+            return message
+        if form == "text":
+            return {**message, "content": [{"type": "text", "text": text} for text in texts]}
+        # vLLM joins the blocks of an OpenAI message like this. "value" blocks are pieces of one text.
+        return {**message, "content": ("\n" if key == "text" else "").join(texts)}
+
+    def has_blocks(message):
+        content = message.get("content") if isinstance(message, dict) else None
+        return isinstance(content, (list, tuple)) and len(content) > 0
+
+    result = []
+    for conversation in conversations:
+        if isinstance(conversation, (list, tuple)):
+            lists = [message["content"] for message in conversation if has_blocks(message)]
+            if lists and all(map(_text_blocks, lists)):
+                conversation = [adapted(message) for message in conversation]
+        result.append(conversation)
+    return result
+
+
 # Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
 _CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
 _RESULT_ROLES = ("tool", "tool_results")
@@ -2379,8 +2481,7 @@ def fix_gemma4_string_tool_arguments():
     if original is None or getattr(original, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, False):
         return
 
-    @functools.wraps(original)
-    def render_jinja_template(*args, **kwargs):
+    def render(*args, **kwargs):
         tools = _decode_tool_schemas(args[1] if len(args) > 1 else kwargs.get("tools"))
         if len(args) > 1:
             args = (args[0], tools, *args[2:])
@@ -2397,6 +2498,10 @@ def fix_gemma4_string_tool_arguments():
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
+            if isinstance(chat_template, str):
+                conversations = _text_blocks_as_the_template_reads(
+                    conversations, chat_template, original, bool(tools)
+                )
             check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
             if check:
                 conversations = [
@@ -2479,6 +2584,27 @@ def fix_gemma4_string_tool_arguments():
         else:
             kwargs["tools"] = wrapped
         return original(*args, **kwargs)
+
+    from unsloth._template_drops import note_dropped_text
+
+    @functools.wraps(original)
+    def render_jinja_template(*args, **kwargs):
+        rendered = render(*args, **kwargs)
+        if kwargs.get("continue_final_message"):
+            return rendered
+        try:
+            note_dropped_text(
+                args[0] if args else kwargs.get("conversations"),
+                args[1] if len(args) > 1 else kwargs.get("tools"),
+                kwargs.get("chat_template", args[3] if len(args) > 3 else None),
+                render,
+                kwargs,
+            )
+        except Exception:
+            logger.debug(
+                "Unsloth: could not check what the chat template leaves out", exc_info = True
+            )
+        return rendered
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)
     # Tokenizers and processors call the name they imported, not the module attribute.
@@ -6827,8 +6953,10 @@ def name_empty_train_dataset(cls):
 
     @functools.wraps(original)
     def __init__(self, *args, **kwargs):
+        from unsloth._template_drops import counting_dropped_text
         try:
-            return original(self, *args, **kwargs)
+            with counting_dropped_text(kwargs.get("model", args[0] if args else None)):
+                return original(self, *args, **kwargs)
         except Exception:
             try:
                 bound = inspect.signature(original).bind_partial(self, *args, **kwargs).arguments
@@ -13936,10 +14064,17 @@ def fix_peft_torchao_missing_tensor_subclass():
 def torchao_install_hint(upgrade = False):
     command = "pip install --upgrade torchao" if upgrade else "pip install torchao"
     hint = f"`{command}` (with uv: `uv {command}`), then restart Python."
-    if sys.platform == "win32":
+    system = (
+        "Windows"
+        if sys.platform == "win32"
+        else "Linux ARM64"
+        if platform.machine() == "aarch64"
+        else None
+    )
+    if system:
         hint += (
-            " On Windows torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
-            "PyTorch's own index has no current torchao for Windows."
+            f" On {system} torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
+            f"PyTorch's GPU indexes have no current torchao for {system}."
         )
     return hint
 
