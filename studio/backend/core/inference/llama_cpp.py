@@ -1467,6 +1467,8 @@ _LLAMA_LOG_FULL_BYTES = 64 * 1024 * 1024
 # llama.cpp's prefix (stamp optional, colours allowed); a mid-line "x W " is record text.
 _ANSI = r"(?:\x1b\[[0-9;]*m)*"
 _LOG_LEVEL_TOKEN_RE = re.compile(rf"^{_ANSI}(?:\d+\.\d+\.\d+\.\d+{_ANSI} )?{_ANSI}([A-Z]) ")
+_MMPROJ_VISIT_ON = "LLAMA_MMPROJ_VISIT: encodes on "
+_MMPROJ_VISIT_CPU = "mtmd_visit_encode: encoding on the CPU"
 # The startup head is never trimmed: its load lines are read for the server's whole life.
 _STDOUT_TRIM_AT = 20000
 _STDOUT_TAIL_KEEP = 5000
@@ -15901,6 +15903,7 @@ _LLAMA_COMMON_LIB_GLOBS = (
     "llama-server",
 )
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
+_MTMD_LIB_GLOBS = ("libmtmd.so*", "mtmd.dll")
 _GEMMA4_ARCHS = frozenset({"gemma4"})
 # Qwen4 joins on ROCm only: on an RTX 3090 a longer context read prompts slower.
 _MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS | _GEMMA4_ARCHS
@@ -17459,6 +17462,13 @@ def _native_linux_or_windows() -> bool:
     return sys.platform == "win32" or (sys.platform.startswith("linux") and not _is_wsl())
 
 
+def _projector_on_cpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    has_projector = _extra_args_set_any_flag(cmd, ("--mmproj", "-mm")) or bool(
+        env.get("LLAMA_ARG_MMPROJ")
+    )
+    return has_projector and _resolved_mmproj_offload(cmd, env) is False
+
+
 def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Qwen3.5 4B/9B, fully GPU-resident, no drafter (33 blocks: an MTP file)."""
     if not _argv_fully_gpu_resident(cmd, env) or _args_run_a_draft_context(cmd, env):
@@ -18942,6 +18952,15 @@ _PIN_OPT_INS = (
         gpu_only = True,
         free_mib = (28 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
+    ),
+    # The vision projector stays in RAM, but encodes on the GPU in the text model's idle working memory: seconds, not half a minute.
+    _PinOptIn(
+        "LLAMA_MMPROJ_VISIT",
+        "UNSLOTH_MMPROJ_VISIT",
+        _MTMD_LIB_GLOBS,
+        None,
+        backends = frozenset({"cuda", "rocm"}),
+        when = _projector_on_cpu,
     ),
 )
 
@@ -21436,6 +21455,7 @@ class LlamaCppBackend:
 
         # Projector recovery at startup: cpu_offload keeps vision; other reasons mean a deliberate text-only retry.
         self._mmproj_fallback_reason: Optional[str] = None
+        self._mmproj_visit_process = None  # the server that encodes pictures on the GPU from RAM
         # An inconclusive probe reports every capability absent; tracked so a reload can retry.
         self._capability_probe_inconclusive: bool = False
         self._spec_drafter_kind: Optional[str] = None
@@ -22099,7 +22119,12 @@ class LlamaCppBackend:
 
     @property
     def mmproj_fallback_reason(self) -> Optional[str]:
-        return self._mmproj_fallback_reason
+        reason = self._mmproj_fallback_reason
+        # The projector is in RAM, but this server said that it encodes on the GPU: pictures are not slow.
+        visits = getattr(self, "_mmproj_visit_process", None)
+        if reason == "cpu_offload" and visits is not None and visits is self._process:
+            return None
+        return reason
 
     def _binary_changed_since_launch(self) -> bool:
         """True if llama-server changed since launch; False if either is unreadable, so a mid-install isn't "finished"."""
@@ -37587,6 +37612,11 @@ class LlamaCppBackend:
                     level = _LOG_LEVEL_TOKEN_RE.match(line)
                     if level is not None:
                         levelled = True
+                        # The load says so once; a picture that found no room says so once too.
+                        if startup_len is None and _MMPROJ_VISIT_ON in line:
+                            self._mmproj_visit_process = proc
+                        elif level.group(1) == "W" and _MMPROJ_VISIT_CPU in line:
+                            self._mmproj_visit_process = None
                         to_info = level.group(1) in "WE" or (ready and level.group(1) == "I")
                         # E lines only: unprefixed lines can be a request dump with user text.
                         if level.group(1) == "E":
