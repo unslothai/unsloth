@@ -11,11 +11,12 @@ import pytest
 import torch
 
 import unsloth  # noqa: F401
+from real_accelerator import has_real_cuda
 from unsloth.kernels import gguf_generic_decode as D
 from unsloth.kernels import gguf_lora_rows_cuda as G
 
 formats = pytest.importorskip("unsloth_zoo.gguf_kernels.formats")
-CARD = torch.cuda.is_available() and torch.version.cuda is not None
+CARD = has_real_cuda() and torch.version.cuda is not None
 card = pytest.mark.skipif(not CARD, reason = "NVIDIA CUDA")
 DTYPE = torch.bfloat16 if CARD and torch.cuda.get_device_capability()[0] >= 8 else torch.float16
 
@@ -193,7 +194,7 @@ def test_zoo_asks_the_kernel_for_a_few_rows_only(monkeypatch):
     from unsloth_zoo.gguf_kernels import ops
 
     if not hasattr(ops, "ONE_LAUNCH"):
-        pytest.skip("this unsloth_zoo has no hook")
+        pytest.skip("an unsloth_zoo before unsloth-zoo#4451 has no hook")
     monkeypatch.setattr(ops, "ONE_LAUNCH", [(lambda index, t, N, K: 4, lambda *a: None)])
     assert ops._one_launch_rows(0, 8, 96, 256) == 4
 
@@ -240,7 +241,7 @@ def test_peft_layers_take_it_plain_and_compiled(monkeypatch, compiled, ggml_type
 
 
 @card
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "two cards")
+@pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two cards")
 def test_a_layer_on_another_card_than_the_current_one(monkeypatch):
     monkeypatch.setattr(G, "_ENV", "32")
     G._most_rows.cache_clear()
@@ -475,6 +476,37 @@ def test_a_model_without_packed_layers_gets_no_hook(monkeypatch):
         with D.recorded_step(model):
             assert D._HOOKED[0] is hooked
     assert not D._HOOKED[0]
+
+
+def test_generate_opens_the_scope_around_its_one_token_steps(monkeypatch):
+    """Without the scope every layer silently takes the slower route."""
+    from unsloth.models import vision
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = types.SimpleNamespace()
+            self.layers = torch.nn.ModuleList(_lora_layer(8, 256, 256, "cpu") for _ in range(3))
+
+        def forward(self, input_ids = None):
+            hooked = D._HOOKED[0] and D.in_recorded_step()
+            return [
+                hooked and type(layer).forward.__wrapped__ is D._TODAY[0] for layer in self.layers
+            ]
+
+    monkeypatch.setattr(D, "_available", lambda: True)
+    monkeypatch.setattr(vision._generic_decode_graphs, "decode_step", lambda *a: None)
+    model, ids = Model().eval(), torch.zeros(2, 5, dtype = torch.long)
+    with torch.no_grad(), vision._GraphDecodeSteps(model):
+        for length, taken in ((5, False), (1, True), (5, False), (1, True)):
+            assert model(input_ids = ids[:, :length]) == [taken] * 3
+    assert model(input_ids = ids[:, :1]) == [False] * 3
+
+
+@pytest.mark.skipif(torch.version.cuda is None, reason = "needs a torch built for NVIDIA")
+def test_fast_language_models_call_the_kernel():
+    from unsloth.kernels import utils as U
+    assert U._gguf_lora_linear is G.gguf_lora_linear and U._fp8_lora_linear is None
 
 
 def test_training_keeps_one_route_for_reordered_inputs():
