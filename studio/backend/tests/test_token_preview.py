@@ -335,7 +335,9 @@ def test_the_worker_env_hides_every_accelerator_only_in_the_child(monkeypatch):
     service._spawn_locked(("k",), {})
     assert envs, "the worker was not spawned"
     env = envs[0]
-    assert env["CUDA_VISIBLE_DEVICES"] == "" and env["HIP_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda() and env["HIP_VISIBLE_DEVICES"] == ""
     assert env["ONEAPI_DEVICE_SELECTOR"] == "opencl:cpu"
     assert env.get("ZE_AFFINITY_MASK") != ""
     assert "ONEAPI_DEVICE_SELECTOR" not in os.environ

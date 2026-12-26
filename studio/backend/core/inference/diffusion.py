@@ -7776,7 +7776,14 @@ class DiffusionBackend:
             auto
             and _has_active_lora(kwargs.get("loras"))
             and (
-                gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
+                gguf_int8.takes(
+                    fam,
+                    target,
+                    kwargs.get("gguf_filename"),
+                    kwargs.get("base_repo"),
+                    kwargs.get("repo_id"),
+                    kwargs.get("_checkpoint_base"),
+                )
                 or not _dense_transformer_cached(
                     kwargs.get("base_repo"),
                     companion_files = companion_files,
@@ -13354,7 +13361,7 @@ class DiffusionBackend:
                     and _has_active_lora(loras)
                     and normalize_transformer_quant(transformer_quant) is not None
                     and (
-                        gguf_int8.takes(fam, target, gguf_filename, base)
+                        gguf_int8.takes(fam, target, gguf_filename, base, repo_id, checkpoint_base)
                         # Nothing to bake into: this device builds no INT8 model, or its 16-bit weights are not on disk.
                         or not dense_transformer_supported(target)
                         or not _transformer_prefetched
@@ -16692,7 +16699,9 @@ class DiffusionBackend:
                     if (
                         kind == "gguf"
                         and transformer_quant_auto
-                        and gguf_int8.takes(fam, target, gguf_filename, base)
+                        and gguf_int8.takes(
+                            fam, target, gguf_filename, base, repo_id, checkpoint_base
+                        )
                     ):
                         gguf_int8.allow(pipe)
                     if gguf_int8.multiply_in_int8(pipe, fam, target, speed_applied, logger):

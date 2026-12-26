@@ -6429,11 +6429,15 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
+    from ._fp8_adapter import ADAPTER_BASE_RECORD
     from ._gguf_load import ADAPTER_GGUF_RECORD
 
     moved = []
-    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
-    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
+    for name in _LORA_ADAPTER_FILES + (
+        ADAPTER_GGUF_RECORD,
+        ADAPTER_BASE_RECORD,
+        "mtp_head.safetensors",
+    ):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))
@@ -7440,7 +7444,9 @@ def _lora_base_model_id(model):
         base = getattr(cfg, "base_model_name_or_path", None)
     if not base:
         base = getattr(getattr(model, "config", None), "_name_or_path", None)
-    return os.fspath(base) if base else ""
+    from ._fp8_adapter import original_model_name
+
+    return os.fspath(original_model_name(model, base)) if base else ""
 
 
 # Upstream Unsloth GGUF repos ship a calibration imatrix under one of these names; the GGUF one is suffixed .gguf_file so the Hub does not list it as a model, and renamed locally.

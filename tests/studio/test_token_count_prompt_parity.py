@@ -329,9 +329,19 @@ def test_no_canvas_instruction_is_left_in_the_request_path():
             id = "effort_clamped_to_the_template_levels",
         ),
         pytest.param(
-            "{ supportsPreserveThinking: true, preserveThinking: true }",
+            "{ supportsPreserveThinking: true, preserveThinking: true, autoCompactEnabled: true }",
             {"preserve_thinking": True},
             id = "preserve_thinking",
+        ),
+        pytest.param(
+            "{ supportsPreserveThinking: true, preserveThinking: true, autoCompactEnabled: false }",
+            {},
+            id = "preserve_thinking_left_to_the_server",
+        ),
+        pytest.param(
+            "{ supportsPreserveThinking: true, preserveThinking: false, autoCompactEnabled: false }",
+            {"preserve_thinking": False},
+            id = "preserve_thinking_turned_off",
         ),
     ],
 )
@@ -369,6 +379,13 @@ def test_the_request_path_clamps_the_effort_the_same_way():
     assert (
         calls[0] == calls[1]
     ), f"the request build and the token recount must clamp from the same store fields: {calls}"
+
+
+def test_the_request_and_the_recount_share_the_preserve_thinking_rule():
+    src = read(ADAPTER)
+    request = slice_between(src, "cancel_id: cancelId,", "confirm_tool_calls")
+    assert "...localPreserveThinkingField(runtime)," in request
+    assert "...localPreserveThinkingField(state)," in _reasoning_builder()
 
 
 RAG_ON = (

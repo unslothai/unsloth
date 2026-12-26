@@ -3551,6 +3551,7 @@ else
             >/dev/null 2>&1 || true
     fi
     _hnsw_backfill || true
+    "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --retry-security-floors || true
 fi
 _frontend_bg_reap
 
