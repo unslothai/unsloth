@@ -20,6 +20,8 @@ SPLIT_ATTR = "_unsloth_h3_split"
 SHELLS = 3
 # Second card's working set beside the shells: half the rows, plus swapped halves of Q, K, V and output.
 ROW_BYTES = 450_000
+# What a picture that waits its turn in a block keeps there: 16-bit hidden states, rope tables, indices.
+STATE_ROW_BYTES = 12_000
 RESERVE_BYTES = 500_000_000
 # Priced step time against one card a split must reach.
 MIN_GAIN = 0.87
@@ -43,7 +45,6 @@ def card_unused_bytes(card: Any) -> int:
 
 def card_free_bytes(card: Any) -> int:
     import torch
-
     cached = torch.cuda.memory_reserved(card) - torch.cuda.memory_allocated(card)
     return card_unused_bytes(card) + max(0, int(cached))
 
@@ -413,8 +414,9 @@ def _refusal(
         drop(pipe)
     split = pipe._unsloth_h3_split
     block = int(float(pipe._unsloth_h3_plan.block_gb or 0.0) * 1e9)
+    rows, largest = sum(j["seq"] for j in jobs), max(j["seq"] for j in jobs)
     gain = priced(
-        rows = min(j["seq"] for j in jobs),
+        rows = rows,  # a block is copied once per step for all pictures
         blocks = len(blocks),
         block_bytes = block,
         hidden = int(blocks[0].attn.heads) * int(blocks[0].attn.head_dim),
@@ -423,7 +425,7 @@ def _refusal(
     if gain > MIN_GAIN:
         return f"priced at {gain:.2f} of one card's step"
     # for every render: shells built for a small picture say nothing about a larger one
-    work = working_bytes(max(j["seq"] for j in jobs))
+    work = working_bytes(largest) + STATE_ROW_BYTES * (rows - largest) // 2
     # the streamed blocks this render keeps come to the first card during its first step
     kept = int(pipe.__dict__.get("_unsloth_h3_keep_armed") or 0) * block
     fragments = False
