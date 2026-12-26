@@ -793,7 +793,6 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     finally:
         conn.close()
     thread_ids = {row["id"] for row in threads}
-    # A saved owner location lives in the DB; read it once per listing, not once per project.
     project_roots = (
         memoized("project_workspaces_roots", project_workspaces_roots) if projects else ()
     )
@@ -1058,7 +1057,6 @@ def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
 
 def _cached_copy_version(original: Path, path: str, info: os.stat_result):
     versions = (_file_version(original.stat()), _file_version(info))
-    # A write in the same clock tick keeps the version, so a file this new is compared again later.
     fresh = time.time() - max(max(version[3:]) for version in versions) / 1e9 < _FRESH_SECONDS
     return _COPIES.get(
         (str(original), path),
@@ -1083,8 +1081,6 @@ def _listed_copy_fingerprint(
 
 
 def _live_sandbox_items(items: list[dict], sessions: set[str]) -> list[dict]:
-    """The sandbox source is remembered for seconds, so a chat may be gone since."""
-
     def live(item: dict) -> bool:
         kind, _, ref = item["id"].partition(":")
         return kind != "sandbox" or unquote(ref.partition(":")[0]) in sessions
@@ -1093,7 +1089,6 @@ def _live_sandbox_items(items: list[dict], sessions: set[str]) -> list[dict]:
 
 
 def _sandbox_session_ids(items: list[dict]) -> set[str]:
-    """Read once per listing; when unreadable, no chat file is listed."""
     if not any(item["id"].startswith("sandbox:") for item in items):
         return set()
     try:
@@ -1361,7 +1356,6 @@ _MODEL_TTL_SECONDS = 60.0
 # Bounded, or sandboxes of chats and accounts never listed again would stay forever.
 _LISTING = _Memo(size = 1024)
 invalidate_listing = _LISTING.forget
-# Never forgotten: an answer counts only for the exact two file versions it compared.
 _COPIES = _Memo(size = 4096)
 # FAT stores times in steps of 2 seconds.
 _FRESH_SECONDS = 3.0

@@ -214,7 +214,6 @@ def test_the_full_attachment_list_is_one_read_and_matches_its_pages(tmp_path, mo
     studio_db.upsert_chat_thread(_thread())
     for index in range(5):
         attachments = [_image_attachment(f"att-{index}-{n:02d}") for n in range(50)]
-        # Two messages share each time, so the message id has to break the tie.
         studio_db.upsert_chat_message(
             _message(f"msg-{index}", 1_700_000_000_000 + index // 2, attachments)
         )

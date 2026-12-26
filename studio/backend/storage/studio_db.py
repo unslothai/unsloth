@@ -6578,7 +6578,6 @@ def _content_part_attachments(content_json: Optional[str]) -> list[dict]:
 
 
 def list_chat_attachments(limit: int = -1, offset: int = 0) -> list[dict]:
-    """The normalized inventory, newest first; SQLite reads a negative limit as no limit."""
     conn = get_connection()
     try:
         _ensure_chat_attachment_inventory_current(conn)
