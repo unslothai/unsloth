@@ -1721,6 +1721,18 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
+def _sole_radeon_bytes() -> list[int]:
+    """Windows and a visibility mask leave only torch to read a Radeon; several visible cards stay unjudged."""
+    import torch
+
+    if torch.cuda.device_count() != 1:
+        return []
+    from utils.hardware.hardware import _torch_get_device_inventory
+
+    # torch's own total can leave out the RAM that a Ryzen chip's GPU may use.
+    return [int(d["total_gb"] * 1024**3) for d in _torch_get_device_inventory([0])]
+
+
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
     fit = h3_gguf_host_fit(*args, **kwargs)
     return fit.refusal if fit else None
@@ -1760,6 +1772,7 @@ def h3_gguf_host_fit(
             preferred_accelerator,
             selected_card_identity,
         )
+        from .host_pinning import device_integrated_status
         from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
 
         mode = normalize_memory_mode(memory_mode) or "auto"
@@ -1850,9 +1863,17 @@ def h3_gguf_host_fit(
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
+        if amd:
+            # A Radeon that shares the RAM holds its working copy there too, so its files must fit.
+            card = target.device if gpu_ordinal is None else gpu_ordinal
+            mappable = device_integrated_status(card) is False and gpu_offload_maps_weights(
+                binary, offload, to_install = True
+            )
         if target.device == "cuda":
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
             cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
+            if amd and not (cards and all(cards)):
+                cards = _sole_radeon_bytes()
             # Auto renders resident on a card that holds every file; a second card may hold the text encoder.
             if not cards or not all(cards) or (mode == "auto" and max(cards) >= dit + te + vae):
                 return None
@@ -10769,6 +10790,12 @@ class VideoBackend:
             check_gtt = fit_accelerator == "vulkan" and vulkan_device_is_amd(
                 native_listed_description
             )
+            shares_ram = (
+                sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False)
+                if check_gtt
+                else None
+            )
+            pageable_offload = check_gtt and vulkan_pageable_offload(binary)
             native_fit_inputs = H3NativeFitInputs(
                 base_flags = tuple(native_offload),
                 accelerator = fit_accelerator,
@@ -10782,12 +10809,11 @@ class VideoBackend:
                 te_bytes = 0 if h3_split is not None else _size(resolved[1]),
                 vae_bytes = _size(resolved[2]) + _size(resolved[3]),
                 device_name = native_device_name,
-                uma = check_gtt
-                and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
-                pageable_offload = check_gtt and vulkan_pageable_offload(binary),
+                uma = shares_ram is True,
+                pageable_offload = pageable_offload,
                 mappable = sd_cpp_args_mod.metal_maps_weights(binary)
                 if fit_accelerator == "metal"
-                else fit_accelerator == "cuda"
+                else (fit_accelerator == "cuda" or (pageable_offload and shares_ram is False))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 split = h3_split,
             )
