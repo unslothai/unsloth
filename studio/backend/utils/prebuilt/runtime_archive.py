@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import time
 import zipfile
 
 from utils import llama_runtime_profiles as profiles
@@ -252,3 +253,76 @@ def verify_reviewed_bundle(release: catalog.Release, bundle: Path, *, check = la
     if found != expected.keys():
         _invalid()
     return bundle
+
+
+def _rename_without_replacement(source: Path, target: Path):
+    """Publish an inactive filesystem candidate without replacing another path."""
+    if os.name == "nt":
+        # Windows os.rename rejects an existing destination.
+        os.rename(source, target)
+        return
+    import sys
+    if sys.platform.startswith("linux"):
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno = True)
+        renameat2 = getattr(libc, "renameat2", None)
+        if renameat2 is None:
+            raise OSError("Non-replacing runtime rename is unavailable")
+        renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        renameat2.restype = ctypes.c_int
+        # AT_FDCWD and RENAME_NOREPLACE are defined by Linux.
+        if renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+        return
+    raise OSError("Non-replacing runtime rename is unavailable")
+
+
+def promote_reviewed_candidate(release: catalog.Release, job_directory: Path, *, catalog_version: int) -> Path:
+    """Move verified staged bytes to the reserved inactive instance, under its OS lock.
+
+    No registry write, approval or probe takes place here. Recovery must reconcile
+    a known staged job and inactive candidate after interruption, never autoactivate.
+    """
+    job = Path(job_directory)
+    _staging(job)
+    root = job.parent.parent
+    with install.worker_lock(root, job.name):
+        def current():
+            _, registry, jobs = install._snapshot()
+            record = install._find(jobs, job.name)
+            if record["phase"] != "staged" or record["action"] == "rollback":
+                raise RuntimeError("Runtime install is not ready for candidate promotion")
+            if record["cancel_requested"]:
+                raise RuntimeError("Runtime install cancellation requested")
+            profiles._check_environment_pin()
+            install._target(registry, record)
+            if (record["artifact_key"] != release.key or record["catalog_version"] != catalog_version
+                or record["artifact_digest"] != catalog.release_fingerprint(release, catalog_version)):
+                raise ValueError("Runtime archive approval no longer matches catalog")
+            return record
+        record = current()
+        next_check = 0.0
+
+        def check():
+            nonlocal next_check
+            now = time.monotonic()
+            if now >= next_check:
+                if current() != record:
+                    raise RuntimeError("Runtime install state changed during candidate verification")
+                next_check = now + 0.25
+
+        bundle = verify_reviewed_bundle(release, job / "bundle", check = check)
+        instances = root / "instances"
+        instances.mkdir(mode = 0o700, exist_ok = True)
+        install._unredirected_directory(instances)
+        candidate = instances / record["candidate_id"]
+        if current() != record:
+            raise RuntimeError("Runtime install state changed during candidate verification")
+        if candidate.exists() or candidate.is_symlink():
+            raise ValueError("Runtime candidate already exists")
+        _rename_without_replacement(bundle, candidate)
+        result = verify_reviewed_bundle(release, candidate, check = check)
+        if current() != record:
+            raise RuntimeError("Runtime install state changed during candidate verification")
+        return result

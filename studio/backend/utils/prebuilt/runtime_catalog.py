@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
 from importlib.resources import files
 import json
 import re
@@ -429,3 +430,12 @@ def catalog_options(
                 "expanded_bytes": sum(item.expanded_size_bytes for item in release.artifacts),
             })
     return result
+
+
+def release_fingerprint(release: Release, catalog_version: int) -> str:
+    """Bind a reservation to the exact reviewed catalog version and artifact set."""
+    if not isinstance(release, Release) or type(catalog_version) is not int or catalog_version < 1:
+        _fail()
+    text = json.dumps({"version": catalog_version, "release": asdict(release)},
+                      sort_keys = True, separators = (",", ":"), ensure_ascii = True, allow_nan = False)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()

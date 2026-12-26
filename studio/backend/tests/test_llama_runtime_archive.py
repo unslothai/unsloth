@@ -10,6 +10,7 @@ import zipfile
 import pytest
 
 from test_llama_runtime_catalog import _manifest, _parse, _release
+from test_llama_runtime_profiles import registry_db, signed_owner
 from utils.prebuilt import runtime_install
 
 
@@ -176,3 +177,48 @@ def test_multiple_verified_archives_are_composed_without_overlap(tmp_path):
     second["files"][0]["path"] = "bin/llama-server.exe"
     with pytest.raises(ValueError, match = "catalog"):
         _parse(manifest)
+
+
+def test_candidate_promotion_is_inactive_and_never_overwrites(tmp_path, registry_db, signed_owner):
+    from utils.prebuilt.runtime_archive import extract_reviewed_release, promote_reviewed_candidate
+    from utils.prebuilt import runtime_install as jobs
+    from test_llama_runtime_install import _reserve
+    job = _stage(tmp_path)
+    release, _ = _release_for(job, _valid())
+    # The actual server derives staging names from the durable operation ID.
+    from utils.prebuilt.runtime_catalog import release_fingerprint
+    record = _reserve(artifact_key = release.key, artifact_digest = release_fingerprint(release, 1))
+    destination = job.with_name(record["job_id"])
+    job.rename(destination)
+    job = destination
+    bundle = extract_reviewed_release(release, job)
+    for phase in ("downloading", "verifying", "extracting", "staged"):
+        record = jobs.advance_job(record["job_id"], record["sequence"], phase)
+    root = job.parents[1]
+    with pytest.raises(ValueError, match = "catalog"):
+        promote_reviewed_candidate(release, job, catalog_version = 2)
+    assert bundle.exists()
+    candidate = promote_reviewed_candidate(release, job, catalog_version = 1)
+    assert candidate == root / "instances" / record["candidate_id"]
+    assert not bundle.exists()
+    assert (candidate / "bin/llama-server.exe").read_bytes() == b"test"
+    assert jobs.get_job(record["job_id"])["phase"] == "staged"
+    assert jobs.profiles.read_registry()["entries"] == {}
+    os_bundle = job / "bundle"
+    os_bundle.mkdir()
+    (os_bundle / "unreviewed").write_bytes(b"bad")
+    with pytest.raises((ValueError, FileExistsError)):
+        promote_reviewed_candidate(release, job, catalog_version = 1)
+    assert (candidate / "bin/llama-server.exe").read_bytes() == b"test"
+
+
+def test_nonreplacing_rename_preserves_even_empty_existing_candidate(tmp_path):
+    from utils.prebuilt.runtime_archive import _rename_without_replacement
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    (source / "bytes").write_bytes(b"example")
+    with pytest.raises(OSError):
+        _rename_without_replacement(source, target)
+    assert (source / "bytes").read_bytes() == b"example"
+    assert not list(target.iterdir())
