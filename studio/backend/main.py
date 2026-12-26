@@ -86,6 +86,13 @@ try:
 except Exception:
     pass
 
+# Windows: Unsloth's own 4-bit kernels answer for bitsandbytes here too (image pipelines, the checks below).
+try:
+    from utils.bnb_stand_in import install_bnb_stand_in as _install_bnb_stand_in
+    _install_bnb_stand_in()
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 
@@ -3141,6 +3148,14 @@ def _probe_slow_media_rows() -> dict[str, bool]:
         return {}
 
 
+def _probe_media_gguf_limits() -> dict[str, float]:
+    try:
+        from core.inference.mac_native_route import largest_gguf_gib
+        return largest_gguf_gib()
+    except Exception:  # noqa: BLE001 -- must never fail a status request
+        return {}
+
+
 def _probe_media_cards() -> dict[str, dict]:
     try:
         from core.inference.diffusion_device import (
@@ -3178,15 +3193,18 @@ _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
 _media_cards: dict[str, dict] = {}
+_media_gguf_limits: dict[str, float] = {}
 
 
 def _refresh_dense_quant_capability() -> bool:
     """Imports torch and torchao; never call from a route that has not already loaded them."""
     global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
+    global _media_gguf_limits
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
     _slow_media_rows = _probe_slow_media_rows()
     _media_cards = _probe_media_cards()
+    _media_gguf_limits = _probe_media_gguf_limits()
     return _dense_quant_capability
 
 
@@ -3577,6 +3595,7 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
+        "media_gguf_max_gb": dict(_media_gguf_limits),
         "quantised_streaming": _quantised_streaming(),
         "media_capabilities_pending": _media_capabilities_pending(),
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),

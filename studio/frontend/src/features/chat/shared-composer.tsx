@@ -148,6 +148,7 @@ import {
   subscribeDraft,
   writeComposerDraft,
 } from "./utils/composer-draft";
+import { useSentDraftMemoryOff } from "./hooks/use-draft-memory-off";
 import { confirmStopRunningChatsIfNeeded } from "./utils/confirm-stop-running-chats";
 import { requestLocalPromptQueueStop } from "./utils/prompt-queue-boundary";
 import {
@@ -772,6 +773,7 @@ export function SharedComposer({
     },
     [draftScope],
   );
+  useSentDraftMemoryOff(draftScope, text);
   const shortcutLabels = composerShortcutLabels(sendShortcut, isMacPlatform(), text);
   const [running, setRunning] = useState(false);
   const [comparing, setComparing] = useState(false);

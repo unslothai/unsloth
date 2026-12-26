@@ -458,3 +458,13 @@ def test_optimizer_comes_back_when_the_rollout_fails(monkeypatch):
     with pytest.raises(ValueError, match = "reward function failed"):
         _rollouts(monkeypatch, generate)
     assert all(p.grad is not None for p in seen[0].parameters())
+
+
+def test_cache_parking_respects_the_transfer_budget(monkeypatch):
+    def generate(make_room, size, model):
+        return make_room(1, max_bytes = size - 1), make_room(1, max_bytes = size)
+
+    results, trainer, cuda = _rollouts(monkeypatch, generate, count = 2)
+    assert results == [(False, True)] * 2
+    assert trainer._unsloth_park_count == 2
+    assert cuda.calls == ["synchronize", "empty_cache", "demote"] * 2

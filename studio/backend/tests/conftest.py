@@ -259,6 +259,13 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_silent_hub_left_by_another_test(monkeypatch):
+    module = sys.modules.get("utils.models.model_config")
+    if module is not None and hasattr(module, "_hub_silent_since"):
+        monkeypatch.setattr(module, "_hub_silent_since", {})
+
+
+@pytest.fixture(autouse = True)
 def _no_preview_owner_left_by_another_test(monkeypatch):
     module = sys.modules.get("routes.inference")
     if module is not None and hasattr(module, "_preview_resident_ident"):

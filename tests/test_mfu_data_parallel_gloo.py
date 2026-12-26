@@ -3,6 +3,7 @@
 
 import multiprocessing
 import os
+import types
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
@@ -43,7 +44,7 @@ def _window(
         calls.append(None)
         return 0.0 if len(calls) == 1 else ELAPSED[rank]
 
-    mfu.time.perf_counter = clock
+    mfu.time = types.SimpleNamespace(perf_counter = clock)
     callback = mfu.UnslothMFUCallback(peak_tflops = peak, gradient_checkpointing = False)
     model = _model().train()
     if mark:
