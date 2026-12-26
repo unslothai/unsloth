@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""accelerate FSDP2 + Unsloth generate(): the fast decode reads weights directly (inference RMSNorm,
-fast linear), outside FSDP's per-module hooks, so under accelerate's FSDP2 the final norm reached
-`fast_rms_layernorm_inference` as a DTensor shard ("aten.mul_.Tensor got mixed torch.Tensor and
-DTensor") and GRPO without vLLM crashed at its first rollout.
-
-`fsdp2_full_params_for_generate` gathers every unit of the prepared root for one generate() and keeps
-them gathered across block forwards (whose post-forward would reshard them before the next decode
-step reads them), then reshards. Two gloo ranks on CPU, a real fully_shard tree."""
+"""The fast decode reads weights outside FSDP's per-module hooks, so they must be gathered."""
 
 import importlib.util
 import os
@@ -155,11 +148,9 @@ def test_generate_gathers_every_fsdp2_unit_and_reshards_after(tmp_path):
         path = Path(f"{out}.{rank}")
         assert path.exists(), f"rank {rank} wrote nothing:\n{logs[rank][-4000:]}"
         r = __import__("json").loads(path.read_text())
-        # Without the gather the direct reads see shards: the reported crash.
         assert r["without"] != "ok", r
         assert r["with"] == "ok", r
         assert r["gathered"] is True and r["inside_dtensor"] is False, r
         assert r["max_err"] < 1e-5, r
-        # Resharded on exit; a module outside any prepared root is left alone.
         assert r["after_dtensor"] is True and r["unrelated"] is False, r
         assert r["root_forward"] == "ok", r

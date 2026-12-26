@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installs whisper-server from unslothai/whisper.cpp into <UNSLOTH_HOME>/whisper.cpp/build/bin,
-never a system copy; assets missing from whisper-prebuilt-sha256.json fail closed; re-runs that
-log already matches return 0; failed lookup with intact install returns 0 (setup scripts grep
-both logs)."""
+"""Installs whisper-server; setup scripts grep its logs."""
 
 from __future__ import annotations
 
@@ -97,15 +94,15 @@ MANIFEST_ASSET_NAME = "whisper-prebuilt-manifest.json"
 SHA256_ASSET_NAME = "whisper-prebuilt-sha256.json"
 
 METADATA_FILENAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
+RELEASE_TAG_ENV = "UNSLOTH_WHISPER_RELEASE_TAG"
 
-# Only "cpu" can match a fat artifact (the pinned escape hatch).
+# Only "cpu" can match a fat artifact.
 SUPPORTED_BACKENDS = ("cpu", "cuda", "metal", "vulkan", "rocm")
 
 FALLBACK_BACKEND = "cpu"
 
 SLIM_ELIGIBLE_BACKENDS = ("cpu", "cuda", "metal", "rocm", "vulkan")
 
-# ggml backend module the llama bin dir must provide per accelerator.
 SLIM_BACKEND_MODULE_GLOBS = {
     "cpu": {
         "linux": "libggml-cpu*.so*",
@@ -145,13 +142,12 @@ MAX_FAILED_MANIFEST_FETCHES = 3
 _RUN_STAGED_PREBUILT_VALIDATION = False
 
 
-# ── Host detection (probes shared with install_llama_prebuilt) ──
 @dataclass(frozen = True)
 class HostInfo:
     system: str
     machine: str
     whisper_os: str
-    whisper_arch: str  # asset token: x64 | arm64
+    whisper_arch: str
     archive_ext: str
     is_windows: bool
     is_macos: bool
@@ -164,8 +160,6 @@ class HostInfo:
 
 
 def host_from_llama(base: Any) -> HostInfo:
-    """Map install_llama_prebuilt's detected host onto the whisper asset tokens.
-    Raises PrebuiltFallback on an unsupported OS/arch."""
     system = base.system
     machine = base.machine.lower()
     if system == "Linux":
@@ -211,7 +205,6 @@ def apply_host_overrides(
     rocm_gfx: str | None = None,
     force_cpu: bool = False,
 ) -> HostInfo:
-    """Apply CLI overrides (setup forwards hardware hints) onto a detected host."""
     if force_cpu:
         return replace(
             host,
@@ -231,11 +224,9 @@ def apply_host_overrides(
 
 
 def host_platform_tokens(host: HostInfo) -> tuple[str, str]:
-    """Canonical (os, arch) asset tokens the core uses for matching/reporting."""
     return host.whisper_os, host.whisper_arch
 
 
-# ── Backend selection ──
 def auto_detect_backend(host: HostInfo) -> str:
     return core.auto_detect_backend(_OPS, host)
 
@@ -244,19 +235,12 @@ def resolve_backend(host: HostInfo, requested: str | None, *, cpu_fallback: bool
     return core.resolve_backend(_OPS, host, requested, cpu_fallback = cpu_fallback)
 
 
-# ── Asset naming (pure, unit tested) ──
 def whisper_asset_name(release_tag: str, host: HostInfo, accel: str) -> str:
-    """e.g. whisper-v1.9.1-unsloth.1-linux-x64-cpu.tar.gz.
-
-    `accel` is the asset-filename accelerator token (cpu, metal, cuda12, ...),
-    finer-grained than the coarse backend. An install's authoritative asset name
-    comes from the release manifest; this constructor is for defaults/diagnostics.
-    """
+    """`accel` is the filename token (e.g. cuda12), finer-grained than the backend."""
     tag = release_tag if release_tag.startswith("v") else f"v{release_tag}"
     return f"whisper-{tag}-{host.whisper_os}-{host.whisper_arch}-{accel}{host.archive_ext}"
 
 
-# ── Manifest (release-side artifact catalogue; generic parser in the core) ──
 def validate_schema_version(payload: dict[str, Any], *, label: str) -> None:
     core.validate_schema_version(
         payload, label = label, schema_version = SCHEMA_VERSION, error = PrebuiltFallback
@@ -287,14 +271,8 @@ def artifacts_for_host(
     return _artifacts_for_host(manifest, host, backend)
 
 
-# ── Slim selection (paired with the installed llama.cpp ggml runtime) ──
 def _llama_ggml_commit(tag: str) -> str | None:
-    """The "-mix-" suffix of a fork tag "b<upstream_build>-mix-<suffix>".
-
-    Despite the name this is NOT a ggml commit: it hashes the pinned PR set and
-    stays constant while the base tag, and ggml with it, moves (one value covered
-    b9909..b10001, whose ggml trees differ). Fallback for releases predating
-    ggml_tree."""
+    """The "-mix-" suffix is NOT a ggml commit: it can stay constant while ggml changes."""
     marker = "-mix-"
     idx = tag.rfind(marker)
     end = idx + len(marker)
@@ -305,8 +283,7 @@ _PUBLISHED_LLAMA_MANIFEST_CACHE: dict[tuple[str, str], "dict[str, Any] | None"] 
 
 
 def _published_llama_manifest(tag: Any, repo: Any = None) -> "dict[str, Any] | None":
-    """A llama.cpp release's published manifest, fetched once with no retries, since an
-    unreachable host would stall every tag; failures return None so callers fall back."""
+    """Fetched without retries, since an unreachable host would stall every tag."""
     if not isinstance(tag, str) or not tag:
         return None
     if not (isinstance(repo, str) and repo):
@@ -328,15 +305,12 @@ def _published_llama_manifest(tag: Any, repo: Any = None) -> "dict[str, Any] | N
 
 
 def published_llama_ggml_tree(tag: Any, repo: Any = None) -> str | None:
-    """Reads the ggml tree from the published release manifest, not the -mix- suffix; None when
-    the manifest is unreadable, so the caller falls back rather than refusing a valid install."""
     manifest = _published_llama_manifest(tag, repo)
     candidate = manifest.get("ggml_tree") if manifest is not None else None
     return candidate if isinstance(candidate, str) and candidate else None
 
 
 def _published_llama_generated_at(tag: Any) -> "datetime | None":
-    """When the fork built *tag*'s release (its manifest's generated_at_utc), or None."""
     manifest = _published_llama_manifest(tag)
     stamp = manifest.get("generated_at_utc") if manifest is not None else None
     if not isinstance(stamp, str) or not stamp:
@@ -349,7 +323,7 @@ def _published_llama_generated_at(tag: Any) -> "datetime | None":
 
 
 def installed_llama_tree_repo() -> str | None:
-    """Repo that published the installed llama binaries, or None; a fork tree is never inferred."""
+    """Publishing repo of the installed llama binaries, or None; a fork tree is never inferred."""
     metadata = llama.load_prebuilt_metadata(llama.default_managed_llama_dir())
     if metadata is None:
         return None
@@ -370,20 +344,11 @@ def llama_runtime_pairs(
     required_ggml_tree: Any = None,
     installed_repo: Any = None,
 ) -> bool:
-    """Whether an installed llama tag can back a slim bundle needing required_tag.
-    An exact tag always pairs; otherwise the ggml tree ids decide, since they
-    change exactly when ggml does. The "-mix-" suffix does not track ggml at all
-    (see _llama_ggml_commit) and is only used when either tree is missing.
-    requires_ggml_sonames stays the per-file ABI gate.
-
-    installed_repo is the repo that published the installed runtime (from
-    installed_llama_tree_repo()); without it the installed tag's tree is not
-    inferred, since only the caller knows the binaries came from that release."""
+    """Exact tags pair; else ggml tree ids decide ("-mix-" if one is missing). Inferring ours needs installed_repo."""
     if not isinstance(required_tag, str):
         return False
     if installed_tag == required_tag:
         return True
-    # Pre-ggml_tree install: read the tree from that tag's published release.
     if not (isinstance(installed_ggml_tree, str) and installed_ggml_tree):
         if isinstance(installed_repo, str) and installed_repo:
             installed_ggml_tree = published_llama_ggml_tree(installed_tag, installed_repo)
@@ -396,10 +361,7 @@ def llama_runtime_pairs(
 
 
 def _ships_gpu_ggml_module(llama_bin_dir: Path, os_key: str) -> bool:
-    """Whether a paired llama runtime carries a GPU ggml backend module.
-    Only the cpu bundle links ggml against libomp, and bundle_profile cannot tell
-    the two apart: it is absent on both the published rocm artifacts and every
-    upstream-sourced install, so the files on disk decide."""
+    """Only the cpu bundle links libomp; metadata can't tell CPU from GPU bundles, so the files on disk decide."""
     for backend, per_os in SLIM_BACKEND_MODULE_GLOBS.items():
         glob = per_os.get(os_key)
         # is_file(): a versioned alias counts, a directory or dangling link does not.
@@ -409,18 +371,17 @@ def _ships_gpu_ggml_module(llama_bin_dir: Path, os_key: str) -> bool:
 
 
 def _ships_windows_gpu_ggml_module(llama_bin_dir: Path) -> bool:
-    """Windows spelling of _ships_gpu_ggml_module; kept for call-site clarity."""
     return _ships_gpu_ggml_module(llama_bin_dir, "windows")
 
 
 def _is_linux_libomp_soname(name: str) -> bool:
-    """Bundled LLVM libomp only, not host libgomp; a prefix match would sweep up libomptarget."""
+    """Bundled LLVM libomp only; a prefix match would sweep up libomptarget."""
     lowered = name.lower()
     return lowered == "libomp.so" or lowered.startswith("libomp.so.")
 
 
 def _ggml_stack_imports_libomp(llama_bin_dir: Path, backend: str) -> bool | None:
-    """Whether ggml libs or the late-dlopen'd backend import libomp; None if any could not be inspected."""
+    """None means some library could not be inspected."""
     patterns = ["libggml-base.so*", "libggml.so*"]
     module_glob = SLIM_BACKEND_MODULE_GLOBS.get(backend, {}).get("linux")
     if module_glob:
@@ -445,7 +406,6 @@ def _ggml_stack_imports_libomp(llama_bin_dir: Path, backend: str) -> bool | None
 def slim_pairing_for_artifact(
     artifact: dict[str, Any], host: HostInfo, backend: str
 ) -> tuple[Path, str] | None:
-    """Returns (llama bin dir, release tag) if the installed runtime can back this artifact; else None."""
     asset = artifact.get("asset")
     runtime = installed_llama_runtime()
     if runtime is None:
@@ -503,8 +463,6 @@ def slim_pairing_for_artifact(
 def select_slim_artifact(
     manifest: dict[str, Any], host: HostInfo, backend: str
 ) -> dict[str, Any] | None:
-    """Paired slim artifact or None; slim assets skip fat matching; unpaired slim candidates are
-    logged, so setup reports prebuilt unavailable and dictation stays on Transformers STT."""
     if backend not in SLIM_ELIGIBLE_BACKENDS:
         return None
     os_token, arch_token = host_platform_tokens(host)
@@ -529,7 +487,7 @@ def select_slim_artifact(
 def select_artifact(
     manifest: dict[str, Any], host: HostInfo, backend: str
 ) -> dict[str, Any] | None:
-    """Slim-only, except a pinned pre-slim release's fat CPU bundle, reached via the CPU fallback retry."""
+    """Slim only, except a pinned pre-slim release's fat CPU bundle, reached via the CPU fallback retry."""
     slim = select_slim_artifact(manifest, host, backend)
     if slim is not None:
         return slim
@@ -561,9 +519,7 @@ def _llama_build(tag: Any) -> int | None:
 
 
 def _installed_llama_is_ahead(manifest: dict[str, Any], host: HostInfo) -> bool:
-    """Whether every slim bundle this host can run needs an older llama.cpp than the installed one:
-    an older build, or an earlier-published re-mix of the same build (b13075-mix-e7321a7 before
-    b13075-mix-55ce265); a same-build pair without both manifest timestamps is not older."""
+    """A same-build pair without both manifest timestamps is not older."""
     os_token, arch_token = host_platform_tokens(host)
     required = [
         artifact.get("requires_llama_tag")
@@ -600,8 +556,7 @@ def _installed_llama_is_ahead(manifest: dict[str, Any], host: HostInfo) -> bool:
 
 
 def _slim_release_incompatibility(manifest: dict[str, Any], host: HostInfo) -> str | None:
-    """Explains only a valid slim release this runtime cannot pair; missing files, bad manifests,
-    checksum failures and unsupported platforms must never count as kept-existing success."""
+    """Explains only a valid slim release that can't pair; other failures must never count as kept-existing success."""
     os_token, arch_token = host_platform_tokens(host)
     candidates = [
         artifact
@@ -660,7 +615,6 @@ def select_artifact_with_fallback(
     return select_artifact_with_cpu_fallback(manifest, host, backend)
 
 
-# ── Release checksum index (trust anchor: the release's own sha256 asset) ──
 def parse_release_checksums(repo: str, release_tag: str, payload: Any) -> dict[str, str]:
     return core.parse_release_checksums(_OPS, repo, release_tag, payload)
 
@@ -678,7 +632,7 @@ def expected_sha256_for(
     return core.expected_sha256_for(_OPS, checksums, asset_name, manifest_sha256 = manifest_sha256)
 
 
-# ── Verified download (retries once on checksum mismatch) ──
+# Retries once on checksum mismatch.
 def download_file_verified(
     url: str, destination: Path, *, expected_sha256: str, label: str
 ) -> None:
@@ -687,7 +641,6 @@ def download_file_verified(
     )
 
 
-# ── GitHub release resolution ──
 def github_release(repo: str, tag: str) -> dict[str, Any]:
     return core.github_release(_OPS, repo, tag, error = PrebuiltFallback)
 
@@ -700,7 +653,6 @@ def asset_download_url(bundle: ReleaseBundle, asset_name: str) -> str:
     return core.asset_download_url(_OPS, bundle, asset_name)
 
 
-# ── Download-host fast path (resolve + fetch the JSON assets with no GitHub API) ──
 def _download_host_latest_release_tag(repo: str) -> str | None:
     return core.download_host_latest_release_tag(_OPS, repo)
 
@@ -710,17 +662,7 @@ def _download_host_json(url: str) -> Any:
 
 
 def _download_host_json_once(url: str) -> Any:
-    """One attempt, for a probe whose failure path is a cheap fallback.
-
-    A refused or blackholed host is a retryable URLError, so the default policy
-    would spend four attempts with backoff per tag before returning the answer
-    the caller already has a fallback for.
-
-    Only the ATTEMPT count is overridden. ``download_bytes`` falls back to
-    ``auth_headers(url)`` when headers are absent, so passing a bare User-Agent
-    silently dropped auth: a private published repo 404s and the caller drops to
-    the "-mix-" suffix compare this exists to replace, and an anonymous
-    huggingface.co fetch shares the per-IP limit that 429s CI fleets."""
+    """One attempt; keeps auth_headers, else private repos 404 and anonymous fetches get rate-limited."""
     data = download_bytes(url, timeout = 30, attempts = 1, headers = auth_headers(url))
     return json.loads(data.decode("utf-8"))
 
@@ -731,21 +673,17 @@ def _resolve_release_via_download_host(
     return core.resolve_release_via_download_host(_OPS, repo, published_release_tag)
 
 
-# ── Archive extraction (core's guarded extractor + tar exec-bit restore) ──
 def extract_archive(archive_path: Path, destination: Path) -> None:
-    """Shared guarded extraction, then restore tar exec bits (the extractor writes
-    plain files; whisper-server must stay executable)."""
+    """Restores tar exec bits: the extractor writes plain files."""
     core.extract_archive(archive_path, destination)
     core.restore_tar_exec_bits(archive_path, destination)
 
 
-# ── Install layout ──
 def server_binary_name(host: HostInfo) -> str:
     return "whisper-server.exe" if host.is_windows else "whisper-server"
 
 
 def runtime_bin_dir(install_dir: Path, host: HostInfo) -> Path:
-    """Canonical directory holding whisper-server + its co-located libs."""
     if host.is_windows:
         return install_dir / "build" / "bin" / "Release"
     return install_dir / "build" / "bin"
@@ -768,8 +706,7 @@ def locate_server_in_tree(root: Path, host: HostInfo) -> Path:
 
 
 def _assemble_install_tree(bundle_root: Path, staged_root: Path, host: HostInfo) -> Path:
-    """Lay out staged_root as a full install in build/bin: co-locate everything beside the server
-    (shared libs, backend kernel subdirs, license) so RUNPATH=$ORIGIN resolves its libs."""
+    """Everything sits beside the server so RUNPATH=$ORIGIN resolves its libs."""
     bin_dir = runtime_bin_dir(staged_root, host)
     bin_dir.mkdir(parents = True, exist_ok = True)
     for entry in sorted(bundle_root.iterdir()):
@@ -793,7 +730,6 @@ def assemble_install_tree(bundle_root: Path, staged_root: Path, host: HostInfo) 
 
 
 def _validate_staged_server(staged_root: Path, host: HostInfo) -> None:
-    """Optional pre-activate smoke test. Gated off by default (see the switch)."""
     if not _RUN_STAGED_PREBUILT_VALIDATION:
         return
     server = whisper_server_path(staged_root, host)
@@ -824,9 +760,7 @@ def validate_staged_server(staged_root: Path, host: HostInfo) -> None:
     _validate_staged_server(staged_root, host)
 
 
-# ── Slim install wiring (llama ggml runtime into the whisper bin dir) ──
 def _elf_needed(path: Path) -> set[str] | None:
-    """Read ELF DT_NEEDED names when a standard inspection tool is available."""
     commands = (("readelf", "-d"), ("objdump", "-p"))
     for command in commands:
         try:
@@ -918,8 +852,7 @@ def link_ggml_runtime(
     *,
     backend: str | None = None,
 ) -> list[str]:
-    """Hardlink (not symlink) llama ggml libs so the paired build survives llama's dir swap; copy
-    only if unsupported or cross-device; re-run to track pairing; returns sorted names."""
+    """Hardlink llama ggml libs, copying if that fails; re-run to keep the pairing tracked."""
     sources = _runtime_library_sources(llama_bin_dir, backend)
     if not any(source.name.startswith(("libggml", "ggml")) for source in sources):
         raise PrebuiltFallback(
@@ -927,7 +860,7 @@ def link_ggml_runtime(
         )
     whisper_bin_dir.mkdir(parents = True, exist_ok = True)
     for source in sources:
-        # Hardlink to the resolved inode so links survive llama's dir swap.
+        # Hardlink the resolved inode so links survive llama's dir swap.
         _link_or_copy(source, whisper_bin_dir / source.name)
     return [source.name for source in sources]
 
@@ -960,8 +893,6 @@ def link_runtime_directories(
 
 
 def prepare_runtime_payload(staged_root: Path, host: HostInfo, selection: Any) -> Any:
-    """Slim installs link the paired llama ggml runtime into the staged bin dir before validation
-    and the returned selection records the wired filenames; fat installs return None."""
     if getattr(selection, "install_kind", None) != "slim" or not selection.linked_from:
         return None
     source = Path(selection.linked_from)
@@ -982,7 +913,6 @@ def prepare_runtime_payload(staged_root: Path, host: HostInfo, selection: Any) -
     )
 
 
-# ── Metadata / marker ──
 def metadata_path(install_dir: Path) -> Path:
     return install_dir / METADATA_FILENAME
 
@@ -993,7 +923,6 @@ _RUNTIME_RECORD_SERVER_NAMES = ("whisper-server", "whisper-server.exe")
 
 
 def _stat_record(path: Path) -> "dict[str, Any] | None":
-    """size + mtime_ns for one regular file, or None when it is neither."""
     try:
         if not path.is_file():
             return None
@@ -1008,34 +937,7 @@ def _runtime_file_records(
     linked_libraries: "Iterable[str] | None" = None,
     linked_runtime_directories: "Iterable[str] | None" = None,
 ) -> "dict[str, dict[str, Any]]":
-    """What the installed payload is made of, in a form a later run can re-check without
-    running it.
-
-    The same two tiers as the llama installer's runtime_file_records, because the two
-    halves of a whisper install fail differently:
-
-      * whisper-server gets size + sha256. Its bytes decide whether dictation works at
-        all, and every reuse path keeps an install without ever starting it, so the
-        digest is what stands in for "it launched once". One small binary is ~10 ms.
-      * the ggml libraries a slim bundle hardlinks get size + mtime_ns, stat only.
-        installed_tree_is_intact checks those for EXISTENCE by name, so a
-        libggml-base.so truncated by a full disk or an interrupted extract passes it --
-        and on a CUDA or ROCm pairing those libraries are most of the bytes. A size
-        comparison catches that for the price of a stat; hashing hundreds of MB of
-        kernels on every update would not be worth it.
-
-      * the ROCm kernel catalogs a slim bundle links get size + mtime_ns, recursively.
-        installed_tree_is_intact asks only that each of those directories hold ANY file
-        (`rglob("*")`), so a rocblas/ that lost or truncated one TensileLibrary blob and
-        kept the rest satisfied it, and the keep-existing path then reported an install
-        whose catalog no longer loads. Stat only, for the same reason as the libraries:
-        rocblas is hundreds of MB and this runs on every update.
-
-    *linked_libraries* and *linked_runtime_directories* come from the slim selection being
-    installed (or from the marker being backfilled); without them only the binary tier is
-    recorded, which is what a fat bundle -- and a caller with no wiring in hand -- can
-    honestly say.
-    """
+    """Server gets size+sha256; linked libs and ROCm catalogs stat only, to avoid hashing hundreds of MB."""
     records: dict[str, dict[str, Any]] = {}
     for parts in _RUNTIME_RECORD_BIN_DIRS:
         bin_dir = install_dir.joinpath(*parts)
@@ -1075,7 +977,6 @@ def _runtime_file_records(
 
 
 def runtime_file_records(install_dir: Path, selection: Any) -> "dict[str, dict[str, Any]]":
-    """Hook for write_prebuilt_metadata; slim bundles list wired ggml hardlinks in the marker."""
     is_slim = getattr(selection, "install_kind", None) == "slim"
     linked = selection.linked_libraries if is_slim else None
     runtime_dirs = getattr(selection, "linked_runtime_directories", None) if is_slim else None
@@ -1083,28 +984,7 @@ def runtime_file_records(install_dir: Path, selection: Any) -> "dict[str, dict[s
 
 
 def _runtime_files_match(install_dir: Path, marker: "dict[str, Any]") -> bool:
-    """Whether every recorded payload file is still the file that was installed.
-
-    Sizes for everything, digests for the server that carries one (see
-    _runtime_file_records for why the split). Copied from the llama installer's
-    _runtime_files_match, including both of its deliberate choices:
-
-      * mtime_ns is recorded but deliberately NOT compared. A restore from backup, an
-        rsync or a container layer rewrites it without changing a byte, and the answer
-        to a mismatch here is a 200-400 MB re-download.
-      * it FAILS CLOSED on a record that is present but not a non-empty mapping of
-        mappings. This is the evidence that replaces actually starting whisper-server,
-        so a record that cannot be read is not proof of anything.
-
-    The one divergence from llama is where "absent" is decided, and backwards
-    compatibility forces it: every whisper marker already on a user's disk predates this
-    key, and rejecting those would re-download an install that is perfectly fine. So an
-    ABSENT record is accepted here and backfilled once, under the install lock, by
-    settle_kept_install -> _backfill_runtime_file_records. It is
-    _existing_install_is_intact -- the no-network fast path, which keeps an install
-    having looked at no bytes at all -- that demands the key and takes the full path once
-    without it, exactly as it already does for paired_llama_ggml_tree.
-    """
+    """mtime_ns is not compared; an absent record passes (old markers), a malformed one fails closed."""
     if "runtime_files" not in marker:
         return True
     recorded = marker.get("runtime_files")
@@ -1192,14 +1072,12 @@ def load_prebuilt_metadata(install_dir: Path) -> dict[str, Any] | None:
 def existing_install_matches(
     install_dir: Path, host: HostInfo, selection: InstallSelection
 ) -> bool:
-    """Needs an executable server and wired slim ggml libs; a moved llama dir breaks dictation."""
     if not core.existing_install_matches(_OPS, install_dir, host, selection):
         return False
     return installed_tree_is_intact(install_dir, host)
 
 
 def kept_install_needs_settling(install_dir: Path) -> bool:
-    """Needs settling: marker has no payload record, or a slim marker lacks a pairing half."""
     marker = load_prebuilt_metadata(install_dir)
     if not marker:
         return False
@@ -1215,19 +1093,12 @@ def kept_install_needs_settling(install_dir: Path) -> bool:
 
 
 def settle_kept_install(install_dir: Path) -> None:
-    """core.install_selected_prebuilt's hook for a kept install, called under the lock.
-
-    The backfill is a read-modify-write of the marker. Done from existing_install_matches
-    it ran once BEFORE the lock, where another installer swapping in a new release
-    between the read and the replace would have had its fresh marker overwritten with
-    the old release's fields plus the backfilled tree.
-    """
+    """Call under the install lock: backfill rewrites the marker and could clobber another installer's."""
     _backfill_slim_pairing_record(install_dir)
     _backfill_runtime_file_records(install_dir)
 
 
 def _backfill_runtime_file_records(install_dir: Path) -> None:
-    """Backfills runtime_files on old markers from disk; never downloads, overwrites or raises."""
     marker = load_prebuilt_metadata(install_dir)
     if not marker or marker.get("runtime_files"):
         return
@@ -1248,20 +1119,7 @@ def _backfill_runtime_file_records(install_dir: Path) -> None:
 
 
 def _wiring_matches_live_llama(install_dir: Path, marker: dict) -> bool:
-    """Whether this install's wired libraries ARE the live llama runtime's, right now.
-
-    Recording a pairing the wiring has not been checked against is how a FALSE one gets
-    written: the backfill reads whichever llama marker is live at that moment, and a llama
-    that was replaced before the first migration -- or by another installer holding its own
-    per-directory lock during this one -- leaves whisper hardlinked to the previous libraries
-    while the marker claims the new identity. The next fast check then believes it.
-
-    _link_or_copy hardlinks, so a shared (st_dev, st_ino) PROVES the two names are one file.
-    It falls back to shutil.copy2 across filesystems, where the inodes legitimately differ, so
-    an inode mismatch is not evidence of staleness on its own and the bytes are compared
-    instead. Unverifiable answers False: recording nothing costs the fast path, recording a
-    guess costs the install.
-    """
+    """Inodes differ after the copy fallback, so compare bytes then; unverifiable answers False."""
     linked = marker.get("linked_libraries")
     linked_from = marker.get("linked_from")
     if not isinstance(linked, list) or not linked or not isinstance(linked_from, str):
@@ -1290,26 +1148,7 @@ def _wiring_matches_live_llama(install_dir: Path, marker: dict) -> bool:
 
 
 def _backfill_slim_pairing_record(install_dir: Path) -> None:
-    """Record the paired llama runtime on a slim marker written before those keys existed.
-
-    existing_install_current_without_plan refuses a slim install whose marker cannot say
-    which llama runtime it hardlinks, so without this an install made before this PR
-    would fetch the release, its manifest and its checksum index on EVERY update rather
-    than once. This is the only place that re-examines a slim install without
-    reinstalling it, and it runs only after the fingerprint and the wiring have just been
-    confirmed, so what it writes describes a pairing it verified.
-
-    Backfilled rather than re-wired on purpose. An older marker records nothing about which
-    gfx bundle it was paired against, so a swap that already happened cannot be detected
-    from it at all, and reinstalling every such install to find out would re-download the
-    bundle for every existing user to answer a question about a swap that almost never
-    happened. Recording the current pairing makes the NEXT one detectable, which is the
-    same trade paired_llama_ggml_tree already makes.
-
-    Added, never corrected: a marker that already names a pairing was written by a run that
-    installed against it. Never raises -- the install is already valid, and a read-only
-    marker must not fail setup over a metadata refresh.
-    """
+    """Add missing pairing keys to old slim markers; never overwrite existing ones or raise."""
     marker = load_prebuilt_metadata(install_dir)
     if not marker or marker.get("install_kind") != "slim":
         return
@@ -1340,13 +1179,7 @@ def _backfill_slim_pairing_record(install_dir: Path) -> None:
 
 
 def installed_tree_is_intact(install_dir: Path, host: HostInfo) -> bool:
-    """The on-disk half of existing_install_matches, without the fingerprint.
-
-    Split out so existing_install_current_without_plan -- which runs before anything is
-    resolved and so has no selection to fingerprint against -- makes exactly the same
-    demands of the tree. Two copies of these rules is how a fast path comes to accept an
-    install the slow path repairs.
-    """
+    """Shared with existing_install_current_without_plan so the fast path demands the same of the tree."""
     server = installed_server_path(install_dir, host)
     try:
         if not server.is_file() or server.stat().st_size == 0:
@@ -1419,7 +1252,6 @@ def installed_tree_is_intact(install_dir: Path, host: HostInfo) -> bool:
     return _runtime_files_match(install_dir, marker)
 
 
-# ── Orchestration ──
 def resolve_newest_release_tag(repo: str) -> str:
     return core.resolve_newest_release_tag(_OPS, repo)
 
@@ -1472,7 +1304,6 @@ def _bundle_matches_whisper_tag(bundle: ReleaseBundle, whisper_tag: str) -> bool
 
 
 def _published_release_tags(repo: str) -> list[str]:
-    """Published release tags in newest-first order for compatibility search."""
     payload = fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=100")
     if not isinstance(payload, list):
         raise PrebuiltFallback(f"unexpected releases payload for {repo}")
@@ -1490,7 +1321,6 @@ def _published_release_tags(repo: str) -> list[str]:
 
 
 def _fetch_release_candidate(repo: str, release_tag: str) -> ReleaseBundle:
-    """Fetch one candidate manifest by its deterministic download-host URL."""
     manifest_url = release_asset_download_url(repo, release_tag, MANIFEST_ASSET_NAME)
     try:
         payload = _download_host_json(manifest_url)
@@ -1555,12 +1385,7 @@ def _release_plan_for_host(
     requested_backend: str,
     verify_checksums: bool = True,
 ) -> WhisperReleasePlan:
-    """Select the requested or newest host-compatible published release.
-
-    Explicit published release pins never walk. An upstream ``whisper_tag``
-    searches published manifests for that exact upstream version. An unpinned
-    install may walk to older releases; checksum and archive failures never do.
-    """
+    """Explicit release pins never walk back; checksum and archive failures never walk to older releases."""
     requested_specific_tag = whisper_tag.strip().lower() not in ("", "latest")
     first_bundle: ReleaseBundle | None = None
     first_error: PrebuiltFallback | None = None
@@ -1626,7 +1451,7 @@ def _release_plan_for_host(
         try:
             bundle = _fetch_release_candidate(published_repo, release_tag)
         except PrebuiltFallback as exc:
-            # A 404 or bad manifest is about one release and breaks the streak; only a retryable URL error counts.
+            # A 404 or bad manifest resets the streak; only retryable URL errors count.
             cause = exc.__cause__
             retryable = isinstance(cause, Exception) and core.is_retryable_url_error(cause)
             failed_fetches = failed_fetches + 1 if retryable else 0
@@ -1717,23 +1542,12 @@ def plan_selection(
 
 
 def installed_paired_runtime_tree() -> str | None:
-    """The ggml tree of the llama runtime a slim bundle would hardlink right now.
-
-    Read from the live llama marker, so prebuilt_core can record it beside
-    paired_llama_tag without knowing anything about llama.cpp.
-    """
     tree = installed_llama_ggml_tree()
     return tree if isinstance(tree, str) and tree else None
 
 
 def installed_paired_runtime_id(install_dir: "Path | None" = None) -> str | None:
-    """Which llama INSTALL the hardlinks point into, not which source tree built it.
-
-    ggml_tree cannot answer this: llama publishes a per-gfx ROCm bundle per release, so
-    re-selecting for another gfx target swaps the asset while the tree id stays put. Its
-    install_fingerprint covers asset, asset_sha256 and runtime_sha256, so it moves whenever
-    the bytes behind the hardlinks are superseded.
-    """
+    """Identifies the llama install, not source tree: a per-gfx ROCm reselection keeps the tree id."""
     root = install_dir if install_dir is not None else llama.default_managed_llama_dir()
     metadata = llama.load_prebuilt_metadata(root)
     if not metadata:
@@ -1745,19 +1559,7 @@ def installed_paired_runtime_id(install_dir: "Path | None" = None) -> str | None
 def _existing_install_is_intact(
     install_dir: Path, host: HostInfo, *, published_repo: str, requested_backend: str
 ) -> dict[str, Any] | None:
-    """The marker of a whisper.cpp install worth keeping, or None if there is none.
-
-    Everything existing_install_current_without_plan can establish WITHOUT asking which
-    release is newest: that a previous run of this installer finished and wrote the
-    marker, that it wrote it for this repo and this backend, that a slim install still
-    hardlinks the llama ggml tree it was wired against, and that the tree on disk is the
-    shape the marker describes.
-
-    Split out because install_prebuilt's failed-lookup path has to make exactly these
-    demands and no others -- it runs precisely when "is there a newer release" is the one
-    question nothing can answer -- and a second copy of the remaining rules is how a keep
-    path comes to hold an install the install path would have repaired.
-    """
+    """The marker of a whisper.cpp install worth keeping, judged without asking which release is newest."""
     marker = load_prebuilt_metadata(install_dir)
     if not marker:
         return None
@@ -1816,11 +1618,6 @@ _PACKAGING_SUFFIX = "-unsloth."
 def _api_newest_release_tag_for_upstream(
     repo: str, whisper_tag: str, recorded_release: str
 ) -> "str | None":
-    """The newest published release packaging *whisper_tag* (v1.9.2-unsloth.17, .18, ...).
-
-    The release the marker records is known to package it, so it is a candidate too;
-    the newest of them is what _release_plan_for_host would take.
-    """
     wanted = _normalized_upstream_tag(whisper_tag)
     try:
         releases = llama.github_releases(
@@ -1854,20 +1651,7 @@ def existing_install_current_without_plan(
     published_release_tag: str | None,
     requested_backend: str,
 ) -> bool:
-    """Whether the whisper.cpp install on disk is already the one this run would make.
-
-    Runs BEFORE _release_plan_for_host, which fetches the release, its manifest and its
-    checksum index on every update to conclude that nothing moved. Every check is on-disk
-    evidence or a tag comparison; the one network call is the same HEAD the llama
-    pre-check makes, and only when the requested tag is "latest".
-
-    The slim pairing is what makes this component's version of the check different: a
-    slim whisper bundle hardlinks the llama runtime's ggml libraries, so a llama install
-    that moved underneath it invalidates a whisper install whose own release did not.
-    That half is _existing_install_is_intact, and it runs FIRST, for the reason llama's
-    pre-check orders its own probes that way: a box whose install is damaged should not
-    pay a network round trip to learn it must reinstall anyway.
-    """
+    """Whether the whisper.cpp install on disk is current; checks disk before any network call."""
     if llama.prebuilt_full_check_requested():
         return False
     marker = _existing_install_is_intact(
@@ -1958,8 +1742,7 @@ def install_prebuilt(
         # Compatibility and integrity errors are real answers; never report a tamper signal as 'kept'.
         raise
     except PrebuiltFallback as exc:
-        # A lookup that could not answer keeps the tree, unless this run explicitly asked for something.
-        # UNSLOTH_WHISPER_FORCE_COMPILE counts: setup.sh source-builds only after a nonzero exit.
+        # A failed lookup keeps the install unless this run asked for something; UNSLOTH_WHISPER_FORCE_COMPILE=1 counts.
         explicit_release_request = (
             force
             or bool((published_release_tag or "").strip())
@@ -1999,15 +1782,11 @@ def install_prebuilt(
 
 
 def resolver_payload_extra(artifact: dict[str, Any]) -> dict[str, Any]:
-    """Additive --resolve-prebuilt field: whether the selected asset installs
-    slim (paired with the llama ggml runtime) or fat (self-contained)."""
     return {"install_kind": "slim" if artifact.get("install_kind") == "slim" else "fat"}
 
 
 def unavailable_payload(published_repo: str, exc: BaseException) -> dict[str, Any]:
-    """The resolver's negative answer, carrying WHY: the same split the install path
-    makes (ReleaseCompatibilityError is exit 2, everything else exit 1). Flattened, a
-    caller cannot tell a confirmed pairing gap from a probe that never answered."""
+    """A caller must tell a confirmed pairing gap from a probe that never answered."""
     return {
         "prebuilt_available": False,
         "repo": published_repo,

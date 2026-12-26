@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sample images during diffusion LoRA training: config validation, RNG isolation (a round must
-not move the training streams or the training scheduler), the flow sampler's sign convention,
-the run state / record, and the route that serves the images (listed paths only, owner only)."""
-
 from __future__ import annotations
 
 import json
@@ -152,7 +148,7 @@ def test_isolated_sampling_restores_global_rng(tmp_path):
     torch.manual_seed(1234)
     py_state = random.getstate()
     with ds.isolated_sampling("cpu", compiled = False):
-        torch.randn(100)  # anything the sampler (or a stochastic module) draws
+        torch.randn(100)
         noise = ds.initial_noise(plan, 0, (1, 4, 8, 8), "cpu")
         assert not torch.is_grad_enabled()
     assert torch.equal(torch.rand(8), expected)
@@ -186,8 +182,7 @@ def test_flow_sigmas_leave_training_scheduler_untouched():
 
 
 def test_euler_flow_sample_recovers_target_with_exact_velocity(tmp_path):
-    """The training target is v = noise - latents; an oracle velocity must land exactly on x0,
-    with and without CFG (identical cond/uncond predictions make CFG a no-op)."""
+    """The training target is v = noise - latents, so an oracle velocity must land exactly on x0."""
     pytest.importorskip("diffusers")
     from diffusers import FlowMatchEulerDiscreteScheduler
 
@@ -293,8 +288,7 @@ def test_service_folds_sample_events_and_persists(monkeypatch, tmp_path):
 
 
 def test_a_discarded_run_lists_no_previews(tmp_path, monkeypatch):
-    # Stop-without-saving deletes the previews (the child before its discarded completion, else the parent), so the
-    # run must stop listing them or the UI renders cards whose image route 404s.
+    # Stop-without-saving deletes previews, so the run must stop listing them or their image route 404s.
     import core.training.diffusion_training_service as dts
 
     monkeypatch.setattr(dts, "_runs_dir", lambda: tmp_path / "runs")
@@ -373,7 +367,7 @@ def test_route_serves_listed_sample(sample_client):
     [
         ("b" * 32, "samples/20261010-014028-0993fe/step-60-0.png"),  # on disk, never reported
         ("b" * 32, "samples/../../../etc/passwd"),
-        ("c" * 32, "samples/20261010-014028-0993fe/step-50-0.png"),  # no such run
+        ("c" * 32, "samples/20261010-014028-0993fe/step-50-0.png"),
         ("../" * 3, "samples/20261010-014028-0993fe/step-50-0.png"),
     ],
 )
@@ -519,7 +513,7 @@ def test_stop_mid_denoise_aborts_the_image(tmp_path):
         None,
         lambda *a, **k: events.append(k),
     )
-    assert events == []  # nothing finished, nothing reported
+    assert events == []
 
 
 @pytest.mark.parametrize("module", ["diffusion_dit_trainer", "diffusion_lora_trainer"])
@@ -595,4 +589,4 @@ def test_the_warm_cache_preview_load_is_rng_isolated():
     block = src[src.index("if caption_embeds is not None and sample_texts:") :]
     block = block[: block.index("sample_embeds = dict(")]
     assert "with isolated_sampling(device, False):" in block
-    assert block.index("isolated_sampling") < block.index("spec.load_conditioners")
+    assert block.index("isolated_sampling") < block.index("_load_conditioning(")

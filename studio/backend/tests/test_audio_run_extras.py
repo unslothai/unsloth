@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /audio/run says what it changed (applied, warnings) and where each clip came from."""
-
 from __future__ import annotations
 
 import io
@@ -61,8 +59,6 @@ def wav_bytes(rate = 24000, frames = 2400) -> bytes:
 
 
 class Backend:
-    """The orchestrator as /audio/run sees it; ``run`` replaces the generation."""
-
     def __init__(
         self,
         name,
@@ -151,7 +147,6 @@ def test_an_ignored_option_gives_exactly_one_warning(use_backend):
     body = response.json()
     assert body["ignored_options"] == ["cfg_scale"]
     assert body["warnings"] == ["Ignored option cfg_scale: the model does not take it."]
-    # The route builds the response and FastAPI validates it again: still one line.
     again = AudioRunResponse.model_validate(body)
     assert again.warnings == body["warnings"]
 

@@ -3,7 +3,6 @@
 
 import { Fragment, type ReactNode } from "react";
 
-/** Character prose for previews: *actions* in italics, everything else as typed. */
 export function ActionText({ text, className }: { text: string; className?: string }) {
   const parts: ReactNode[] = [];
   const pattern = /\*([^*\n]+)\*/g;

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Merges LoRA/LoKR into ComfyUI-quantized weights and removes adapter layers; originals backed up
-and restored into the same tensors on a weight change, so compiled code and graphs stay valid"""
+"""Merges LoRA/LoKR into ComfyUI-quantized weights; restores originals in place, so compiled graphs stay valid."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Optional
 
 MERGE_ENV = "UNSLOTH_DIFFUSION_LORA_QUANT_MERGE"
@@ -17,8 +17,12 @@ _FP8_MAX = 448.0
 _INT8_MAX = 127.0
 
 
-# "0": a weight change restores and re-merges every merged layer, not only those of the adapters it changes.
+# "0": a weight change re-merges every merged layer, not only those of the changed adapters.
 INCREMENTAL_ENV = "UNSLOTH_DIFFUSION_LORA_INCREMENTAL_REMERGE"
+
+
+class LoraMergeError(ValueError):
+    """The LoRA does not fit the quantized model it is merged into."""
 
 
 def enabled() -> bool:
@@ -43,7 +47,7 @@ class _Term:
     """``scale * weight * delta`` on one layer, delta = ``B @ A`` or ``kron(w1, w2)``."""
 
     adapter: str
-    kind: str  # "lora" or "lokr"
+    kind: str
     a: Any  # A (r, in) or w1
     b: Any  # B (out, r) or w2
     scale: float
@@ -63,7 +67,7 @@ def _weight_kind(weight: Any) -> Optional[str]:
     import torch
 
     name = type(weight).__name__
-    if name in ("Float8Tensor", "Int8Tensor"):
+    if name in ("Float8Tensor", "Int8Tensor", "HostedInt8Parts"):
         qdata, scale = getattr(weight, "qdata", None), getattr(weight, "scale", None)
         # Per-row symmetric (ComfyUI fp8 / int8 layout); anything else keeps its adapters.
         if (
@@ -109,7 +113,6 @@ def _mergeable_module(module: Any) -> bool:
 
 
 def _dequant(module: Any, kind: str, group: int, device: Any) -> Any:
-    """The layer's float32 weight (ConvRot rotation undone)."""
     import torch
 
     weight = module.weight
@@ -149,8 +152,6 @@ def _requant_(
     seed: int,
     name: str = "",
 ) -> None:
-    """Writes ``w`` (float32) into the layer's own tensors: per-row scale recomputed, stochastic rounding seeded by
-    ``seed`` (a dense layer: by its ``name``)."""
     import torch
 
     weight = module.weight
@@ -197,7 +198,6 @@ def _delta(term: _Term, device: Any) -> Any:
 
 
 def _peft_terms(layer: Any) -> Optional[list]:
-    """The active adapters of a PEFT Linear LoRA layer at weight 1, or None when one cannot merge exactly."""
     import torch
 
     base = layer.get_base_layer()
@@ -219,8 +219,6 @@ def _peft_terms(layer: Any) -> Optional[list]:
 
 
 def plan(pipe: Any, denoisers: list) -> Optional[list]:
-    """Every adapted layer of ``denoisers`` with its adapter terms, or None when anything cannot merge: an adapter
-    layer outside the denoisers, a non-Linear or DoRA layer, or a weight format with no requantizer here."""
     from . import diffusion_lora_files as lora_files
 
     ids = {id(m): n.replace("_orig_mod.", "") for d in denoisers for n, m in d.named_modules()}
@@ -262,7 +260,6 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
 
 
 def _host_room(layers: list) -> bool:
-    """Room for the backups in usable host RAM (capped by an enforcing cgroup), with a reserve left free."""
     nbytes = sum(
         t.numel() * t.element_size()
         for e in layers
@@ -282,12 +279,12 @@ def _apply(
     device: Any,
     only: Optional[set] = None,
 ) -> None:
-    """``only``: layer indices to merge; seeds stay full-list indices, so a subset matches a full re-merge."""
+    """only: layer indices to merge; seeds stay full-list indices, so a subset matches a full re-merge."""
     import torch
 
     # No TF32: the same weights must merge to the same codes before and after a speed profile engages.
     matmul = torch.backends.cuda.matmul
-    # torch >= 2.9: allow_tf32 raises once fp32_precision was set, and writing it pins matmul off "none".
+    # torch >= 2.9: allow_tf32 raises once fp32_precision was set.
     if hasattr(matmul, "fp32_precision"):
         name, off = "fp32_precision", "ieee"
     else:
@@ -334,8 +331,6 @@ def merge(
     device: Any,
     logger: Any = None,
 ) -> bool:
-    """Merges the attached adapters at ``weights`` (name -> weight) and removes the adapter layers. False, with the
-    adapters left attached, when they cannot all be merged or the host has no room for the backups."""
     if not enabled() or merged(pipe):
         return False
     from . import diffusion_lora_files as lora_files
@@ -377,8 +372,48 @@ def merge(
     return True
 
 
+def _check_terms(name: str, terms: list, shape: tuple) -> None:
+    for a, b, _scale in terms:
+        if a.dim() != 2 or b.dim() != 2 or a.shape[0] != b.shape[1]:
+            raise LoraMergeError(
+                f"LoRA for {name} has factors {tuple(a.shape)} and {tuple(b.shape)} that do not multiply"
+            )
+        if (b.shape[0], a.shape[1]) != tuple(shape):
+            raise LoraMergeError(
+                f"LoRA for {name} is {(b.shape[0], a.shape[1])}, the layer is {tuple(shape)}"
+            )
+
+
+def merge_parts_(parts: dict, deltas: dict, groups: dict, device: Any, home: Any) -> int:
+    """A merged layer gets its own memory on ``home``, every other one stays a view of the file."""
+    import torch
+
+    layers = []
+    for name, terms in deltas.items():
+        part = parts.get(name + ".weight")
+        if part is None:
+            raise LoraMergeError(f"LoRA layer {name} names no quantized Linear of this model")
+        _check_terms(name, terms, part.qdata.shape)
+        layers.append(
+            _Layer(
+                SimpleNamespace(weight = part),
+                groups.get(name, 0),
+                name,
+                terms = [_Term("", "lora", a, b, s) for a, b, s in terms],
+            )
+        )
+    for index, entry in enumerate(layers):
+        part = entry.module.weight
+        # clone first: a card copy straight from the private file mapping turns its pages into process memory
+        part.qdata = part.qdata.clone().to(device)
+        part.scale = part.scale.clone().to(device, torch.float32).reshape(-1, 1)
+        _apply(layers, {"": 1.0}, device, only = {index})
+        part.qdata, part.scale = part.qdata.to(home), part.scale.to(home)
+    return len(layers)
+
+
 def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
-    """Merge ``{module: [(A, B, scale), ...]}`` into the quantized ``root`` before placement; nothing is backed up."""
+    """Call before placement; nothing is backed up."""
     layers = []
     for name, terms in deltas.items():
         try:
@@ -390,17 +425,8 @@ def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
             or not _mergeable_module(module)
             or _weight_kind(module.weight) in (None, "dense")
         ):
-            raise ValueError(f"LoRA layer {name} names no quantized Linear of this model")
-        for a, b, _scale in terms:
-            if a.dim() != 2 or b.dim() != 2 or a.shape[0] != b.shape[1]:
-                raise ValueError(
-                    f"LoRA for {name} has factors {tuple(a.shape)} and {tuple(b.shape)} that do not multiply"
-                )
-            if (b.shape[0], a.shape[1]) != (module.out_features, module.in_features):
-                raise ValueError(
-                    f"LoRA for {name} is {(b.shape[0], a.shape[1])}, the layer is "
-                    f"{(module.out_features, module.in_features)}"
-                )
+            raise LoraMergeError(f"LoRA layer {name} names no quantized Linear of this model")
+        _check_terms(name, terms, (module.out_features, module.in_features))
         layers.append(
             _Layer(
                 module,
@@ -431,7 +457,6 @@ def set_weights(pipe: Any, weights: dict) -> bool:
             break
     only = None
     if _incremental():
-        # a layer's codes depend only on its own adapters' weights
         old = state["weights"]
         changed = {n for n in set(old) | set(weights) if old.get(n, 0.0) != weights.get(n, 0.0)}
         only = {i for i, e in enumerate(layers) if any(t.adapter in changed for t in e.terms)}
@@ -439,7 +464,6 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     try:
         _apply(layers, weights, device, only)
     except Exception:
-        # Never leave half the layers merged: the base weights, then the error.
         _restore(layers)
         state["weights"] = {}
         raise

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_postprocess.py``: the decoded image goes to uint8 on the device with output bit-identical to
-diffusers' stock ``VaeImageProcessor.postprocess(output_type="pil")``, every case it does not cover takes the stock
-path, the kill switch holds, and the generate path installs it on the pipe it renders with."""
-
 from __future__ import annotations
 
 import ast
@@ -83,7 +79,6 @@ def _whole_batch(image):
 @pytest.mark.parametrize("channels_last", [False, True])
 @pytest.mark.parametrize("strip_bytes", [1, 4096, 1 << 30])
 def test_strips_match_the_whole_batch_expression(dtype, channels_last, strip_bytes, monkeypatch):
-    """Every representable half value in [0, 1] (the rounding ties included), strips of one row, a few rows, all."""
     monkeypatch.setattr(dp, "_STRIP_BYTES", strip_bytes)
     if dtype == "float32":
         image = _decoded(torch.float32, batch = 2, size = 37, channels = 4).mul(0.5).add(0.5).clamp(0, 1)
@@ -99,9 +94,7 @@ def test_strips_match_the_whole_batch_expression(dtype, channels_last, strip_byt
     ours = dp.uint8_hwc(image)
     assert ours.is_contiguous() and ours.dtype == torch.uint8
     assert torch.equal(ours, _whole_batch(image))
-    assert torch.equal(
-        dp.uint8_hwc(image[:, :3, 5:29]), _whole_batch(image[:, :3, 5:29])
-    )  # a non-contiguous view
+    assert torch.equal(dp.uint8_hwc(image[:, :3, 5:29]), _whole_batch(image[:, :3, 5:29]))
 
 
 def test_strips_keep_one_float_strip_alive(monkeypatch):
@@ -229,7 +222,6 @@ def test_nan_image_raises_instead_of_saving_blank(output_type):
     image[0, :, 3, 5] = float("nan")
     with pytest.raises(RuntimeError, match = "NaN"):
         proc.postprocess(image, output_type = output_type)
-    # Latents are not an image: they pass through untouched.
     assert proc.postprocess(image, output_type = "latent") is image
 
 

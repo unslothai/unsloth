@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video load's compile worker cap leaves the pin gate's room for the text encoder pin when that pin can fit
-(CPU only). Wan 2.2 5B on a 32 GB host: the cap kept 3 workers on the host reserve (10%), the pin gate wanted 15%,
-and the 7.2 GiB UMT5 stayed pageable (10-30 s per new prompt)."""
-
 from __future__ import annotations
 
 import pytest
@@ -13,7 +9,7 @@ import core.inference.video_load_host_ram as H
 
 GIB = 1024
 TE_MIB = 7373  # fp8 UMT5, file mapped
-OTHER_MIB = 619  # the rest of the mapped host weights on that load
+OTHER_MIB = 619  # the rest of the mapped host weights
 
 
 class _Log:
@@ -88,7 +84,6 @@ WAN = {"text_encoder": TE_MIB, "vae": OTHER_MIB}
 
 
 def test_tight_host_keeps_the_text_encoder_pin_room(monkeypatch):
-    # base: 3 workers (12524 - 7992 - 3276), leaving the 7.2 GiB pin under the gate's 4.8 GiB reserve
     _patch(monkeypatch, total = 32 * GIB, available = 12_524)
     log = _Log()
     assert H.cap_compile_workers(_Pipe(dict(WAN)), log) == 1
@@ -96,13 +91,13 @@ def test_tight_host_keeps_the_text_encoder_pin_room(monkeypatch):
 
 
 def test_more_room_still_keeps_workers_beside_the_pin(monkeypatch):
-    # 16000 - 7992 - 4915 = 3093 MiB -> 7 workers (the host reserve alone kept 11)
+    # 16000 - 7992 - 4915 = 3093 MiB -> 7 workers
     _patch(monkeypatch, total = 32 * GIB, available = 16_000)
     assert H.cap_compile_workers(_Pipe(dict(WAN)), _Log()) == 7
 
 
 def test_a_pin_that_cannot_fit_keeps_the_host_reserve_sizing(monkeypatch):
-    # 11800 - 7373 - 4915 < 0: the gate declines the pin whatever the workers do; sized as before (1 here)
+    # 11800 - 7373 - 4915 < 0, so the gate declines the pin
     _patch(monkeypatch, total = 32 * GIB, available = 11_800)
     log = _Log()
     assert H.cap_compile_workers(_Pipe(dict(WAN)), log) == 1
@@ -112,7 +107,7 @@ def test_a_pin_that_cannot_fit_keeps_the_host_reserve_sizing(monkeypatch):
 @pytest.mark.parametrize(
     "total, available",
     [
-        (64 * GIB, 56_000),  # 64 GB host after the load
+        (64 * GIB, 56_000),
         (128 * GIB, 110_000),
         (192 * GIB, 150_000),
     ],
@@ -124,7 +119,6 @@ def test_roomy_hosts_keep_inductors_count(monkeypatch, total, available):
 
 
 def test_a_big_host_whose_pin_cannot_fit_is_sized_as_before(monkeypatch):
-    # gate reserve 38.4 GiB > 40 GiB - pin: sized on the host reserve
     total, available = 256 * GIB, 40 * GIB
     _patch(monkeypatch, total = total, available = available)
     want = H.compile_workers_for_host(
@@ -136,8 +130,8 @@ def test_a_big_host_whose_pin_cannot_fit_is_sized_as_before(monkeypatch):
 @pytest.mark.parametrize(
     "env, value",
     [
-        ("UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM", "0"),  # kill switch
-        ("UNSLOTH_DIFFUSION_OFFLOAD_PIN", "0"),  # pins off: no pin to leave room for
+        ("UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM", "0"),
+        ("UNSLOTH_DIFFUSION_OFFLOAD_PIN", "0"),
         ("UNSLOTH_DIFFUSION_OFFLOAD_PIN", "1"),  # pins forced: the gate does not decline
     ],
 )
@@ -148,7 +142,6 @@ def test_switches_keep_the_host_reserve_sizing(monkeypatch, env, value):
 
 
 def test_integrated_gpu_keeps_the_host_reserve_sizing(monkeypatch):
-    # no host pins on an integrated GPU, so no pin room to leave
     import core.inference.host_pinning as host_pinning
 
     _patch(monkeypatch, total = 32 * GIB, available = 12_524)
@@ -157,8 +150,6 @@ def test_integrated_gpu_keeps_the_host_reserve_sizing(monkeypatch):
 
 
 def test_the_pin_room_asks_the_loads_device_not_the_current_one(monkeypatch):
-    """Before: the pin gate's reserve asked host_pinning_allowed() with no device, i.e. the current CUDA device; on a
-    mixed integrated + discrete host that priced the target's pins with the other card's policy."""
     import core.inference.host_pinning as host_pinning
 
     _patch(monkeypatch, total = 32 * GIB, available = 12_524)
@@ -175,8 +166,7 @@ def test_the_pin_room_asks_the_loads_device_not_the_current_one(monkeypatch):
 
 
 def test_video_load_passes_its_device_to_the_cap():
-    """The indexed placement device (``target.torch_device``, e.g. ``cuda:1``), not ``target.device``: that is the
-    bare ``cuda``, which host_pinning resolves to the current device, the other card on a mixed host."""
+    """target.device is bare "cuda", which host_pinning resolves to the current device."""
     import ast
     from pathlib import Path
 

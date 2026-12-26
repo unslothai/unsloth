@@ -9,7 +9,6 @@ import { useCharactersStore } from "../store";
 import { speakerOfSpokenText, spokenReply } from "../voice";
 import { useCharacterChat } from "./character-chat-context";
 
-/** Read aloud in this chat speaks each reply in its speaker's voice, filtered by the narration setting. */
 export function CharacterVoiceController() {
   const aui = useAui();
   const chat = useCharacterChat();
@@ -19,7 +18,7 @@ export function CharacterVoiceController() {
   useEffect(() => {
     if (!chat) return;
     return registerSpeechRouter((text) => {
-      // Only the chat on screen: a chat kept mounted behind another must not claim its replies.
+      // A chat kept mounted behind another must not claim its replies.
       if (aui.threads().getState().mainThreadId !== chat.threadId) return null;
       const { characters } = useCharactersStore.getState();
       const speaker = speakerOfSpokenText(aui.thread().getState().messages, text, chat.cast, characters);

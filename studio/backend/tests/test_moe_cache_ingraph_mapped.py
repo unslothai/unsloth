@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_MOE_CACHE_INGRAPH_MAPPED: set for an mmap-loaded MoE cache launch on CUDA (not ROCm) when libllama reads it."""
-
 from __future__ import annotations
 
 import sys
@@ -71,7 +69,7 @@ def test_mmap_cache_cuda_launch_gets_it(tmp_path):
 
 @pytest.mark.parametrize("arch", ["qwen4exp", "gemma4", "qwen35moe", None])
 def test_unmeasured_or_inert_archs_do_not_get_it(tmp_path, arch):
-    # Qwen4 runs out of VRAM with it on 12 GB. Gemma 4 never engages (per-expert scales keep its lookup on the host).
+    # Qwen4 runs out of VRAM with it on 12 GB; Gemma 4's per-expert scales keep lookup on the host.
     done, env = _run(_build(tmp_path), CACHE, arch = arch)
     assert ENV not in done and ENV not in env
 
@@ -83,7 +81,7 @@ def test_unmeasured_or_inert_archs_do_not_get_it(tmp_path, arch):
         ["--moe-cache-mib=auto"],
         [*CACHE, "--load-mode", "mmap"],
         [*CACHE, "--load-mode", "auto"],
-        ["--load-mode", "none", *CACHE, "--load-mode", "mmap"],  # last wins
+        ["--load-mode", "none", *CACHE, "--load-mode", "mmap"],
     ],
 )
 def test_cache_spellings_and_mapped_modes(tmp_path, args):
@@ -143,7 +141,7 @@ def test_user_value_wins(tmp_path, value):
 
 
 def test_rocm_is_left_alone(tmp_path):
-    # r14.2 builds the in-graph cache ops without HIP: the switch would never engage there.
+    # r14.2 builds the in-graph cache ops without HIP.
     done, env = _run(_build(tmp_path), CACHE, backend = "rocm")
     assert done == [] and env == {}
 
@@ -185,10 +183,9 @@ def test_spawn_env_any_architecture_and_a_copy(tmp_path):
     assert base == {"PATH": "/usr/bin"} and out == {**base, ENV: "1"}
     assert _backend(gpu = "rocm")._pin_opt_in_spawn_env(cmd, base, (0,)) is None
     assert _backend(gpu = "metal")._pin_opt_in_spawn_env(cmd, base, (0,)) is None
-    # Each attempt is judged on its own argv: a CPU-only replay or a --load-mode none attempt gets nothing.
     assert _backend()._pin_opt_in_spawn_env(cmd, base, (0,), cpu_only = True) is None
     assert _backend()._pin_opt_in_spawn_env(cmd + ["--load-mode", "none"], base, (0,)) is None
-    # The text-only retry passes no cpu_only: a CPU device selection or an empty GPU set reads as CPU.
+    # The text-only retry passes no cpu_only, so a CPU device or empty GPU set must read as CPU.
     for argv, gpus in ((cmd + ["--device", "none"], (0,)), (cmd, ())):
         assert _backend()._pin_opt_in_spawn_env(argv, base, gpus) is None
 

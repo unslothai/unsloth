@@ -677,6 +677,76 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("with_notes", [True, False])
+def test_pptx_identifies_speaker_notes_by_relationship_type(tmp_path, with_notes):
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    notes = members.pop("ppt/notesSlides/notesSlide1.xml")
+    members["ppt/media/notesSlide-preview.png"] = b"\x89PNG\r\n\x1a\n"
+    rels = f'<Relationship Id="rId1" Type="{kind}/image" Target="../media/notesSlide-preview.png"/>'
+    if with_notes:
+        members["ppt/remarks/speaker.xml"] = notes
+        rels += (
+            f'<Relationship Id="rId2" Type="{kind}/notesSlide" Target="../remarks/speaker.xml"/>'
+        )
+    members["ppt/slides/_rels/slide1.xml.rels"] = f"<Relationships {REL}>{rels}</Relationships>"
+    text = _text(_zip(tmp_path / "deck.pptx", members))
+    assert "Quarterly review" in text
+    assert ("Speaker notes zebramarker" in text) == with_notes
+
+
+def _equation_deck(path):
+    ns = (
+        f'{P} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    )
+    run = lambda text: f"<a:r><a:t>{text}</a:t></a:r>"
+    sp = lambda body: f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
+    cell = lambda body: f"<a:tc><a:txBody><a:p>{body}</a:p></a:txBody></a:tc>"
+    table = lambda body: (
+        "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>"
+        f"<a:tr>{cell(run('Speed'))}{cell(body)}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    either = lambda choice, fallback: (
+        f'<mc:AlternateContent><mc:Choice Requires="a14">{choice}</mc:Choice>'
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+    square = (
+        "<m:sSup><m:e><m:r><a:rPr/><m:t>v</m:t></m:r></m:e>"
+        "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+    )
+    half = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>"
+    bracket = f'<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e>{half}</m:e><m:e>{square}</m:e></m:d>'
+    math = lambda body: f"<a14:m><m:oMathPara><m:oMath>{body}</m:oMath></m:oMathPara></a14:m>"
+    with zipfile.ZipFile(build_pptx(path.with_name("plain.pptx"))) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Energy is ") + math(half + square) + run(" at all speeds")), sp(run(" ")))
+        + either(table(math(square)), table(run(" ")))
+        + either(sp(math(bracket)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {ns}><p:cSld><p:spTree>"
+        + either(sp(run("Explain ") + math(square)), sp(run(" ")))
+        + "</p:spTree></p:cSld></p:notes>"
+    )
+    return _zip(path, members)
+
+
+def test_pptx_reads_equations_where_they_sit(tmp_path):
+    deck = _equation_deck(tmp_path / "deck.pptx")
+    expected = (
+        "Energy is \\frac{1}{2}v^{2} at all speeds\nSpeed | v^{2}\n[\\frac{1}{2}|v^{2}]"
+        "\nNotes:\nExplain v^{2}"
+    )
+    assert _text(deck) == expected
+    assert _text(_strict(deck, tmp_path / "strict.pptx")) == expected
+
+
 def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
     path = _odf(
         tmp_path / "image.odt",
@@ -806,6 +876,17 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (1234567, '#,##0.0,"K"', "1,234.6K"),
         (123456789, "0.00,,", "123.46"),
         (1234.5, "General", "1234.5"),
+        ("0.30000000000000004", "General", "0.3"),
+        ("110.00000000000001", "General", "110"),
+        ("0.99499999999999988", "0.00", "1.00"),
+        ("0.90499999999999992", "#,##0.00", "0.91"),
+        ("1.2449999999999999", "$#,##0.00", "$1.25"),
+        ("0.66666666666666663", "0.0000000000000000", "0.6666666666666670"),
+        (1234567890123.125, "0.00", "1234567890123.13"),
+        (-1234567890123.125, "General", "-1234567890123.13"),
+        (1234567890123456, "General", "1234567890123456.0"),
+        (-1234567890123456, "#,##0", "-1,234,567,890,123,456"),
+        (1.7976931348623157e308, "General", "1.7976931348623157e+308"),
         (5, "[>100]0;0.0", "5"),
         pytest.param(1234.5, "0" * 5000, "1234.5", id = "oversized-format-left-as-stored"),
     ],
@@ -1510,6 +1591,13 @@ def test_xls_refuses_a_workbook_past_the_cell_ceiling(tmp_path, monkeypatch):
         parsers.parse(str(build_xls(tmp_path / "book.xls")))
 
 
+def test_xls_refuses_wide_rows_of_empty_cells(tmp_path, monkeypatch):
+    source = str(build_xls(tmp_path / "book.xls"))
+    monkeypatch.setattr(office_formats, "_MAX_REPEATED_CHARS", 3)
+    with pytest.raises(ValueError, match = "too many empty cells"):
+        parsers.parse(source)
+
+
 # A .msg looks up properties per attachment; rebuilding the root map each time was quadratic.
 def test_compound_file_walks_each_storage_once(tmp_path):
     reader = cfb.CompoundFile(build_msg(tmp_path / "mail.msg").read_bytes())
@@ -1596,6 +1684,74 @@ def test_msg_reads_a_string_html_body(tmp_path, plain):
         streams[("__substg1.0_1000001F",)] = plain.encode("utf-16-le")
     path.write_bytes(compound_file(streams))
     assert _text(path).strip() == "Café zebramarker"
+
+
+def test_pptx_lists_keep_their_numbers_and_letters(tmp_path):
+    def p(
+        text,
+        bullet = "",
+        level = 0,
+    ):
+        run = f"<a:r><a:t>{text}</a:t></a:r>" if text else ""
+        return f'<a:p><a:pPr lvl="{level}">{bullet}</a:pPr>{run}</a:p>'
+
+    def auto(kind = "arabicPeriod", start = None):
+        return f'<a:buAutoNum type="{kind}"' + (f' startAt="{start}"/>' if start else "/>")
+
+    box = lambda *paragraphs: f"<p:sp><p:txBody>{''.join(paragraphs)}</p:txBody></p:sp>"
+    cell = lambda *paragraphs: f"<a:tc><a:txBody>{''.join(paragraphs)}</a:txBody></a:tc>"
+    dash = '<a:buChar char="-"/>'
+    slide = (
+        box(p("Goals"), p("five", auto(start = 5)), p("six", auto(start = 5)))
+        + box(p("yes", auto("alphaUcParenR")), p("no", auto("alphaUcParenR")))
+        + box(
+            p("one", auto()),
+            p("deeper", dash, 1),
+            p("inner", auto("alphaLcPeriod"), 1),
+            p(""),
+            p("two", auto()),
+            p("inner again", auto("alphaLcPeriod"), 1),
+            p("a plain line"),
+            p("one again", auto()),
+        )
+        + box(
+            *(p(text, auto("romanLcParenBoth")) for text in ("x", "y")), p("z", auto("arabicPlain"))
+        )
+        + "<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>"
+        + cell(p("first", auto()), p("second", auto()))
+        + cell(p("other", auto()))
+        + "</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {P}><p:cSld><p:spTree>{slide}</p:spTree></p:cSld></p:sld>"
+    )
+    notes = box(p("say", auto("arabicParenR", 3)), p("then", auto("arabicParenR", 3)))
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {P}><p:cSld><p:spTree>{notes}</p:spTree></p:cSld></p:notes>"
+    )
+    assert _text(_zip(tmp_path / "lists.pptx", members)).split("\n") == [
+        "Goals",
+        "5. five",
+        "6. six",
+        "A) yes",
+        "B) no",
+        "1. one",
+        "deeper",
+        "a. inner",
+        "2. two",
+        "a. inner again",
+        "a plain line",
+        "1. one again",
+        "(i) x",
+        "(ii) y",
+        "1 z",
+        "1. first 2. second | 1. other",
+        "Notes:",
+        "3) say",
+        "4) then",
+    ]
 
 
 def test_pptx_reads_smartart_labels(tmp_path):
@@ -1693,6 +1849,10 @@ def _strict(source, target):
         (
             b"http://schemas.openxmlformats.org/officeDocument/2006/relationships",
             b"http://purl.oclc.org/ooxml/officeDocument/relationships",
+        ),
+        (
+            b"http://schemas.openxmlformats.org/officeDocument/2006/math",
+            b"http://purl.oclc.org/ooxml/officeDocument/math",
         ),
     ]
     with zipfile.ZipFile(source) as z:
@@ -1807,6 +1967,130 @@ def test_utf16_strict_workbook_is_searchable_after_upload(rag_home, stub_embeddi
         assert store.search_lexical(conn, scope, "zebramarker", 5)
     finally:
         conn.close()
+
+
+def test_odt_drops_only_the_sections_and_paragraphs_that_are_hidden(tmp_path):
+    # As LibreOffice saves them: is-hidden is written only while the condition hides the content.
+    condition = 'text:condition="ooow:draft==1"'
+    path = _odf(
+        tmp_path / "policy.odt",
+        '<office:text><text:section text:display="none"><text:p>Old limit</text:p></text:section>'
+        f'<text:section text:display="condition" {condition} text:is-hidden="true">'
+        "<text:p>Draft limit</text:p></text:section>"
+        f'<text:section text:display="condition" {condition}><text:p>Limit: $120</text:p></text:section>'
+        f'<text:p><text:hidden-paragraph {condition} text:is-hidden="true"/>Internal</text:p>'
+        f"<text:p><text:hidden-paragraph {condition}/>Travel</text:p>"
+        f'<text:p><text:hidden-paragraph {condition} text:is-hidden="true"/>'
+        f"<text:hidden-paragraph {condition}/>Meals</text:p></office:text>",
+    )
+    assert _text(path) == "Limit: $120\nTravel\nMeals"
+
+
+@pytest.mark.parametrize(
+    "nested, expected",
+    [
+        (
+            "<text:note><text:note-citation>1</text:note-citation>"
+            "<text:note-body>{hidden}</text:note-body></text:note>",
+            "Total is 500 due",
+        ),
+        (
+            "<text:note><text:note-citation>1</text:note-citation>"
+            "<text:note-body>{hidden}<text:p>net</text:p></text:note-body></text:note>",
+            "Total is 500 [net] due",
+        ),
+        ("<draw:frame><draw:text-box>{hidden}</draw:text-box></draw:frame>", "Total is 500 due"),
+        (
+            '<draw:frame><draw:text-box><text:section text:display="none"><text:p>draft</text:p>'
+            "</text:section></draw:text-box></draw:frame>",
+            "Total is 500 due",
+        ),
+        ("<text:span>{field}</text:span>", ""),
+    ],
+    ids = ["footnote", "footnote-part", "text-frame", "section-in-frame", "own-field-in-span"],
+)
+def test_odt_nested_hidden_content_does_not_hide_the_paragraph_around_it(
+    tmp_path, nested, expected
+):
+    field = '<text:hidden-paragraph text:condition="ooow:draft==1" text:is-hidden="true"/>'
+    nested = nested.format(field = field, hidden = f"<text:p>{field}draft</text:p>")
+    path = _odf(
+        tmp_path / "nested.odt",
+        f"<office:text><text:p>Total is 500{nested} due</text:p></office:text>",
+    )
+    assert _text(path) == expected
+
+
+def test_odt_reads_hidden_text_fields_only_while_they_are_shown(tmp_path):
+    # LibreOffice keeps the text in a hidden field, and may save a shown one with only its string-value.
+    path = _odf(
+        tmp_path / "fields.odt",
+        '<office:text><text:p>Limit<text:hidden-text text:condition="ooow:1==1" text:is-hidden="true"'
+        ' text:string-value=" $90">$90</text:hidden-text> applies</text:p>'
+        '<text:p>Approved<text:hidden-text text:condition="ooow:1==2" text:string-value=" $120"/></text:p>'
+        "<text:p>Paid<text:hidden-text> $70</text:hidden-text></text:p></office:text>",
+    )
+    assert _text(path) == "Limit applies\nApproved $120\nPaid $70"
+
+
+def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
+    def row(attributes, *cells):
+        cells = "".join(
+            f'<table:table-cell office:value-type="string"><text:p>{cell}</text:p></table:table-cell>'
+            for cell in cells
+        )
+        return f"<table:table-row {attributes}>{cells}</table:table-row>"
+
+    path = _odf(
+        tmp_path / "sales.ods",
+        '<office:spreadsheet><table:table table:name="Sales">'
+        '<table:table-column/><table:table-column/><table:table-column table:visibility="collapse"/>'
+        + row("", "Region", "Q3", "Margin")
+        + row("", "North", "100", "0.2")
+        + row('table:visibility="filter"', "West", "300", "0.3")
+        + row('table:visibility="collapse"', "East", "50", "0.1")
+        + '<table:table-row-group table:display="false">'
+        + row("", "South", "75", "0.4")
+        + "</table:table-row-group></table:table>"
+        + '<table:table table:name="Old" table:display="false">'
+        + row("", "Archived")
+        + "</table:table></office:spreadsheet>",
+    )
+    assert _text(path) == (
+        "Sheet: Sales\nRegion | Q3 | Margin\nNorth | 100 | 0.2\nWest | 300 | 0.3\n"
+        "East | 50 | 0.1\nSouth | 75 | 0.4\nSheet: Old\nArchived"
+    )
+
+
+@pytest.mark.parametrize("unit", [b'full-path="content.xml" ', b"<", b"<a", b"<x:encryption-data "])
+def test_odf_encryption_check_takes_linear_time(unit):
+    started = time.perf_counter()
+    assert not office_formats._odf_encrypted(b"<!-- " + unit * (4_000_000 // len(unit)) + b" -->")
+    assert time.perf_counter() - started < 5
+
+
+def test_ods_leaves_out_what_a_merged_cell_covers(tmp_path):
+    path = _odf(
+        tmp_path / "merged.ods",
+        '<office:spreadsheet><table:table table:name="S"><table:table-row>'
+        '<table:table-cell table:number-columns-spanned="2"><text:p>Total 100</text:p></table:table-cell>'
+        "<table:covered-table-cell><text:p>Old total 900</text:p></table:covered-table-cell>"
+        "<table:table-cell><text:p>2026</text:p></table:table-cell>"
+        "</table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: S\nTotal 100 |  | 2026"
+
+
+def test_ods_cell_skips_inline_image_data_but_keeps_its_caption(tmp_path):
+    path = _odf(
+        tmp_path / "status.ods",
+        '<office:spreadsheet><table:table table:name="Sales"><table:table-row><table:table-cell>'
+        '<text:p>Status: <draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data><text:p>Approved</text:p>"
+        "</draw:image></draw:frame> until March.</text:p>"
+        "</table:table-cell></table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: Sales\nStatus: Approved until March."
 
 
 def test_odt_skips_tracked_deletions_and_reads_nested_tables_once(tmp_path):
@@ -1925,6 +2209,85 @@ def test_rtf_decodes_bytes_with_the_font_charset(tmp_path):
     assert _text(path) == "Hello Привет back α é"
 
 
+def test_rtf_font_table_may_follow_a_line_break(tmp_path):
+    path = tmp_path / "wrapped.rtf"
+    path.write_bytes(
+        b"{\\rtf1\\ansi\\ansicpg1252{\r\n\\fonttbl{\\f0\\fcharset204 Arial;}}\\f0 \\'cf\\'f0\\'e8}"
+    )
+    assert _text(path) == "При"
+
+
+def test_rtf_ansi_font_is_cp1252_under_another_document_code_page(tmp_path):
+    """As TextEdit saves on a Chinese system."""
+    path = tmp_path / "textedit.rtf"
+    path.write_bytes(
+        b"{\\rtf1\\ansi\\ansicpg936\\cocoartf2870\n{\\fonttbl\\f0\\fswiss\\fcharset0 Helvetica;}\n"
+        b"{\\colortbl;\\red255\\green255\\blue255;}\n{\\*\\expandedcolortbl;;}\n"
+        b"\\f0\\fs24 \\cf0 H\\'e9llo \\'93world\\'94\\\n\\\n"
+        b"Tab\there \\uc0\\u26085 \\u26412 \\\n}"
+    )
+    assert _text(path) == "Héllo “world”\n\nTab\there 日本"
+
+
+def test_rtf_reads_word_fields_tables_and_double_byte_fonts(tmp_path):
+    path = tmp_path / "word.rtf"
+    path.write_bytes(
+        rb"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0\fnil\fcharset134 SimSun;}"
+        rb"{\f1\fcharset0 Arial;}{\f2\fcharset128 MS Mincho;}{\f3\fcharset204 Arial;}}"
+        rb"{\header Page header\par}{\info{\title Secret title}}"
+        rb"\pard \'c4\'e3\'ba\'c3 \f1 caf\'e9\emdash\u8364?\u-10179?\u-8704?\{x\}\par"
+        rb'{\field{\*\fldinst{HYPERLINK "https://x.test"}}{\fldrslt link}}\par{\pict\bin4 }{\}}'
+        rb"\trowd\cellx100\cellx200\pard\intbl first\par second\par\cell b\cell\row"
+        # The second byte of the last character is an escaped backslash.
+        rb"\pard after\par more \f2\'83e\'83X\'83g\'83\\ \f3\'cf\plain\'c4\'e3\par}"
+    )
+    assert _text(path) == (
+        "你好 café\u2014€\U0001f600{x}\nlink\nfirst second | b\nafter\nmore テストソ П你"
+    )
+
+
+def test_rtf_lists_footnotes_after_the_text(tmp_path):
+    path = tmp_path / "brief.rtf"
+    path.write_bytes(
+        rb"{\rtf1\ansi\deff0{\fonttbl{\f0 Times;}}\pard The court held the clause void."
+        rb"{\cs15\super\chftn}{\footnote\pard\plain{\cs15\super\chftn} See Smith v. Jones, 512 U.S. 1 (1994).}\par"
+        rb" Second paragraph.{\super\chftn{\footnote{\super\chftn} Another note.}}\par"
+        # Starred, as LibreOffice and Pandoc write it.
+        rb" Third.{\super\chftn}{\*\footnote\chftn\~\plain\pard Starred note.}{\header{\footnote Header note.}}\par"
+        rb" Empty.{\super\chftn}{\footnote{\super\chftn}}\par}"
+    )
+    assert _text(path) == (
+        "The court held the clause void.[1]\nSecond paragraph.[2]\nThird.[3]\nEmpty.\n\n"
+        "Footnotes\n[1] See Smith v. Jones, 512 U.S. 1 (1994).\n[2] Another note.\n[3] Starred note."
+    )
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (rb"2024\u8211\endash 2026", "2024\u20132026"),
+        (rb"\u8364{\b 5000}", "\u20ac5000"),
+        (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
+        (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
+        (
+            rb"Kept{\deleted{\super\chftn}{\*\footnote\pard\plain Secret}}{\chftn}{\footnote\plain Note}",
+            "Kept[1]\n\nFootnotes\n[1] Note",
+        ),
+    ],
+    ids = [
+        "control-word-fallback",
+        "fallback-ends-at-group",
+        "index-entries",
+        "nested-cells",
+        "deleted-footnote",
+    ],
+)
+def test_rtf_control_words_leave_the_text_intact(tmp_path, body, expected):
+    path = tmp_path / "words.rtf"
+    path.write_bytes(rb"{\rtf1\ansi\uc1 " + body + b"}")
+    assert _text(path) == expected
+
+
 def test_rtf_prefers_the_unicode_branch_of_upr(tmp_path):
     path = tmp_path / "upr.rtf"
     path.write_bytes(rb"{\rtf1\ansi \upr{?}{\*\ud{\u1040?}} end}")
@@ -1953,6 +2316,13 @@ def test_rtf_cleans_up_a_long_run_in_linear_time(tmp_path, run, kept):
     assert text == f"a{kept}b\nc\nd"
 
 
+def test_text_named_rtf_is_refused(tmp_path):
+    path = tmp_path / "plain.rtf"
+    path.write_bytes(b"plain text")
+    with pytest.raises(ValueError, match = "not RTF"):
+        parsers.parse(str(path))
+
+
 def test_rtf_negative_binary_length_is_ignored(tmp_path):
     path = tmp_path / "bin.rtf"
     path.write_bytes(rb"{\rtf1\ansi before \bin-999999999 after}")
@@ -1970,6 +2340,37 @@ def test_ods_refuses_runaway_repeats(tmp_path):
     )
     with pytest.raises(ValueError, match = "repeats too much"):
         parsers.parse(str(path))
+
+
+def test_ods_keeps_values_past_the_last_expanded_column(tmp_path):
+    cells = "".join(
+        f'<table:table-cell table:number-columns-repeated="{repeat}">{text}</table:table-cell>'
+        for repeat, text in [(1999, ""), (1, "<text:p>1</text:p>"), (9, "<text:p>2</text:p>")]
+    )
+    path = _odf(
+        tmp_path / "wide.ods",
+        f'<office:spreadsheet><table:table table:name="S"><table:table-row>{cells}</table:table-row></table:table></office:spreadsheet>',
+    )
+    assert _text(path).split(" | ")[-2:] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    "entry, encrypted",
+    [("Basic/Lib/Module1.xml", False), ("content.xml", True), ("encrypted-package", True)],
+)
+def test_ods_with_a_password_on_its_macros_only_is_read(tmp_path, entry, encrypted):
+    path = build_ods(tmp_path / "macros.ods")
+    with zipfile.ZipFile(path, "a") as zf:
+        zf.writestr(
+            "META-INF/manifest.xml",
+            f'<manifest:manifest><manifest:file-entry manifest:full-path="{entry}" manifest:size="9">\n'
+            "  <manifest:encryption-data/></manifest:file-entry></manifest:manifest>",
+        )
+    if encrypted:
+        with pytest.raises(ValueError, match = "password protected"):
+            parsers.parse(str(path))
+    else:
+        assert "Zebramarker" in _text(path)
 
 
 @pytest.mark.parametrize("codec", ["utf-8", "utf-16-le", "utf-16-be"])

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Managed-account tool confinement: capabilities, host mounts, raw devices, macOS profile."""
-
 import ctypes
 import os
 import re
@@ -22,8 +20,6 @@ from .test_account_tool_confinement import (  # noqa: F401
 
 
 class _FakeLibc:
-    """Records the pre-exec's libc calls; Landlock calls succeed without touching the process."""
-
     def __init__(
         self,
         effective = 0xFFFFFFFF,
@@ -86,7 +82,6 @@ def _run_preexec(monkeypatch, libc):
 
 
 def test_managed_preexec_drops_the_bounding_set_and_every_capability(monkeypatch):
-    """A root-run Studio must not hand a managed tool its capabilities (raw sockets, admin, ...)."""
     libc = _FakeLibc()
     _run_preexec(monkeypatch, libc)
     assert libc.dropped == list(range(41))
@@ -98,7 +93,6 @@ def test_managed_preexec_drops_the_bounding_set_and_every_capability(monkeypatch
 
 
 def test_managed_preexec_is_a_no_op_without_capabilities(monkeypatch):
-    """A non-root Studio holds no capabilities: nothing to drop, nothing may fail."""
     libc = _FakeLibc(effective = 0, drop_rc = -1, capset_rc = -1)
     _run_preexec(monkeypatch, libc)
     assert libc.dropped == []
@@ -114,7 +108,6 @@ def test_managed_preexec_fails_closed_when_capabilities_cannot_be_dropped(monkey
 
 
 def test_managed_preexec_still_clears_the_sets_without_setpcap(monkeypatch):
-    """A non-root server with an ambient capability cannot touch the bounding set, but still drops it."""
     libc = _FakeLibc(drop_rc = -1)
     _run_preexec(monkeypatch, libc)
     assert libc.dropped == []
@@ -145,7 +138,7 @@ def test_real_child_loses_capabilities_when_the_server_has_them():
 
 
 def test_host_and_removable_mounts_are_excluded_from_the_system_grant(tmp_path, monkeypatch):
-    """/run/media (USB sticks), /run/host (a container's host root) and /run/mount are user storage."""
+    """/run/media, /run/host and /run/mount are user storage."""
     if sys.platform != "linux":
         pytest.skip("Linux rule builder")
     run = tmp_path / "run"
@@ -225,14 +218,12 @@ def test_macos_managed_profile_filters_network_mach_sysctl_and_shm(tmp_path):
     assert "(allow mach-lookup\n" in profile and "(global-name" in profile
     assert "(allow sysctl-read (sysctl-name" in profile
     assert "ipc-posix-name-regex" in profile
-    # The account's own sockets (multiprocessing) still work.
     assert f'(allow network-outbound (remote unix-socket (subpath "{writable}")))' in lines
     assert f'(allow network-bind (local unix-socket (subpath "{writable}")))' in lines
 
 
 @pytest.mark.skipif(os.sep != "/", reason = "POSIX paths")
 def test_registered_folders_on_removable_mounts_stay_silent(monkeypatch):
-    """A model folder registered on a /run/media drive, or an HF cache there, is not a new prompt."""
     models = "/run/media/alice/SSD/models"
     hf_home = "/run/media/alice/SSD/hf"
     monkeypatch.setattr(
@@ -244,8 +235,6 @@ def test_registered_folders_on_removable_mounts_stay_silent(monkeypatch):
     assert path_gate._path_needs_approval(f"{models}/x.gguf") is False
     assert path_gate._path_needs_approval(f"{hf_home}/hub/models--a--b/blob") is False
     assert path_gate._path_needs_approval(f"{hf_home}/hub/new.bin", writing = True) is False
-    # The rest of the drive, a write into a read-only model folder, a credential in the HF home,
-    # and the other user-storage mounts still ask; `/run` itself never covers them.
     assert path_gate._path_needs_approval("/run/media/alice/SSD/notes.txt") is True
     assert path_gate._path_needs_approval("/run/media/alice/SSD/models-old/x") is True
     assert path_gate._path_needs_approval(f"{models}/x.gguf", writing = True) is True
@@ -253,7 +242,6 @@ def test_registered_folders_on_removable_mounts_stay_silent(monkeypatch):
     assert path_gate._path_needs_approval("/run/host/etc/hostname") is True
     assert path_gate._path_needs_approval("/run/user/1000/bus") is True
     assert path_gate._path_needs_approval("/dev/sda") is True
-    # A link inside the registered folder pointing at the rest of the drive or at /run/user still asks.
     links = {
         f"{models}/link": "/run/media/alice/SSD/private/notes.txt",
         f"{models}/bus": "/run/user/1000/bus",
@@ -263,10 +251,8 @@ def test_registered_folders_on_removable_mounts_stay_silent(monkeypatch):
     assert path_gate._path_needs_approval(f"{models}/link") is True
     assert path_gate._path_needs_approval(f"{models}/bus") is True
     assert path_gate._path_needs_approval(f"{models}/same") is False
-    # A link that hides another account's subtree behind an innocent name still asks.
     links[f"{models}/public"] = f"{models}/Accounts/bob/Projects/a.txt"
     assert path_gate._path_needs_approval(f"{models}/public") is True
-    # A model folder registered through a symlink onto the drive stays silent, as it was before.
     monkeypatch.setattr(path_gate, "_silent_roots", lambda: (("/run", "/models"), ()))
     links.clear()
     links["/models"] = models
@@ -278,7 +264,7 @@ def test_registered_folders_on_removable_mounts_stay_silent(monkeypatch):
 
 @pytest.mark.skipif(os.sep != "/", reason = "POSIX paths")
 def test_std_stream_writes_stay_silent_when_they_resolve_into_dev_fd(monkeypatch):
-    """macOS resolves /dev/stdout to /dev/fd/1; a `2> /dev/stderr` redirect must not become a prompt."""
+    """macOS resolves /dev/stdout to /dev/fd/1."""
     monkeypatch.setattr(
         path_gate,
         "_silent_roots",
@@ -300,8 +286,6 @@ def test_std_stream_writes_stay_silent_when_they_resolve_into_dev_fd(monkeypatch
     assert path_gate._path_needs_approval("/dev/stdout", writing = True) is False
     assert path_gate._path_needs_approval("/dev/stderr", writing = True) is False
     assert path_gate._path_needs_approval("/dev/stdout") is False
-    # A link under a symlinked root that leaves that root's own target still asks.
     assert path_gate._path_needs_approval("/models/bus") is True
-    # Nor does a root that links to a broad directory hand out the runtime subtrees under it.
     assert path_gate._path_needs_approval("/var/run/user/1000/bus") is True
     assert path_gate._path_needs_approval("/var/run/media/alice/SSD/notes.txt") is True

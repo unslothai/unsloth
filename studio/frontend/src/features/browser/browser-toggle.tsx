@@ -29,7 +29,7 @@ import { reopenClosedTab } from "./native-support";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { SurfaceMenuItems } from "./surface-tab";
 import { usePanelRunning } from "./surfaces";
-import { useBrowserStore } from "./store";
+import { isBlankTab, useBrowserStore } from "./store";
 
 // Long enough that passing over the button, or crossing the gap to the menu, doesn't toggle it.
 const HOVER_OPEN_MS = 150;
@@ -41,6 +41,15 @@ function openNewTab(layout: Layout) {
   const state = useBrowserStore.getState();
   state.newTab();
   if (layout === "fullView") state.setFullView(true);
+}
+
+function openPanelAtRunning() {
+  useBrowserStore.getState().openPanel();
+  const { running } = usePanelRunning.getState();
+  const { tabs, activeTabId, openSurface } = useBrowserStore.getState();
+  const active = tabs.find((tab) => tab.id === activeTabId);
+  if (active && isBlankTab(active) && running.includes("activity"))
+    openSurface({ surface: "activity" }, active.id);
 }
 
 const docked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
@@ -76,7 +85,7 @@ export function BrowserToggleButton({
     restore.current = null;
     setMenuOpen(false);
     if (closes) closeOrFloatBrowser();
-    else useBrowserStore.getState().openPanel();
+    else openPanelAtRunning();
   };
   const showBrowser = () => {
     clearTimer();
@@ -145,9 +154,10 @@ export function BrowserToggleButton({
     timer.current = null;
     setMenuOpen(false);
   }, [open]);
-  const running = usePanelRunning((state) => state.running);
+  const running = usePanelRunning((state) => state.running.length > 0 && !state.beside) && !closes;
   if (overlaid && open) return null;
-  const panelLabel = t(closes ? "browser.surfaces.closePanel" : "browser.surfaces.openPanel");
+  const action = t(closes ? "browser.surfaces.closePanel" : "browser.surfaces.openPanel");
+  const panelLabel = running ? `${action} (${t("browser.surfaces.activityRunning")})` : action;
   const panelIcon = closes
     ? panelOnLeft ? PanelLeftIcon : PanelRightIcon
     : panelOnLeft ? LayoutAlignLeftIcon : LayoutAlignRightIcon;
@@ -175,7 +185,7 @@ export function BrowserToggleButton({
           className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
         >
           <HugeiconsIcon icon={panelIcon} strokeWidth={1.75} className="size-icon" />
-          {running && !closes ? (
+          {running ? (
             <span
               data-panel-running=""
               className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background"

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A lookup table larger than the RAM must not be allocated while a model is built on meta."""
-
 import pytest
 import torch
 from torch import nn
@@ -14,7 +12,7 @@ ROWS, DIM = 1 << 24, 64  # 4 GiB in float32
 
 
 class _NoLargeHostTensors(TorchFunctionMode):
-    """Stands in for a PC with little RAM: a large tensor on the CPU is refused, as its OS would."""
+    """Refuses large CPU tensors, as the OS of a low-RAM PC would."""
 
     def __torch_function__(
         self,

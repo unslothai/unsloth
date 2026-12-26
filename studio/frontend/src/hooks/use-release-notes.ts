@@ -5,25 +5,22 @@ import { authFetch, hasAuthToken } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// The version is carried only so a stale response can be dropped.
 export interface ReleaseNotes {
   version: string;
   markdown: string | null;
   heading: string | null;
   tag: string | null;
-  // Preferred over the generic changelog for the link out.
   htmlUrl: string | null;
   matched: boolean;
   truncated: boolean;
   source: string | null;
   releaseNotesUrl: string | null;
-  // Set when the lookup failed, as opposed to a release with no notes.
   error: string | null;
 }
 
 export type ReleaseNotesState = "idle" | "loading" | "ready" | "error";
 
-// Desktop auto-auth installs its token after first paint, so wait briefly.
+// Desktop auto-auth installs its token after first paint.
 const AUTH_POLL_MS = 250;
 const AUTH_POLL_LIMIT = 40;
 
@@ -68,7 +65,6 @@ async function fetchReleaseNotes(
   refresh = false,
 ): Promise<ReleaseNotes | null> {
   const query = `version=${encodeURIComponent(version)}${refresh ? "&refresh=true" : ""}`;
-  // authFetch, not fetch: an expired token is refreshed and retried.
   const res = await authFetch(apiUrl(`/api/studio/release-notes?${query}`));
   if (!res.ok) {
     throw new Error(`Release notes request failed: ${res.status}`);
@@ -98,7 +94,7 @@ export function useReleaseNotes({
           return;
         }
         setNotes(next);
-        // A reported failure is retryable; "no notes for this version" is not.
+        // "No notes for this version" is not retryable.
         const failed = !next || (!next.matched && next.error !== null);
         setState(failed ? "error" : "ready");
       })
@@ -132,12 +128,12 @@ export function useReleaseNotes({
   const retry = useCallback(() => {
     if (version) {
       requestedVersionRef.current = null;
-      // Bypass the cached remote failure, or retry waits for it to expire.
+      // Bypass the cached remote failure.
       load(version, true);
     }
   }, [version, load]);
 
-  // Never hand back another version's notes; state lags version by a render.
+  // State lags version by a render.
   const matchesVersion = notes !== null && notes.version === version;
   return {
     state: notes !== null && !matchesVersion ? "loading" : state,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Persistent PATH writes must not demote an active conda env, or later conda loads the wrong DLLs."""
-
 from __future__ import annotations
 
 import os
@@ -60,7 +58,7 @@ def _run(
 _NO_CONDA = {}
 _ACTIVE_CONDA = {"CONDA_PREFIX": "E:\\anaconda\\install", "CONDA_DEFAULT_ENV": "base"}
 _PREFIX_ONLY = {"CONDA_PREFIX": "E:\\anaconda\\install"}
-# Exporting only CONDA_DEFAULT_ENV still keeps conda's ordering, so it counts too.
+# CONDA_DEFAULT_ENV alone counts as an activation.
 _NAME_ONLY = {"CONDA_DEFAULT_ENV": "base"}
 # Set but empty is not an activation: conda deactivate empties these.
 _EMPTY = {"CONDA_PREFIX": "", "CONDA_DEFAULT_ENV": ""}
@@ -105,13 +103,11 @@ def test_a_prepend_becomes_an_append_inside_an_active_conda_environment(
 
 @pytest.mark.parametrize("path_label", sorted(_PS_FILES))
 def test_every_persistent_path_write_routes_through_the_guard(path_label: str):
-    """Add-ToUserPath is the only persistent PATH writer, so every new call site inherits the guard."""
     path, indent = _PS_FILES[path_label]
     body = _function(path, indent, "Add-ToUserPath")
     assert (
         "Resolve-UserPathPosition" in body
     ), f"{path_label}: Add-ToUserPath must resolve its position through the guard"
-    # Ahead of the registry read, or the decision lands after the value is used.
     assert body.index("Resolve-UserPathPosition") < body.index(
         "Registry"
     ), f"{path_label}: the guard has to run before the registry write is prepared"
@@ -119,7 +115,6 @@ def test_every_persistent_path_write_routes_through_the_guard(path_label: str):
 
 @pytest.mark.parametrize("path_label", sorted(_PS_FILES))
 def test_a_downgraded_prepend_still_repositions_an_existing_front_entry(path_label: str):
-    """An already-present early return must still reposition a front PATH entry, not leave it there."""
     path, indent = _PS_FILES[path_label]
     body = _function(path, indent, "Add-ToUserPath")
     match = re.search(r"\$alreadyPresent -and \$Position -eq 'Append'([^\)]*)\)", body)
@@ -135,7 +130,6 @@ def test_a_downgraded_prepend_still_repositions_an_existing_front_entry(path_lab
 
 @pytest.mark.parametrize("path_label", sorted(_PS_FILES))
 def test_the_two_installers_agree_on_the_guard(path_label: str):
-    """Both copies decide the same way. They are separate scripts, not a shared module."""
     path, indent = _PS_FILES[path_label]
     body = _function(path, indent, "Resolve-UserPathPosition")
     assert "Test-ActiveCondaEnvironment" in body
@@ -154,7 +148,6 @@ def test_the_two_installers_agree_on_the_guard(path_label: str):
     ids = ["install.sh", "studio/setup.sh"],
 )
 def test_the_posix_installers_carry_the_same_guard(path: Path, funcs: tuple[str, ...]):
-    """Only checks that the POSIX installers still carry the conda PATH guard; behaviour is in tests/sh/."""
     source = path.read_text(encoding = "utf-8")
     for func in funcs:
         body = re.search(rf"\n{func}\(\) \{{.*?\n\}}\n", source, flags = re.DOTALL)
@@ -166,7 +159,6 @@ def test_the_posix_installers_carry_the_same_guard(path: Path, funcs: tuple[str,
     "path", [INSTALL_SH, SETUP_SH_POSIX], ids = ["install.sh", "studio/setup.sh"]
 )
 def test_both_halves_call_the_same_environment_an_active_conda(path: Path):
-    """The PowerShell and POSIX halves must agree on WHICH variables mean "inside conda"."""
     posix = path.read_text(encoding = "utf-8")
     body = re.search(r"\n_unsloth_conda_env_active\(\) \{.*?\n\}\n", posix, flags = re.DOTALL)
     assert body is not None, f"{path.name} no longer defines _unsloth_conda_env_active"
@@ -188,7 +180,6 @@ def test_both_halves_call_the_same_environment_an_active_conda(path: Path):
 
 
 def _refresh_preamble(current_path: str) -> str:
-    """Refresh-SessionPath with the two registry reads stubbed and $env:Path seeded."""
     body = (
         _function(INSTALL_PS1, "    ", "Test-ActiveCondaEnvironment")
         + _function(INSTALL_PS1, "    ", "Get-ActiveCondaPrefixes")
@@ -220,7 +211,6 @@ _CONDA_ENTRIES = (
 
 
 def _stub_registry(script: str) -> str:
-    """Answer the two registry reads without touching the machine running the suite."""
     return script.replace(
         '$machine = [System.Environment]::GetEnvironmentVariable("Path", "Machine")',
         f'$machine = "{MACHINE}"',
@@ -233,8 +223,7 @@ def _stub_registry(script: str) -> str:
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_the_session_refresh_keeps_an_active_conda_ahead_of_the_user_path(shell: str):
-    """The issue 5871 case: an active conda in the user's shell must stay ahead in the live session
-    PATH, since the registry ordering can be right while the live PATH is not."""
+    """Issue 5871: registry order can be right while the live session PATH is not."""
     script = _stub_registry(_refresh_preamble(f"{_CONDA_ENTRIES};{MACHINE}"))
     out = _run(
         shell,
@@ -271,8 +260,6 @@ def test_the_session_refresh_keeps_an_active_conda_ahead_of_the_user_path(shell:
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_the_session_refresh_is_unchanged_outside_conda(shell: str):
-    """No conda, no reordering. The refresh is on the hot path of the whole installer and
-    must keep doing exactly what it did."""
     previous = "C:\\tools\\bin"
     script = _stub_registry(_refresh_preamble(previous))
     out = _run(shell, script, env = _NO_CONDA)
@@ -283,9 +270,6 @@ def test_the_session_refresh_is_unchanged_outside_conda(shell: str):
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_sibling_directory_is_not_dragged_forward_with_the_prefix(shell: str):
-    """`C:\\conda-backup` is not inside `C:\\conda`. Matching on the raw string would move an
-    unrelated directory to the front of PATH, which is the same class of defect this change
-    exists to prevent, pointed the other way."""
     sibling = f"{CONDA_ROOT}-backup\\bin"
     script = _stub_registry(_refresh_preamble(f"{sibling};{CONDA_ROOT}\\Scripts"))
     out = _run(
@@ -307,8 +291,7 @@ def test_a_sibling_directory_is_not_dragged_forward_with_the_prefix(shell: str):
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_stacked_conda_activation_keeps_both_prefixes_in_front(shell: str):
-    """`conda activate` inside another environment stacks them and records the outer one in
-    CONDA_PREFIX_1. Its entries are on PATH exactly as the inner one's are."""
+    """Stacked activation records the outer env in CONDA_PREFIX_1."""
     outer = f"{CONDA_ROOT}\\envs\\outer\\Scripts"
     inner = f"{CONDA_ROOT}\\envs\\inner\\Scripts"
     script = _stub_registry(_refresh_preamble(f"{inner};{outer}"))
@@ -327,9 +310,6 @@ def test_a_stacked_conda_activation_keeps_both_prefixes_in_front(shell: str):
 
 
 def test_the_refresh_consults_the_conda_helper_at_all():
-    """The three helpers are only worth anything if Refresh-SessionPath calls them, and a
-    refresh that rebuilt PATH the old way would leave every case above untouched if they
-    were driven directly instead."""
     body = _function(INSTALL_PS1, "    ", "Refresh-SessionPath")
     assert "Test-ActiveCondaEnvironment" in body
     assert "Get-ActiveCondaPrefixes" in body
@@ -342,14 +322,7 @@ def test_the_refresh_consults_the_conda_helper_at_all():
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_name_only_activation_keeps_the_session_it_already_had(shell: str):
-    """A hook that exports CONDA_DEFAULT_ENV and nothing that names a directory.
-
-    Test-ActiveCondaEnvironment accepts that shape on purpose, but nothing then identifies
-    which PATH entries are conda's, so the refresh would rebuild PATH as Machine, User,
-    previous and put the hook's entries behind the User PATH again. Guessing from the
-    environment NAME would promote any directory containing it, so the caller's PATH is kept
-    whole and in front instead.
-    """
+    """With no prefix known, the env name cannot identify conda's entries, so the whole PATH stays in front."""
     previous = f"{CONDA_ROOT}\\envs\\ml\\Scripts;C:\\tools\\bin"
     script = _stub_registry(_refresh_preamble(previous))
     out = _run(shell, script, env = {"CONDA_DEFAULT_ENV": "ml"})
@@ -363,8 +336,6 @@ def test_a_name_only_activation_keeps_the_session_it_already_had(shell: str):
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_a_prefix_activation_still_takes_the_precise_route(shell: str):
-    """The whole-PATH fallback is only for when no prefix is known; an activation that names its
-    prefix moves only the conda entries, leaving unrelated PATH directories alone."""
     previous = f"C:\\tools\\bin;{CONDA_ROOT}\\envs\\ml\\Scripts"
     script = _stub_registry(_refresh_preamble(previous))
     out = _run(
@@ -384,7 +355,6 @@ def test_a_prefix_activation_still_takes_the_precise_route(shell: str):
 
 
 def _setup_refresh_preamble(current_path: str) -> str:
-    """Refresh-Environment with the registry reads stubbed and $env:Path seeded."""
     body = (
         _function(SETUP_PS1, "", "Test-ActiveCondaEnvironment")
         + _function(SETUP_PS1, "", "Get-ActiveCondaPrefixes")
@@ -444,8 +414,6 @@ def test_the_setup_refresh_keeps_an_active_conda_ahead_of_the_user_path(shell: s
 @pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavailable")
 @pytest.mark.parametrize("shell", POWERSHELLS)
 def test_the_setup_refresh_is_unchanged_outside_conda(shell: str):
-    """Refresh-Environment runs on the hot path of the whole setup and must keep doing
-    exactly what it did when no conda environment is active."""
     previous = "C:\\tools\\bin"
     script = _stub_setup_registry(_setup_refresh_preamble(previous))
     out = _run(shell, script, env = _NO_CONDA)
@@ -454,8 +422,7 @@ def test_the_setup_refresh_is_unchanged_outside_conda(shell: str):
 
 
 def test_the_setup_refresh_consults_the_conda_helper_at_all():
-    """A static pair for the pwsh cases above, so a Windows-only regression is still caught
-    on a runner without PowerShell."""
+    """Static check for runners without PowerShell."""
     body = _function(SETUP_PS1, "", "Refresh-Environment")
     assert "Test-ActiveCondaEnvironment" in body, body
     assert "Get-ActiveCondaPrefixes" in body, body
@@ -508,8 +475,6 @@ def test_the_rc_repointer_rewrites_only_the_line_it_wrote(path: Path, tmp_path: 
 
 
 def test_the_rc_repointer_keeps_a_symlinked_rc_a_symlink(tmp_path: Path):
-    """An rc file managed by chezmoi or home-manager is a symlink into a repo. Replacing it
-    with a fresh file would detach it from the thing that manages it."""
     real = tmp_path / "dotfiles" / "bashrc"
     real.parent.mkdir()
     real.write_text(
@@ -541,8 +506,6 @@ def test_the_rc_repointer_keeps_a_symlinked_rc_a_symlink(tmp_path: Path):
     ids = ["install.sh", "studio/setup.sh"],
 )
 def test_every_posix_writer_repositions_a_stale_prepend(path: Path, arms: tuple[str, ...]):
-    """A guard that only applies to a FIRST run is not a guard: every one of these writers is
-    reached again by the next `irm | iex`."""
     for name in arms:
         body = _shell_function(path, name)
         assert (
@@ -551,7 +514,7 @@ def test_every_posix_writer_repositions_a_stale_prepend(path: Path, arms: tuple[
 
 
 def test_the_repoint_pass_runs_before_the_presence_guards():
-    """The shim repoint must run before the _path_has_dir guard, since the stale prepend satisfies it."""
+    """The stale prepend satisfies _path_has_dir, so the repoint must run before that guard."""
     source = INSTALL_SH.read_text(encoding = "utf-8")
     shim_guard = source.index('if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"')
     shim_repoint = source.index('"~/.local/bin" \'\\.local/bin\' "" repoint')
@@ -577,8 +540,6 @@ def test_the_repoint_pass_runs_before_the_presence_guards():
     ids = ["repoint-only", "ordinary"],
 )
 def test_the_repoint_only_mode_adds_nothing(tmp_path: Path, mode: str, expected: str):
-    """Repointing must not put a line in the rc file of someone whose PATH comes from
-    somewhere else: the caller's guard already decided against adding one."""
     rc = tmp_path / "rc"
     rc.write_text(
         '# Added by Unsloth installer\nexport PATH="/opt/unsloth/bin:$PATH"\n',
@@ -618,12 +579,12 @@ _persist_login_path_dir "/opt/unsloth/bin" "/opt/unsloth/bin" "/opt/unsloth/bin"
     ids = ["install.sh", "studio/setup.sh"],
 )
 def test_the_rc_repointer_never_exposes_a_truncated_rc_file(path: Path, tmp_path: Path):
-    """Repoint rc files by atomic rename; never cat staged > rc, which truncates the profile first."""
+    """Repoint by atomic rename; cat staged > rc truncates the profile first."""
     rc = tmp_path / "rc"
     original = 'export PATH="$HOME/.local/bin:$PATH"\n# keep me\n'
     rc.write_text(original, encoding = "utf-8")
     script = (
-        # `mv` commits the rewrite, so a failing shadow `mv` simulates an incomplete commit.
+        # A failing shadow mv simulates an incomplete commit.
         "mv() { return 1; }\n"
         + _shell_function(path, "_unsloth_repoint_rc_line")
         + f'_unsloth_repoint_rc_line "{rc}"'
@@ -638,7 +599,6 @@ def test_the_rc_repointer_never_exposes_a_truncated_rc_file(path: Path, tmp_path
 
 
 def test_the_rc_repointer_keeps_the_permission_bits_it_found(tmp_path: Path):
-    """The staged rc is a copy, so the rename keeps the original's mode bits instead of the umask."""
     rc = tmp_path / "rc"
     rc.write_text(
         '# Added by Unsloth installer\nexport PATH="$HOME/.local/bin:$PATH"\n',
@@ -664,7 +624,6 @@ def test_the_rc_repointer_keeps_the_permission_bits_it_found(tmp_path: Path):
     ids = ["install.ps1", "studio/setup.ps1"],
 )
 def test_every_stacked_conda_prefix_is_enumerated(path: Path, indent: str):
-    """Count stacked conda prefixes by CONDA_SHLVL: a fixed CONDA_PREFIX_1 to _3 list drops the rest."""
     body = _function(path, indent, "Get-ActiveCondaPrefixes")
     assert "CONDA_SHLVL" in body, body
     assert 'GetEnvironmentVariable("CONDA_PREFIX_$level")' in body, body
@@ -680,7 +639,7 @@ def test_every_stacked_conda_prefix_is_enumerated(path: Path, indent: str):
     ids = ["install.sh", "studio/setup.sh"],
 )
 def test_the_rc_repointer_rewrites_a_line_holding_a_backslash(path: Path, tmp_path: Path):
-    """awk -v decodes backslash escapes, so an escaped line never matched; the helper reported success."""
+    """awk -v decodes backslash escapes, so an escaped line never matched."""
     rc = tmp_path / "rc"
     old_line = 'export PATH="/opt/od\\\\d/bin:$PATH"'
     new_line = 'export PATH="$PATH:/opt/od\\\\d/bin"'
@@ -699,8 +658,7 @@ def test_the_rc_repointer_rewrites_a_line_holding_a_backslash(path: Path, tmp_pa
 
 
 def test_the_uv_repoint_pass_moves_the_home_relative_spelling_too():
-    """The default uv destination IS ~/.local/bin, and the shim block writes that line
-    unexpanded as `$HOME/.local/bin`."""
+    """The default uv dir is ~/.local/bin, which the shim block writes unexpanded with $HOME."""
     source = INSTALL_SH.read_text(encoding = "utf-8")
     start = source.index("_uv_repoint_literal=")
     block = source[start : source.index("_persist_fish_path_dir", start)]
@@ -711,8 +669,6 @@ def test_the_uv_repoint_pass_moves_the_home_relative_spelling_too():
 
 
 def test_the_standalone_setup_repoints_the_home_relative_prepend_too():
-    """`studio/setup.sh` runs on its own during an update, after install.sh wrote the shim line
-    as `export PATH="$HOME/.local/bin:$PATH"`."""
     body = _shell_function(SETUP_SH_POSIX, "_setup_persist_uv_path")
     assert "_supp_export_home_prepend" in body, body
     assert "'$HOME'" in body, body
@@ -726,7 +682,6 @@ def test_the_standalone_setup_repoints_the_home_relative_prepend_too():
     ids = ["install.sh", "studio/setup.sh"],
 )
 def test_the_rc_repointer_leaves_a_line_the_user_wrote(path: Path, tmp_path: Path):
-    """Rewrite a PATH line only under the Added by Unsloth marker; hand-written copies are the user's."""
     rc = tmp_path / "rc"
     original = "# my own path\n" 'export PATH="$HOME/.local/bin:$PATH"\n' 'alias ll="ls -l"\n'
     rc.write_text(original, encoding = "utf-8")

@@ -50,8 +50,7 @@ _last_job_account: str | None = None
 _folder_locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _scope_locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _named_locks_lock = threading.Lock()
-# Folders being unlinked, read by the worker without rag.db: an ingest can hold the writer past the
-# default 5 s busy_timeout, so the retire write alone could not stop it (#13095).
+# Lets the worker see unlinks without rag.db, where an ingest can stall the retire write (#13095).
 _folder_cancels: set = set()
 _folder_cancels_lock = threading.Lock()
 _UNLINK_BUSY_TIMEOUT_MS = 30_000
@@ -271,12 +270,7 @@ def _disk_saturated() -> bool:
 
 
 def _wait_for_periodic_tick(stop_event: threading.Event) -> None:
-    """Sleep until the next rescan; a timer tick waits out a saturated disk, for at most the cap.
-
-    Each rescan loads sqlite-vec, and CPython's load_extension (dlopen) keeps the GIL: a page fault
-    behind a download's writeback there froze every thread for tens of seconds. Explicit wakes are
-    never held; a held tick only runs later.
-    """
+    """Rescans hold the GIL in load_extension, so timer ticks wait, up to a cap, while the disk is saturated."""
     cap = config.FOLDER_SYNC_MAX_DEFER_S
     if cap > 0:
         _write_rate_mib_s()  # baseline: the tick then sees the writeback rate over the whole interval
@@ -1349,8 +1343,7 @@ def _snapshot(root: str, metadata: dict) -> str:
             metadata["inode"],
         )
         actual = (before.st_size, before.st_mtime_ns, before.st_dev, before.st_ino)
-        # Only an identity os.fstat can reproduce is comparable: os.scandir reports none on Windows, and the
-        # lstat fallback disagrees with fstat on file systems without stable ids.
+        # Compare file ids only if os.fstat can reproduce them; os.scandir reports none on Windows.
         usable = metadata["inode"] not in (None, 0) and not metadata.get("identity_from_path")
         compared = 4 if usable else 2
         if actual[:compared] != expected[:compared]:
@@ -1489,8 +1482,37 @@ def _discard_document(document_id: str) -> None:
         conn.close()
 
 
+class _ScopeRowids:
+    """A scope's index rowids, read once per sync: a delete without them scans under the write lock."""
+
+    def __init__(self, scope: str, deletes: int) -> None:
+        self._scope = scope
+        # The read costs about two scans, and ``deletes`` is only an upper bound.
+        self._scans = 1 if deletes > 2 else 2
+        self._fts: dict[str, list[int]] = {}
+        self._vec: dict[str, list[int]] | None = None
+
+    def load(self, conn) -> None:
+        """Call before the write transaction, so the read blocks no other writer."""
+        if self._scans:
+            self._scans -= 1
+        elif self._vec is None:
+            self._fts = store.fts_rowids_by_document(conn, self._scope)
+            self._vec = store.vec_rowids_by_document(conn, self._scope)
+
+    def delete_document(self, conn, document_id: str) -> None:
+        store.delete_document_by_rowids(
+            conn, document_id, self._fts.get(document_id), (self._vec or {}).get(document_id)
+        )
+
+
 def _install_mapping(
-    folder: dict, rel: str, metadata: dict, document_id: str, content_hash: str
+    folder: dict,
+    rel: str,
+    metadata: dict,
+    document_id: str,
+    content_hash: str,
+    rowids: _ScopeRowids,
 ) -> None:
     replaced: list[str] = []
     conn = rag_db.get_connection()
@@ -1501,6 +1523,8 @@ def _install_mapping(
             "WHERE ff.folder_id=? AND ff.relative_path=?",
             (folder["id"], rel),
         ).fetchall()
+        if old_rows:
+            rowids.load(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "INSERT INTO linked_folder_files(folder_id, relative_path, size_bytes, mtime_ns, "
@@ -1522,7 +1546,7 @@ def _install_mapping(
         )
         for old in old_rows:
             if old["document_id"] != document_id:
-                store.delete_document(conn, old["document_id"], commit = False)
+                rowids.delete_document(conn, old["document_id"])
                 replaced.append(old["stored_path"])
         conn.commit()
     except Exception:
@@ -1553,7 +1577,7 @@ def _update_mapping_metadata(folder_id: str, rel: str, metadata: dict, content_h
         conn.commit()
 
 
-def _delete_mapping(folder_id: str, rel: str) -> None:
+def _delete_mapping(folder_id: str, rel: str, rowids: _ScopeRowids) -> None:
     conn = rag_db.get_connection()
     try:
         row = conn.execute(
@@ -1564,12 +1588,13 @@ def _delete_mapping(folder_id: str, rel: str) -> None:
         ).fetchone()
         if row is None:
             return
+        rowids.load(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "DELETE FROM linked_folder_files WHERE folder_id=? AND relative_path=?",
             (folder_id, rel),
         )
-        store.delete_document(conn, row["document_id"], commit = False)
+        rowids.delete_document(conn, row["document_id"])
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1859,6 +1884,7 @@ def _reconcile_folder(job_id: str) -> None:
         else workers
     )
     stage_slots = threading.Semaphore(workers)
+    rowids = _ScopeRowids(folder["scope"], len(changed) + len(missing))
     in_flight: dict[Future["_IngestionResult"], _PendingIngestion] = {}
 
     def update_progress() -> None:
@@ -1931,6 +1957,7 @@ def _reconcile_folder(job_id: str) -> None:
                             pending.metadata,
                             result.document_id,
                             pending.content_hash,
+                            rowids,
                         )
                     except (_SyncStopped, _SyncCancelled, _LeaseLost, _FolderChanged):
                         _cleanup_pending_ingestion(pending, result)
@@ -2113,7 +2140,7 @@ def _reconcile_folder(job_id: str) -> None:
             if _source_reappeared(folder["path"], rel, excluded):
                 raise _FolderChanged("Linked source reappeared during reconciliation")
             _check_root_identity(folder["path"], scanned_identity)
-            _delete_mapping(folder["id"], rel)
+            _delete_mapping(folder["id"], rel, rowids)
             deleted += 1
             _set_job(
                 job_id,
@@ -2124,8 +2151,6 @@ def _reconcile_folder(job_id: str) -> None:
     _check_running()
     _store_withheld(folder["id"], withheld)
     with closing(rag_db.get_connection()) as conn:
-        # Written while the job is still active, so a later Sync changes clears it in _request_sync and
-        # one queued behind this run (successor_kind) finds nothing to skip.
         conn.execute(
             "UPDATE linked_folders SET failed_files=CASE WHEN EXISTS(SELECT 1 FROM "
             "linked_folder_sync_jobs WHERE id=? AND successor_kind IS NOT NULL) THEN NULL ELSE ? END "
@@ -2487,13 +2512,13 @@ def _reap_orphaned_documents(conn, now: str) -> None:
     ).fetchall()
     for orphan in orphans:
         _remove_retired_snapshot(orphan["stored_path"])
-        store.delete_document(conn, orphan["id"], commit = False)
         conn.execute(
             "DELETE FROM rag_job_leases WHERE kind=? AND job_id IN "
             "(SELECT id FROM ingestion_jobs WHERE document_id=?)",
             (job_leases.INGESTION, orphan["id"]),
         )
         conn.execute("DELETE FROM ingestion_jobs WHERE document_id=?", (orphan["id"],))
+    store.delete_documents(conn, [orphan["id"] for orphan in orphans], commit = False)
 
 
 def start_auto_sync(

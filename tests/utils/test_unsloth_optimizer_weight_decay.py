@@ -99,7 +99,7 @@ def test_zero_weight_decay_is_still_zero():
 
 
 def _lora_shaped(torch, nn):
-    """A LoRA run trains no bias and no norm, so both no-decay groups come back empty."""
+    """LoRA trains no bias or norm, so both no-decay groups come back empty."""
     model = _model(torch, nn)
     model.proj.bias.requires_grad_(False)
     model.norm.weight.requires_grad_(False)
@@ -120,7 +120,7 @@ def _optimizer(
 
 
 def test_no_empty_param_groups():
-    # AdafactorSchedule reads group['params'][0] unguarded, and load_state_dict needs equal group counts.
+    # AdafactorSchedule reads group['params'][0] unguarded; load_state_dict needs equal group counts.
     torch = pytest.importorskip("torch")
     nn = torch.nn
 
@@ -184,7 +184,6 @@ def _legacy_optimizer(
     lr = 2e-4,
     embedding_lr = 5e-5,
 ):
-    """The two groups every checkpoint written before the decay split carries."""
     trainable = [(name, p) for name, p in model.named_parameters() if p.requires_grad]
     return torch.optim.AdamW(
         [
@@ -264,7 +263,7 @@ def test_the_scheduler_survives_the_same_resume():
 
 
 def test_a_checkpoint_with_the_same_group_count_but_a_different_shape_migrates():
-    # Legacy [all, empty] vs new [decayed, non-decayed]: two groups either way, so a count check misses it.
+    # Legacy [all, empty] vs new [decayed, non-decayed] has two groups, so a count check misses it.
     torch = pytest.importorskip("torch")
     nn = torch.nn
     from unsloth.trainer import _create_unsloth_optimizer
@@ -323,7 +322,7 @@ def test_the_plateau_scheduler_min_lrs_are_remapped_too():
 
 
 def test_resuming_a_lora_checkpoint_keeps_the_corrected_decay():
-    # torch takes hyperparameters from the saved dict, so without migration weight decay reloads as 0.0.
+    # torch takes hyperparameters from the saved dict, so unmigrated weight decay reloads as 0.0.
     torch = pytest.importorskip("torch")
     nn = torch.nn
 
@@ -407,8 +406,6 @@ def test_the_scheduler_hook_survives_an_optimizer_wrapper():
     ), "AcceleratedOptimizer now delegates attributes; the unwrap may be unnecessary"
 
     class Wrapper(torch.optim.Optimizer):
-        """The same shape as the real one: holds the optimizer, forwards nothing else."""
-
         def __init__(self, optimizer):
             self.optimizer = optimizer
 
@@ -431,7 +428,7 @@ def test_the_scheduler_hook_survives_an_optimizer_wrapper():
 
 
 def test_migration_keeps_optimizer_specific_group_state():
-    # Schedule-free keeps progress in the param group; rebuilding it would desync from per-param state.
+    # Schedule-free keeps progress in the param group, so migration must not rebuild it.
     torch = pytest.importorskip("torch")
     nn = torch.nn
 

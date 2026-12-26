@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""First-frame render swaps the loaded pipeline's class in place; from_pipe would recast to float32."""
+"""from_pipe would recast to float32, so the loaded pipeline's class is swapped in place."""
 
 from __future__ import annotations
 
@@ -35,15 +35,13 @@ def resolve_i2v_pipeline_class(name: str) -> type:
 
 
 def i2v_pipeline_available(name: Optional[str]) -> bool:
-    """Never raises: a missing class must read as "no first frame", not a 500."""
     if not name:
         return False
     try:
         import diffusers
     except Exception:  # noqa: BLE001
         return False
-    # Keyed by name, checked by module identity: a collected module's id() can be reused by a new
-    # one.
+    # Check module identity: a collected module's id() can be reused.
     entry = _AVAILABLE.get(name)
     if entry is not None and entry[0] is diffusers:
         return entry[1]
@@ -129,8 +127,7 @@ def first_frame_pipeline(
 
 @contextlib.contextmanager
 def offload_vae_after_encode(pipe: Any) -> Iterator[None]:
-    """Model offload chains vae after the transformer (the t2v order), so the first-frame encode would leave the VAE
-    resident through denoising; send it back once the encode returns."""
+    """Model offload chains the VAE after the transformer, so it would stay resident through denoising."""
     vae = getattr(pipe, "vae", None)
     encode = getattr(vae, "encode", None)
     if not getattr(pipe, "_all_hooks", None) or not callable(encode):
@@ -165,7 +162,7 @@ def offload_vae_after_encode(pipe: Any) -> Iterator[None]:
 def _carry_component_registrations(
     pipe: Any, overlay: dict[str, Any], saved: dict[str, Any]
 ) -> None:
-    """Components assigned mid-render register into the overlaid config; copy them to the restored one."""
+    """Copy components assigned mid-render from the overlaid config into the restored one."""
     live = pipe.__dict__.get("_internal_dict")
     template = overlay.get("_internal_dict")
     original = saved.get("_internal_dict", _MISSING)

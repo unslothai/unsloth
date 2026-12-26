@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loads SageAttention 2 from the Hugging Face kernels hub without the ``kernels`` package.
-
-transformers < 5.13 can only import next to kernels < 0.15 (utils/kernels_compat.py), and those releases read
-the hub's model-type mirror of ``kernels-community/sage-attention``, whose builds stop at torch 2.12. The current
-builds live in the kernel-type repo, so this fetches the one build variant this torch needs from there (the
-mirror is the fallback), checks its file digests and CUDA archs, and imports it under a private module name.
-transformers' own ``kernels`` import is never touched."""
+"""SageAttention 2 is fetched directly: kernels < 0.15 (see utils/kernels_compat.py) stops at torch 2.12."""
 
 from __future__ import annotations
 
@@ -29,7 +23,6 @@ _MODULE_PREFIX = "_unsloth_sage_hub_"
 
 
 def _torch_build() -> Optional[dict]:
-    """``{"torch": (2, 11), "cuda": (12, 8), "cxx11": True}`` for a CUDA torch, else None."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -61,9 +54,7 @@ def _platform_tag() -> Optional[str]:
 
 
 def candidate_variants(build: Optional[dict], plat: Optional[str]) -> list[str]:
-    """Build directory names this torch can load, best first: exact CUDA, then older minors of the same major
-    (a cu130 torch runs cu128-era builds of CUDA 13 only, so the major must match). Both naming schemes are
-    listed: ``torch211-cxx11-cu128-x86_64-linux`` and, from kernel-builder 0.18, ``torch211-cu128-x86_64-linux``."""
+    """Exact CUDA first, then older minors of the same major; kernel-builder 0.18 dropped cxx11 from names."""
     if build is None or plat is None:
         return []
     major, minor = build["cuda"]
@@ -78,8 +69,7 @@ def candidate_variants(build: Optional[dict], plat: Optional[str]) -> list[str]:
 
 
 def _arch_ok(archs: Any, capability: Optional[tuple[int, int]]) -> bool:
-    """CUDA forward compatibility: an ``8.0`` build runs on 8.6 / 8.9, ``9.0a`` only on 9.0. Unknown -> True,
-    so the accuracy probe decides."""
+    """An 8.0 build runs on 8.6 / 8.9, 9.0a only on 9.0; unknown is True so the accuracy probe decides."""
     if capability is None or not isinstance(archs, list) or not archs:
         return True
     for arch in archs:
@@ -96,7 +86,6 @@ def _arch_ok(archs: Any, capability: Optional[tuple[int, int]]) -> bool:
 
 
 def _digest_mismatch(variant_dir: Path, metadata: dict) -> Optional[str]:
-    """The first file whose sha256 differs from the build's metadata digest, or None (also when it has none)."""
     digest = metadata.get("digest")
     if not isinstance(digest, dict) or digest.get("algorithm") != "sha256":
         return None
@@ -124,7 +113,7 @@ def _kernel_repo_type() -> Optional[str]:
 
 
 def _list_variants(repo: str, repo_type: Optional[str], revision: str) -> Optional[set[str]]:
-    """Build directories at ``revision``; None when the Hub cannot be asked (offline: the cache decides)."""
+    """None when the Hub cannot be asked (offline): the cache decides."""
     from huggingface_hub import HfApi
 
     kwargs = {"repo_type": repo_type} if repo_type else {}
@@ -186,12 +175,11 @@ def _import_variant(path: Path) -> Any:
     return module
 
 
-# "0": call the hub ``sageattn`` as shipped on sm89 too (it synchronizes the device after every attention call)
+# "0" calls the hub sageattn as shipped on sm89 too; it syncs the device after every attention call.
 SM89_NO_SYNC_ENV = "UNSLOTH_SAGE_SM89_NO_SYNC"
 
 
 def _sm89_parts(module: Any) -> Optional[tuple]:
-    """``(per_thread_int8, per_channel_fp8, attn_op)`` of the build's sm89 route, or None when it has other names."""
     core = getattr(module, "core", None)
     parts = (
         getattr(core, "per_thread_int8_triton", None),
@@ -209,11 +197,7 @@ def _on_sm89(t: Any) -> bool:
 
 
 def without_sm89_sync(module: Any, sageattn: Any) -> Any:
-    """``sageattn`` with its sm89 route run here without the ``torch.cuda.synchronize()`` the hub build issues after
-    every launch: same ops, arguments and order as its ``sageattn_qk_int8_pv_fp8_cuda`` (``fp32+fp16`` accumulation),
-    so the output is bit-identical, but the host no longer drains every stream (a streamed DiT's weight prefetch too)
-    once per attention call. Calls outside that route (other archs, causal, LSE, odd head dims, grouped heads) take
-    ``sageattn``."""
+    """sageattn with its sm89 route run here without the hub's synchronize(); other calls take sageattn."""
     parts = _sm89_parts(module)
     if parts is None:
         return sageattn
@@ -262,9 +246,7 @@ def without_sm89_sync(module: Any, sageattn: Any) -> Any:
             )
         if sm_scale is None:
             sm_scale = q.size(-1) ** -0.5
-        # The build's CUDA ops launch on the device's default stream whatever stream is current (its Triton
-        # quantisers follow the current one), so the whole call runs on the default stream, ordered against the
-        # caller's stream by events instead of a host sync.
+        # The build's CUDA ops always launch on the default stream, so the whole call runs there, ordered by events.
         side = None
         if v.is_cuda:
             current = torch.cuda.current_stream(v.device)
@@ -301,7 +283,7 @@ def load_sageattn(
     capability: Optional[tuple[int, int]] = None,
     repo: str = SAGE_HUB_REPO,
 ) -> tuple[Optional[Any], str]:
-    """``(sageattn, "")`` from the first version whose build loads here, else ``(None, why)``. Never raises."""
+    """Never raises: returns (None, why) when no version loads."""
     try:
         if capability is None:
             capability = _current_capability()

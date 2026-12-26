@@ -41,7 +41,6 @@ type PlainPasteKeyEvent = {
   readonly altKey: boolean;
 };
 
-/** Follows the physical key, not the layout or Option-produced character. */
 const V_KEY_CODE = 86;
 
 let macPlatform: boolean | null = null;
@@ -55,7 +54,6 @@ function isMacPlatform(): boolean {
   return macPlatform;
 }
 
-/** Opt-Shift-Cmd-V on macOS (its Edit menu chord), Ctrl+Shift+V elsewhere. */
 export function isPlainPasteChord(
   event: PlainPasteKeyEvent,
   mac: boolean = isMacPlatform(),
@@ -70,11 +68,10 @@ export function isPlainPasteChord(
   if (!event.altKey && typed.length === 1 && typed >= "a" && typed <= "z") {
     return typed === "v";
   }
-  // No letter (Option rewrote it): either `code` or `keyCode` saying V is enough.
   return event.code === "KeyV" || event.keyCode === V_KEY_CODE;
 }
 
-/** Must expire: on macOS Shift-Cmd-V may paste nothing, and the next paste has no keydown. */
+/** Must expire: macOS Shift-Cmd-V may paste nothing, and the next paste has no keydown. */
 export const PLAIN_PASTE_GESTURE_MS = 1000;
 
 export function plainPasteStillCounts(chordAt: number, now: number): boolean {
@@ -207,6 +204,91 @@ export function draftWithPastes(
     .join("\n\n");
 }
 
+const MIN_INLINE_PASTE_CHARS = 80;
+const INLINE_PASTE_EDGE_CHARS = 40;
+const MAX_INLINE_PASTES = 20;
+const inlinePastes: string[] = [];
+let composerCopy = "";
+
+const inlinePasteText = (text: string) => text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd();
+
+export function noteComposerCopy({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): void {
+  if (selectionStart !== selectionEnd) composerCopy = inlinePasteText(value.slice(selectionStart, selectionEnd));
+}
+
+/** Below the chip size a paste lands in the message text, where only this list tells it from typing. */
+export function rememberInlinePaste(text: string): void {
+  const paste = inlinePasteText(text);
+  if (paste.trimStart().length < MIN_INLINE_PASTE_CHARS || paste === composerCopy) return;
+  inlinePastes.push(paste);
+  if (inlinePastes.length > MAX_INLINE_PASTES) inlinePastes.shift();
+}
+
+export type DraftPart = { text: string; pasted: boolean };
+
+export function isTypedPart({ text, pasted }: DraftPart): boolean {
+  return !pasted && /\p{L}/u.test(text);
+}
+
+function occurrences(text: string, part: string, from = 0): number[] {
+  const found: number[] = [];
+  for (let at = text.indexOf(part, from); at >= 0; at = text.indexOf(part, at + 1)) found.push(at);
+  return found;
+}
+
+export function splitInlinePastes(text: string): DraftPart[] {
+  const found: { start: number; end: number }[] = [];
+  for (const paste of new Set(inlinePastes)) {
+    const body = paste.trimStart();
+    const head = body.slice(0, INLINE_PASTE_EDGE_CHARS);
+    const tail = body.slice(-INLINE_PASTE_EDGE_CHARS);
+    const [copies, heads, tails] = [body, head, tail].map((part) => occurrences(text, part));
+    // Either end can repeat inside the paste: an edited one reaches over as many as it had, not into the next paste.
+    const headCount = occurrences(body, head).length;
+    const tailCount = occurrences(body, tail, head.length).length;
+    let end = 0;
+    for (const [index, at] of heads.entries()) {
+      if (at < end) continue;
+      if (text.startsWith(body, at)) {
+        end = at + body.length;
+      } else {
+        const next = Math.min(heads[index + headCount] ?? text.length, copies.find((copy) => copy > at) ?? text.length);
+        const last = tails
+          .filter((tailAt) => tailAt >= at + head.length && tailAt < next)
+          .slice(0, tailCount)
+          .at(-1);
+        if (last === undefined) continue;
+        end = last + tail.length;
+      }
+      let start = at;
+      while (at - start < paste.length - body.length && /[^\S\n]/.test(text.charAt(start - 1))) start--;
+      found.push({ start, end });
+    }
+  }
+  const merged: typeof found = [];
+  for (const range of found.sort((a, b) => a.start - b.start)) {
+    const previous = merged.at(-1);
+    if (previous && range.start < previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push(range);
+  }
+  const parts: DraftPart[] = [];
+  let at = 0;
+  for (const [index, range] of merged.entries()) {
+    let { start, end } = range;
+    const open = /(?:^|\n)([^\S\n]*(`{3,}|~{3,})[^\n]*\n\s*)$/.exec(text.slice(at, start));
+    const close = /^\s*\n[^\S\n]*(`{3,}|~{3,})[^\S\n]*(?=\n|$)/.exec(text.slice(end, merged[index + 1]?.start));
+    if (open && close && open[2][0] === close[1][0]) {
+      start -= open[1].length;
+      end += close[0].length;
+    }
+    if (start > at) parts.push({ text: text.slice(at, start), pasted: false });
+    parts.push({ text: text.slice(start, end), pasted: true });
+    at = end;
+  }
+  if (at < text.length) parts.push({ text: text.slice(at), pasted: false });
+  return parts;
+}
+
 /** The tag and size are the only paste markers that survive a reload. */
 export function attachmentContentText(
   name: string,
@@ -315,7 +397,7 @@ function clipboardText(clipboardData: DataTransfer): string {
   }
 }
 
-/** Attaches an oversized text paste. True means the caller must not paste. */
+/** True means the caller must not paste. */
 export function pasteLongTextAsFile(
   event: ClipboardTextPasteEvent,
   addFile: (file: File) => void | Promise<void>,
@@ -343,7 +425,6 @@ export function pasteLongTextAsFile(
   try {
     void Promise.resolve(addFile(file)).catch(() => onError?.());
   } catch {
-    // addFile can throw synchronously before returning a promise.
     onError?.();
   }
   return true;

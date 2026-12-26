@@ -3,10 +3,7 @@
 
 import type { TranslationKey } from "@/i18n";
 
-/**
- * To add one: SHORTCUT_DEFS entry, two i18n keys in all twelve locales, a label in settings-search.ts,
- * and a `useShortcut(id, ...)`. Order is render order and decides who owns a contested chord.
- */
+/** A new id needs a SHORTCUT_DEFS entry, 2 i18n keys in 12 locales, a settings-search.ts label and useShortcut. */
 export type ShortcutId =
   | "newChat"
   | "newTemporaryChat"
@@ -88,18 +85,14 @@ export interface ShortcutDef {
   labelKey: TranslationKey;
   descriptionKey: TranslationKey;
   defaultBinding: string | null;
-  /** Second chord for the same action; both fire. */
   defaultAlternateBinding?: string | null;
-  /** Off macOS Ctrl is Mod, so a ⌃ default would be unreachable there. */
+  /** Off macOS a ⌃ default is unreachable. */
   nonMacDefaultBinding?: string | null;
   nonMacDefaultAlternateBinding?: string | null;
-  /** Only for prompt-gated actions. */
   allowBareKey?: boolean;
-  /** The handler returns on desktop, so the row would offer a dead key. */
   webOnly?: boolean;
 }
 
-/** `code` as eventCode reads it; `mod` is Cmd on macOS and Ctrl elsewhere. */
 export interface ShortcutBinding {
   code: string;
   mod: boolean;
@@ -127,7 +120,6 @@ function def(
   };
 }
 
-/** ⌘1-9 would read better but is browser tab switching. */
 const RECENT_SLOT_DEFS: ShortcutDef[] = Array.from({ length: 6 }, (_, i) =>
   def(`goToRecentChat${i + 1}` as ShortcutId, `Mod+Alt+Digit${i + 1}`),
 );
@@ -144,38 +136,33 @@ const WORKSPACE_IDS = [
   "switchToExport",
 ] as const;
 
-/** Off macOS Ctrl+1-9 is browser tab switching, so Shift joins it. */
 const WORKSPACE_DEFS: ShortcutDef[] = WORKSPACE_IDS.map((id, i) =>
   def(id, `Ctrl+Digit${i + 1}`, {
     nonMacDefaultBinding: `Mod+Shift+Digit${i + 1}`,
   }),
 );
 
-/** Order settles which action owns a chord two of them claim. */
+/** Order decides who owns a doubly claimed chord. */
 export const SHORTCUT_DEFS: ShortcutDef[] = [
-  // ⌘N opens a browser window uncancellably and ⇧⌘O already shipped, so ⌘N is the desktop alternate.
+  // Browsers can't cancel ⌘N and ⇧⌘O already shipped, so ⌘N is the desktop alternate.
   def("newChat", "Mod+Shift+KeyO", { defaultAlternateBinding: "Mod+KeyN" }),
   def("newTemporaryChat", "Mod+Shift+KeyN"),
-  // Not ⇧⌘A (Chrome tab search, Firefox add-ons); E is the mail archive key.
   def("archiveChat", "Mod+Alt+KeyE"),
   def("newStandaloneChat", "Mod+Alt+KeyO"),
-  // ⌃⇧U off macOS is GTK/IBus hex entry.
   def("markChatUnread", "Mod+Shift+KeyU", {
     nonMacDefaultBinding: "Mod+Alt+KeyU",
   }),
-  // ⌥⌘P is Chrome's Page Setup on macOS.
   def("togglePinChat", "Ctrl+Shift+KeyP", {
     nonMacDefaultBinding: "Mod+Alt+KeyP",
   }),
   def("selectAllChats", "Mod+Alt+KeyS"),
-  // Escape clears it from the sidebar's own listener; bare Escape here declines a tool call.
+  // No default: the sidebar's listener clears on Escape; a bare Escape binding here declines a tool call.
   def("clearChatSelection", null),
-  // Unassigned on purpose: nothing that deletes chats should ship on a chord.
+  // No chord may delete chats, on purpose.
   def("deleteSelectedChats", null),
   def("nextRecentlyViewedChat", "Ctrl+Tab", {
     nonMacDefaultBinding: "Mod+Tab",
   }),
-  // No arrow alternate: ⌥⌘→ is Chrome's next tab, and Ctrl+Alt+→ is desktop switching off macOS.
   def("nextChat", "Mod+Shift+BracketRight"),
   def("nextChatNeedingAttention", "Mod+Alt+KeyA"),
   def("previousRecentlyViewedChat", "Ctrl+Shift+Tab", {
@@ -186,12 +173,9 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
 
   ...WORKSPACE_DEFS,
 
-  // Deliberately takes the browser's find, which cannot reach unmounted messages and is absent on
-  // desktop; cancellable everywhere, and Settings still flags it.
+  // Deliberately overrides browser find, which cannot reach unmounted messages.
   def("findInPage", "Mod+KeyF"),
-  // Bookmarks in Chrome and Firefox, but cancellable.
   def("newBrowserTab", "Mod+Shift+KeyB"),
-  // Desktop only: web browsers keep it for their own tabs.
   def("reopenBrowserTab", "Mod+Shift+KeyT"),
   def("toggleBrowserFullView", "Mod+Shift+KeyF"),
   def("toggleEditorPreview", "Mod+Shift+KeyE"),
@@ -202,7 +186,6 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("openSidePanelChanges", "Ctrl+Alt+KeyC", { nonMacDefaultBinding: null }),
   def("openSidePanelSideChat", "Ctrl+Alt+KeyS", { nonMacDefaultBinding: null }),
   def("toggleSidePanel", "Ctrl+Alt+KeyB", { nonMacDefaultBinding: "Mod+Alt+KeyB" }),
-  // ⌥⌘U is view source on macOS; off macOS U is taken by the two unread actions, so M for monitor.
   def("toggleApiMonitor", "Ctrl+Shift+KeyU", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyM",
   }),
@@ -211,24 +194,19 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("openChatFiles", "Ctrl+Shift+KeyL", {
     nonMacDefaultBinding: "Mod+Alt+KeyL",
   }),
-  // ⇧Esc is Chrome's and Edge's task manager off macOS.
   def("clearAllUnreads", "Shift+Escape", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyU",
   }),
   def("logOut", null),
   def("openSettings", "Mod+Comma"),
-  // Bare ⏎ / Esc register only while a tool call is waiting.
   def("approveToolRequest", "Enter", { allowBareKey: true }),
   def("declineToolRequest", "Escape", { allowBareKey: true }),
 
-  // ⌘U is free on macOS (view source is ⌥⌘U); Ctrl+U's view source yields to the page.
   def("attachFiles", "Mod+KeyU"),
-  // No browser or OS claims ⇧⌘. / Ctrl+Shift+., and ⌘. beside it already stops generation.
   def("openComposerMenu", "Mod+Shift+Period"),
   def("cycleReasoningEffort", null),
   def("decreaseReasoningEffort", null),
   def("increaseReasoningEffort", null),
-  // Off macOS ⇧ collides with Chrome's profile switcher and bookmark-all-tabs.
   def("openModelPicker", "Ctrl+Shift+KeyM", {
     nonMacDefaultBinding: "Mod+Alt+KeyM",
   }),
@@ -236,25 +214,19 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("startDictation", "Ctrl+Shift+KeyD", {
     nonMacDefaultBinding: "Mod+Alt+KeyV",
   }),
-  // Unbound by default: every free chord near D/V is taken by a browser or the OS.
   def("readLastReplyAloud", null),
   def("toggleAutoReadAloud", null),
   def("sendMessage", null),
-  // Unassigned: ⌘⏎ already sends with the opposite follow-up.
   def("queueMessage", null),
   def("steerMessage", null),
-  // ⌘. is the macOS cancel chord. Safari's Stop loading shares it, but only while a page loads.
   def("stopGeneration", "Mod+Period"),
 
   def("copyChatAsMarkdown", null),
-  // ⌥⌘C is Firefox's element picker and Safari's console.
   def("copySessionId", "Ctrl+Shift+KeyC", {
     nonMacDefaultBinding: "Mod+Alt+KeyC",
   }),
   def("forkChat", null),
-  // Takes the browser's Print, which is useless on a chat shell and cancellable.
   def("openCommandPalette", "Mod+KeyP"),
-  // No ⇧⌘P alternate: it opens a private window in Firefox.
   def("searchChats", "Mod+KeyK"),
   def("renameChat", "Mod+Alt+KeyR"),
   def("openKeyboardShortcuts", "Mod+Slash"),
@@ -276,7 +248,6 @@ function group(id: ShortcutGroupId, ids: ShortcutId[]): ShortcutGroup {
   };
 }
 
-/** Sections of the shortcuts tab. Display only: SHORTCUT_DEFS order still owns contested chords. */
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   group("chat", [
     "sendMessage",
@@ -355,10 +326,6 @@ export function isShortcutId(value: unknown): value is ShortcutId {
   return typeof value === "string" && SHORTCUT_IDS.has(value);
 }
 
-export function isShortcutSlot(value: unknown): value is ShortcutSlot {
-  return value === "primary" || value === "alternate";
-}
-
 export function defaultBindingFor(
   def: ShortcutDef,
   slot: ShortcutSlot,
@@ -376,10 +343,7 @@ export function defaultBindingFor(
   return def.defaultBinding;
 }
 
-/**
- * Chords every browser user loses out of the box; both the warning and a test rely on them being
- * truly gone, so chords behind hidden developer menus (Safari's ⌥⌘E) do not qualify.
- */
+/** Only chords truly lost in browsers; a warning and a test rely on it. */
 const BROWSER_RESERVED_VALUES = new Set<string>([
   "Mod+KeyN",
   "Mod+Shift+KeyN",
@@ -388,15 +352,12 @@ const BROWSER_RESERVED_VALUES = new Set<string>([
   "Mod+KeyW",
   "Mod+Shift+KeyW",
   "Mod+KeyL",
-  // Unsloth ships its own find on it anyway; this warns before a web user rebinds onto it.
   "Mod+KeyF",
   "Mod+KeyR",
   "Mod+Shift+KeyR",
   "Mod+KeyP",
-  // Firefox's private window; Chrome's ⇧⌘N is already listed.
   "Mod+Shift+KeyP",
   "Mod+Shift+KeyA",
-  // Firefox's Reader View, ⌥⌘R and Ctrl+Alt+R. renameChat ships on it anyway; this warns a web user.
   "Mod+Alt+KeyR",
   "Mod+Tab",
   "Mod+Shift+Tab",
@@ -405,7 +366,7 @@ const BROWSER_RESERVED_VALUES = new Set<string>([
   ...Array.from({ length: 9 }, (_, i) => `Mod+Digit${i + 1}`),
 ]);
 
-/** ⌥⌘ is the browsers' own run on macOS; off macOS these read as unclaimed Ctrl+Alt. */
+/** macOS only: elsewhere these are unclaimed Ctrl+Alt. */
 const MAC_RESERVED_VALUES = new Set<string>([
   "Mod+Alt+KeyU",
   "Mod+Alt+KeyI",
@@ -416,7 +377,6 @@ const MAC_RESERVED_VALUES = new Set<string>([
   "Mod+Alt+KeyC",
   "Mod+Alt+KeyK",
   "Mod+Alt+KeyP",
-  // Safari and Chrome next/previous tab on macOS; the desktop chat walk uses them.
   "Mod+Shift+BracketLeft",
   "Mod+Shift+BracketRight",
   "Mod+Alt+ArrowLeft",
@@ -445,7 +405,6 @@ export function isBrowserReservedBinding(
     : NON_MAC_RESERVED_VALUES.has(value);
 }
 
-/** Tab and window chords a page never sees; only the desktop app can run them. */
 const BROWSER_UNREACHABLE_VALUES = new Set<string>([
   "Mod+KeyN",
   "Mod+Shift+KeyN",
@@ -470,11 +429,7 @@ export function isBrowserUnreachableBinding(
     : value === "Mod+PageUp" || value === "Mod+PageDown";
 }
 
-/**
- * Keys the browser turns into a click on whatever control has focus. A chord built from one of
- * these with no modifier has to leave that click alone, or pressing Enter on a focused Deny
- * button would run the shortcut and preventDefault would cancel the button's own activation.
- */
+/** Bare Enter/Space must not steal a focused control's activation. */
 const ACTIVATION_CODES = new Set(["Enter", "NumpadEnter", "Space"]);
 
 const ACTIVATABLE_TAGS = new Set(["BUTTON", "A", "SUMMARY", "SELECT", "OPTION"]);
@@ -507,19 +462,17 @@ export function isModifierCode(code: string): boolean {
   return MODIFIER_CODES.has(code);
 }
 
-// Resolved once: matchesBinding runs on every keydown.
 let macPlatform: boolean | null = null;
 
 export function isMacPlatform(): boolean {
   if (macPlatform !== null) return macPlatform;
   if (typeof navigator === "undefined") return false;
-  // `platform` is deprecated but still the only synchronous signal in Safari.
   const source = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
   macPlatform = /mac|iphone|ipad|ipod/i.test(source);
   return macPlatform;
 }
 
-/** Not while an IME composes (isComposing, on nativeEvent for React); keyCode 229 alone is idle macOS Pinyin. */
+/** False while an IME composes (isComposing); keyCode 229 isn't checked, as idle macOS Pinyin sends it. */
 export function isModEnter(
   event: {
     key: string;
@@ -541,7 +494,6 @@ export function modEnterLabel(mac = isMacPlatform()): string {
   return mac ? "⌘↵" : "Ctrl+Enter";
 }
 
-/** Serialize to the stored form, e.g. "Mod+Shift+KeyO". */
 export function formatBindingValue(binding: ShortcutBinding): string {
   const parts: string[] = [];
   if (binding.mod) parts.push("Mod");
@@ -588,7 +540,6 @@ export function parseBinding(
   return binding;
 }
 
-/** Off macOS, Super or AltGr: bindingFromEvent returns null for both, which otherwise reads as "still assembling". */
 export function unrecordableModifier(
   event: Parameters<typeof bindingFromEvent>[0],
   mac = isMacPlatform(),
@@ -600,7 +551,6 @@ export function unrecordableModifier(
   return isAltGraphEvent(event) ? "altGraph" : null;
 }
 
-/** Build a binding from a keydown. Returns null while only modifiers are held. */
 export function bindingFromEvent(
   event: {
     code: string;
@@ -615,11 +565,9 @@ export function bindingFromEvent(
 ): ShortcutBinding | null {
   const code = eventCode(event, mac);
   if (!code || isModifierCode(code)) return null;
-  // Off macOS Meta cannot be stored, so recording Super+Alt+K would save plain Alt+K; record nothing.
+  // Off macOS, Super+Alt+K would otherwise record as plain Alt+K.
   if (!mac && event.metaKey) return null;
-  // matchesBinding will not fire an AltGr chord, so do not record one.
   if (!mac && isAltGraphEvent(event)) return null;
-  // Cmd on macOS and Ctrl elsewhere record as Mod; a macOS user pressing Ctrl means Ctrl.
   return {
     code,
     mod: mac ? event.metaKey : event.ctrlKey,
@@ -629,15 +577,13 @@ export function bindingFromEvent(
   };
 }
 
-/** AltGr reports Ctrl+Alt, so typing ą or € would fire chords. Off macOS only: Option reports
- * AltGraph too. */
+/** AltGr reports Ctrl+Alt; check AltGraph off macOS only, as Option reports it too. */
 function isAltGraphEvent(event: {
   getModifierState?: (key: string) => boolean;
 }): boolean {
   return event.getModifierState?.("AltGraph") === true;
 }
 
-/** Fallback for engines that report an empty `code` (some IMEs). */
 function keyToCode(key: string): string {
   if (!key) return "";
   if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
@@ -669,8 +615,7 @@ function typedPunctuation(
   return typed === key || /^(Key|Digit)/.test(typed) ? "" : typed;
 }
 
-/** The Latin letter a key types, as the browser's own Ctrl+C reads it (Dvorak, #14035), else the
- *  punctuation a letter position types, else the position. Option on macOS rewrites the key. */
+/** Prefer the typed Latin letter (Dvorak, #14035), except with macOS Option, which rewrites the key. */
 function eventCode(
   event: { code: string; key?: string; altKey: boolean },
   mac: boolean,
@@ -698,15 +643,14 @@ export function matchesBinding(
   },
   mac = isMacPlatform(),
 ): boolean {
-  // Also the punctuation typed (Dvorak's / sits on [). Not recorded: German types / with Shift.
+  // Typed punctuation matches too (Dvorak's / sits on [); it isn't recorded, as German types / with Shift.
   if (
     eventCode(event, mac) !== binding.code &&
     typedPunctuation(event, mac) !== binding.code
   ) {
     return false;
   }
-  // Off macOS a Ctrl chord is unreachable, and without this a value stored on
-  // a Mac would fall through the checks below and fire on the bare key.
+  // Without this, a Ctrl chord stored on a Mac would fire on the bare key off macOS.
   if (!mac && binding.ctrl) return false;
   if (!mac && binding.alt && isAltGraphEvent(event)) return false;
   const modHeld = mac ? event.metaKey : event.ctrlKey;
@@ -720,7 +664,6 @@ export function matchesBinding(
   return event.shiftKey === binding.shift && event.altKey === binding.alt;
 }
 
-/** Subset match for searching by chord; matchesBinding is exact. */
 export function keystrokeMatchesBinding(
   pressed: ShortcutBinding,
   bound: ShortcutBinding,
@@ -744,7 +687,6 @@ const NUMPAD_NAMES: Record<string, string> = {
   Enter: "Enter",
 };
 
-/** Human label for a code: "KeyO" -> "O", "Comma" -> ",", "ArrowUp" -> "↑". */
 export function formatCode(code: string, mac = isMacPlatform()): string {
   if (code.startsWith("Key") && code.length === 4) return code.slice(3);
   if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
@@ -761,7 +703,6 @@ export function formatCode(code: string, mac = isMacPlatform()): string {
     BracketLeft: "[",
     BracketRight: "]",
     Backslash: "\\",
-    // The ISO key beside left Shift types < on most of Europe and \ in the UK, so no glyph fits all.
     IntlBackslash: "ISO \\",
     IntlRo: "Ro",
     IntlYen: "¥",
@@ -819,7 +760,6 @@ function bindingSearchText(binding: ShortcutBinding, mac: boolean): string {
 
 const MODIFIER_GLYPHS = new Set(["⌘", "⌃", "⌥", "⇧"]);
 
-/** Every word must match; a one-letter word is the key, so "k" finds ⌘K, not every chord with a k. */
 export function bindingMatchesQuery(
   binding: ShortcutBinding,
   query: string,
@@ -852,13 +792,11 @@ export function formatBindingValueLabel(
   return parsed ? formatBindingLabel(parsed, mac) : null;
 }
 
-/** A bare key would swallow typing; function keys and `allowBareKey` actions are exempt. */
 export function isAcceptableBinding(
   binding: ShortcutBinding,
   allowBareKey = false,
 ): boolean {
   if (binding.mod || binding.ctrl || binding.alt) return true;
-  // Bare Tab would make the prompt's own buttons unreachable by keyboard.
   if (binding.code === "Tab") return false;
   if (allowBareKey) return true;
   if (/^F\d{1,2}$/.test(binding.code)) return true;

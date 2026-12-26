@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// andrsrxn/icons "expand" and "contract" (MIT, https://github.com/andrsrxn/icons): every expand and its undo.
+// andrsrxn/icons "expand" and "contract" (MIT, https://github.com/andrsrxn/icons).
 const stroke = {
   stroke: "currentColor",
   strokeLinecap: "round",

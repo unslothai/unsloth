@@ -101,8 +101,7 @@ def test_compiled_flex_mask_has_no_graph_breaks_and_matches_eager():
 @needs_new_signature
 @needs_value_branching
 def test_a_wrapper_forwarding_by_position_keeps_the_compiled_path():
-    """unsloth_zoo wraps the registered flex mask builder above this one and forwards `bound.args`,
-    i.e. by position; the patch must still drop the `fast_all` branch, or fullgraph tracing breaks."""
+    """unsloth_zoo wraps this builder and forwards arguments by position."""
     fix_transformers_flex_mask_graph_breaks()
     interface = masking_utils.ALL_MASK_ATTENTION_FUNCTIONS
     registered = interface["flex_attention"]

@@ -1,27 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes 8-bit AdamW under native FSDP2, stepped on the local shards (gloo world of 2, CPU,
-bitsandbytes' CPU kernels):
-
-* the local-shard optimizer equals bitsandbytes stepping each rank's plain shard (bitwise), keeps 8-bit
-  state where one GPU would (min_8bit_size on the full size), handles an empty shard, a replicated
-  parameter, two groups and an LR change;
-* the full optimizer state (get / set_optimizer_state_dict, full_state_dict) round-trips the 8-bit
-  state exactly, and a step after the reload equals a step without it;
-* a Trainer with optim = 'adamw_8bit' keeps bitsandbytes (it was switched to torch's AdamW before), with
-  8-bit state on lm_head, 32-bit on the embedding (transformers' override), and a checkpoint resume
-  that ends on the same weights as the uninterrupted run."""
-
 import multiprocessing
 import os
 
-if multiprocessing.parent_process() is not None or getattr(
+_SPAWNED = multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
-):
+)
+if _SPAWNED:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
 import datetime  # noqa: E402
+import importlib.util  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 
@@ -29,9 +19,19 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_fsdp2_native_units import _load_native  # noqa: E402
+from test_fsdp2_native_units import REPO, _load_native  # noqa: E402
 from test_fsdp2_native_trainer_ckpt_gloo import _free_port, _model, _stub_unsloth_save  # noqa: E402
 from test_fsdp2_native_trainer_args_gloo import _install_wrapped_trainer_init  # noqa: E402
+
+if _SPAWNED and importlib.util.find_spec("bitsandbytes") is None:
+    # The stand-in from `import unsloth` is registered only for the tests' own process.
+    _spec = importlib.util.spec_from_file_location(
+        "_unsloth_bnb_shim", os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
+    )
+    _shim = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_shim)
+    os.environ["UNSLOTH_BNB_SHIM"] = "1"  # its automatic mode wants a GPU, hidden from the ranks
+    _shim.install()
 
 _SHAPES = {"w": (96, 64), "b": (96,), "row": (1, 5000), "odd": (3, 1000), "mis": (5, 1000)}
 _REPLICATED = {"rep": (4096,)}
@@ -115,8 +115,7 @@ def _case_unit(
     optimizer = bnb.optim.AdamW8bit(_groups(model), lr = 1e-2, weight_decay = 0.01)
     assert localize_bnb_optimizer(optimizer) and is_local_shard_bnb_optimizer(optimizer)
 
-    # Reference: bitsandbytes over this rank's plain shards, with one GPU's 8-bit choice per parameter
-    # (full numel >= min_8bit_size) forced through bitsandbytes' own per-parameter override.
+    # Force one GPU's 8-bit choice (full numel >= min_8bit_size) on the plain-shard reference.
     manager = bnb.optim.GlobalOptimManager.get_instance()
     local0 = _locals(model)
     ref = {n: torch.nn.Parameter(t.clone()) for n, t in local0.items() if t.numel() > 0}
@@ -129,7 +128,7 @@ def _case_unit(
     ]
     ref_opt = bnb.optim.AdamW8bit(ref_groups, lr = 1e-2, weight_decay = 0.01)
 
-    # One GPU: bitsandbytes over the full tensors (different quantization blocks).
+    # One GPU reference: its quantization blocks differ from the shards'.
     single = {
         n: torch.nn.Parameter(getattr(model, n).full_tensor().clone())
         if n in _SHAPES
@@ -177,14 +176,13 @@ def _case_unit(
         for n in local0
     }
     res["steps"] = {n: optimizer.state[getattr(model, n)]["step"] for n in local0}
-    for n in local0:  # one GPU vs FSDP2 (blocks differ): reported, not asserted
+    for n in local0:  # One GPU and FSDP2 blocks differ.
         got = getattr(model, n)
         got = got.full_tensor() if n in _SHAPES else got.detach()
         res.setdefault("vs_single_rel", {})[n] = (
             (got - single[n].detach()).norm() / (single[n].detach().norm() + 1e-12)
         ).item()
 
-    # Full optimizer state round trip and a step after the reload.
     native = sys.modules["unsloth.models.fsdp2_native"]
     path = os.path.join(tmp, "optimizer.pt")
     native.native_save_optimizer(model, optimizer, path)  # collective, written by rank 0
@@ -221,7 +219,7 @@ def _case_unit(
     a, b = _locals(model), _locals(model2)
     res["after_reload_step_diff"] = max((a[n] - b[n]).abs().max().item() for n in a if a[n].numel())
 
-    # A torch AdamW checkpoint (exp_avg / exp_avg_sq, tensor step) maps onto the bitsandbytes keys.
+    # A torch AdamW checkpoint (exp_avg, exp_avg_sq, tensor step) maps onto bitsandbytes keys.
     as_torch = {
         "state": {
             n: {"exp_avg": torch.zeros(2), "exp_avg_sq": torch.ones(2), "step": torch.tensor(3.0)}
@@ -237,8 +235,6 @@ def _case_unit(
 
 
 def _cpu_percentile_clipping(functional):
-    """bitsandbytes' percentile_clipping (CUDA only) in torch for the CPU ranks: the squared gradient
-    norm goes to gnorm_vec[step % 100], and the clip value is the given percentile of the history."""
     original = functional.percentile_clipping
 
     def percentile_clipping(
@@ -263,8 +259,7 @@ def _case_pclip(
     tmp,
     device = "cpu",
 ):
-    """percentile_clipping = 5: bitsandbytes keeps the last 100 squared gradient norms per parameter
-    (gnorm_vec) and clips at their 5th percentile, so a resume must restore that history."""
+    """percentile_clipping keeps a gradient norm history (gnorm_vec) that a resume must restore."""
     import bitsandbytes as bnb
     import bitsandbytes.optim.optimizer as bnb_optimizer
     from torch.distributed.device_mesh import init_device_mesh
@@ -323,9 +318,7 @@ def _case_pclip(
 
 
 def _case_refuse(rank, tmp):
-    """A bitsandbytes optimizer that cannot step local shards, built by Trainer.create_optimizer (here
-    through get_optimizer_cls_and_kwargs, as a non-blockwise Adam) or by a subclass create_optimizer
-    (LAMB): refused when it is built, not inside the first step."""
+    """Such a bitsandbytes optimizer must be refused when built, not inside the first step."""
     import bitsandbytes as bnb
     from transformers import Trainer, TrainingArguments
 
@@ -546,13 +539,12 @@ def test_local_shard_bnb_matches_shard_bnb_and_reloads_exactly(tmp_path):
         assert r["lr_after_reload"] == [2e-3, 5e-3], r
         assert r["after_reload_step_diff"] == 0.0, (rank, r)
         assert r["renamed"] == ["state1", "state2", "step", "int"], r
-    # Shards that are whole 256-element blocks of the full tensor quantize exactly as one GPU does;
-    # (5, 1000) splits into 3000 / 2000 elements, so its blocks differ from one GPU's.
+    # Shards of whole 256-element blocks quantize as one GPU does; (5, 1000) splits mid-block.
     for rank, r in results.items():
         assert r["vs_single_rel"]["w"] == 0.0 and r["vs_single_rel"]["row"] == 0.0, r
         assert r["vs_single_rel"]["odd"] == 0.0 and r["vs_single_rel"]["b"] == 0.0, r
         assert 0.0 < r["vs_single_rel"]["mis"] < 1e-2, r
-    # The (1, 5000) parameter: rank 0 holds the whole row in 8-bit, rank 1 an empty shard.
+    # The (1, 5000) row is all on rank 0; rank 1 has an empty shard.
     assert results[0]["dtypes"]["row"] == "torch.uint8", results[0]
     assert results[1]["dtypes"]["row"] == "none", results[1]
 
@@ -627,9 +619,6 @@ def test_quantize_into_keeps_permuted_map_and_high_tie():
 
 
 def test_chunked_requantization_is_bitwise_equal_to_one_pass():
-    """The checkpoint (de)quantization runs a bounded number of blocks per pass; a state spanning
-    several chunks with a ragged tail block gives the same codes, absmax and float32 values as one
-    pass, and inverts bitsandbytes' own state exactly."""
     bnb = pytest.importorskip("bitsandbytes")
     _load_native()
     from unsloth.models.fsdp2_bnb_optim import _dequantize, _quantize_into

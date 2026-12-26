@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""With auto-compaction on, a tool result may cross the compaction threshold (#25533).
-
-Reported at a 256K window, auto-compact at 75% (192K) and Max output tokens: just under the
-threshold, earlier tool calls came back as `<N chars of arguments you sent, elided to save
-room; ...>` while 64K tokens of the window were still free. The result budget kept the prompt
-under `prompt_budget`'s quarter-window reply reserve, so the rescue elided completed calls
-instead of letting the result land and the next fit compact the history. The threshold is
-where compaction starts, so a result may cross it: up to what the next fit can keep, or half
-the room left before the reply floor.
-"""
+"""A tool result may cross the auto-compaction threshold (#25533)."""
 
 from __future__ import annotations
 
@@ -30,6 +21,7 @@ import pytest  # noqa: E402
 from core.inference import llama_cpp, tools as tools_module  # noqa: E402
 from core.inference.context_window import _reply_floor  # noqa: E402
 from core.inference.turn_record import TurnRecord  # noqa: E402
+from core.rag import conversation_archive  # noqa: E402
 from test_no_progress_tool_results import (  # noqa: E402
     _WEB_SEARCH_TOOL,
     _done,
@@ -38,10 +30,9 @@ from test_no_progress_tool_results import (  # noqa: E402
 )
 
 _CTX = 160_000
-# Prompt budget with Max output tokens: the quarter reserve leaves 120K, the 75% threshold.
+# With Max output tokens, the quarter reserve leaves 120K, the 75% threshold.
 _THRESHOLD = _CTX - _CTX // 4
 _PYTHON_TOOL = "python"
-# The size from the report: 1668 chars of arguments elided.
 _CODE = "import json\n" + "rows.append({'k': 1})\n" * 75
 
 
@@ -118,7 +109,6 @@ def _floor_budget(spent):
 
 
 def test_a_result_below_the_threshold_may_cross_it(monkeypatch):
-    # 2K tokens under the threshold, a ~3K-token result: main cut it to 800 tokens.
     spent = _THRESHOLD - 2_000
     output = "x = 1  # value\n" * 800
     budget, results, _ = _run(monkeypatch, spent = spent, output = output)
@@ -129,7 +119,6 @@ def test_a_result_below_the_threshold_may_cross_it(monkeypatch):
 
 
 def test_a_prompt_at_the_threshold_keeps_earlier_tool_arguments(monkeypatch):
-    # The reported symptom: one step short of compaction, a finished call's code is elided.
     history = [
         {"role": "user", "content": "Build the table"},
         {
@@ -162,7 +151,7 @@ def test_a_prompt_at_the_threshold_keeps_earlier_tool_arguments(monkeypatch):
 
 
 def test_a_smaller_output_cap_still_bounds_the_result(monkeypatch):
-    # min() keeps the caller's cap when it is below the reply floor, as with compaction off.
+    # min() keeps the caller's cap when it is below the reply floor.
     spent = _THRESHOLD - 5_000
     budget, _, _ = _run(monkeypatch, spent = spent, output = "ok", max_tokens = 4096)
 
@@ -170,7 +159,6 @@ def test_a_smaller_output_cap_still_bounds_the_result(monkeypatch):
 
 
 def test_a_checkpoint_reset_compacts_instead_of_eliding_arguments(monkeypatch):
-    # Where the next fit can reset, the reset prices the room; main elided the finished call first.
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -256,7 +244,7 @@ def _long_loop(
     per_turn = 1,
     rounds = 30,
 ):
-    """A tool loop writing 4% of the window per turn: (payloads, budgets, compactions)."""
+    """Returns (payloads, budgets, compactions)."""
     code = "x = 1\n" * (ctx * 4 // 25 // per_turn // 6)
     streams = [
         [
@@ -347,15 +335,14 @@ def test_a_long_loop_compacts_and_never_shows_a_placeholder(
         monkeypatch, mode = mode, ctx = ctx, percent = percent, tool = tool, per_turn = per_turn
     )
 
-    # Notes of removed results name their calls in short; a call that is still there is whole.
+    # Notes of removed results name calls in short; a call still present must be whole.
     for messages in sent:
         for message, reply in zip(messages, messages[1:]):
             assert "elided to save room" not in json.dumps(message) or reply["content"] in notes
-    # Also a chat that cannot reset keeps notes of what it dropped.
     assert any(message["content"] in notes for message in sent[-1])
     assert min(budgets) >= llama_cpp._MIN_USEFUL_RESULT_TOKENS
     assert max(map(_count, sent)) <= ctx * min(percent or 75, 90) // 100
-    # Only a compaction rewrites sent messages, so the live count is the count of the saved chat.
+    # Only a compaction rewrites sent messages.
     rewrites = sum(new[: len(old)] != old for old, new in zip(sent, sent[1:]))
     assert 1 <= rewrites == len(compactions) <= len(sent) // 2
 
@@ -367,7 +354,6 @@ def test_a_long_loop_compacts_and_never_shows_a_placeholder(
 def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(
     monkeypatch, ctx, headroom, call_percent
 ):
-    # Half full with a few large results: dropping only one of them leaves less than a page.
     # The two large calls give up their own text first.
     code = "x = 1\n" * (ctx * call_percent * 4 // 100 // 6) or "1"
     payloads: list[dict] = []
@@ -423,7 +409,6 @@ def test_compaction_off_keeps_arguments_past_three_quarters_of_the_window(monkey
 
 
 def test_a_call_past_the_reply_floor_waits_for_the_compaction_too(monkeypatch):
-    # The pre-execution gate: a huge call leaves under 1/16 of the window, and older turns can go.
     ctx = 65_536
     payloads: list[dict] = []
     big = {"code": "y" * (ctx * 4 // 4)}
@@ -475,10 +460,8 @@ def test_a_call_past_the_reply_floor_waits_for_the_compaction_too(monkeypatch):
     assert _count(sent) <= ctx * 3 // 4
 
 
-@pytest.mark.parametrize("filler, query, probes", [(100, 4, False), (2800, 4400, True)])
-def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is_short(
-    monkeypatch, filler, query, probes
-):
+@pytest.mark.parametrize("filler, query", [(100, 4), (2800, 4400)])
+def test_recall_is_priced_after_the_reset_without_loading_the_embedder(monkeypatch, filler, query):
     tool = "search_conversation"
     backend = _make_backend(
         monkeypatch,
@@ -493,7 +476,7 @@ def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is
         lambda messages, *_a, **_k: dict(conversation = messages, counts = {}, recalled = False),
     )
     probed: list[bool] = []
-    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: bool(probed.append(True)))
+    monkeypatch.setattr(conversation_archive, "reachable", lambda: bool(probed.append(True)))
     seen: list[tuple] = []
 
     def execute(*_a, **kwargs):
@@ -520,4 +503,4 @@ def test_recall_is_priced_after_the_reset_and_health_is_probed_only_when_room_is
 
     ((room, probed_first),) = seen
     assert room > 600
-    assert probed_first is probes
+    assert not probed_first

@@ -35,7 +35,7 @@ def test_clipped_search_reaches_next_turn_with_readable_result(monkeypatch, sand
 
 
 def test_saved_mcp_text_excludes_studio_keys_and_image_envelope(monkeypatch, sandbox):
-    monkeypatch.setattr(tools, "_request_result_room", lambda: 768)
+    monkeypatch.setattr(tools, "_request_result_room", lambda *_: 768)
     monkeypatch.setattr(tools, "_window_context_tokens", lambda: None)
     envelope = "\n" + tools.MCP_IMAGES_SENTINEL + '[{"data":"AAAA","mimeType":"image/png"}]'
     secret = "sk-unsloth-" + "a" * 32
@@ -48,7 +48,7 @@ def test_saved_mcp_text_excludes_studio_keys_and_image_envelope(monkeypatch, san
 
 
 def test_no_storage_for_shared_or_unreadable_results(monkeypatch, sandbox):
-    monkeypatch.setattr(tools, "_request_result_room", lambda: 768)
+    monkeypatch.setattr(tools, "_request_result_room", lambda *_: 768)
     monkeypatch.setattr(tools, "_window_context_tokens", lambda: None)
     client_only = tools.result_reader_for({"python", "web_search"}, {"python"})
     for session, reader in [(None, "terminal"), ("project-p1", "python"), ("s1", client_only)]:

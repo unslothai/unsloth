@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Signed links carry their own account, and die with it: with no auth dependency to bind one, each route resolves the account from the signed target and re-checks that it still exists."""
+"""Routes take the account from the signed target, not from auth."""
 
 import secrets
 from pathlib import Path

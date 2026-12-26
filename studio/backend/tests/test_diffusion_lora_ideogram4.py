@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4 LoRA key layouts: every trainer's spelling of one adapter applies the same deltas."""
-
 from __future__ import annotations
 
 import json
@@ -55,7 +53,6 @@ def _pipe():
 
 
 def _adapter():
-    """One adapter in the checkpoint's own terms: ``(A, B)`` per fused module, its delta ``ALPHA / RANK * B @ A``."""
     g = torch.Generator().manual_seed(7)
     pairs = {}
     for i in range(LAYERS):
@@ -69,7 +66,7 @@ def _adapter():
 
 
 def _expected(pairs):
-    """Delta per diffusers module: the fused ``qkv`` delta's thirds are ``to_q`` / ``to_k`` / ``to_v``."""
+    """The fused qkv delta's thirds are to_q / to_k / to_v."""
     out = {}
     for stem, (a, b) in pairs.items():
         layer, _, module = (
@@ -87,7 +84,6 @@ def _expected(pairs):
 
 
 def _folded(pairs, prefix):
-    """ai-toolkit / PEFT style: ``lora_A`` / ``lora_B`` with the alpha scale already in ``lora_B``."""
     sd = {}
     for stem, (a, b) in pairs.items():
         sd[f"{prefix}{stem}.lora_A.weight"] = a
@@ -96,7 +92,6 @@ def _folded(pairs, prefix):
 
 
 def _kohya(pairs):
-    """musubi-tuner's networks.lora_ideogram4 save: ``lora_unet_`` + the path with underscores, ``.alpha`` per module."""
     sd = {}
     for stem, (a, b) in pairs.items():
         name = "lora_unet_" + stem.replace(".", "_")
@@ -107,7 +102,6 @@ def _kohya(pairs):
 
 
 def _diffusers_split(pairs):
-    """diffusers' own module names (split q / k / v, ``to_out.0``) under ``transformer.``, as its training script saves."""
     sd = {}
     for stem, (a, b) in pairs.items():
         layer, _, module = (
@@ -166,13 +160,13 @@ def test_every_layout_applies_the_same_deltas(tmp_path, layout):
 
 
 def test_diffusers_names_load_by_path(tmp_path):
-    # Its feed_forward / adaln_modulation names are the checkpoint's too: without a fused qkv / o nothing is renamed.
+    # diffusers' split names match the checkpoint's without a fused qkv / o.
     assert lf._ideogram4_renames(list(_diffusers_split(_adapter()))) == {}
     assert lf._ideogram4_renames(list(_folded(_adapter(), "diffusion_model."))) == {}
 
 
 def test_a_transformer_prefixed_fused_file_keeps_its_metadata_strength(tmp_path):
-    # A PEFT save carries lora_alpha in diffusers' header, which a renamed dict would otherwise drop.
+    # lora_alpha is in diffusers' header, which a renamed dict would otherwise drop.
     pairs = _adapter()
     sd = {}
     for stem, (a, b) in pairs.items():
@@ -189,7 +183,7 @@ def test_a_transformer_prefixed_fused_file_keeps_its_metadata_strength(tmp_path)
 
 
 def test_a_file_loading_into_no_layer_is_refused(tmp_path):
-    # diffusers keeps only ``transformer.`` keys and drops the rest without an error, so this loaded nothing.
+    # diffusers silently drops keys not under transformer., so nothing would load.
     sd = {
         "lora_unet_final_layer_linear.lora_down.weight": torch.randn(RANK, HIDDEN),
         "lora_unet_final_layer_linear.lora_up.weight": torch.randn(4, RANK),

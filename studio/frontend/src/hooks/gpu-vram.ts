@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept apart from use-system.ts so it is testable without the auth/React graph; typed structurally.
-
 export interface VramReportingDevice {
   vram_used_gb?: number;
 }
@@ -10,10 +8,8 @@ export interface VramReportingDevice {
 export interface MemoryTotalDevice {
   memory_total_gb?: number;
   shared_memory?: boolean;
-  /** Host-backed portion of the shared pool; the rest is reserved GPU memory. */
   shared_memory_host_backed_gb?: number | null;
-  /** `hardware.py` sets `shared_memory` only on Windows, so a Linux ROCm APU arrives as
-   * `unified_memory: true, shared_memory: false`. */
+  /** Linux ROCm APUs set unified_memory only; shared_memory is Windows-only. */
   unified_memory?: boolean;
 }
 
@@ -25,7 +21,6 @@ export interface GpuMemoryTotalsGb {
 
 export interface VramReportingGpu {
   devices?: VramReportingDevice[];
-  /** Windows ROCm only, when no single device's usage could be attributed (#7452). */
   vram_used_gb_aggregate?: number | null;
 }
 
@@ -36,7 +31,6 @@ export function sharesHostMemoryDevice(device: MemoryTotalDevice): boolean {
   });
 }
 
-/** Counts a shared host pool once, and rounds back to the devices' 2dp to drop float error. */
 export function aggregateGpuMemoryTotalGb(
   devices: MemoryTotalDevice[],
 ): number {
@@ -68,8 +62,7 @@ export function gpuMemoryTotalsGb(
           ? Math.min(total, hostBackedReported as number)
           : total;
         return {
-          // `shared_memory` devices are views of one host pool (take the largest);
-          // `unified_memory` alone is a pool per socket (MI300A), which stays additive.
+          // shared_memory devices share one pool (max); unified_memory alone is per socket (MI300A): add.
           hostBacked:
             device.shared_memory === true
               ? Math.max(totals.hostBacked, hostBacked)
@@ -97,7 +90,6 @@ export function gpuMemoryTotalsGb(
   };
 }
 
-/** Null for dedicated-only VRAM; a Windows ROCm iGPU total is carve-out plus shared (#8942). */
 export function deviceSharedMemorySplitGb(
   device: MemoryTotalDevice,
 ): GpuMemoryTotalsGb | null {
@@ -108,17 +100,15 @@ export function deviceSharedMemorySplitGb(
 export interface CarveOutVramGb {
   totalGb: number;
   freeGb: number | null;
-  /** Rest of the shared pool, capped by free RAM. */
   borrowableGb: number;
 }
 
-/** VRAM as the carve-out alone (Strix Halo VGM): its shared part is RAM the RAM tile counts. null for a small UMA slice. */
 export function carveOutVramGb(
   devices: (MemoryTotalDevice & VramReportingDevice)[],
   usedGb: number | null,
   ramAvailableGb: number | null,
 ): CarveOutVramGb | null {
-  // Judged on the shared devices alone: discrete VRAM beside a small UMA slice must not make it a carve-out.
+  // Judged on shared devices only: discrete VRAM must not make a small UMA slice a carve-out.
   const apu = gpuMemoryTotalsGb(devices.filter(sharesHostMemoryDevice));
   if (!(apu.shared > 0 && apu.dedicated >= apu.shared)) return null;
   const totals = gpuMemoryTotalsGb(devices);
@@ -129,7 +119,6 @@ export function carveOutVramGb(
   const read = (device: VramReportingDevice) => Number.isFinite(device.vram_used_gb);
   const aggregate = usedGb !== null && Number.isFinite(usedGb) ? usedGb : null;
   let freeGb: number | null = devices.every(read) ? 0 : null;
-  // An APU's own reading gives its spill even when another card is unread; an aggregate bounds it from below.
   let spilled = aggregate === null ? 0 : Math.max(0, aggregate - totals.dedicated);
   let ownSpill = 0;
   for (const device of devices) {
@@ -140,7 +129,6 @@ export function carveOutVramGb(
     if (sharesHostMemoryDevice(device)) ownSpill += Math.max(0, used - own);
   }
   spilled = Math.max(spilled, ownSpill);
-  // With no discrete card an aggregate is the APU's own usage.
   if (freeGb === null && aggregate !== null && apu.dedicated === totals.dedicated) {
     freeGb = Math.max(0, totals.dedicated - aggregate);
   }
@@ -153,7 +141,6 @@ export function carveOutVramGb(
   };
 }
 
-/** About-tab memory for a hardware row: an iGPU's own carve-out, else its whole total (borrowable RAM is not VRAM). */
 export function hardwareGpuMemoryGb(gpu: {
   vramTotalGb: number | null;
   sharedMemory?: boolean;
@@ -201,7 +188,6 @@ export interface MemoryCapacityDevice {
   memoryTotalGb: number;
   sharedMemory: boolean;
   sharedMemoryHostBackedGb?: number | null;
-  /** Linux ROCm APUs report only this flag; see `sharesHostMemory`, which folds both. */
   unifiedMemory?: boolean;
 }
 
@@ -221,7 +207,6 @@ function budgetedGpuMemoryGb(
   let partialSharedDemand = 0;
   let fullySharedDemand = 0;
   let sharedPool = 0;
-  // Same split as `gpuMemoryTotalsGb`, or capacity and totals disagree on the same inventory.
   let perDevicePool = 0;
   let perDeviceDemand = 0;
   for (const device of devices) {
@@ -271,23 +256,15 @@ export interface MemoryCapacityInput {
   pinnedDevices: MemoryCapacityDevice[];
   hostDevices?: MemoryCapacityDevice[];
   hostGpuTotalGb: number;
-  /** Excludes shared-memory devices (budget already in RAM); absent, it matches hostGpuTotalGb. */
   hostDedicatedGpuTotalGb?: number;
-  /** Only consulted when nothing is pinned. */
   hostSharesSystemRam: boolean;
   systemRamTotalGb: number;
-  /** True on Apple Silicon and ROCm APUs, which report the pool's size differently. */
   unifiedMemory: boolean;
-  /**
-   * True on Apple, where memory_total_gb IS the unified memory. False on a ROCm APU, whose GPU figure
-   * is a BIOS-carved window onto RAM (see llama_cpp.py::_available_system_memory_mib). Defaults true.
-   */
+  /** False on a ROCm APU (GPU figure is a BIOS-carved window onto RAM), true on Apple. Defaults to true. */
   unifiedPoolReportedAsGpuMemory?: boolean;
-  /** Fraction of each GPU a load may claim; applied to the GPU figure only, not RAM. */
   gpuBudgetFraction?: number;
 }
 
-/** RAM is added only as a pool beside the GPU budget, not a Vulkan iGPU view; 0 when unprobed. */
 export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
   gpuCapacityGb: number;
   totalCapacityGb: number;
@@ -296,28 +273,24 @@ export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
   const pinnedTotals = gpuMemoryTotalsGb(
     input.pinnedDevices.map((device) => ({
       memory_total_gb: device.memoryTotalGb,
-      // Both flags raw: pre-folding made this path answer 48 GiB where totals said 96 (#11366).
+      // Pass both flags raw: pre-folding them made capacity disagree with totals (#11366).
       shared_memory: device.sharedMemory === true,
       unified_memory: device.unifiedMemory === true,
       shared_memory_host_backed_gb: device.sharedMemoryHostBackedGb,
     })),
   );
-  // One flag for both answers so capacity and pool cannot disagree.
   const pinGoverns = pinnedTotals.total > 0;
-  // Guard a non-finite number on this public interface, which would NaN every figure.
   const hostGpuTotalGb =
     Number.isFinite(input.hostGpuTotalGb) && input.hostGpuTotalGb > 0
       ? input.hostGpuTotalGb
       : 0;
   const rawGpuCapacityGb = pinGoverns ? pinnedTotals.total : hostGpuTotalGb;
-  // Unpinned falls back to the full aggregate, correct on hosts with no shared device.
   const rawDedicatedCapacityGb = pinGoverns
     ? pinnedTotals.dedicated
     : Number.isFinite(input.hostDedicatedGpuTotalGb) &&
         (input.hostDedicatedGpuTotalGb as number) >= 0
       ? (input.hostDedicatedGpuTotalGb as number)
       : hostGpuTotalGb;
-  // Measure against the budgeted capacity the slider draws; a 0 or missing value would zero it.
   const budget =
     typeof input.gpuBudgetFraction === "number" &&
     input.gpuBudgetFraction > 0 &&
@@ -347,7 +320,6 @@ export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
   const dedicatedCapacityGb =
     budgetedGpuMemory?.independent ??
     Math.round(rawDedicatedCapacityGb * budget * 100) / 100;
-  // A non-finite RAM figure would NaN the ceiling, which classifyMemoryFit reads as no verdict.
   const systemRamTotalGb =
     Number.isFinite(input.systemRamTotalGb) && input.systemRamTotalGb > 0
       ? input.systemRamTotalGb
@@ -361,11 +333,9 @@ export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
     gpuCapacityGb,
     totalCapacityGb: singleMemoryPool
       ? input.unifiedMemory && input.unifiedPoolReportedAsGpuMemory !== false
-        // Apple reports the one pool as the GPU budget already.
         ? gpuCapacityGb
-        // A capped iGPU/APU view must not be added to RAM nor replace it: the larger is the pool.
+        // A capped iGPU/APU view must not be added to RAM nor replace it.
         : Math.max(gpuCapacityGb, systemRamTotalGb)
-      // Dedicated VRAM only: the iGPU's budget is already inside systemRamTotalGb.
       : dedicatedCapacityGb + systemRamTotalGb,
     singleMemoryPool,
   };
@@ -380,7 +350,7 @@ export function gpuVramUsedIsPerDevice(
   );
 }
 
-/** Null when unknown, never 0 (#7072); per-device, except Windows ROCm's backend sum (#7452). */
+/** Null when unknown, never 0 (#7072). */
 export function resolveGpuVramUsedGb(
   gpu: VramReportingGpu | null | undefined,
 ): number | null {
@@ -392,21 +362,17 @@ export function resolveGpuVramUsedGb(
   return Number.isFinite(aggregate) ? (aggregate as number) : null;
 }
 
-/** The loader's default VRAM fraction (`_CTX_FIT_VRAM_FRACTION`). */
+/** Mirrors the loader's _CTX_FIT_VRAM_FRACTION. */
 export const DEFAULT_VRAM_FRACTION = 0.97;
-/** The loader's floor reserve (`_VRAM_FLOOR_RESERVE_MIB`), in GB. */
+/** Mirrors _VRAM_FLOOR_RESERVE_MIB, in GB. */
 const VRAM_FLOOR_RESERVE_GB = 512 / 1024;
 
-/**
- * Mirrors `_vram_usable_mib`: an ABSOLUTE reserve is subtracted from free memory, not a fraction
- * of it. The floor is capped at the default's reserve so raising the budget never returns less.
- */
+/** Mirrors _vram_usable_mib. */
 export function usableFreeVramGb(
   freeGb: number,
   totalGb: number,
   fraction: number,
 ): number {
-  // Probe readings off the wire: reject NaN/Infinity here rather than at each call site.
   if (!Number.isFinite(freeGb) || freeGb <= 0) {
     return 0;
   }
@@ -414,7 +380,6 @@ export function usableFreeVramGb(
   const frac =
     Number.isFinite(fraction) && fraction > 0 && fraction <= 1 ? fraction : 1;
   if (!(total > 0)) {
-    // No total to take a percentage of; the loader falls back the same way.
     return Math.max(0, freeGb * frac);
   }
   const floor = Math.min(VRAM_FLOOR_RESERVE_GB, (1 - DEFAULT_VRAM_FRACTION) * total);
@@ -427,15 +392,14 @@ export interface FreeVramDevice {
   memoryTotalGb?: number;
   sharedMemory?: boolean;
   sharedMemoryHostBackedGb?: number | null;
-  /** A Linux ROCm APU reports only this, and its window is already inside host RAM. */
   unifiedMemory?: boolean;
 }
 
 export interface FreeCapacityDevice extends FreeVramDevice {
   index: number;
   indexKind?: string | null;
-  /** Whether free memory was reported, including a real zero. */
   memoryFreeKnown?: boolean;
+  dedicatedMemoryReported?: boolean;
 }
 
 export interface FreeCapacityInput {
@@ -443,9 +407,7 @@ export interface FreeCapacityInput {
   pinnedGpuIds?: number[] | null;
   budgetFraction: number;
   unifiedMemory: boolean;
-  /** True for Apple, false for a ROCm APU's BIOS-carved window. */
   unifiedPoolReportedAsGpuMemory: boolean;
-  /** Already less the loader's reserve. */
   usableSystemRamGb: number;
   systemRamReserveDeficitGb: number;
   systemRamAvailableKnown?: boolean;
@@ -459,10 +421,7 @@ export interface FreeCapacityGb {
   reserveDeficitGb: number;
 }
 
-/**
- * On a non-Apple unified pool, free memory is the HOST's: the per-device window would fail a load
- * that fits the machine. Reports `known: false` when the host reading is missing.
- */
+/** On a non-Apple unified pool, free memory is the host's, not the device window's. */
 export function resolveFreeGpuCapacityGb({
   devices,
   pinnedGpuIds,
@@ -475,18 +434,20 @@ export function resolveFreeGpuCapacityGb({
   loadedGpuIds,
   loadedGpuIndexKind,
 }: FreeCapacityInput): FreeCapacityGb {
-  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory) {
+  const pinned =
+    pinnedGpuIds && pinnedGpuIds.length > 0
+      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
+      : devices;
+  const dedicatedReported =
+    pinned.length > 0 &&
+    pinned.every((device) => device.dedicatedMemoryReported && device.memoryFreeKnown);
+  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory && !dedicatedReported) {
     return {
       gb: systemRamAvailableKnown ? usableSystemRamGb : 0,
       known: systemRamAvailableKnown === true,
       reserveDeficitGb: systemRamReserveDeficitGb,
     };
   }
-  const pinned =
-    pinnedGpuIds && pinnedGpuIds.length > 0
-      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
-      : devices;
-  // Per device by the loader's absolute-reserve rule, aggregated counting the shared pool once.
   const residentDevices = loadedGpuIds?.length
     ? pinned.filter(
         (device) =>
@@ -532,7 +493,6 @@ export function aggregateVramReserveDeficitGb(
 				hostBacked < 0 ||
 				hostBacked >= total)
 		) {
-			// One pool becomes usable as soon as any of its views clears its reserve.
 			shared = Math.min(shared ?? deficit, deficit);
 		} else {
 			independent += deficit;
@@ -541,10 +501,6 @@ export function aggregateVramReserveDeficitGb(
 	return independent + (shared ?? 0);
 }
 
-/**
- * Counts a shared host pool once, as the totals do. A shared device can report total 0, making
- * usableFreeVramGb skip the reserve. Partially shared APUs keep their reserved segment additive.
- */
 export function aggregateUsableFreeVramGb(
   devices: FreeVramDevice[],
   fraction: number,
@@ -600,7 +556,6 @@ export function aggregateUsableFreeVramGb(
     }
   }
   const sharedFree = Math.max(partialSharedFree, fullySharedFree);
-  // Round back to 2dp, as the totals aggregate does.
   return (
     Math.round(
       (dedicated +

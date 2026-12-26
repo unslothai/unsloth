@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2, mixed image / text micro-batches (gloo CPU world of 2): rank 0 trains on an image +
-text batch, rank 1 on text only. Without the dummy vision pass (fsdp2_vision) the vision units
-all-gather on rank 0 only and the run fails or times out, and with the vision LoRA held by the root
-(frozen base replicated) the reduce-scatter sets differ. With it, two steps complete and the gradients
-equal the unsharded model's on both micro-batches, averaged. Loads fsdp2_native.py on its own (no
-`import unsloth`), so it runs without a GPU."""
-
 import datetime
 import importlib.util
 import json
@@ -18,8 +11,7 @@ import types
 import pytest
 import torch
 
-# Spawned gloo ranks re-import this module: keep them on the CPU (deterministic on GPU hosts; CUDA
-# reads the mask at its lazy first use, after this).
+# Spawned gloo ranks re-import this module: keep them on the CPU.
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
@@ -165,7 +157,7 @@ def _worker(rank, world, port, lora, root_only, dummy, out):
         result.update(ok = True, worst_rel_grad = worst, compared = compared, losses = losses)
     except Exception as exc:
         result.update(ok = False, error = f"{type(exc).__name__}: {str(exc)[:300]}")
-    # Written whole or not at all: a surviving rank is killed once its peer dies, possibly mid-write.
+    # Write atomically: a surviving rank may be killed mid-write once its peer dies.
     with open(f"{out}.{rank}.tmp", "w", encoding = "utf-8") as f:
         json.dump(result, f)
     os.replace(f"{out}.{rank}.tmp", f"{out}.{rank}")
@@ -179,7 +171,6 @@ def _run(lora, root_only, dummy, tmp_path):
     import torch.multiprocessing as mp
 
     out = str(tmp_path / "result.json")
-    # CPU only: the spawned children inherit this environment before they import torch.
     saved = os.environ.get("CUDA_VISIBLE_DEVICES")
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     try:
@@ -244,8 +235,6 @@ def test_text_only_rank_runs_dummy_vision(lora, root_only, tmp_path):
 
 @pytest.mark.parametrize("lora,root_only", LAYOUTS, ids = LAYOUT_IDS)
 def test_without_dummy_vision_desyncs(lora, root_only, tmp_path, monkeypatch):
-    """Negative control: without the dummy pass (and the unused-param fill / frozen encoder replication
-    that also cover it) the run fails, times out or gets wrong grads."""
     _skip_without_tiny()
     monkeypatch.setenv("UNSLOTH_FSDP2_ZERO_UNUSED", "0")
     monkeypatch.setenv("UNSLOTH_FSDP2_REPLICATE_FROZEN_ENCODERS", "0")
@@ -254,7 +243,6 @@ def test_without_dummy_vision_desyncs(lora, root_only, tmp_path, monkeypatch):
 
 
 def test_root_only_without_dummy_vision_zero_fill(tmp_path):
-    """Adapters all in the root group: the unused-param fill alone keeps a text-only rank in step."""
     _skip_without_tiny()
     results = _run(True, True, False, tmp_path)
     for r in results:

@@ -13,12 +13,12 @@ import {
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 
-/** Keep the Hub's NPU list in step once it has been listed; listing before that would start lemond. */
+/** Listing NPU models before the Hub does would start lemond. */
 export function refreshNpuCatalogIfListed(): void {
   if (useNpuCatalogStore.getState().models !== null) void refreshNpuModels();
 }
 
-/** Deletes through lemond, which keeps its own record of downloaded models, never from the disk. */
+/** lemond tracks downloads: never delete from disk. */
 export function NpuModelClear({
   name,
   checkpoint,

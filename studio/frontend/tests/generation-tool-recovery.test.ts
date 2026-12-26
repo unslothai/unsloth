@@ -27,6 +27,7 @@ const {
   providerCompactionConnectionKey,
   providerCompactionReplayToolCallCount,
 } = await import("../src/features/chat/utils/provider-compaction.ts");
+const pacing = await import("../src/features/chat/utils/stream-pacing.ts");
 const { orderBySelectedBranch } = await import(
   "../src/features/chat/utils/message-order.ts"
 );
@@ -47,6 +48,21 @@ const end = (id = "call_0") => ({
   type: "tool_end",
   tool_call_id: id,
   result: "ok",
+});
+
+test("a replayed result keeps the folder its call ran in", () => {
+  const carried: Carried[] = [];
+  const { apply } = createGenerationToolRecovery(carried, "run");
+  let seq = 0;
+  const finish = (id: string, tool_name: string, result: string) => {
+    apply({ type: "tool_start", tool_call_id: id, tool_name, arguments: {} }, 0, ++seq, "project-p1");
+    apply({ type: "tool_end", tool_call_id: id, result }, 0, ++seq, "project-p1");
+    return (carried.at(-1)!.part as { result?: unknown }).result as { text: string; folder?: number };
+  };
+  const plot = finish("a", "python", 'ok\n__FOLDER__:1\n__FILES__:[{"name":"a.png","size":1}]\n__IMAGES__:["a.png"]');
+  assert.deepEqual(plot, { text: "ok", images: ["a.png"], sessionId: "project-p1", files: [{ name: "a.png", size: 1 }], folder: 1 });
+  assert.equal(finish("b", "edit_file", "Edited ./a.md (1 replacement)\n__FOLDER__:2").folder, 2);
+  assert.deepEqual(finish("c", "terminal", "hi"), { text: "hi", images: [], sessionId: "project-p1", files: [] });
 });
 
 test("replay adds new cards and applies their results", () => {
@@ -525,6 +541,8 @@ async function recoverRun(
     hidden?: boolean;
     status?: string;
     researchSettings?: Record<string, unknown>;
+    before?: { id: string; content: unknown[] }[];
+    sessionId?: string;
     context?: Record<string, unknown>;
   } = {},
 ) {
@@ -572,7 +590,7 @@ async function recoverRun(
       provider_base_url: "https://api.anthropic.com/v1",
       provider_api_type: "chat_completions",
       external_model: "claude-test",
-      session_id: "saved-session",
+      session_id: options.sessionId ?? "saved-session",
     },
     createdAt: 1,
     startedAt: 1,
@@ -581,7 +599,9 @@ async function recoverRun(
   const context = vm.createContext({
     ...recovery,
     ...parser,
+    ...pacing,
     createGenerationToolRecovery,
+    unmarkedFolder: () => undefined,
     contextUsageMarkers,
     readGenerationProgress,
     orderBySelectedBranch,
@@ -644,7 +664,7 @@ async function recoverRun(
   context.scheduleGenerationRecovery(
     "thread",
     stored,
-    [stored],
+    [...(options.before ?? []), stored],
     {
       threadListItem: () => ({
         getState: () => ({ id: "local-thread", remoteId: "thread" }),
@@ -708,6 +728,20 @@ test("the recovery scheduler persists later tool events between reasoning groups
   );
 });
 
+test("an answer picked up after a reload offers the file it changed in another folder", async () => {
+  const row = { type: "tool-call", toolName: "python", result: { text: "ok", images: [], sessionId: "project-p1", files: [{ name: "plan.md", size: 9 }] } };
+  const files = async (unmarked: number) => {
+    const { content } = await recoverRun([], [start(), { ...end(), result: "Edited ./plan.md (1 replacement)\n__FOLDER__:1" }], {
+      before: [{ id: "made", content: [row] }],
+      context: { unmarkedFolder: () => unmarked },
+      sessionId: "project-p1",
+    });
+    return (content[0].result as { files: unknown[] }).files;
+  };
+  assert.deepEqual(await files(0), [{ name: "plan.md", size: null }]);
+  assert.deepEqual(await files(1), []);
+});
+
 test("the recovery scheduler persists provider compaction metadata", async () => {
   const { snapshots } = await recoverRun(
     [],
@@ -751,6 +785,157 @@ test("a run recovered while another chat is on screen saves without touching tha
     "done",
   );
   assert.equal(imports.length, 0);
+});
+
+async function followLive(
+  t: test.TestContext,
+  script: (feed: {
+    text: (delta: string) => unknown;
+    send: (payload: unknown, status?: string) => unknown;
+  }, paint: () => Promise<void>) => AsyncGenerator<unknown>,
+  savedSeq: number,
+) {
+  const frames: Array<() => void> = [];
+  const globals = globalThis as unknown as Record<string, unknown>;
+  globals.requestAnimationFrame = (run: () => void) => frames.push(run);
+  globals.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globals.requestAnimationFrame;
+    delete globals.cancelAnimationFrame;
+  });
+  let seq = 0;
+  const run = (status: string) => ({
+    id: "run",
+    threadId: "thread",
+    assistantMessageId: "msg",
+    status,
+    lastEventSeq: seq,
+    requestPayload: { model: "m", session_id: "s" },
+    createdAt: 1,
+    startedAt: 1,
+    completedAt: null,
+  });
+  const send = (payload: unknown, status = "running") => {
+    seq += 1;
+    return {
+      run: run(status),
+      event: { seq, type: "chunk", payload, createdAt: seq },
+    };
+  };
+  const { imports, content } = await recoverRun(
+    [],
+    Array.from({ length: savedSeq }),
+    {
+      stallBefore: 1,
+      context: {
+        isTerminalChatGenerationRun: (value: { status: string }) =>
+          value.status === "completed",
+        followChatGenerationRun: async function* () {
+          yield { run: run("running"), source: "snapshot" };
+          yield* script(
+            {
+              send,
+              text: (delta) => send({ choices: [{ delta: { content: delta } }] }),
+            },
+            async () => {
+              for (const frame of frames.splice(0)) frame();
+              await new Promise((resolve) => setImmediate(resolve));
+            },
+          );
+        },
+      },
+    },
+  );
+  const spoken = (parts: unknown[]) =>
+    (parts as { type: string; text?: string }[])
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("");
+  return {
+    texts: imports.map(spoken),
+    kinds: imports.map((parts) => (parts as { type: string }[]).map((part) => part.type)),
+    final: spoken(content),
+  };
+}
+
+test("a followed reply publishes text once per frame, and never leaves text behind", async (t) => {
+  const word = (index: number) => `${index % 10} `;
+  const all = Array.from({ length: 100 }, (_, index) => word(index)).join("");
+  const { texts, kinds, final } = await followLive(
+    t,
+    async function* ({ text, send }, paint) {
+      for (let index = 0; index < 100; index += 1) yield text(word(index));
+      await paint();
+      yield text("tail ");
+      yield send({ _toolEvent: start() });
+      yield send({ _toolEvent: end() });
+      yield text("done");
+      yield send({ choices: [{ delta: {}, finish_reason: "stop" }] }, "completed");
+    },
+    105,
+  );
+  assert.deepEqual(texts, [
+    "",
+    word(0),
+    all,
+    `${all}tail `,
+    `${all}tail `,
+    `${all}tail done`,
+  ]);
+  assert.ok(kinds[3].includes("tool-call"));
+  assert.equal(final, `${all}tail done`);
+});
+
+test("streamed tool arguments and output do not redraw a followed reply per event", async (t) => {
+  for (const type of ["tool_args", "tool_output"]) {
+    const { kinds, final } = await followLive(
+      t,
+      async function* ({ text, send }) {
+        yield text("before ");
+        yield send({ _toolEvent: start() });
+        for (let index = 0; index < 200; index += 1) {
+          yield send({
+            _toolEvent: { type, tool_call_id: "call", tool_name: "python", text: "x" },
+          });
+        }
+        yield send({ _toolEvent: end() });
+        yield text("done");
+        yield send({ choices: [{ delta: {}, finish_reason: "stop" }] }, "completed");
+      },
+      205,
+    );
+    assert.ok(kinds.length <= 6, `${type}: published ${kinds.length} times`);
+    assert.equal(final, "before done");
+  }
+});
+
+test("a hidden tab still shows a followed reply in steps of bounded size", async (t) => {
+  const { texts } = await followLive(
+    t,
+    async function* ({ text, send }) {
+      for (let index = 0; index < 400; index += 1) yield text("word ");
+      yield send({ choices: [{ delta: {}, finish_reason: "stop" }] }, "completed");
+    },
+    401,
+  );
+  assert.ok(texts.length < 20, `published ${texts.length} times`);
+  for (let index = 1; index < texts.length; index += 1) {
+    assert.ok(texts[index].length - texts[index - 1].length <= pacing.MAX_HELD_CHARS + 5);
+  }
+  assert.equal(texts.at(-1), "word ".repeat(400));
+});
+
+test("a follow that fails shows the text the frame gate still held", async (t) => {
+  const { texts } = await followLive(
+    t,
+    async function* ({ text }) {
+      yield text("first ");
+      yield text("held");
+      throw new Error("The run was deleted");
+    },
+    0,
+  );
+  assert.deepEqual(texts, ["", "first ", "first held"]);
 });
 
 test("a progress frame that ends the replay shows the tool result it rebuilt", async () => {

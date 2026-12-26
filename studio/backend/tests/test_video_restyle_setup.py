@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Restyle setup from the UI: engine install, weight fetch, shard merge, VAE rename, refusals."""
-
 from __future__ import annotations
 
 import json
@@ -58,14 +56,11 @@ def clean_env(tmp_path, monkeypatch):
     monkeypatch.delenv(vr.MODEL_ENV, raising = False)
     monkeypatch.delenv(vr.VAE_ENV, raising = False)
     monkeypatch.setenv(rs.DIR_ENV, str(tmp_path / "restyle"))
-    # _FakeHub serves its files from tmp_path/hub, standing in for Studio's Hub cache entry of the repo.
+    # _FakeHub serves files from tmp_path/hub, standing in for Studio's Hub cache entry.
     monkeypatch.setattr(rs, "_hub_repo_dir", lambda repo = rs.MODEL_ID: tmp_path / "hub")
     # The fake VAE has 2 tensors, not the release's 196.
     monkeypatch.setattr(rs, "VAE_TENSORS", 2)
     return tmp_path / "restyle"
-
-
-# ---- merge and rename -----------------------------------------------------------------------------------------
 
 
 def test_merge_matches_the_fork_converter(tmp_path):
@@ -86,7 +81,7 @@ def test_merge_matches_the_fork_converter(tmp_path):
     seen = []
     payload = rs.merge_shards([a, b], out, on_bytes = seen.append)
     got = _read_st(out)
-    # Sorted, the two unused tensors dropped, bytes unchanged.
+    # The merge sorts keys and drops the two unused tensors.
     assert list(got) == ["a.weight", "z.weight"]
     assert got["z.weight"] == ("BF16", [2], b"\x01\x02\x03\x04")
     assert got["a.weight"] == ("F32", [1], b"\x00\x00\x80\x3f")
@@ -149,9 +144,6 @@ def test_convert_vae_refuses_an_out_of_range_weight_or_another_file(tmp_path, mo
     assert not (tmp_path / "out.safetensors").exists()
 
 
-# ---- hardware refusals ----------------------------------------------------------------------------------------
-
-
 def _card(gib: float):
     return ("0000:01:00.0", False, int(gib * _GIB), "card")
 
@@ -195,9 +187,6 @@ def test_hardware_plan_on_a_mac_sizes_from_the_metal_working_set(working_set_gib
         assert plan["refusal"] is None
     else:
         assert refused in plan["refusal"]
-
-
-# ---- availability ---------------------------------------------------------------------------------------------
 
 
 def _cosmos3_server(tmp_path) -> str:
@@ -255,7 +244,6 @@ def test_model_files_prefers_env_then_the_setup_record(tmp_path, clean_env, monk
     files = vr.model_files()
     assert files.diffusion_model == str(clean_env / rs.MODEL_BF16)
     assert files.vae == str(clean_env / rs.VAE_OUT)
-    # A file that changed size since setup is not trusted.
     (clean_env / rs.VAE_OUT).write_bytes(b"v")
     with pytest.raises(vr.RestyleError, match = "Set up Restyle"):
         vr.model_files()
@@ -266,12 +254,7 @@ def test_model_files_prefers_env_then_the_setup_record(tmp_path, clean_env, monk
     assert vr.model_files().diffusion_model == str(own)
 
 
-# ---- the setup job --------------------------------------------------------------------------------------------
-
-
 class _FakeHub:
-    """A repo with two transformer shards, an index and a VAE, served from tmp files."""
-
     def __init__(self, root: Path) -> None:
         snap = root / "hub" / "snapshots" / "rev"
         self.paths = {
@@ -365,11 +348,10 @@ def test_setup_installs_fetches_merges_and_records(tmp_path, clean_env, monkeypa
     assert list(merged) == ["blocks.0.w", "blocks.1.w"]
     assert sorted(_read_st(Path(vae))) == ["conv1.weight", "decoder.head.2.bias"]
     assert vr.model_files().diffusion_model == model
-    # The verified outputs replaced what setup downloaded (shards and the fp32 VAE); the index stays.
+    # Setup drops the downloaded shards and fp32 VAE; the index stays.
     assert not hub.paths["transformer/diffusion_pytorch_model-00001-of-00002.safetensors"].exists()
     assert not hub.paths[rs.VAE_FILE].exists()
     assert hub.paths[rs.TRANSFORMER_INDEX].exists()
-    # A second run with the record in place downloads nothing.
     hub.calls.clear()
     assert runner.start(need_engine = False, background = False)["phase"] == "done"
     assert hub.calls == []
@@ -542,17 +524,17 @@ def test_setup_keeps_shards_that_were_cached_before_it_ran(tmp_path, clean_env, 
     hub = _FakeHub(tmp_path)
     first = "transformer/diffusion_pytorch_model-00001-of-00002.safetensors"
     second = "transformer/diffusion_pytorch_model-00002-of-00002.safetensors"
-    # The Hub's record of an earlier download of `first`, in the cache holding the fake repo dir.
+    # The Hub's record of an earlier download of `first`, in the fake repo's cache.
     earlier = tmp_path / ("models--" + rs.MODEL_ID.replace("/", "--")) / "snapshots" / "rev" / first
     earlier.parent.mkdir(parents = True)
     earlier.write_bytes(b"x")
     assert _runner(hub).start(background = False)["phase"] == "done"
-    # The user's own earlier download stays; only what setup fetched is dropped.
+    # The user's earlier download stays; only what setup fetched is dropped.
     assert hub.paths[first].exists() and not hub.paths[second].exists()
 
 
 def test_was_cached_looks_in_the_given_cache(tmp_path):
-    # Not the Hub's import-time cache, which Studio stops using after a cache-home change.
+    # Studio stops using the Hub's import-time cache after a cache-home change.
     shard = tmp_path / "hub" / "models--o--r" / "snapshots" / "abc" / "s.safetensors"
     shard.parent.mkdir(parents = True)
     shard.write_bytes(b"x")
@@ -595,7 +577,7 @@ def test_remove_cached_drops_only_this_repos_unshared_blobs(tmp_path):
     )  # r2 still links it
     rs._remove_cached(str(links[1]), repo)
     assert not blob.exists()
-    # A file served from another cache root (the user's own) is never touched.
+    # A file from the user's own cache root is never touched.
     elsewhere = tmp_path / "user_cache" / "s.safetensors"
     elsewhere.parent.mkdir()
     elsewhere.write_bytes(b"y")
@@ -621,7 +603,7 @@ def test_remove_cached_keeps_a_blob_another_revision_links_under_another_name(tm
 
 
 def test_remove_cached_through_a_symlinked_cache_root(tmp_path):
-    # Studio's cache path has a symlinked ancestor; the Hub hands back the shard under the resolved one.
+    # Studio's cache path has a symlinked ancestor; the Hub returns the resolved path.
     real = tmp_path / "disk" / "hub"
     (tmp_path / "home").mkdir()
     (tmp_path / "home" / "hub").symlink_to(real, target_is_directory = True)
@@ -637,13 +619,12 @@ def test_remove_cached_through_a_symlinked_cache_root(tmp_path):
         links[rev, name] = link
     repo = tmp_path / "home" / "hub" / "models--x"
     rs._remove_cached(str(links["r1", "a"]), repo)
-    assert not os.path.lexists(links["r1", "a"]) and shared.exists()  # r2 still links it
+    assert not os.path.lexists(links["r1", "a"]) and shared.exists()
     rs._remove_cached(str(links["r2", "a"]), repo)
     assert not os.path.lexists(links["r2", "a"]) and not shared.exists()
     # The unresolved spelling of the same cache is Studio's too.
     rs._remove_cached(str(repo / "snapshots" / "r1" / "b"), repo)
     assert not os.path.lexists(links["r1", "b"]) and not own.exists()
-    # Another cache with the same layout is not Studio's.
     other = tmp_path / "other" / "models--x" / "snapshots" / "r1" / "c"
     other.parent.mkdir(parents = True)
     other.write_bytes(b"z")
@@ -670,7 +651,7 @@ def test_a_failure_after_the_merge_leaves_no_orphaned_outputs(tmp_path, clean_en
 
 
 def test_leftover_outputs_are_removed_before_the_disk_check(tmp_path, clean_env, monkeypatch):
-    """A failed run's outputs would sit beside their .partial replacements, so they are removed, not counted free."""
+    """A failed run's outputs are removed before the disk check, not counted as free."""
     clean_env.mkdir(parents = True)
     leftovers = [clean_env / rs.MODEL_BF16, clean_env / (rs.VAE_OUT + ".partial")]
     for path in leftovers:

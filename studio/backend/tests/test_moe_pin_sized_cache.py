@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA prices Inkling 2's pinned experts beside the prompt cache the plan gives, not beside the 8 GB default
-(UNSLOTH_MOE_PIN_SIZED_CACHE: "0" sets the 8 GB aside, "on" does it for every MoE)."""
-
 from __future__ import annotations
 
 import sys
@@ -23,9 +20,10 @@ pytestmark = pytest.mark.xdist_group("moe_pin_sized_cache")
 SWITCH = "UNSLOTH_MOE_PIN_SIZED_CACHE"
 INKLING = "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink24"
 GEMMA = "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail24"
+GEMMA_12 = "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail24"
+GEMMA_8 = "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|lend24"
 # More cards and MoEs, and Windows: only on request.
 ON_REQUEST = [
-    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail24",
     "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r64|avail24",
     "cuda-win|qwen4_35b_a3b_iq3xxs|v08|g4|r64|avail24",
 ]
@@ -33,8 +31,10 @@ SAME = [
     "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|ink18",  # RAM for the mapped experts only
     "cuda-linux|inkling2_mini_q4kxl|v08|g4|r64|auto",
     "cuda-win|inkling2_mini_q4kxl|v08|g4|r64|ink24",
-    "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|lend24",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v08|g4|r64|avail18",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail18",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail18",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|avail24",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|other24",  # 4 GB of the 24 belong to another loaded model
     "cuda-win|gemma4_26b_a4b_q4kxl|v10|g4|r64|avail22",
     "rocm-linux|inkling2_mini_q4kxl|v16|g4|r64|avail24",
@@ -46,7 +46,7 @@ KEPT = ("--parallel", "--spec-type", "--cache-type-k", "--ctx-checkpoints")
 def plans(tmp_path_factory):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
-    cells = [INKLING, GEMMA, *ON_REQUEST, *SAME]
+    cells = [INKLING, GEMMA, GEMMA_12, GEMMA_8, *ON_REQUEST, *SAME]
     # A build that plans one-slot Inkling 2 without the KQ mask.
     profiles = {f"ink{gb}": {**H.PROFILES["ink_r15"], "avail_mib": gb * 1024} for gb in (18, 24)}
     profiles |= {f"avail{gb}": {"avail_mib": gb * 1024} for gb in (18, 22, 24)}
@@ -75,9 +75,18 @@ def test_inkling_2_pins_its_experts_and_keeps_the_full_prompt_step(plans):
     assert _flags(auto[INKLING], "--ubatch-size") == ["2048"]
 
 
-def test_gemma_4_on_10_gb_pins_its_experts_beside_a_smaller_prompt_cache(plans):
+@pytest.mark.parametrize("cell", [GEMMA, GEMMA_12])
+def test_gemma_4_pins_its_experts_beside_a_smaller_prompt_cache(plans, cell):
     off, auto, _ = plans
-    _pinned_beside_a_prompt_cache(off[GEMMA], auto[GEMMA])
+    _pinned_beside_a_prompt_cache(off[cell], auto[cell])
+
+
+def test_gemma_4_on_8_gb_gets_an_expert_cache_too(plans):
+    off, auto, _ = plans
+    assert _flags(off[GEMMA_8], "--moe-cache-mib", "--load-mode") == [None, None]
+    assert _flags(auto[GEMMA_8], "--moe-cache-mib", "--load-mode") == ["auto", "none"]
+    assert int(H.flag(auto[GEMMA_8][2], "--cache-ram")) >= 1024
+    assert _flags(auto[GEMMA_8], *KEPT, "-c") == _flags(off[GEMMA_8], *KEPT, "-c")
 
 
 @pytest.mark.parametrize("cell", ON_REQUEST)

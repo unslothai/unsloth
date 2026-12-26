@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Compares against the reported install.ps1 baseline on three axes (engine, Sigma, YARA); GET only,
-# since uploads can create the detection; unknown hash is VOID (exit 3), never clean; dispatch only.
+# GET only, since uploads can create the detection; an unknown hash is VOID (exit 3), never clean.
 
 name: "VirusTotal: installer delta against the reported baseline"
 
@@ -40,7 +39,6 @@ jobs:
       - name: Prove the comparison can still report a regression
         run: |
           set -euo pipefail
-          # Self-test before spending quota.
           python scripts/virustotal_delta.py --self-test
 
       # Separate step: needs git history, and a shallow clone should skip rather than fail.
@@ -64,7 +62,6 @@ jobs:
       - name: Compare
         id: compare
         env:
-          # The script reads VT_API_KEY; the repository secret is VIRUS_TOTAL_API_TOKEN.
           VT_API_KEY: ${{ secrets.VIRUS_TOTAL_API_TOKEN }}
           TARGET: ${{ inputs.path }}
           BASELINE: ${{ inputs.baseline_sha256 }}

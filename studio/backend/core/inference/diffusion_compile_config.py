@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch 2.12+ stores dynamo/inductor config in a ContextVar; apply() re-sets knobs per thread."""
+"""torch 2.12+ stores compile config in a ContextVar, so apply() re-sets knobs per thread."""
 
 from __future__ import annotations
 
@@ -11,18 +11,16 @@ from contextvars import ContextVar
 from typing import Any
 from .rocm_bf16 import is_rocm_torch
 
-# dynamic_scale_rblock benchmarks per process, so renders differed across servers on one seed.
+# The inductor benchmark is per process, so renders differ across servers.
 DYNAMIC_SCALE_RBLOCK_ENV = "UNSLOTH_DIFFUSION_DYNAMIC_SCALE_RBLOCK"
 
 
 def reduction_blocks_pinned() -> bool:
-    """True unless UNSLOTH_DIFFUSION_DYNAMIC_SCALE_RBLOCK asks for inductor's per-process R0_BLOCK benchmark."""
     raw = (os.environ.get(DYNAMIC_SCALE_RBLOCK_ENV) or "").strip().lower()
     return raw not in ("1", "on", "true", "yes")
 
 
 def reduction_config_filter_available() -> bool:
-    """torch has the reduction-config filter (2.10+) and the kill switch is unset."""
     if not reduction_blocks_pinned():
         return False
     try:
@@ -33,7 +31,6 @@ def reduction_config_filter_available() -> bool:
 
 
 def family_filters_reductions(family: Any) -> bool:
-    """True if filter_reduction_configs is set, or device is in filter_reduction_configs_archs."""
     if family is None:
         return False
     if bool(getattr(family, "filter_reduction_configs", False)):
@@ -55,7 +52,6 @@ def family_filters_reductions(family: Any) -> bool:
 
 
 def _rocm_gfx_arch() -> Any:
-    """The current ROCm device's gfx name (``gfx1151``), else None (CUDA, CPU, unreadable)."""
     try:
         import torch
 
@@ -99,7 +95,7 @@ def _module(name: str) -> Any:
 
 
 def _write(cfg: Any, attr: str, value: Any) -> None:
-    # Write only on change: every write dirties the config and forces a rehash.
+    # Every write dirties the config and forces a rehash.
     try:
         if getattr(cfg, attr) != value:
             setattr(cfg, attr, value)
@@ -181,12 +177,10 @@ _STUDIO_CACHE_TAG_PREFIXES = ("unsloth_fp8_unit_scale=", "unsloth_nvfp4_act_quan
 
 
 def _cache_tag_parts(tag: str) -> list[str]:
-    # Unsloth/Zoo append comma-delimited kernel and correctness tags.
     return tag.replace(",", ";").split(";")
 
 
 def canonical_compile_cache_tag(current: str, prefix: str, tag: str | None) -> str:
-    """``prefix``'s token set to ``tag`` (None drops it); Studio's sorted so setter order never changes torch's cache key."""
     parts = [p for p in _cache_tag_parts(current) if p and not p.startswith(prefix)]
     if tag:
         parts.append(prefix + tag)
@@ -202,7 +196,7 @@ def set_compile_cache_tag(prefix: str, tag: str | None) -> None:
     current = getattr(cfg, "cache_key_tag", None)
     if not isinstance(current, str):
         return
-    # Studio's patches outlive the load: keep recorded tokens; preserve foreign caller tokens.
+    # Studio's patches outlive the load, so keep recorded tokens.
     recorded_tag = get_knob("torch.compiler.config", "cache_key_tag", current)
     current = ";".join(
         [p for p in _cache_tag_parts(current) if not p.startswith(_STUDIO_CACHE_TAG_PREFIXES)]

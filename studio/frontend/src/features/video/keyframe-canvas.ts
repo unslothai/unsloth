@@ -3,9 +3,7 @@
 
 import type { VideoGenerationDefaults, VideoStatus } from "./api";
 
-/** The preset whose aspect ratio is nearest the picture's, compared in log space so 2:1 and 1:2 are
- *  equally far from square; ties keep the list order, so the family default wins. Mirrors the
- *  backend's first_frame_canvas. */
+/** Log space treats 2:1 and 1:2 alike; mirrors backend first_frame_canvas. */
 export function nearestPresetCanvas(
   aspectWidth: number,
   aspectHeight: number,
@@ -26,7 +24,6 @@ export function nearestPresetCanvas(
   return best ? [best[0], best[1]] : null;
 }
 
-/** Null when the family has no canvas rule in its defaults, or the aspect is unsupported. */
 export function matchedCanvas(
   aspectWidth: number,
   aspectHeight: number,
@@ -53,9 +50,7 @@ export function matchedCanvas(
   return snapCanvasWithinCap(width, height, multiple, maxPixels);
 }
 
-/** Each side to the nearest multiple; when that pushes the area past the cap, a side rounds down
- *  instead (largest area under the cap, then the aspect nearest the unsnapped one). Mirrors the
- *  backend's snap_canvas_within_cap. */
+/** Mirrors the backend's snap_canvas_within_cap. */
 export function snapCanvasWithinCap(
   width: number,
   height: number,
@@ -87,7 +82,6 @@ export function snapCanvasWithinCap(
   return best;
 }
 
-/** The Default preset's size: the family's default_resolution when it is one of the presets, else the first. */
 export function defaultVideoResolution(
   defaults: Pick<VideoGenerationDefaults, "default_resolution"> | null | undefined,
   presets: ReadonlyArray<readonly [number, number]>,
@@ -99,10 +93,7 @@ export function defaultVideoResolution(
   return presets[0] ? [presets[0][0], presets[0][1]] : null;
 }
 
-/** The size a family declares for its first render (MiniMax-H3: the reference templates' 864x480), when it is
- *  one of its presets. A family that declares none keeps the size the page already holds (`held`) when that is one
- *  of its trained sizes (null), else starts at its first preset: the page's 768x512 fallback or the previous
- *  family's size would otherwise be fitted to an untrained size. */
+/** With no declared size, keep a held preset (null), else the first. */
 export function familyFirstRenderResolution(
   defaults: Pick<VideoGenerationDefaults, "default_resolution"> | null | undefined,
   presets: ReadonlyArray<readonly [number, number]>,
@@ -117,14 +108,12 @@ export function familyFirstRenderResolution(
   return null;
 }
 
-/** True unless keyframes keep the chosen canvas (MiniMax-H3, like the reference workflow). */
 export function keyframeSelectsMatchSource(
   defaults: Pick<VideoGenerationDefaults, "keyframe_keeps_canvas"> | null | undefined,
 ): boolean {
   return defaults?.keyframe_keeps_canvas !== true;
 }
 
-/** Chosen size; none for "Match source", unless an omitted size needs the matched one. */
 export function requestCanvas(
   sourceSized: boolean,
   matched: readonly [number, number] | null,
@@ -136,7 +125,7 @@ export function requestCanvas(
   return { width: undefined, height: undefined };
 }
 
-/** Newer backends report each; older ones read supports_keyframes, meaning MiniMax-H3's pair. */
+/** Older backends' supports_keyframes means first and last frame. */
 export function keyframeSupport(
   status: Pick<VideoStatus, "supports_keyframes" | "supports_first_frame" | "supports_last_frame">
     | null

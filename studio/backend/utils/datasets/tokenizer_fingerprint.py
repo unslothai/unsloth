@@ -18,7 +18,7 @@ def _is_rust_tokenizer(value) -> bool:
 
 
 def _is_transformers_class(cls) -> bool:
-    # Remote code lives in ``transformers_modules``, which this prefix does not match.
+    # Remote code in transformers_modules must not match.
     module = getattr(cls, "__module__", None) or ""
     return module == "transformers" or module.startswith("transformers.")
 
@@ -28,7 +28,7 @@ def _without_init_only(state):
 
 
 class _InitStateFilter:
-    """Pickler proxy dropping the init-only keys from one object's emitted state, so concurrent readers see it whole."""
+    """A proxy filters the emitted state, so concurrent readers see the object whole."""
 
     def __init__(self, pickler, target):
         self._pickler = pickler
@@ -47,7 +47,6 @@ class _InitStateFilter:
 
 
 def install_tokenizer_fingerprint() -> bool:
-    """Idempotent; False when this datasets has no tokenizer reducer to replace."""
     try:
         from datasets.utils import _dill
         import tokenizers  # noqa: F401
@@ -68,12 +67,12 @@ def install_tokenizer_fingerprint() -> bool:
             or not any(key in state for key in _INIT_ONLY_STATE)
         ):
             return original(pickler, obj)
-        # Delegate so whatever datasets keeps out of the hash (encode cache, 4.7+ truncation / padding) stays out.
+        # Delegate so what datasets keeps out of the hash stays out.
         return original(_InitStateFilter(pickler, obj), obj)
 
     setattr(_save_tokenizer, _MARKER, True)
     _save_tokenizer.__wrapped__ = original
-    # datasets resolves the reducer by name on first sight of a tokenizer class, then caches it per class.
+    # datasets caches the reducer per class, so patch dispatch too.
     _dill._save_transformersPreTrainedTokenizerBase = _save_tokenizer
     for obj_type, reducer in list(pickler.dispatch.items()):
         if reducer is original:

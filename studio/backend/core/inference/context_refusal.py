@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Carries the context fit's refusal diagnosis to the user-facing message via a ContextVar;
-_friendly_error sees only llama-server's total, so a two-message thread would be told to shorten
-the conversation; asyncio copies the context per request, so one refusal cannot describe another."""
-
 from contextvars import ContextVar
 from typing import Optional
 
@@ -18,29 +14,27 @@ __all__ = [
 ]
 
 
-# Copies of the context share VALUES, so the slot is a mutable box. See `open_slot`.
+# Copies of the context share values, so the slot is a mutable box.
 _REFUSAL_SLOT: ContextVar[Optional[dict]] = ContextVar("unsloth_context_refusal", default = None)
 
-# Share of the irreducible prompt the latest turn must reach to be blamed (soft wording only).
 _TURN_DOMINATES = 0.66
 
 
 def open_slot() -> None:
-    """Call in the request's own context before spawning; create_task and to_thread copy that context."""
+    """Call in the request's own context before spawning: create_task and to_thread copy it."""
     _REFUSAL_SLOT.set({"refusal": None})
 
 
 def _slot(*, create: bool = False) -> Optional[dict]:
     slot = _REFUSAL_SLOT.get()
     if slot is None and create:
-        # No one opened one, so this context is where the message is built too.
         slot = {"refusal": None}
         _REFUSAL_SLOT.set(slot)
     return slot
 
 
 def record_fit(truncation) -> None:
-    """Called on every fit, not only refusals, so a later fitting iteration clears a stale refusal."""
+    """Call on every fit, so a later fitting iteration clears a stale refusal."""
     if not isinstance(truncation, dict):
         return
     slot = _slot(create = True)
@@ -50,7 +44,7 @@ def record_fit(truncation) -> None:
 def clear() -> None:
     slot = _slot()
     if slot is not None:
-        # empty it as well as dropping it, so a worker mid-flight holding a reference cannot read a stale refusal back
+        # Emptied too: a worker holding a reference must not read a stale refusal.
         slot["refusal"] = None
     _REFUSAL_SLOT.set(None)
 
@@ -68,7 +62,6 @@ def _int(value) -> int:
 
 
 def _blame_latest_turn(context_tokens: int):
-    """Turn to name as (role, fits_alone); fits_alone is False only at or over the counted window."""
     refusal = latest_refusal()
     if not refusal:
         return None
@@ -79,27 +72,24 @@ def _blame_latest_turn(context_tokens: int):
     latest_turn = _int(refusal.get("latest_turn_tokens"))
     if irreducible <= 0 or latest_turn <= 0:
         return None
-    # Only a counted turn compares with irreducible_tokens: the char estimate is 14.8x high or 0.86x low.
+    # Only a counted turn compares with irreducible_tokens; the char estimate is too far off.
     exact = bool(refusal.get("latest_turn_exact", True))
     if not exact:
         return None
-    # Subtract the shared floor (template wrapper, tool catalogue) from both sides, or it swamps the ratio.
+    # Subtract the shared floor from both sides, or it swamps the ratio.
     shared = _int(refusal.get("shared_prompt_tokens"))
     shared = max(0, min(shared, latest_turn - 1, irreducible - 1))
     latest_turn -= shared
     irreducible -= shared
     if latest_turn < _TURN_DOMINATES * irreducible:
         return None
-    # Use the WINDOW (not prompt_target) and the turn without shared floor; llama-server admits on size.
+    # llama-server admits on size, so compare with the window, not prompt_target.
     window = recorded_context or context_tokens
-    # Counted turns only, since the claim needs a measured size; Gemma tool results qualify, counted
-    # by difference; role not defaulted to user, as unnameable roles get generic advice.
     role = str(refusal.get("latest_turn_role") or "")
     return role, not (window and latest_turn >= window)
 
 
 def _history_cannot_help(context_tokens: int) -> bool:
-    """True when the unevictable floor alone still reaches the window, so shortening history cannot help."""
     refusal = latest_refusal()
     if not refusal:
         return False
@@ -111,7 +101,6 @@ def _history_cannot_help(context_tokens: int) -> bool:
     return irreducible > 0 and window > 0 and irreducible >= window
 
 
-# Split by role because the lever differs: the user cannot split turns they did not type.
 _ROLE_ADVICE = {
     "user": (
         "Most of this prompt is the message just sent",
@@ -123,25 +112,22 @@ _ROLE_ADVICE = {
         "A tool returned more than this context window can hold",
         "ask for a smaller slice of the file or page",
     ),
-    # `edit_file` with empty `old_string` is whole-file creation, so the content IS the argument.
+    # `edit_file` with empty `old_string` creates a whole file, so the content is the argument.
     "assistant_tool_call": (
         "Most of this prompt is the file the model passed to a tool",
         "The file the model passed to a tool does not fit on its own",
         "ask for a smaller file, or raise the Context Length before retrying",
     ),
-    # Per-tool levers the user can shorten; absent tools get the neutral line, since an MCP payload is neither a file nor a program
     "assistant_tool_payload": (
         "Most of this prompt is what the model passed to a tool",
         "What the model passed to a tool does not fit on its own",
         "ask for less in one call, or raise the Context Length before retrying",
     ),
-    # The reply resumed after it hit Max Tokens: the user cannot split or shorten it.
     "assistant": (
         "Most of this prompt is the reply being continued",
         "The reply being continued is already too long for this window",
         "start a new reply",
     ),
-    # These survive eviction, so splitting one preserves the total and changes nothing.
     "system": (
         "Most of this prompt is the system instructions",
         "The system instructions do not fit on their own",
@@ -153,7 +139,6 @@ _ROLE_ADVICE["developer"] = _ROLE_ADVICE["system"]
 
 
 def oversize_advice(context_tokens: int) -> str:
-    """Split from describe_oversize so the Anthropic passthrough can keep its own head wording."""
     blamed = _blame_latest_turn(context_tokens)
     advice = _ROLE_ADVICE.get(blamed[0]) if blamed else None
     if advice is None:
@@ -177,14 +162,12 @@ def oversize_advice(context_tokens: int) -> str:
 
 
 def describe_oversize(request_tokens: int, context_tokens: int) -> str:
-    """Advice turns on whose turn is the bulk and whether it can be sent; unknown roles get generic text."""
     return (
         f"Message too long: {request_tokens} tokens exceeds the "
         f"{context_tokens}-token context window. "
     ) + oversize_advice(context_tokens)
 
 
-# A refused call skips the general floor, since its refusal enters a prompt that already does not fit; the final size check still bounds the receipt
 _TOOL_LEVERS = {
     "edit_file": "ask for a smaller file",
     "python": "run a shorter program",
@@ -203,8 +186,7 @@ def describe_unservable_tool_call(
     *,
     compacted_calls: int = 0,
 ) -> str:
-    """Refused before the tool runs, so it can promise nothing was written, which a 400 never could."""
-    # The bar is window minus a reply floor, so explain the gap or the numbers look contradictory.
+    # The bar is window minus a reply floor; unexplained, the numbers look contradictory.
     head = (
         f"Not enough context left to run {tool_name}: the next request would be about "
         f"{request_tokens} tokens of a {context_tokens}-token window, leaving no room to "
@@ -217,7 +199,6 @@ def describe_unservable_tool_call(
             f"Arguments from {compacted_calls} earlier tool {calls} were already compacted "
             "to make room. "
         )
-    # The gate runs for every tool, so non-file tools get neutral advice.
     lever = _TOOL_LEVERS.get(tool_name, "ask for less in one call")
     return (
         head + tried + "Nothing was written. Increase the Context Length in Model settings, "
@@ -226,8 +207,6 @@ def describe_unservable_tool_call(
 
 
 class ContextBudgetExceeded(ValueError):
-    """Prompt refused before generation; carries the counts so nothing parses the message."""
-
     def __init__(self, request_tokens: int, context_tokens: int):
         self.request_tokens = int(request_tokens)
         self.context_tokens = int(context_tokens)

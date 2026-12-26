@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 / Turbo: reuse an unchanged condition image's VAE latents across renders (a posterior-mode encode,
-so the generator never enters). Kill switch UNSLOTH_REFERENCE_VAE_CACHE=0."""
+"""Reuse an unchanged condition image's VAE latents; posterior-mode encode, so the generator never enters."""
 
 from __future__ import annotations
 

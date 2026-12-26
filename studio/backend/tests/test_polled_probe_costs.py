@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What /api/system and the training poll spawn per request, and what they give back.
-
-Display polls reuse recent Vulkan / amd-smi / ioreg answers; fit and refresh paths still read
-fresh. Also: CPU percent sampling, process-tree memory, embedder release, upload read bounds,
-and a broken torch import retried once per detection epoch.
-"""
+"""Display polls may reuse recent probe answers; fit and refresh paths read fresh."""
 
 import asyncio
 import builtins

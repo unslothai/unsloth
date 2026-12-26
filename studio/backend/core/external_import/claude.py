@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claude Code: ``~/.claude/projects/<encoded-path>/<session>.jsonl``."""
-
 from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +17,7 @@ from core.external_import import (
     clean_text,
     dashed,
     display_name,
+    file_stamp,
     file_times_ms,
     first_user_text,
     folder_name,
@@ -33,7 +33,6 @@ from core.external_import import (
 _COMMAND = re.compile(r"<command-(?:name|message|args)>")
 _TYPED_COMMAND = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.DOTALL)
 _LOCAL_STDOUT = re.compile(r"</?local-command-stdout>")
-# The app's notes to the model, wrapped around or prepended to what the user typed.
 _INJECTED = re.compile(
     r"<(system-reminder|local-command-caveat)>.*?</\1>|^\s*\[Request interrupted by user[^\]]*\]\s*$",
     re.DOTALL | re.MULTILINE,
@@ -41,32 +40,40 @@ _INJECTED = re.compile(
 _BASH_INPUT = re.compile(r"<bash-input>(.*?)</bash-input>", re.DOTALL)
 _BASH_OUTPUT = re.compile(r"<bash-(?:stdout|stderr)>(.*?)</bash-(?:stdout|stderr)>", re.DOTALL)
 _TASK_NOTIFICATION = re.compile(r"^\s*<task-notification>")
-# Ledger revision: "" counted turns before typed commands and pasted images were imported;
-# "commands" before the app's injected notes, shell output and task notifications were dropped.
+# Ledger revision; older values are "" and "commands".
 _REVISION = "notes"
 NO_FOLDER_SLUG = "no-folder"
 
 
-def _session_cwd(path: Path) -> str:
-    """The folder a session ran in; a ``relocated`` record moves it. Byte checks spare parsing every line."""
+def _read_cwd(path: Path) -> str:
     cwd = relocated = ""
+    with path.open("rb") as handle:
+        for line in handle:
+            if (not cwd and b'"cwd"' in line) or b'"relocatedCwd"' in line:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get("type") == "relocated" and record.get("relocatedCwd"):
+                    relocated = str(record["relocatedCwd"])
+                elif not cwd and isinstance(record.get("cwd"), str):
+                    cwd = record["cwd"]
+    return relocated or cwd
+
+
+@lru_cache(maxsize = 16384)
+def _known_cwd(path: Path, stamp: tuple) -> str:
+    return _read_cwd(path)
+
+
+def _session_cwd(path: Path) -> str:
+    stamp = file_stamp(path)
     try:
-        with path.open("rb") as handle:
-            for line in handle:
-                if (not cwd and b'"cwd"' in line) or b'"relocatedCwd"' in line:
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(record, dict):
-                        continue
-                    if record.get("type") == "relocated" and record.get("relocatedCwd"):
-                        relocated = str(record["relocatedCwd"])
-                    elif not cwd and isinstance(record.get("cwd"), str):
-                        cwd = record["cwd"]
+        return _known_cwd(path, stamp) if stamp else _read_cwd(path)
     except OSError:
         return ""
-    return relocated or cwd
 
 
 def _is_session(path: Path) -> bool:
@@ -89,7 +96,7 @@ def list_projects(home: Path) -> list[SourceProject]:
             elif folder and (folder != cwd or dashed(folder).lower() == entry.name.lower()):
                 slug, name = dashed(folder), folder_name(folder)
             else:
-                # The folder name stays the key, so projects made by earlier builds keep their id.
+                # The folder name stays the key, so projects from earlier builds keep their id.
                 slug, name = entry.name, folder_name(cwd) if cwd else display_name(entry.name)
             project = projects.get(slug)
             if project is None:
@@ -115,7 +122,7 @@ def count_sessions(home: Path) -> int:
 
 
 def _user_text(text: str, expanded: bool) -> str:
-    # Only commands that expanded into a prompt are the user's; command output can trail a prompt.
+    # Only commands that expanded into a prompt are the user's.
     if _COMMAND.search(text):
         if not expanded:
             return ""
@@ -124,7 +131,6 @@ def _user_text(text: str, expanded: bool) -> str:
 
 
 def _shell_turn(text: str) -> str:
-    """A ``!`` shell run as the user typed it, its output fenced; other text loses the app's notes."""
     text = _INJECTED.sub("", text)
     if typed := _BASH_INPUT.search(text):
         output = "\n".join(o.strip() for o in _BASH_OUTPUT.findall(text) if o.strip())
@@ -136,7 +142,6 @@ def _shell_turn(text: str) -> str:
 
 
 def _visible(parts: list[dict], record: dict) -> list[dict]:
-    """What the user saw: background-task notices are not turns, and injected notes are not prompts."""
     if record.get("type") != "user":
         return parts
     origin = record.get("origin")
@@ -180,7 +185,7 @@ def _result(content: Any) -> str | dict:
 def _parts(
     record: dict, message_id: str, expanded: bool
 ) -> tuple[list[dict], dict[str, str | dict], bool]:
-    """Parts, ``{tool_use_id: result}`` this record answers, and whether revision "" kept it. Thinking is dropped."""
+    """Returns (parts, {tool_use_id: result}, whether revision "" kept the record)."""
     content = record.get("message", {}).get("content")
     if isinstance(content, str):
         content = [{"type": "text", "text": content}]
@@ -213,8 +218,7 @@ def _parts(
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     file_created, file_updated = file_times_ms(path)
-    # file order preserves the append-only import ledger
-    # attachments and system lines link ancestry; compact_boundary inherits prior if logicalParentUuid is absent or forward.
+    # File order preserves the append-only import ledger.
     records: list[tuple[dict[str, Any], int | None, int | None]] = []
     parents: list[int | None] = []
     latest: dict[str, int] = {}
@@ -222,7 +226,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     waiting: dict[str, list[int]] = {}
     previous_node = None
     expanded = set()
-    # /rename wins over the generated title, which keeps being appended after a rename; an empty rename clears it.
+    # /rename beats the AI title, which keeps being appended; an empty rename clears it.
     custom_title = ai_title = ""
     titles = set()
     for line in read_jsonl(path):
@@ -258,7 +262,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         ):
             records.append((line, node, parent_node))
     imported: dict[int, str] = {}
-    # parallel tool results hang off their own call; continue from the reply's last block, not a fork.
+    # Parallel tool results hang off their own call; continue from the reply's last block.
     tail_of: dict[int, int] = {}
     active_reply = None
     active_blocks: list[int] = []
@@ -349,4 +353,5 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
 )

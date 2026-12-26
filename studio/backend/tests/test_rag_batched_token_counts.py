@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chunking asks a sentence-transformers counter for token counts in batches. The stored rows must be
-exactly those of one-at-a-time counting, with far fewer tokenizer calls."""
-
 import os
 import random
 import threading
@@ -18,7 +15,7 @@ from storage import rag_db
 
 import sqlite3
 
-# Same gate as the rag_conn fixture (the macos-15 runner's sqlite3 cannot load extensions).
+# Same gate as rag_conn: the macos-15 runner's sqlite3 cannot load extensions.
 needs_sqlite_vec = pytest.mark.skipif(
     not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
     reason = "sqlite-vec cannot be loaded by this Python's sqlite3",
@@ -28,7 +25,7 @@ _REAL_TOKEN_COUNTER = embeddings.token_counter
 
 
 class _Tok:
-    """Fast-tokenizer stand-in whose counts are not additive over concatenation, like real BPE."""
+    """Token counts are not additive over concatenation, like real BPE."""
 
     is_fast = True
 
@@ -64,7 +61,7 @@ class _Model:
 
 
 def _one_at_a_time(count):
-    """The same counter without its batch form, so chunking takes the per-text path."""
+    """Without its batch form, chunking takes the per-text path."""
     return lambda text: count(text)
 
 
@@ -221,8 +218,7 @@ def test_ingestion_stores_the_same_rows_batched_or_not(
 def test_ingestion_tokenizes_a_document_in_few_calls(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
-    """Fails on a per-piece counter: through the real token_counter, a 40-page document costs a handful
-    of tokenizer calls (each with one environment swap) instead of one per piece."""
+    """Each tokenizer call costs one environment swap, so calls must be batched."""
     tok = _Tok()
     monkeypatch.setattr(embeddings, "_get", lambda model_name = None: _Model(tok))
     monkeypatch.setattr(

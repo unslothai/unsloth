@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Plan-only Studio GGUF launches over a hardware matrix; cells fork from a per-group process so patches stay isolated."""
+"""Plan-only Studio GGUF launches; each cell forks from a per-group process to isolate patches."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.dirname(TESTS)
 FIXTURES = os.path.join(TESTS, "fixtures", "launch_plan")
 GOLDEN = os.path.join(FIXTURES, "golden.txt")
+RELEASE = os.path.join(FIXTURES, "release.json")
 MIB = 1 << 20
 GIB = 1 << 30
 
@@ -88,15 +89,15 @@ PROFILES = {
     "auto": {},
     "cpu_build_4g": {"total_mib": 4096, "free_mib": 2886, "avail_mib": 4096},
     "cpu_build_64g": {"total_mib": 4096, "free_mib": 2886},
-    # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
-    "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
-    # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
+    # #24637: Windows ROCm MTP reserve off; lending is off too, as it has its own reserve.
+    "rocm_win_reserve_off": {
+        "env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0", "UNSLOTH_KV_LEND": "off"}
+    },
     "ink_once": {"avail_mib": 21400},
     "ink_once_off": {"avail_mib": 21400, "env": {"UNSLOTH_INKLING_MAPPED_ONCE": "0"}},
     "ink_once_user": {"avail_mib": 21400, "env": {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}},
     "ink_once_18g": {"avail_mib": 18400},
     "g26_ctx": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "1"}},
-    # Measured pin opt-ins (_PIN_OPT_INS) on a build whose libraries read them, on an AMD x86 host.
     "pin_oi_lib": {"pin_oi_lib": True},
     "pin_oi_lib_ot": {"pin_oi_lib": True, "extra_args": ["-ot", "exps=CPU"]},
     "pin_oi_lib_off": {
@@ -108,7 +109,7 @@ PROFILES = {
         },
     },
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
-    # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
+    # Reads every pin opt-in but has no row marker bytes for later fixes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
     "pin_oi_lib_no_keep": {"pin_oi_lib": True, "pin_oi_no_keep": True},
     "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
@@ -121,9 +122,7 @@ PROFILES = {
     "g26_ctx_off": {"env": {"UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX": "0"}},
     "g26_ctx_user": {"extra_args": ["--spec-draft-n-ubatch", "256"]},
     "i22854": {"ctx": 131968, "kv": "q4_0", "n_batch": 1},
-    # A user-picked 112K context, on today's build and on one with unslothai/llama.cpp#628 (--kv-resident).
     "c112k": {"ctx": 114688},
-    # Row 172: a user-picked 32K context, text only, on the default and with speculative decoding off.
     "c32k_txt": {"ctx": 32768, "n_parallel": 1, "disable_vision": True},
     "c32k_txt_off": {"ctx": 32768, "n_parallel": 1, "disable_vision": True, "spec": "off"},
     "c32k_txt_c2": {"ctx": 32768, "n_parallel": 1, "disable_vision": True, "avail_mib": 22600},
@@ -135,7 +134,6 @@ PROFILES = {
         "avail_mib": 22600,
     },
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
-    # An 80K context on one slot, on a build that reads LLAMA_SERVER_CACHE_HYBRID_KEEP and on one that does not.
     "c80k": {"ctx": 81920, "n_parallel": 1, "hybrid_keep_lib": True},
     "c80k_old": {"ctx": 81920, "n_parallel": 1},
     "c80k_off": {
@@ -182,10 +180,18 @@ PROFILES = {
     },
     "lmr": {"lm_reserve_lib": True},
     "fn_groups_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_FLASHNEXT_PROMPT_GROUPS": "0"}},
-    # r14.2 parks without the resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
+    # r14.2 parks without resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
     "kvpre_r15": {"preempt_lib": True, "kvres_lib": True},
+    "kvpre_r15_pins": {"preempt_lib": True, "kvres_lib": True, "pin_oi_lib": True},
+    "kvpre_rowfix": {"preempt_lib": True, "kvres_lib": True, "rowfix_lib": True},
+    "kvpre_rowfix_on": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "rowfix_lib": True,
+        "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"},
+    },
     "kvpre_r15_off": {
         "preempt_lib": True,
         "kvres_lib": True,
@@ -202,7 +208,11 @@ PROFILES = {
         "kvres_lib": True,
         "extra_args": ["--kv-resident-seqs", "2"],
     },
-    # A user's own budget (reviewer defect 1A) and the swap-only policy whoever named it (defect 4).
+    "kvpre_r15_user1": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "extra_args": ["--kv-resident-seqs", "1"],
+    },
     "kvpre_r15_ram": {
         "preempt_lib": True,
         "kvres_lib": True,
@@ -214,31 +224,28 @@ PROFILES = {
         "extra_args": ["--preempt-ram=1916", "--preempt_recompute"],
         "env": {"LLAMA_ARG_PREEMPT_RECOMPUTE": "1"},
     },
-    # An underscore alias the server reads as --kv-resident-seqs 0 (defect 1C).
+    # An underscore alias the server reads as --kv-resident-seqs 0.
     "kvpre_r15_u0": {
         "preempt_lib": True,
         "kvres_lib": True,
         "extra_args": ["--kv_resident_seqs", "0"],
     },
-    # Studio's opt-in: one resident window, most context for one user.
+    "kvpre_r15_auto": {
+        "preempt_lib": True,
+        "kvres_lib": True,
+        "env": {"UNSLOTH_KV_RESIDENT_SEQS": "auto"},
+    },
     "kvpre_r15_opt1": {
         "preempt_lib": True,
         "kvres_lib": True,
         "env": {"UNSLOTH_KV_RESIDENT_SEQS": "1"},
     },
-    "kvpre_r15_parklayout_off": {
-        "preempt_lib": True,
-        "kvres_lib": True,
-        "env": {"LLAMA_KVU_FAST_PARKLAYOUT": "0"},
-    },
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
-    # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
+    # "layer-major reserve auto v2" sizes the reserve itself, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
-    # Build with draft / target compute sharing, layer-major groups and the #703 allocator check.
     "hip_auto_lib": {"hip_auto_lib": True},
     "hip_auto_lib_off": {"hip_auto_lib": True, "env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}},
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
-    # The ROCm 16 GB Gemma launch (shared drafter compute buffers) on a build that also reads the pin opt-ins.
     "hip_auto_pin_oi": {"hip_auto_lib": True, "pin_oi_lib": True},
     "hip_cpu_miss_lib": {"pin_oi_lib": True, "hip_cpu_miss_lib": True, "rocm_torch": "gfx1201"},
     "hip_cpu_miss_lib_on_nofix": {
@@ -253,14 +260,15 @@ PROFILES = {
         "rocm_torch": "gfx1201",
         "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
-    # ROCm build that reads GGML_CUDA_HOST_SYNC, under a cgroup CPU quota or without one.
-    "hip_sync_q07": {"hip_host_sync_lib": True, "cpu_quota": 0.7},
-    "hip_sync_q4": {"hip_host_sync_lib": True, "cpu_quota": 4.0},
-    "hip_sync_uncapped": {"hip_host_sync_lib": True},
+    "hip_sync_q07": {"host_sync_lib": "hip", "cpu_quota": 0.7},
+    "hip_sync_q4": {"host_sync_lib": "hip", "cpu_quota": 4.0},
+    "hip_sync_uncapped": {"host_sync_lib": "hip"},
     "hip_sync_oldlib": {"cpu_quota": 0.7},
-    # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
+    "cuda_sync_q05": {"host_sync_lib": "cuda", "cpu_quota": 0.5},
+    "cuda_sync_q07": {"host_sync_lib": "cuda", "cpu_quota": 0.7},
+    "cuda_sync_uncapped": {"host_sync_lib": "cuda"},
+    "cuda_sync_oldlib": {"cpu_quota": 0.5},
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
-    # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
     "x8c48": {"width": 8, "cpus": 48, "phys": 24},
     "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
     "x8": {"width": 8},
@@ -272,7 +280,6 @@ PROFILES = {
     "x4_used512": {"width": 4, "prebuilt": True, "vram_used_mib": 512},
     "x4_np4_used1792": {"width": 4, "prebuilt": True, "n_parallel": 4, "vram_used_mib": 1792},
     "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
-    # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
     "txt32": {"cpus": 32, "phys": 16, "disable_vision": True},
     "txt32_pair_off": {
         "cpus": 32,
@@ -294,11 +301,9 @@ PROFILES = {
         "bigub_lib": True,
         "env": {"UNSLOTH_QWEN4_QSA_COMPACT": "off", "UNSLOTH_INKLING_CAUSAL_SEQS": "off"},
     },
-    # Text-only Inkling 2 on a build with r15's banded kernels (quantized K/V, no KQ mask for one slot, experts in the
-    # compute buffer between prompts), and on r14.2, which leaves that buffer empty.
+    # r15 has banded kernels; r14.2 leaves the compute buffer empty between prompts.
     "ink_r15": {"ink_banded_lib": "r15", "disable_vision": True},
     "ink_r142": {"ink_banded_lib": "r142", "disable_vision": True},
-    # The server can read a lookup table on disk in the background; "off" is the same build with the switch off.
     "lazyrd": {"lazyrd_lib": True},
     "lazyrd_off": {"lazyrd_lib": True, "env": {"UNSLOTH_LOOKUP_TABLE_READ_AHEAD": "off"}},
     "rows_txt16_f11931": {
@@ -315,10 +320,9 @@ PROFILES = {
         "qsa_rows": True,
         "env": {"UNSLOTH_QWEN4_10GB_UBATCH": "0"},
     },
-    # A Radeon 780M-class iGPU on Vulkan: the "VRAM" is the GTT pool it shares with the CPU.
+    # On an iGPU the Vulkan "VRAM" is the GTT pool shared with the CPU.
     "igpu": {"igpu": True},
-    # Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on Windows Vulkan with 96 GB set aside in the BIOS:
-    # the iGPU reports 114507 MiB (carve-out + 16 GB shared) and Windows sees 32406 MiB of RAM.
+    # The iGPU reports BIOS carve-out + shared RAM (MiB); ram_mib is what Windows sees.
     "strix_win": {
         "igpu": True,
         "card": "AMD Radeon(TM) 8060S Graphics",
@@ -327,9 +331,7 @@ PROFILES = {
         "ram_mib": 32406,
         "avail_mib": 24576,
     },
-    # RTX Spark N1X on Windows 11 ARM64: 128 GB installed, 64 GB visible to Windows and a 64 GB GPU
-    # carve-out. CUDA reports carve-out + shared RAM (112350 MiB, 112150 free, is_integrated), nvidia-smi
-    # the carve-out alone (64000 MiB, 1018 in use); every GPU byte is charged to Windows commit.
+    # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {
         "integrated": True,
         "total_mib": 112350,
@@ -343,13 +345,12 @@ PROFILES = {
         "phys": 20,
         "prebuilt": True,
         "release_tag": "b13171-mix-036ab38",
-        # The Spark's model folders hold no projector, and r14.2 rolls NemoChonk drafts back in place.
         "hide": ("mmproj-*",),
         "nemochonk_rollback_lib": True,
         # unslothai/llama.cpp#489: the fitter caps an unmapped integrated GPU's free at available RAM.
         "uma_cap_lib": True,
     },
-    # DGX Spark (GB10, Linux): one 128 GB pool, CUDA and MemAvailable read the same RAM.
+    # One shared pool: CUDA and MemAvailable read the same RAM.
     "gb10_linux": {
         "integrated": True,
         "cuda_card": ("NVIDIA GB10", "12.1"),
@@ -364,18 +365,17 @@ PROFILES = {
         "nemochonk_rollback_lib": True,
         "uma_cap_lib": True,
     },
-    # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
     "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
     "np3": {"n_parallel": 3},
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
     "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
     "rx7900xt": {"card": "AMD Radeon RX 7900 XT"},
-    # The b13171-mix-8dc11a8 prebuilt, whose NemoChonk MTP crashes, so Auto launches without a drafter.
+    # This prebuilt's NemoChonk MTP crashes, so Auto launches without a drafter.
     "r14": {"prebuilt": True, "release_tag": "b13171-mix-8dc11a8"},
-    # A later b13171 fork prebuilt (r14.1) carrying unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
+    # r14.1 carries unslothai/llama.cpp 38eddb31: Auto keeps NemoChonk MTP.
     "r141": {"prebuilt": True, "release_tag": "b13171-mix-38eddb3"},
-    # r14.2: on one 16 GB card Auto drops the NemoChonk drafter and must match "r142_off".
+    # On one 16 GB card Auto drops the NemoChonk drafter and must match "r142_off".
     "r142": {"prebuilt": True, "release_tag": "b13171-mix-036ab38", "nemochonk_rollback_lib": True},
     "r142_off": {
         "prebuilt": True,
@@ -396,8 +396,7 @@ PROFILES = {
         "hip_auto_lib": True,
         "pin_oi_lib": True,
     },
-    # UNSLOTH_MMPROJ_DRAFTER_FLOOR: the projector priced at the Auto drafter's context floor (Muse Glimmer
-    # default: the Q8_0 projector on the GPU); "0" is the stock plan, no Q8_0 file or a user --mmproj too.
+    # Prices the projector at the Auto drafter's context floor; "0" is the stock plan.
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
     "mmfloor_q8": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "q8"}},
     "mmfloor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
@@ -418,12 +417,10 @@ PROFILES = {
             "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
         ),
     },
-    # No smaller projector quant in the folder (neither Q8_0 nor Q4_K_M).
     "mmfloor_noq8": {
         "hide": ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
     },
-    # UNSLOTH_MMPROJ_SMALL_SIBLING (smaller projector quant before the CPU projector), off-matrix cells.
-    # Picture-cap cells: image_cap_lib fakes a build with the lower default picture cap.
+    # image_cap_lib fakes a build with the lower default picture cap.
     "px_lib": {"image_cap_lib": True},
     "px_lib_off": {"image_cap_lib": True, "env": {"UNSLOTH_IMAGE_DETAIL": "0"}},
     "px_lib_user": {"image_cap_lib": True, "extra_args": ("--image-max-tokens", "1500")},
@@ -448,13 +445,11 @@ PROFILES = {
 }
 for _uma in ("spark_win", "strix_win"):
     PROFILES[f"{_uma}_lazyrd"] = {**PROFILES[_uma], "lazyrd_lib": True}
-# The RTX Spark with the spilled load left unmapped (kill switch): the margin drops the commit gap the
-# capping fitter already subtracts.
+# Kill switch: margin drops the commit gap the capping fitter already subtracts.
 PROFILES["spark_win_mmap_off"] = {
     **PROFILES["spark_win"],
     "env": {"UNSLOTH_WINDOWS_IGPU_SPILL_MMAP": "0"},
 }
-# A build whose fitter sizes a DFlash sidecar itself, so a card Muse Glimmer spills from drafts with it.
 _FIT_DRAFT = {"fit_draft_lib": True}
 PROFILES["fit_draft"] = _FIT_DRAFT
 PROFILES["fit_draft_off"] = {**_FIT_DRAFT, "env": {"UNSLOTH_DFLASH_SPILL_CHAIN": "0"}}
@@ -504,7 +499,7 @@ PROFILES["fit_draft_two_cards"] = {
 _NO_AUTO_DFLASH = {"env": {"UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER": "0"}}
 PROFILES["spark_win_off"] = {**PROFILES["spark_win"], **_NO_AUTO_DFLASH}
 PROFILES["gb10_linux_off"] = {**PROFILES["gb10_linux"], **_NO_AUTO_DFLASH}
-# Smaller integrated NVIDIA machines (made up, not measured): all RAM is visible and a desktop holds part of it.
+# Made-up sizes, not measured: all RAM is visible and a desktop holds part of it.
 for _gb, _win_free, _linux_free in ((16, 9000, 12000), (32, 24000, 27500), (48, 39000, 43000)):
     _pool = _gb * 1024 - 700
     _small = {
@@ -527,7 +522,6 @@ for _gb, _win_free, _linux_free in ((16, 9000, 12000), (32, 24000, 27500), (48, 
             **PROFILES[f"spark_{_os}_{_gb}g"],
             **_NO_AUTO_DFLASH,
         }
-# A 48 GB machine with other programs open: the drafter would cost context (first pair) or slots (second).
 for _os, _frees in (("win", (34500, 35500)), ("linux", (38000, 40500))):
     for _free in _frees:
         for _off in ("", "_off"):
@@ -554,8 +548,7 @@ PROFILES["gfx1151_vk_off"] = {
     **PROFILES["gfx1151_vk"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNK_COPIES": "off"},
 }
-# Ryzen AI MAX+ 395 (Radeon 8060S, gfx1151) on a Windows chat-only HIP install (no ROCm torch, #22093):
-# --list-devices as the AMD CI runner prints it, so Auto plans blind (65536, not the 1M native window).
+# --list-devices as the AMD CI runner prints it; with no ROCm torch Auto plans blind (#22093).
 PROFILES["gfx1151_hip"] = {
     "card": "AMD Radeon(TM) 8060S Graphics",
     "total_mib": 100575,
@@ -565,7 +558,6 @@ PROFILES["gfx1151_hip"] = {
     "hc_lib": True,
 }
 PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
-# The same machine with a ROCm torch, which sizes the shared pool: the APU rules plan it.
 PROFILES["gfx1151_torch"] = {
     **PROFILES["gfx1151_hip"],
     "rocm_torch": "gfx1151",
@@ -577,25 +569,41 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
-# A server that can leave out the prompt passes of small checkpoints.
 PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
 PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
     "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
 }
+for _n in ("gfx1151_hip", "gfx1151_torch", "gfx1151_vk"):
+    PROFILES[_n + "_pin_oi"] = {**PROFILES[_n], "pin_oi_lib": True}
+PROFILES["ckpt_span"] = {"ckpt_span_lib": True}
+PROFILES["ckpt_span_off"] = {"ckpt_span_lib": True, "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"}}
+# _fa128 builds also have the ROCm prompt kernels for the banded reserve (_HIP_FA_128_BANDED_ENV).
+for _gb, _pool, _ram, _avail in ((128, 100575, 130000, 115836), (64, 48000, 64200, 57000)):
+    PROFILES[f"gfx1151_ink_{_gb}"] = {
+        "card": "AMD Radeon(TM) 8060S Graphics",
+        "total_mib": _pool,
+        "free_mib": _pool - 157,
+        "ram_mib": _ram,
+        "avail_mib": _avail,
+        "rocm_torch": "gfx1151",
+        "apu_pool_mib": (_pool - 157, _pool),
+        "large_apu": True,
+        "ink_banded_lib": "r15",
+        "disable_vision": True,
+    }
+PROFILES["r9700_ink"] = {"rocm_torch": "gfx1201", "ink_banded_lib": "r15", "disable_vision": True}
+for _n in ("gfx1151_ink_128", "gfx1151_ink_64", "r9700_ink"):
+    PROFILES[f"{_n}_fa128"] = {**PROFILES[_n], "hip_fa_128_lib": True}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
-# Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
 PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics|15340|15336"}
-# The same desktop with ROCm torch, which sees the iGPU (gfx1036) as an APU: must plan as the card alone.
+# ROCm torch sees the iGPU (gfx1036) as an APU; it must plan as the card alone.
 _TORCH_IGPU = {**PROFILES["r9700_hip_igpu"], "rocm_torch": "gfx1201", "rocm_igpu": "gfx1036"}
 PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
-# The same desktops on a Vulkan build: the CPU graphics is listed before the card or after it (measured rows of an
-# R9700 and an RX 9060 XT host).
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
-# An NVIDIA card run through Vulkan (measured rows of an RTX 5090 PC on Windows).
 PROFILES["vk_nvidia"] = {"card": "NVIDIA GeForce RTX 5090", "free_mib": 31419, "total_mib": 32187}
 PROFILES["vk_nvidia_64k"] = {
     **PROFILES["vk_nvidia"],
@@ -604,7 +612,6 @@ PROFILES["vk_nvidia_64k"] = {
     "disable_vision": True,
 }
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
-# The same cards on a build whose libraries read the RDNA4 prompt kernels.
 for _n in (
     "r9700_hip",
     "r9700_hip_torch",
@@ -623,7 +630,6 @@ PROFILES["r9700_hip_pk_off"] = {
     **PROFILES["r9700_hip_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
-# 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
 _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
 PROFILES["r9700x_hip"] = dict(_POD_9700X)
 PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
@@ -672,7 +678,6 @@ for _vram, _first, _second in TWO_CARDS:
         **({"second_gpu": _IDLE_CARDS[_second]} if _second else {}),
     }
 
-# --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
     "kv_resident": (
         "--kv-resident N                         resident KV window: keep only the N most recently written KV cells\n"
@@ -684,7 +689,6 @@ HELP_EXTRA = {
 
 
 def _ram_avail_gb(ram_gb):
-    # RAM Studio sees as available with a desktop session running.
     return {16: 11.5, 24: 19.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
 
 
@@ -778,6 +782,7 @@ def cells(full = None):
     for profile in ("pin_oi_lib", "pin_oi_lib_no_keep", "pin_oi_lib_off"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
     add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
+    add("cuda-linux", "qwen35_9b_q4kxl", 8, 4, 64, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for vram in (24, 32):
         add("rocm-linux", "qwen38_27b_q4kxl", vram, 4, 64, "pin_oi_lib")
@@ -808,7 +813,6 @@ def cells(full = None):
     ):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
-    # Qwen4 on a 12 GB card gets 128K once llama.cpp carries the KV growth fix.
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
         for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
             add("cuda-linux", model, 12, 4, 64, profile)
@@ -817,6 +821,7 @@ def cells(full = None):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
     for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
         add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 32, 4, 128)
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -845,13 +850,12 @@ def cells(full = None):
             "kvpre_r15_ram",
             "kvpre_r15_ram_rec",
             "kvpre_r15_u0",
+            "kvpre_r15_auto",
             "kvpre_r15_opt1",
-            "kvpre_r15_parklayout_off",
         ):
             add("cuda-linux", model, 16, 4, 64, profile)
         # Host RAM that parks before the plan but not after the prompt cache is reserved.
         add("cuda-linux", model, 16, 4, 16, "kvpre_r15")
-    # Reviewer 1 defect 2: Gemma-4 26B on 24 GB Linux and 16 GB Windows; a hybrid iSWA model (Inkling-2).
     for group, model, vram in (
         ("cuda-linux", "gemma4_26b_a4b_q4kxl", 24),
         ("cuda-win", "gemma4_26b_a4b_q4kxl", 16),
@@ -859,6 +863,24 @@ def cells(full = None):
     ):
         for profile in ("kvpre_r15", "kvpre_r15_opt1"):
             add(group, model, vram, 4, 64, profile)
+    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "kvpre_r15_pins")
+    for profile in ("kvpre_rowfix", "kvpre_rowfix_on"):
+        add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, profile)
+    for profile in ("kvpre_r15", "kvpre_r15_ram", "kvpre_rowfix", "kvpre_rowfix_on"):
+        add("cuda-linux", "qwen36_35b_a3b_q4kxl", 24, 4, 64, profile)
+    for profile in ("kvpre_r15", "kvpre_r15_ram"):
+        add("cuda-win", "muse_glimmer_q4kxl", 24, 4, 64, profile)
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 32, "kvpre_r142_on")
+    add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 16, "auto")
+    for model, vram, ram in (("gemma4_26b_a4b_q4kxl", 16, 32), ("muse_glimmer_q4kxl", 24, 16)):
+        for profile in (
+            "kvpre_r142_on",
+            "kvpre_r15",
+            "kvpre_r15_opt1",
+            "kvpre_r15_user1",
+            "kvpre_r15_ram",
+        ):
+            add("cuda-linux", model, vram, 4, ram, profile)
     for group in ("cuda-linux", "cuda-win"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl"):
             for gen in (3, 4):
@@ -897,13 +919,12 @@ def cells(full = None):
             for vram in (24, 32):
                 for profile in ("bigub", "bigub_rows", "bigub_off"):
                     add(group, model, vram, 4, 32, profile)
-    # The table stays on disk at 32 GB of RAM and in RAM at 128 GB, where the switch must change nothing.
+    # The table stays on disk at 32 GB RAM; at 128 GB it is in RAM and the switch changes nothing.
     for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
         for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
             for ram in (32, 128):
                 add(group, model, 16, 4, ram, "lazyrd")
             add(group, model, 16, 4, 32, "lazyrd_off")
-    # An iGPU loads the table into the memory it shares: nothing to read ahead.
     add("cuda-win", "qwen4_35b_a3b_q4kxl", 110, 4, 64, "spark_win_lazyrd")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win_lazyrd")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
@@ -940,11 +961,10 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
-    # A build with the Inkling slot keys must not trade serving slots for a little more context.
+    # The Inkling slot keys must not trade serving slots for a little more context.
     for group in ("cuda-linux", "cuda-win"):
         for vram in (24, 32):
             add(group, ink_ds, vram, 4, 32, "bigub_rows")
-    # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
     for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for group in ("cuda-linux", "cuda-win"):
             for vram in (8, 12, 16, 24, 32, 48, 96):
@@ -967,7 +987,7 @@ def cells(full = None):
         for profile in ("dflash", "dflash_mmoff"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, "dflash_chain_tight")
-    # Cards Muse Glimmer spills from: ngram-mod and DFlash2 together up to 15 GB, nothing new from 16 GB on.
+    # Spilled Muse Glimmer: ngram-mod plus DFlash2 up to 15 GB, nothing new from 16 GB.
     for group in ("cuda-linux", "cuda-win"):
         for vram in (8, 12, 16):
             add(group, "muse_glimmer_q4kxl", vram, 4, 64, "fit_draft")
@@ -981,17 +1001,14 @@ def cells(full = None):
         add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
     for vram in (16, 24, 32, 48):
         add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64)
-    # A Radeon beside the CPU's graphics: the plan of the card alone.
     for vram, profile in ((16, "vk_igpu_last"), (24, "vk_igpu_last"), (32, "vk_igpu_first")):
         add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
     add("vulkan-win", "muse_glimmer_q4kxl", 32, 4, 64, "vk_igpu_first")
-    # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
-    # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
+    # No Q8_0 projector: it moves to CPU so DSpark stays; kill switch keeps it on GPU, dropping DSpark.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("x4_used512", "x4_used512_mmoff"):
             add(group, ink_ds, 24, 4, 64, profile)
-    # Gemma-4 on a 23 GB card: the stock plan keeps its MTP drafter by dropping to one slot, so the
-    # projector stays on the GPU.
+    # The stock plan keeps MTP by dropping to one slot, so the projector stays on GPU.
     for profile in ("x4_used512", "x4_used512_mmoff"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     for profile in ("i24171", "i24171_off"):
@@ -999,13 +1016,12 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
-    # Low-RAM MoE cache sweep (#23584, #24548): host RAM is 5 GiB above the available figure.
+    # Host RAM is 5 GiB above the available figure (#23584, #24548).
     for group in ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win"):
         for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "gemma4_26b_a4b_q4kxl"):
             for vram in (12, 16, 24):
                 for avail in range(13, 31):
                     add(group, model, vram, 4, avail + 5, avail = avail)
-    # #24637: Qwen4-35B-A3B on a 16 GB ROCm card in a 48 GB host, around the pinned expert cache's RAM need.
     for group, avails in (
         ("rocm-linux", (33, 34, 36, 38, 40)),
         ("rocm-win", (33, 34, 36, 37, 38, 40)),
@@ -1013,29 +1029,25 @@ def cells(full = None):
         for avail in avails:
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 64, "rocm_win_reserve_off")
-    # A pin inside the RAM share without room for its expert cache takes the memory-mapped one.
+    # A pin in the RAM share with no room for its expert cache takes the memory-mapped one.
     for group in ("rocm-linux", "rocm-win"):
         add(group, "qwen4_35b_a3b_q4kxl", 24, 4, 64, avail = 30)
         add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, avail = 25)
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
             add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)
-    # One-slot Inkling 2 without a KQ mask: 2,048-token prompt steps on 8 GB, as an older build keeps them on 512.
     for vram in (8, 10, 12):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ink_r15")
     add("cuda-win", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r15")
     add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r142")
-    # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
             add(group, "qwen4_35b_a3b_q4kxl", 24, 4, 32, profile)
-    # NVIDIA over Vulkan: the driver takes about 3 GB more after a few prompts, so a full card runs without coopmat2.
+    # The NVIDIA Vulkan driver takes ~3 GB more after a few prompts, so a full card drops coopmat2.
     for model in ("qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "inkling2_mini_q4kxl"):
         add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
-    # Qwen4-35B-A3B on that Strix Halo (#24261 kept it in system RAM): the whole model stays on the GPU.
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
-    # That RTX Spark (Studio's Auto NemoChonk plan, r14.2, was refused at load for a 61602 MiB margin).
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -1048,7 +1060,6 @@ def cells(full = None):
     add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
     for model in ("nemochonk_95b_a7b_q4kxl", "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
         add("cuda-linux", model, 110, 4, 128, "gb10_linux")
-    # Muse Glimmer drafts with DFlash2 on both Sparks, not on a 32 GB laptop with the same kind of chip.
     add("cuda-win", "muse_glimmer_q4kxl", 110, 4, 64, "spark_win_off")
     for profile in ("gb10_linux", "gb10_linux_off"):
         add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
@@ -1068,6 +1079,10 @@ def cells(full = None):
     for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    for profile in ("gfx1151_hip_pin_oi", "gfx1151_torch_pin_oi"):
+        add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, profile)
+    for group in ("vulkan-linux", "vulkan-win"):
+        add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, "gfx1151_vk_pin_oi")
     for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
@@ -1082,7 +1097,12 @@ def cells(full = None):
         add("rocm-linux", model, 100, 4, 128, "gfx1151_torch_span")
     add("rocm-linux", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span_off")
     add("rocm-win", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span")
-    # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
+    # Set in the first row only: 24 GB holds the whole model, the others are negative controls.
+    for vram in (16, 24):
+        add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ckpt_span")
+    add("cuda-linux", "inkling2_mini_q4kxl", 16, 4, 64, "ckpt_span_off")
+    add("cuda-win", "inkling2_mini_q4kxl", 16, 4, 64, "ckpt_span")
+    add("cuda-linux", "qwen35_9b_q4kxl", 16, 4, 64, "ckpt_span")
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "muse_glimmer_q4kxl", 100, 4, 128, "gfx1151_hip")
@@ -1111,7 +1131,6 @@ def cells(full = None):
             add(group, model, 4, 3, 64, "cpu_build_64g")
     for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
-    # Unused MTP head in the file: whole model on 24 GB, experts in RAM on 16 GB.
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
@@ -1188,7 +1207,6 @@ def model_facts(models_dir, key):
             sizes[name] = n // block * size
             if "_exps" in name:
                 experts += sizes[name]
-    # Lookup tables llama.cpp reads lazily (memory-mapped, read every token): the n-gram table.
     from core.inference.lookup_tables import LAZY_READ_TENSORS
 
     table = sum(v for k, v in sizes.items() if k in LAZY_READ_TENSORS.get(arch or "", ()))
@@ -1280,7 +1298,7 @@ else:
 
 _MISSING = "#!/bin/sh\necho 'not found' >&2\nexit 127\n"
 
-# Marker strings the planner reads as build features (llama, common, CUDA, HIP); the rest are stubs.
+# Marker strings the planner reads as build features; the rest are stubs.
 _LLAMA_LIB = (
     b"x\0LLAMA_MOE_CACHE_PROMPT_REUSE\0LLAMA_DFLASH2_HC_MEAN\0LLAMA_MOE_CACHE_PREFER_IN_GRAPH\0"
 )
@@ -1305,6 +1323,108 @@ _LIBS = {
 _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
+def load_release():
+    """LAUNCH_PLAN_RELEASE names another release file; 1 is the stored one."""
+    path = os.environ.get("LAUNCH_PLAN_RELEASE")
+    path = RELEASE if path in (None, "", "0", "1") else path
+    if path not in _RELEASES:
+        with open(path, encoding = "utf-8") as f:
+            _RELEASES[path] = json.load(f)
+    return _RELEASES[path]
+
+
+_RELEASES = {}
+# Keys that fake a build keep stub libs; "lib_names" only adds names to the published release.
+_BUILD_PROFILE = re.compile(
+    r"\w+_lib|pin_oi_\w+|prebuilt|release_tag|help_extra|qsa_rows|no_lazy_mode"
+)
+
+
+def plans_release(cell):
+    return (
+        os.environ.get("LAUNCH_PLAN_RELEASE", "0") not in ("", "0")
+        and cell["group"] in load_release()["systems"]
+        and not any(map(_BUILD_PROFILE.fullmatch, PROFILES[cell["profile"]]))
+    )
+
+
+def _write_server(path, fake, needed):
+    with open(path + ".py", "w") as f:
+        f.write(fake)
+    with open(path, "wb") as f:
+        f.write(
+            b"#!/bin/sh\n"
+            + f'exec "{sys.executable}" -IS "$(dirname "$0")/llama-server.py" "$@"\n'.encode()
+            + b"# NEEDED \0"
+            + b"\0".join(n.encode() for n in needed)
+            + b"\0\n"
+        )
+    os.chmod(path, 0o755)
+
+
+def make_release_tools(bindir, system):
+    release = load_release()
+    files = release["systems"][system]["files"]
+    names = {f: [] for f in files}
+    for group in release["strings"]:
+        for where in group["in"]:
+            if where.startswith(system + "/"):
+                names[where[len(system) + 1 :]] += group["has"]
+    shutil.rmtree(bindir, ignore_errors = True)
+    os.makedirs(bindir)
+    for name, link in files.items():
+        if link:
+            os.symlink(link, os.path.join(bindir, name))
+        elif not name.startswith("llama-server"):
+            with open(os.path.join(bindir, name), "wb") as f:
+                f.write(
+                    b"x\0"
+                    + b"".join(
+                        n[7:].encode("utf-16-le") + b"\0\0"
+                        if n.startswith("utf-16 ")
+                        else n.encode() + b"\0"
+                        for n in names[name]
+                    )
+                )
+    with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
+        f.write("\n".join(release["help"]) + "\n")
+    fake = _FAKE_SERVER.format(
+        python = sys.executable, build = release["build"], kind = _LIST_KIND[system.split("-")[0]]
+    )
+    server = next(f for f in files if f.startswith("llama-server"))
+    _write_server(os.path.join(bindir, "llama-server"), fake, sorted(names[server]))
+
+
+def _amd_gfx(name):
+    from utils.hardware.hardware import _GPU_NAME_GFX_TABLE
+    return next((gfx for card, gfx in _GPU_NAME_GFX_TABLE if re.search(card, name, re.I)), None)
+
+
+def release_marker(cell):
+    release = load_release()
+    vendor, spec, *_ = fake_gpu(cell)
+    name, _, _, cc = spec.split("|")[:4]
+    mark = {
+        "tag": release["tag"].split("-mix-")[0],
+        "release_tag": release["tag"],
+        "binary_repo": "unslothai/llama.cpp",
+        "binary_release_tag": release["tag"],
+        "published_repo": "unslothai/llama.cpp",
+        "source_commit": release["commit"],
+        "backend": vendor,
+    }
+    for package in release["systems"][cell["group"]]["packages"]:
+        if vendor == "cuda":
+            fits = package.get("coverage_class") == ("newer" if float(cc) >= 9 else "older")
+        else:
+            fits = _amd_gfx(name) in package.get("mapped_targets", ())
+        if fits:
+            mark.update(package)
+            if vendor == "rocm":
+                mark["rocm_gfx"] = _amd_gfx(name)
+    return mark
+
+
 def make_tools(
     dest,
     vendor,
@@ -1322,7 +1442,7 @@ def make_tools(
         if build == "static" and "ggml" in lib:
             continue
         path = os.path.join(bindir, lib)
-        # A link left by an earlier run with LAUNCH_PLAN_REAL_LIBS: writing through it would overwrite the release's file.
+        # Writing through a LAUNCH_PLAN_REAL_LIBS symlink would overwrite the release's file.
         if os.path.islink(path):
             os.remove(path)
         with open(path, "wb") as f:
@@ -1335,9 +1455,6 @@ def make_tools(
     )
     real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
     if real:
-        # A release's own libllama / common / server-impl / ggml files; the fake server then names its
-        # libraries the way the release's llama-server ELF does (its DT_NEEDED strings, NUL-ended),
-        # so Studio scans exactly the library set that server would load.
         for name in sorted(os.listdir(real)):
             if name.startswith(("libllama", "libggml", "libmtmd")) and ".so" in name:
                 dst = os.path.join(bindir, name)
@@ -1355,16 +1472,7 @@ def make_tools(
             for line in needed.splitlines()
             if "(NEEDED)" in line
         ]
-        with open(server + ".py", "w") as f:
-            f.write(fake)
-        with open(server, "wb") as f:
-            f.write(
-                b"#!/bin/sh\n"
-                + f'exec "{sys.executable}" -IS "$(dirname "$0")/llama-server.py" "$@"\n'.encode()
-                + b"# NEEDED \0"
-                + b"\0".join(n.encode() for n in names)
-                + b"\0\n"
-            )
+        _write_server(server, fake, names)
     else:
         with open(server, "w") as f:
             f.write(fake)
@@ -1387,12 +1495,12 @@ def fake_gpu(cell):
     if vendor == "cpu" or not S:
         return vendor, None, 0, 0
     total = PROFILES[cell["profile"]].get("total_mib", S * 1024 - S * 5)
-    free = S * 1024 - 512 - round((S - 6) * 307 / 26)  # a desktop session holds 0.5 .. 0.8 GB
+    free = S * 1024 - 512 - round((S - 6) * 307 / 26)
     free = PROFILES[cell["profile"]].get("free_mib", free)
     width = PROFILES[cell["profile"]].get("width", 16)
     if vendor == "cuda":
         name, cc = PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[S]
-        # nvidia-smi on an integrated part reports its carve-out alone, CUDA the whole pool.
+        # nvidia-smi on an integrated part reports only its carve-out, CUDA the whole pool.
         smi_total = PROFILES[cell["profile"]].get("smi_total_mib", total)
         smi_free = PROFILES[cell["profile"]].get("smi_free_mib", free)
         spec = "%s|%d|%d|%s|595.99|13.2|%d|16|%d" % (
@@ -1442,7 +1550,12 @@ def _set_tools(group, workdir):
     server, smidir = make_tools(os.path.join(workdir, "tools"), vendor, *build)
     global _TOOL_ROOT
     _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
-    shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
+    shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)
+    if (
+        os.environ.get("LAUNCH_PLAN_RELEASE", "0") not in ("", "0")
+        and group in load_release()["systems"]
+    ):
+        make_release_tools(os.path.join(_TOOL_ROOT, "release"), group)
     os.environ.update(
         {
             "LLAMA_SERVER_PATH": server,
@@ -1468,8 +1581,7 @@ def _log_to(workdir):
 
 
 def run_group(group, group_cells, models_dir, workdir, jobs):
-    """One group's plans, planned in this process: it imports Studio and keeps the group's environment."""
-    # Extra variables for every cell (e.g. a kill switch), set after the scrub below.
+    # Set after the scrub below, so it survives.
     extra_env = json.loads(os.environ.get("LAUNCH_PLAN_ENV") or "{}")
     _scrub_env()
     os.environ.update(extra_env)
@@ -1485,7 +1597,6 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
 
 
 def _import_studio(hf_home):
-    """Studio's planner modules, imported once; every cell forks from the process that did it."""
     os.environ.update(
         {
             "UNSLOTH_DISABLE_AUTO_UPDATES": "1",
@@ -1538,7 +1649,7 @@ def _import_studio(hf_home):
 
 def _prime_headers(studio, models_dir, files):
     L, B = studio[3], studio[-1]
-    # Parse each fixture header once here: the audio.cpp probe memoises per file, and forked cells inherit it.
+    # Parse fixture headers here: the audio.cpp probe memoises per file and forks inherit it.
     from core.inference import audio_cpp_models
 
     from utils.models import gguf_metadata
@@ -1597,7 +1708,6 @@ def _fork_cell(cell, models_dir, out, studio):
         args = (cell, models_dir, out, *studio)
         from utils import binary_scan as _bs
 
-        # Forked cells inherit the group's scan cache: count only this cell's own maps.
         _bs.map_counts.clear()
         if os.environ.get("LAUNCH_PLAN_PROFILE"):
             import cProfile
@@ -1690,7 +1800,7 @@ def _run_cells(group_cells, models_dir, workdir, jobs, studio):
 
 
 class _EnvReads:
-    """Names Studio reads from os.environ at import; a run that changes one of them needs an import of its own."""
+    """Names Studio reads from os.environ at import; a run changing one needs its own import."""
 
     def __enter__(self):
         import tqdm  # noqa: F401 -- reads every variable to find TQDM_*
@@ -1807,7 +1917,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
 
 
 def serve(spec):
-    """Plans every run in forks of this process. Returns the runs left out: their environment must be set at import."""
+    """Returns the runs left out: their environment must be set at import."""
     first, models_dir, jobs = spec["runs"][0], spec["models"], spec["jobs"]
     PROFILES.update(spec["profiles"])
     _scrub_env()
@@ -1851,7 +1961,7 @@ def serve(spec):
 
 
 def _fake_tool_run(real_run, args, pa, kw):
-    """subprocess.run for the fake tools, memoised on argv, kwargs and FAKE_* variables; output is pure in those."""
+    """Fake-tool output depends only on argv, kwargs and FAKE_* variables, so memoising is safe."""
     import subprocess as sp
 
     env = kw.get("env")
@@ -1860,7 +1970,7 @@ def _fake_tool_run(real_run, args, pa, kw):
     if isinstance(args, (list, tuple)) and args and not pa:
         exe = str(args[0])
         if os.sep not in exe:
-            # The exec-time PATH lookup by hand: shutil.which follows the spoofed sys.platform.
+            # Manual PATH lookup: shutil.which follows the spoofed sys.platform.
             dirs = str(env.get("PATH") or "").split(os.pathsep)
             hits = [os.path.join(d, exe) for d in dirs if d]
             exe = next((p for p in hits if os.path.isfile(p) and os.access(p, os.X_OK)), "")
@@ -1932,7 +2042,7 @@ def _hide_sidecars(
     out,
     profiles = None,
 ):
-    """Hard links to the repo root's files minus the hidden sidecars, made before headers are read: header memos key on ctime."""
+    """Hard-link before headers are read: header memos key on ctime."""
     prof = {**PROFILES, **(profiles or {})}[cell["profile"]]
     hide = prof["hide"]
     rel = load_manifest()["models"][cell["model"]]["weights"][0]
@@ -1966,6 +2076,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     import subprocess as sp
 
     vendor, spec, total, free = fake_gpu(cell)
+    if PROFILES[cell["profile"]].get("no_card"):
+        vendor, spec, total, free = "cpu", None, 0, 0
+    if plans_release(cell):
+        os.environ["LLAMA_SERVER_PATH"] = os.path.join(_TOOL_ROOT, "release", "llama-server")
     held = PROFILES[cell["profile"]].get("vram_used_mib", 0)
     if held:
         free -= held
@@ -1985,7 +2099,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
     avail = int(PROFILES[cell["profile"]].get("avail_mib", cell_avail_gb(cell) * 1024)) * MIB
-    # RAM the prompt cache of another loaded model still grows into.
     other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
     if other_cache:
         L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
@@ -2057,7 +2170,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             setattr(HM, fn, (lambda v: (lambda *x, **k: v))(val))
     commit = PROFILES[cell["profile"]].get("commit_mib")
     if commit:
-        # Windows commit (available, limit) MiB, which every GPU byte of an RTX Spark is charged to.
+        # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
     if vendor == "cuda":
@@ -2070,7 +2183,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 (PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[cell["vram_gb"]])[0],
             )
         ]
-        NV.get_cuda_free_mib = lambda *x, **k: [free]
+        _cuda_free = PROFILES[cell["profile"]].get("cuda_free_mib", free)
+        NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free]
+        if "cuda_free_mib" in PROFILES[cell["profile"]]:
+            NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
+        if PROFILES[cell["profile"]].get("wsl"):
+            L._is_wsl = lambda: True
         if PROFILES[cell["profile"]].get("second_gpu"):
             _h2 = PROFILES[cell["profile"]]["second_gpu"].split("|")
             _r1 = NV._query_cuda_device_info()
@@ -2111,6 +2229,34 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
+    wddm = PROFILES[cell["profile"]].get("wddm")
+    if wddm:
+        import utils.hardware.hardware as hw
+
+        luid = 0x14D00
+        record = {
+            "name": "AMD Radeon",
+            "dedicated_memory_bytes": wddm["own"] * MIB,
+            "shared_memory_bytes": wddm.get("shared_total", 0) * MIB,
+        }
+        hw._windows_amd_adapter_records_by_luid = (
+            lambda vendor_id_filter = 0x1002, *, distinguish_failure = False: (
+                {luid: record} if vendor_id_filter == 0x1002 else {}
+            )
+        )
+        hw._rocm_windows_perf_counter_vram_by_adapter = lambda counter = "Dedicated Usage": [
+            (f"luid_0x00000000_0x{luid:08X}_phys_0", float(wddm[counter] * MIB))
+        ]
+        hw._windows_modified_ram_bytes = lambda: wddm.get("modified", 0) * MIB
+        if "pagefile_growth" in wddm:
+            L._windows_pagefile_state = lambda: L._WindowsPagefile(
+                "system", wddm["pagefile_growth"]
+            )
+        hw._rocm_windows_adapter_memory_bytes = lambda _luid, names = (
+            "Dedicated Usage",
+            "Shared Usage",
+        ): (sum(wddm[n] for n in names) * MIB)
+
     real_run = sp.run
 
     def guarded_run(args, *pa, **kw):
@@ -2146,9 +2292,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     caught = {}
     base_env = dict(os.environ)
-    # LAUNCH_PLAN_TEXTONLY_RETRY=1: the first launch fails as an unknown projector, so load_model takes the
-    # text-only retry (_start_llama_process), whose argv and env are caught as retry_*. "nodraft": that retry
-    # fails on its drafter too, and the drafter-less relaunch is caught as nodraft_*.
+    # LAUNCH_PLAN_TEXTONLY_RETRY: 1 forces the text-only retry; "nodraft" also fails its drafter.
     nodraft_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "nodraft"
     retry_mode = nodraft_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
     in_start = []
@@ -2217,9 +2361,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     prof = PROFILES[cell["profile"]]
     if prof.get("hide"):
         model_path = _hide_sidecars(cell, models_dir, out)
-    os.environ.update(prof.get("env", {}))  # this cell's forked process only
+    os.environ.update(prof.get("env", {}))
     if prof.get("prebuilt"):
-        # Managed unslothai CUDA prebuilt with #501 (q8_0 KV decodes near f16).
+        # Managed CUDA prebuilt with #501 (q8_0 KV decodes near f16).
         import utils.llama_cpp_freshness as _fresh
         _fresh.read_install_marker = lambda _binary = None: {
             "binary_repo": "unslothai/llama.cpp",
@@ -2227,10 +2371,20 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             "backend": "cuda",
             "supported_sms": [75, 80, 86, 89, 90, 100, 120],
         }
+    if plans_release(cell):
+        import utils.llama_cpp_freshness as _fresh
+
+        # The release switches on CPU type, so fake one fixed PC.
+        L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
+        L._cpu_has_avx512_vnni = lambda: True
+        L._cpu_has_amx = lambda: False
+        _marker = release_marker(cell)
+        _fresh.read_install_marker = lambda _binary = None: dict(_marker)
+        if _marker.get("rocm_gfx"):
+            B._rocm_arch_by_physical_id = staticmethod(lambda: {0: _marker["rocm_gfx"]})
     if prof.get("help_extra"):
         os.environ["FAKE_HELP_EXTRA"] = HELP_EXTRA[prof["help_extra"]]
     if prof.get("qsa_rows"):
-        # Stub llama.cpp#33007 as present: QSA row lists, Turing-to-Ada SMs.
         L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
         B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
     if prof.get("bigub_lib"):
@@ -2299,7 +2453,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
             d, g, name, *a, **k
         )
-    # The disk of the machine that plans must not decide.
     from core.inference import page_read_ahead
 
     page_read_ahead._drive_is_fast = lambda _path: not prof.get("hard_disk")
@@ -2310,13 +2463,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     if prof.get("cpu_quota"):
         L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
-    if prof.get("hip_host_sync_lib"):
+    if prof.get("host_sync_lib"):
+        L._is_wsl = lambda: False
         _hs_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
-            (name == "GGML_CUDA_HOST_SYNC" and tuple(g) == L._GGML_GPU_LIB_GLOBS["hip"])
+            (
+                name == "GGML_CUDA_HOST_SYNC"
+                and tuple(g) == L._GGML_GPU_LIB_GLOBS[prof["host_sync_lib"]]
+            )
             or _hs_reads(d, g, name, *a, **k)
         )
-    if prof.get("oom_headroom_mib"):  # a reload after the server ran out of GPU memory
+    if prof.get("oom_headroom_mib"):
         B._gpu_oom_headroom_mib = lambda *x, **k: prof["oom_headroom_mib"]
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
@@ -2325,9 +2482,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     try:
         from core.inference import llama_server_preempt as _kvpre
-    except ImportError:  # a Studio without KV parking: the markers have no reader
+    except ImportError:
         _kvpre = None
-    # LAUNCH_PLAN_KVRES_STUB=1: every cell's server carries the kvu-r15/final3 resident-window contract.
+    # LAUNCH_PLAN_KVRES_STUB=1: every server has the kvu-r15/final3 resident-window contract.
     _kvres_stub = prof.get("kvres_lib") or os.environ.get("LAUNCH_PLAN_KVRES_STUB") == "1"
     if (prof.get("preempt_lib") or _kvres_stub) and _kvpre is not None:
         _kvpre_stub = set(_kvpre.PREEMPT_RAM_MARKERS)
@@ -2337,10 +2494,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 *_kvpre.KV_RESIDENT_SERVER_MARKERS,
                 *_kvpre.KV_RESIDENT_LIB_MARKERS,
             }
+        if prof.get("rowfix_lib"):
+            _kvpre_stub |= set(_kvpre.HYBRID_RESTORE_MARKERS)
         _kvpre_all = L._files_have_all
         L._files_have_all = lambda paths, m: set(m) <= _kvpre_stub or _kvpre_all(paths, m)
-    # LAUNCH_PLAN_FIT_LADDER=1: every cell's llama.cpp sizes the drafter in its own fit, so Studio adds no
-    # drafter reserve to --fit-target.
+    # LAUNCH_PLAN_FIT_LADDER=1: llama.cpp's fit sizes the drafter, so --fit-target gets no reserve.
     if os.environ.get("LAUNCH_PLAN_FIT_LADDER") == "1":
         _ladder_real = L._fitter_has_marker
         L._fitter_has_marker = lambda b, m: m == L._FIT_LADDER_MARKERS or _ladder_real(b, m)
@@ -2426,6 +2584,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _pk_names or _pk_reads(
             d, g, name, *a, **k
         )
+    if prof.get("hip_fa_128_lib") and hasattr(L, "_HIP_FA_128_BANDED_ENV"):
+        _fa_reads, _fa_has = L._lib_reads_env, L._lib_has_bytes
+        _fa_names = (
+            L._HIP_FA_128_BANDED_ENV,
+            L._HIP_MOE_FFN_SITU_ENV,
+            L._HIP_PROMPT_GFX11_ENV,
+            L._HIP_MM_F32_ENV,
+            L._INKLING2_CAUSAL_SEQS_ENV,
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _fa_names or _fa_reads(
+            d, g, name, *a, **k
+        )
+        L._lib_has_bytes = lambda d, g, m, *a, **k: m == L._LLAMA_ROCM_BANDED_MARKER or _fa_has(
+            d, g, m, *a, **k
+        )
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("rocm_igpu"):
@@ -2433,7 +2606,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             lambda: {0: prof["rocm_torch"], 1: prof["rocm_igpu"]}
         )
         B._rocm_unified_memory_gpu_ids = staticmethod(lambda: {1})
-        # As a Studio install writes it: the package has code for the card, not for the iGPU.
+        # As installed by Studio, the package has code for the card, not the iGPU.
         B._installed_llama_gfx_archs = staticmethod(
             lambda binary = None: frozenset({"gfx1200", "gfx1201"})
         )
@@ -2444,6 +2617,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("apu_pool_mib"):
         B._get_gpu_memory_torch = staticmethod(lambda *x, **k: [(0, *prof["apu_pool_mib"])])
         B._rocm_unified_memory_gpu_ids = staticmethod(lambda: {0})
+        if prof.get("large_apu"):
+            B._rocm_large_apu_gpu_ids = staticmethod(lambda: {0})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
@@ -2453,7 +2628,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
         L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
-    # Binary discovery rescans the same static tool dir ~200 times a cell; memoise it per environment.
     _find = B._find_llama_server_binary
     _found = {}
 
@@ -2506,7 +2680,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     intent = RI._resolve_gguf_load_intent(
         config, request, **{k: v for k, v in kw.items() if k in sig}
     )
-    # Whether Auto would download a DFlash sidecar this launch has on disk already.
     fetches = []
     _wants = B._auto_dflash_only_drafter_resident
 
@@ -2565,7 +2738,7 @@ def normalize(argv, models_dir):
 
 
 def flag(a, *names):
-    """Value of the last occurrence of any of ``names`` (llama.cpp's last-wins rule), True for a bare flag."""
+    """Last occurrence wins, as in llama.cpp; True for a bare flag."""
     hit = None
     for i, t in enumerate(a):
         if t in names:
@@ -2573,7 +2746,7 @@ def flag(a, *names):
     return hit
 
 
-# match / min / max tokens of the ngram-mod that a bare --spec-default turns on (llama.cpp common/arg.cpp).
+# ngram-mod match/min/max that a bare --spec-default turns on (llama.cpp common/arg.cpp).
 SPEC_DEFAULT_NGRAM_MOD = {"match": "24", "min": "48", "max": "64"}
 
 
@@ -2646,7 +2819,9 @@ def summary(row, models_dir = None):
             )
         )
     env = {
-        k: v
+        k: re.sub(
+            r"^.*[\\/]home\d*[\\/](?=studio[\\/])", "@HOME@/", str(v)
+        )  # the folder of this run
         for k, v in (row.get("env_added") or {}).items()
         if k.startswith(_ENV_KEEP_PREFIX) and k not in ("LD_LIBRARY_PATH",)
     }
@@ -2665,11 +2840,11 @@ _HARNESS_ENV = (
     "LAUNCH_PLAN_PREEMPT_FLIP",
     "LAUNCH_PLAN_FIT_LADDER",
     "LAUNCH_PLAN_LOG_LEVEL",
+    "LAUNCH_PLAN_RELEASE",
 )
 
 
 def needs_fork():
-    """Skips the calling test on Windows; Linux plans the cuda-win and rocm-win cells with a spoofed platform."""
     if not hasattr(os, "fork"):
         import pytest
         pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
@@ -2683,7 +2858,6 @@ def run_plans(
     profiles = None,
     timeout = 1800,
 ):
-    """Plan [(cells, Studio variables, harness variables)] with one Studio import; one {cell id: row} per entry."""
     needs_fork()
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
@@ -2752,7 +2926,6 @@ def cell_from_id(cid):
 
 
 def usable_cpus(lo = 2, hi = 8):
-    """CPUs this process may run on (affinity / cpuset), not the host's count."""
     try:
         cpus = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
@@ -2765,7 +2938,6 @@ def plan_variants(
     variants,
     profiles = None,
 ):
-    """Returns per variant {cell id: (row, summary, argv)}, with this run's own paths taken out."""
     workdir = str(workdir)
     models_dir = os.path.join(workdir, "models")
     if not os.path.exists(models_dir):
@@ -2810,6 +2982,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out")
     ap.add_argument("--regen", action = "store_true")
+    ap.add_argument(
+        "--release",
+        action = "store_true",
+        help = "plan with release.json, as golden.txt is (--regen always does); without it the libraries are stubs",
+    )
     ap.add_argument("-j", type = int, default = None)
     ap.add_argument("--only")
     ap.add_argument("--group")
@@ -2835,6 +3012,10 @@ def main():
         with open(os.path.join(a.workdir, "results.json"), "w") as f:
             json.dump(res, f)
         return 0
+    if (a.release or a.regen) and not os.environ.get("LAUNCH_PLAN_REAL_LIBS"):
+        # golden.txt must come from the stored release; --release keeps an env-chosen file.
+        if a.regen or os.environ.get("LAUNCH_PLAN_RELEASE", "0") in ("", "0"):
+            os.environ["LAUNCH_PLAN_RELEASE"] = "1"
     t0 = time.time()
     if a.root:
         os.makedirs(a.root, exist_ok = True)

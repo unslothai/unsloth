@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The browser stores only need the chat feature to close its artifact surface and to see a temporary chat; stub those.
+// Stubs the chat feature for the browser stores.
 const CHAT_STUB =
   "data:text/javascript," +
   encodeURIComponent(
@@ -34,7 +34,7 @@ const AUTH_STUB =
       " throw new Error(\"no network in tests\"); };",
   );
 
-// The browser stores import these chat modules directly rather than through the chat index.
+// The stores import these chat modules directly, not via the chat index.
 const CHAT_SPECIFIERS = new Set([
   "@/features/chat",
   "@/features/chat/stores/chat-runtime-store",

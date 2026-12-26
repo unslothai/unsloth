@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every CFG replica build calls the MOSS-Image record and rebuild hooks, whatever the model. They must not import
-diffusion_moss_image (which needs diffusers at import time): when that import failed, every replica build failed
-with it, so CFG parallelism was off for all models on a host without a working diffusers."""
+"""Must not import diffusion_moss_image: it needs diffusers."""
 
 import importlib.abc
 import sys

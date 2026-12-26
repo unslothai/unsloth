@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""_pick_rocm_gfx_target took the first arch listed, and a Vulkan request was erased to auto."""
 
 from __future__ import annotations
 
@@ -23,14 +22,13 @@ _VISIBILITY_ENV = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_
 
 
 def _rocminfo(*arches: str) -> str:
-    """rocminfo as the real tool prints it: one agent section per GPU, arch repeated."""
     return "".join(
         f"***\nAgent {index}\n***\n  Name: {arch}\n  ISA: amdgcn-amd-amdhsa--{arch}\n"
         for index, arch in enumerate(arches, start = 1)
     )
 
 
-# Autouse: _pick_rocm_gfx_target reads visibility masks set on GPU hosts.
+# _pick_rocm_gfx_target reads visibility masks set on GPU hosts.
 @pytest.fixture(autouse = True)
 def unmasked(monkeypatch):
     for name in _VISIBILITY_ENV:
@@ -39,30 +37,27 @@ def unmasked(monkeypatch):
 
 
 def test_a_leading_igpu_does_not_strand_the_discrete_card(unmasked):
-    """Leading iGPU gfx1036 must not strand the discrete RX 9060 XT; one arch picks the bundle."""
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1036", "gfx1200")) == "gfx1200"
 
 
 def test_every_shadowing_arch_defers_to_a_discrete_card(unmasked):
-    """The table is the contract, not the one arch from the report."""
     for igpu in sorted(ILP.SHADOWING_INTEGRATED_GFX):
         assert ILP._pick_rocm_gfx_target(_rocminfo(igpu, "gfx1100")) == "gfx1100", igpu
 
 
 def test_a_non_shadowing_first_arch_is_untouched(unmasked):
-    """A discrete card that enumerates first needs no reordering; the rule must leave it alone."""
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1100", "gfx1036")) == "gfx1100"
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1200")) == "gfx1200"
 
 
 def test_an_all_integrated_host_keeps_its_own_arch(unmasked):
-    """All-integrated host keeps its first arch; None would drop a host with an APU bundle."""
+    """None would drop a host with an APU bundle."""
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1036", "gfx1103")) == "gfx1036"
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1036")) == "gfx1036"
 
 
 def test_gfx906_is_never_the_repick(unmasked):
-    """install.sh excludes it because naming it on a mixed host strands BOTH cards."""
+    """Naming gfx906 on a mixed host strands both cards."""
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1036", "gfx906", "gfx1200")) == "gfx1200"
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1036", "gfx906")) == "gfx1036"
 
@@ -79,7 +74,7 @@ def test_rocminfo_output_is_not_masked_by_rocr_twice(unmasked):
 
 
 def test_rocr_over_filtered_output_is_still_an_explicit_choice(unmasked):
-    """ROCR=0,1 leaves the iGPU first; it was chosen, so the discrete repick must not undo it."""
+    """An iGPU left first by ROCR was chosen; the discrete repick must not undo it."""
     out = _rocminfo("gfx1036", "gfx1200")
     unmasked.setenv("ROCR_VISIBLE_DEVICES", "0,1")
     assert ILP._pick_rocm_gfx_target(out, rocr_filtered = True) == "gfx1036"
@@ -104,8 +99,7 @@ def test_the_rocminfo_probe_says_its_output_is_rocr_filtered():
 
 @pytest.mark.parametrize("env", _VISIBILITY_ENV)
 def test_an_explicit_visibility_mask_still_wins(monkeypatch, env):
-    """HIP_VISIBLE_DEVICES=0 on the hybrid host selects the iGPU on purpose -- it is the
-    documented workaround for #7624 / #7669 -- and the preference must not undo it."""
+    """Selecting the iGPU by mask is the documented workaround for #7624 / #7669."""
     for name in _VISIBILITY_ENV:
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv(env, "0")
@@ -122,7 +116,6 @@ def test_a_mask_selecting_no_device_still_means_no_gpu(unmasked, value):
 
 @pytest.mark.parametrize("value", ["GPU-abc123", "7"])
 def test_a_mask_this_resolver_cannot_read_is_still_an_explicit_choice(unmasked, value):
-    """UUID-style and out-of-range masks must pick device 0, since the user selected a device."""
     unmasked.setenv("HIP_VISIBLE_DEVICES", value)
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1036", "gfx1200")) == "gfx1036"
 
@@ -139,8 +132,6 @@ def _choice(install_kind: str) -> "ILP.AssetChoice":
 
 
 def test_a_vulkan_request_that_landed_rocm_keeps_the_request():
-    """The reported symptom: "settings were already configured for Vulkan" and ROCm kept
-    coming back. Recording "auto" destroyed the choice, so every later update re-detected."""
     landed = _choice("linux-rocm")
     assert ILP.persisted_marker_backend_request("vulkan", landed) == "vulkan"
     assert ILP.marker_backend_request_was_satisfied("vulkan", landed) is False
@@ -154,14 +145,12 @@ def test_a_request_the_bundle_honours_is_not_flagged():
 
 @pytest.mark.parametrize("request_backend", [None, "auto"])
 def test_detection_is_never_flagged_unsatisfied(request_backend):
-    """ "auto" asks for whatever the host resolves to, so nothing can contradict it."""
     landed = _choice("linux-rocm")
     assert ILP.persisted_marker_backend_request(request_backend, landed) == "auto"
     assert ILP.marker_backend_request_was_satisfied(request_backend, landed) is True
 
 
 def test_an_old_marker_without_the_field_reads_as_satisfied():
-    """Old markers lack the flag and each honoured its request, so absent means satisfied."""
     assert ILP.marker_records_unsatisfied_backend_request(None) is False
     assert ILP.marker_records_unsatisfied_backend_request({}) is False
     assert (
@@ -197,7 +186,6 @@ def _linux_host() -> "ILP.HostInfo":
 
 
 def test_only_a_flagged_marker_may_disagree_with_its_own_backend():
-    """Only a flagged marker may disagree with its backend; unflagged ones take the full path."""
     host = _linux_host()
     honest = {"backend_request": "vulkan", "backend": "vulkan"}
     unflagged = {"backend_request": "vulkan", "backend": "rocm"}
@@ -208,12 +196,11 @@ def test_only_a_flagged_marker_may_disagree_with_its_own_backend():
 
 
 def test_an_unserved_preferred_arch_source_builds_rather_than_using_the_igpus_bundle():
-    """An unserved discrete arch must source build, since the iGPU's bundle may be for a masked device."""
+    """The iGPU's bundle may be for a masked device."""
     assert ILP._pick_rocm_gfx_target(_rocminfo("gfx1103", "gfx1010")) == "gfx1010"
 
 
 def test_the_fast_path_keeps_the_callers_forwarded_rocm_detection():
-    """Re-derived route must reuse the forwarded ROCm detection, or AMD hosts always miss the fast path."""
     import ast
     import inspect
 
@@ -234,7 +221,6 @@ def test_the_fast_path_keeps_the_callers_forwarded_rocm_detection():
 
 
 def test_an_explicit_false_flag_is_canonicalised_away_on_reuse():
-    """Absent is the only spelling of satisfied; an explicit false key is dropped on reuse."""
     marker = {
         "backend_request": "vulkan",
         "backend": "vulkan",
@@ -254,7 +240,6 @@ def test_an_explicit_false_flag_is_canonicalised_away_on_reuse():
 
 
 def test_a_satisfied_marker_without_the_flag_is_left_alone():
-    """The negative control for the above: no key, nothing to canonicalise."""
     patch = ILP._marker_selection_patch(
         {"backend_request": "vulkan", "backend": "vulkan"},
         choice = _choice("linux-vulkan"),
@@ -268,7 +253,6 @@ def test_a_satisfied_marker_without_the_flag_is_left_alone():
 
 
 def test_a_single_build_platform_never_records_an_unfulfillable_request():
-    """On single-build platforms record auto, since a kept request has no picker option."""
     mac = _choice("macos-arm64")
     for request in ("cpu", "vulkan", "rocm", "cuda"):
         assert ILP.persisted_marker_backend_request(request, mac) == "auto"

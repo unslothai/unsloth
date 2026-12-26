@@ -84,12 +84,12 @@ export function createReasoningDurationTracker(
   now: () => number = Date.now,
 ) {
   let durations: number[] = [];
-  // A group can close and reopen, so measure from the first sighting.
+  // A group can close and reopen: measure from first sighting.
   const startedAt: number[] = [];
   let activeIndex: number | null = null;
   let groupCount = 0;
   const reasoningLength: number[] = [];
-  // A summary lands on the most recently started group; a FIFO mis-assigns on missing summaries.
+  // Summaries go to the latest-started group; a FIFO mis-assigns when some are missing.
   let serverSummaryTargetIndex: number | null = null;
   const serverClaimed = new Set<number>();
 
@@ -146,7 +146,7 @@ export function createReasoningDurationTracker(
       groupCount = Math.max(groupCount, index + 1);
       serverSummaryTargetIndex = index;
     },
-    /** Reopen only while the text grows, so the timer does not run into the answer. */
+    /** Reopen only while text grows. */
     resumeGroup(index: number, currentReasoningLength: number) {
       const seen = reasoningLength[index] ?? 0;
       if (currentReasoningLength <= seen) {
@@ -162,6 +162,16 @@ export function createReasoningDurationTracker(
     finishGroup() {
       finishGroupAt(now());
     },
+    /** Groups an earlier pass already finished; this pass numbers its own after them. */
+    seedFinishedGroups(count: number, known: readonly unknown[]) {
+      for (let index = 0; index < count; index += 1) {
+        const duration = asDuration(known[index]);
+        if (duration !== undefined) {
+          setDuration(index, duration);
+        }
+      }
+      groupCount = count;
+    },
     seedThought({
       duration,
       open,
@@ -172,14 +182,15 @@ export function createReasoningDurationTracker(
       textLength: number;
     }) {
       const known = asDuration(duration);
+      const index = groupCount;
       if (known !== undefined) {
-        setDuration(0, known);
+        setDuration(index, known);
       }
-      reasoningLength[0] = textLength;
-      groupCount = 1;
+      reasoningLength[index] = textLength;
+      groupCount = index + 1;
       if (open) {
-        startedAt[0] = now() - (known ?? 0) * 1000;
-        activeIndex = 0;
+        startedAt[index] = now() - (known ?? 0) * 1000;
+        activeIndex = index;
       }
     },
     recordServerDuration(reasoningMs: unknown): boolean {

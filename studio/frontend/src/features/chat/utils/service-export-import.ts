@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
-
 import {
   isSafeNavigableSourceUrl,
   webLinkMarkdown,
@@ -48,11 +46,9 @@ const objects = (value: unknown): Json[] =>
 const fileName = (name: unknown): string =>
   typeof name === "string" && name.trim() ? name : "Attachment";
 
-// ChatGPT marks citations and entities inline between private-use delimiters.
 const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
 const NAME_MARKERS =
   /\ue200(?:product_)?entity\ue202([^\ue200\ue201]*)\ue201/g;
-// A label can hold a name marker of its own.
 const URL_MARKERS =
   /\ue200url\ue202((?:\ue200[^\ue201]*\ue201|[^\ue200-\ue202])*)(?:\ue202([^\ue201]*))?\ue201/g;
 
@@ -80,7 +76,7 @@ function markerName(payload: string): string {
 const withNames = (text: string): string =>
   text.replace(NAME_MARKERS, (_, payload: string) => markerName(payload));
 
-// LaTeX often comes unescaped in this JSON, where \frac would read as a form feed and \nu as a new line.
+// Unescaped LaTeX in this JSON would read \frac as a form feed and u as a new line.
 const LATEX_AFTER_N =
   "(?:abla|atural|cong|e|earrow|eg|eg(?:med|thick|thin)space|eq|ewcommand|ewline|exists|(?:geq|leq)(?:q|slant)?|gtr|i|less|(?:left|right|leftright|Left|Right|Leftright)arrow|mid|obreak(?:space)?|olimits|onumber|ormalsize|ot|otag|ot(?:in|ni)|parallel|(?:prec|succ)(?:eq)?|short(?:mid|parallel)|sim|su[bp]seteqq?|triangle(?:left|right)(?:eq)?|u|[Vv][Dd]ash|warrow)(?![A-Za-z])";
 const READ_AS_CONTROL = /[\b\f\r\t](?=[A-Za-z])/;
@@ -108,8 +104,8 @@ function formulaIn(widgets: unknown): string {
   return typeof formula === "string" ? formula : "";
 }
 
-function withoutMarkers(text: string): string {
-  return text
+function withoutMarkers(text: string, references: unknown): string {
+  const read = text
     .replace(URL_MARKERS, (_, value: string, address?: string) => {
       const label = plainMarkdown(withNames(value));
       return webLinkMarkdown(address, label) || label;
@@ -119,12 +115,69 @@ function withoutMarkers(text: string): string {
     )
     .replace(INLINE_MARKERS, (marker, at: number, whole: string) => {
       const [kind, value = ""] = marker.slice(1, -1).split("\ue202");
+      if (kind.startsWith("cite")) return marker;
       if (kind !== "genui") return "";
       const line = whole.slice(whole.lastIndexOf("\n", at) + 1, at);
       // A list item's or quote's later lines start with its indent or bars.
       const inside = (CONTAINER_PREFIX.exec(line)?.[0] ?? "").replace(/[^\s>]/g, " ");
       return markerFormula(value).replaceAll("\n", `\n${inside}`);
     });
+  return withSourceLinks(read, references);
+}
+
+function citedAddresses(references: unknown): Map<string, unknown> {
+  const addresses = new Map<string, unknown>();
+  for (const { url, supporting_websites, refs } of objects(references).flatMap(({ items }) => objects(items))) {
+    const urls = [url, ...objects(supporting_websites).map((site) => site.url)];
+    objects(refs).forEach(({ turn_index, ref_type, ref_index }, at) => {
+      if (urls[at]) addresses.set(`turn${turn_index}${ref_type}${ref_index}`, urls[at]);
+    });
+  }
+  return addresses;
+}
+
+const CODE_AND_LINKS = `${FENCED_CODE.source}|${/(?<ticks>`+)(?!`)[^\n]*?[^`\n]\k<ticks>(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source}`;
+const CITATION = /\ue200cite[^\ue201]*\ue201/.source;
+const CITED = new RegExp(`(${CODE_AND_LINKS})|(\\|[ \\t]*)?${CITATION}(?:[ \\t]*${CITATION})*`, "g");
+const CITED_FENCE = new RegExp(`^([ \\t>]*)(\`{3,}|~{3,})[ \\t]*(?=${CITATION})`, "gm");
+const NEW_BLOCK = /\n[ \t>]*[\n|]/;
+
+function withSourceLinks(text: string, references: unknown): string {
+  if (!text.includes("\ue200cite")) return text;
+  const addresses = citedAddresses(references);
+  // A fence with a mark behind it would not read as closed.
+  const read = text.replace(CITED_FENCE, "$1$2\n$1");
+  const linked = new Set<string>();
+  let from = 0;
+  return read.replace(
+    CITED,
+    (whole: string, code: string | undefined, _fence: unknown, _ticks: unknown, bar = "", at: number) => {
+      const kept = whole.replace(new RegExp(CITATION, "g"), "");
+      if (kept === whole) return whole;
+      const end = at + whole.length;
+      if (NEW_BLOCK.test(read.slice(from, end))) linked.clear();
+      from = end;
+      const links = (whole.match(/turn\d+[a-z]+\d+/g) ?? [])
+        .map((page) => webLinkMarkdown(addresses.get(page)))
+        .filter((link) => link && !linked.has(link) && linked.add(link));
+      if (links.length === 0) return kept;
+      const sources = `(${links.join(", ")})`;
+      if (code) {
+        const fence = /([ \t>]*)(?:```|~~~)$/.exec(kept);
+        if (fence) return `${kept}\n${fence[1]}\n${fence[1]}${sources}`;
+        // A block that never closes would take the link in.
+        return kept.includes("\n") ? kept : `${kept} ${sources}`;
+      }
+      const line = read.slice(read.lastIndexOf("\n", at - 1) + 1, at);
+      // The page drops what follows a row's last bar.
+      const closesRow = bar && /^[ \t>]*\|/.test(line) && /^[ \t]*(?:\n|$)/.test(read.slice(end));
+      // Text on a closing fence's line would keep the formula open.
+      const gap = /^[ \t>]*\$\$[ \t]*$/.test(line + bar)
+        ? `\n\n${/^[ \t>]*/.exec(line)?.[0]}`
+        : /(?:^|\s)$/.test(closesRow ? line : line + bar) ? "" : " ";
+      return closesRow ? `${gap}${sources} ${bar}` : `${bar}${gap}${sources}`;
+    },
+  );
 }
 
 function joinedText(parts: unknown): string {
@@ -155,7 +208,6 @@ export function isClaudeExportRecord(record: unknown): record is Json {
   );
 }
 
-/** The thread the user last saw: from `current_node` up its parents, so edits and regenerations drop. */
 function chatGPTBranch(record: Json): Json[] {
   const mapping = record.mapping as Record<string, unknown>;
   const branch: Json[] = [];
@@ -211,12 +263,12 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       typeof content.text === "string"
         ? content.text
         : joinedText(content.parts);
-    // A tool's input and output are not markdown: an escape would break a call's JSON.
+    // Tool input and output are not markdown: an escape would break a call's JSON.
     const forTool =
       role === "tool" ||
       (typeof message.recipient === "string" && message.recipient !== "all");
     const text = (
-      forTool ? written.replace(INLINE_MARKERS, "") : withoutMarkers(written)
+      forTool ? written.replace(INLINE_MARKERS, "") : withoutMarkers(written, metadata.content_references)
     ).trim();
 
     if (role === "user") {
@@ -239,7 +291,6 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       const recipient =
         typeof message.recipient === "string" ? message.recipient : "all";
       if (recipient !== "all") {
-        // Addressed to a tool (python, web, canvas): a call whose result is the next tool message.
         openCall =
           typeof message.id === "string" ? message.id : crypto.randomUUID();
         let args: unknown = kind === "code" ? { code: text } : { input: text };
@@ -293,7 +344,6 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
   };
 }
 
-/** Exports that keep edits and retries link messages by parent; take the branch ending last. */
 function claudeBranch(chat: Json[]): Json[] {
   if (!chat.some((message) => typeof message.parent_message_uuid === "string"))
     return chat;
@@ -323,7 +373,7 @@ function claudeBranch(chat: Json[]): Json[] {
 const webResultUrl = (part: Json): string =>
   part.type === "knowledge" ? isSafeNavigableSourceUrl(part.url) : "";
 
-// The form Studio's own search returns, which its card reads.
+// The form Studio's search card reads.
 function webResultsText(parts: Json[]): string {
   return parts
     .flatMap((part) => {
@@ -349,11 +399,7 @@ function toolResultText(content: unknown): string {
   return text || (content === undefined ? "" : JSON.stringify(content));
 }
 
-// Code, formulas and links, which a link inside would break.
-const UNLINKABLE = new RegExp(
-  `${FENCED_CODE.source}|${/\$\$[\s\S]*?(?:\$\$|$)|(?<ticks>`+)(?!`)[^\n]*?[^`\n]\k<ticks>(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/.source}`,
-  "g",
-);
+const UNLINKABLE = new RegExp(`${CODE_AND_LINKS}|${/\$\$[\s\S]*?(?:\$\$|$)/.source}`, "g");
 
 function withCitedLinks(text: string, citations: unknown): string {
   if (objects(citations).length === 0) return text;
@@ -366,7 +412,6 @@ function withCitedLinks(text: string, citations: unknown): string {
     const link = isObject(details) ? webLinkMarkdown(details.url) : "";
     if (!link) continue;
     let at = offsets[end as number] ?? text.length;
-    // Before a closing space or table bar.
     while (at > 0 && /[\s|]/.test(text[at - 1])) at--;
     at = ranges.find(([from, to]) => from < at && at < to)?.[1] ?? at;
     links.set(at, (links.get(at) ?? new Set()).add(link));

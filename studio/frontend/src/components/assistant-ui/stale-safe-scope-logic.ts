@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure halves of stale-safe-scopes.tsx, kept free of React so node tests can import them.
-
 import type {
   MessagePartState,
   ReasoningMessagePart,
@@ -21,10 +19,6 @@ interface ThreadLike<M> {
   message(query: { index: number }): M;
 }
 
-/**
- * One row's message lookup that keeps the last message (and per part index, the last part) it resolved
- * while the index is past the end; never resolved throws as upstream (assistant-ui#5127, #5948).
- */
 export function createStaleSafeMessageResolver<P, M extends MessageLike<P>>(
   index: number,
 ): (thread: ThreadLike<M>) => M {
@@ -47,7 +41,7 @@ export function createStaleSafeMessageResolver<P, M extends MessageLike<P>>(
         lastParts.set(selector.index, resolved);
         return resolved;
       };
-      // Not new Proxy(message): non-configurable absent keys trip get; receiver stays message.
+      // Not new Proxy(message): its non-configurable keys would break the get trap.
       proxy = new Proxy({} as M, {
         get: (_, prop) => (prop === "part" ? part : Reflect.get(message, prop)),
         has: (_, prop) => prop === "part" || Reflect.has(message, prop),
@@ -73,7 +67,6 @@ export const EMPTY_TEXT_PART: TextPartState = Object.freeze({
   status: Object.freeze({ type: "complete" }),
 }) as TextPartState;
 
-/** A text leaf whose index now points at another part type reads an empty text part, never throws. */
 export function textPartOrEmpty(part: MessagePartState): TextPartState {
   return part.type === "text" || part.type === "reasoning"
     ? (part as TextPartState)

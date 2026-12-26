@@ -49,8 +49,7 @@ _hip_setup=$(sed -n '/^_setup_amd_smi_hip_order()/,/^}/p' "$SETUP_SH" | tail -n 
 assert_eq "install.sh and setup.sh amd-smi HIP reorders are identical" "$_hip_install" "$_hip_setup"
 [ -n "$_hip_install" ] || { echo "FATAL: no amd-smi HIP reorder found" >&2; exit 1; }
 
-# POSIX awk forbids a newline in a -v value (fatal under gawk --posix); run the real helper
-# under a strict awk when available, else record a skip.
+# POSIX awk forbids a newline in a -v value (fatal under gawk --posix).
 if gawk --posix 'BEGIN { exit 0 }' >/dev/null 2>&1; then
     _POSIX_AWK_DIR=$(mktemp -d)
     printf '#!/bin/sh\nexec %s --posix "$@"\n' "$(command -v gawk)" > "$_POSIX_AWK_DIR/awk"
@@ -76,7 +75,6 @@ else
 fi
 [ -n "$_smi_install" ] || { echo "FATAL: no amd-smi record parser found" >&2; exit 1; }
 
-# Strix Halo lists the misleading CPU marketing name first.
 STRIX=$(cat <<'EOF'
 Agent 1
 *******
@@ -199,7 +197,6 @@ assert_eq "and keeps its slot, so device 1 is still device 1" \
 assert_eq "a nameless GPU does not borrow the processor name" \
     "" "$(printf '%s\n' "$BLANK" | _rocminfo_gpu_records | _pick 0 | cut -d'|' -f2-)"
 
-# Instinct OAM SKU names contain ": ".
 COLON=$(cat <<'EOF'
 Agent 1
 *******
@@ -220,7 +217,6 @@ echo "=== embedded colon ==="
 assert_eq "the name survives the colon in the middle" \
     "gfx942|AMD Instinct MI300X OAM: 750W SKU" "$(printf '%s\n' "$COLON" | _rocminfo_gpu_records)"
 
-# No gfx agent: the first marketing name is reported with an empty arch so the APU is named.
 APU=$(cat <<'EOF'
 Agent 1
 *******
@@ -230,8 +226,7 @@ Agent 1
   Device Type:             CPU
 EOF
 )
-# The ISA section repeats the target id; the leading ^ rejects it, else a bogus "amdgcn"
-# device shifts every later ordinal.
+# The ISA section repeats the target id; a bogus "amdgcn" device would shift later ordinals.
 ISA_TARGET_ID=$(cat <<'EOF'
 Agent 1
 *******
@@ -293,7 +288,6 @@ assert_eq "falls back to the first marketing name with no arch" \
     "|AMD Ryzen 7 5700U with Radeon Graphics" "$(printf '%s\n' "$APU" | _rocminfo_gpu_records)"
 assert_eq "empty input yields nothing" "" "$(printf '' | _rocminfo_gpu_records)"
 
-# Two amd-smi header shapes: `GPU: N` opens a keyed block, `GPU[N] : gfx...` is the record.
 SMI_BRACKET="GPU[0]  : gfx1100
 GPU[1]  : gfx1100
 GPU[2]  : gfx1200"
@@ -347,8 +341,7 @@ assert_eq "HIP_ID: N/A is not a map either" \
     "$(printf 'GPU: 0\n    HIP_ID: N/A\nGPU: 1\n    HIP_ID: N/A\n' \
         | _amd_smi_hip_order "$MIXED" | head -n 1)"
 
-# Probing runs at top level, so a helper defined below its first call is out of scope and
-# `|| true` hides it. Pin the order, not line numbers.
+# A helper defined below its first call is hidden by `|| true`, so pin the order.
 echo "=== helpers are defined before they are called ==="
 for _fn in _rocminfo_gpu_records _amd_smi_gpu_records _gfx_arch_slots _amd_smi_hip_order; do
     _def=$(grep -n "^$_fn() {" "$INSTALL_SH" | head -n 1 | cut -d: -f1)
@@ -366,10 +359,8 @@ for _fn in _rocminfo_gpu_records _amd_smi_gpu_records _gfx_arch_slots _amd_smi_h
 done
 
 echo "=== the ROCr layer and the HIP layer compose, they do not shadow ==="
-# The HIP layer (HIP_VISIBLE_DEVICES or CUDA_VISIBLE_DEVICES) selects among the ROCr
-# survivors. Mirrors _HIP_LAYER_MASKS in install_python_stack.py.
+# Mirrors _HIP_LAYER_MASKS in install_python_stack.py.
 _mask_case() {
-    # $1 = env assignments, $2 = expected arch
     _got=$(env -u HIP_VISIBLE_DEVICES -u ROCR_VISIBLE_DEVICES -u CUDA_VISIBLE_DEVICES \
         sh -c "
             $1
@@ -394,7 +385,6 @@ _mask_case "export ROCR_VISIBLE_DEVICES=2,1; export CUDA_VISIBLE_DEVICES=1" "gfx
 _mask_case "export ROCR_VISIBLE_DEVICES=2,1; export HIP_VISIBLE_DEVICES=1" "gfx1100"
 _mask_case "export HIP_VISIBLE_DEVICES=0" "gfx1200"
 
-# `amd-smi list` on ROCm 6.x has no arch; an empty arch column must fall through to `static --asic`.
 echo "=== amd-smi list without an arch falls through to static --asic ==="
 _smi_bin=$(mktemp -d)
 cat > "$_smi_bin/amd-smi" <<'EOF'

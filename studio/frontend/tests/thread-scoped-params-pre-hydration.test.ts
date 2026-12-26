@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sliders call setParams before hydration; capture must not be gated on settingsHydrated,
-// or the edit becomes the next snapshot-less chat's default.
+// Capture must not be gated on settingsHydrated; sliders set params before hydration.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -11,7 +10,7 @@ import test from "node:test";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
-// Skip the legacy import path: it would look for settings this test never wrote.
+// Skip the legacy settings import.
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 

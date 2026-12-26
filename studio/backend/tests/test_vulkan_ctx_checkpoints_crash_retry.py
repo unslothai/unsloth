@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Windows Vulkan access violation on a discrete AMD card before the first finished request
-respawns once with --ctx-checkpoints 0 and keeps it for that model."""
-
 from __future__ import annotations
 
 import inspect
@@ -190,7 +187,6 @@ def test_plain_respawn_retries_once_with_checkpoints_off(monkeypatch):
     assert b._respawn_if_dead() is True
     assert b._ctx_checkpoints_off_keys == {LlamaCppBackend._ctx_checkpoints_off_key(proc.args)}
     assert loads == [b._last_load_intent]
-    # The respawned child runs with checkpoints off; its own crash is not retried again.
     again = _Crashed(extra = ("--ctx-checkpoints", "0"))
     b._process, b._process_env, b._healthy = again, (again, {}), True
     assert b._respawn_if_dead() is True
@@ -214,7 +210,7 @@ def test_launch_rewrites_argv_for_a_crashed_model():
     src = inspect.getsource(LlamaCppBackend.load_model)
     i = src.index("in self._ctx_checkpoints_off_keys")
     assert "self._with_ctx_checkpoints_off(run_cmd, _ckpt_flag)" in src[i : i + 400]
-    # Before the argv is recorded and spawned, so every launch rung gets it.
+    # Must precede argv recording and spawn, so every launch rung gets it.
     assert i < src.index("Starting llama-server: ", i) < src.index("subprocess.Popen(", i)
 
 

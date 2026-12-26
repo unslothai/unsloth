@@ -628,8 +628,7 @@ class _SyncsWhileRecorded(Block):
 
 
 def test_a_failed_block_recording_takes_the_allocator_off_its_pool():
-    """As for the whole step (test_diffusion_offload_cuda_graph): capture_end raises before endAllocateToPool, so a
-    failed per-block recording left the allocator on the block pool and every later empty_cache freed nothing."""
+    """capture_end raises before endAllocateToPool, which can leave the allocator on the pool."""
     _cuda()
     torch.manual_seed(0)
     net = Net(blocks = 2).cuda()
@@ -670,8 +669,7 @@ def test_releasing_an_offloaded_step_graph_frees_its_capture_stream_workspace(mo
         torch._C, "_cuda_clearCublasWorkspaces", lambda: calls.append(1), raising = False
     )
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(2))
-    # The flush only runs where CUDA is available (#14777). Pin it here: on a CPU runner the answer otherwise
-    # depends on whether an earlier test in the worker installed the CUDA spoof.
+    # Pin CUDA availability: an earlier test's CUDA spoof may change it.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: None)
     handle = cg.GraphedForward.__new__(cg.GraphedForward)

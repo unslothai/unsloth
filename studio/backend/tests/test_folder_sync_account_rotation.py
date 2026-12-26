@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linked-folder scheduling must rotate between accounts instead of restarting at the first one."""
-
 from __future__ import annotations
 
 import pytest
@@ -23,7 +21,7 @@ def folder_sync(monkeypatch):
 
 
 def test_folder_sync_claim_rotates_across_accounts(folder_sync):
-    """A busy account must not starve the next one; the worker reconciles one folder at a time."""
+    """The worker reconciles one folder at a time."""
     queued = {
         ALICE.account_id: ["alice-1", "alice-2", "alice-3"],
         BOB.account_id: ["bob-1"],
@@ -41,7 +39,6 @@ def test_folder_sync_claim_rotates_across_accounts(folder_sync):
 
 
 def test_a_continuous_backlog_does_not_starve_the_next_accounts_pending_sync(folder_sync):
-    """Alice keeps queueing successor syncs; Bob's pending job must still be reached."""
     counter = {"n": 0}
     bob_pending = ["bob-1"]
 

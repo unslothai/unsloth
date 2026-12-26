@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any, Optional
@@ -78,7 +79,21 @@ _OP_ALIASES = {
     "application": "open_app",
     "app": "open_app",
     "cursor_position": "cursor",
+    "click_at": "click",
+    "hover_at": "move",
+    "scroll_at": "scroll",
+    "scroll_document": "scroll",
+    "hscroll": "scroll",
+    "scroll_up": "scroll",
+    "scroll_down": "scroll",
+    "scroll_left": "scroll",
+    "scroll_right": "scroll",
+    "key_combination": "key",
 }
+# How several models were trained to end a task; here a plain answer does.
+_ENDINGS = frozenset(
+    {"terminate", "answer", "done", "finish", "finished", "complete", "stop", "fail", "call_user"}
+)
 
 INPUT_OPS = frozenset({"click", "move", "drag", "scroll", "type", "key"})
 POINT_OPS = frozenset({"click", "move", "drag", "scroll", "zoom"})
@@ -168,10 +183,22 @@ def _need_point(raw: dict, op: str) -> tuple[float, float]:
     return point
 
 
+_CLAUDE_CLICKS = frozenset(
+    {"left_click", "right_click", "middle_click", "double_click", "triple_click"}
+)
+
+
 def _modifiers(raw: dict) -> tuple[str, ...]:
     held = raw.get("modifiers") or raw.get("hold_keys") or raw.get("holdKeys")
     if held in (None, "", []):
-        return ()
+        # Claude's spelling: `text` holds keys down for a left_click at a coordinate. Elsewhere it is a label.
+        if str(raw.get("action")).lower() not in _CLAUDE_CLICKS or raw.get("coordinate") is None:
+            return ()
+        try:
+            mods, key = parse_keys(raw.get("text"))[0]
+        except ValueError:
+            return ()
+        return mods if key is None else ()
     if isinstance(held, (list, tuple)):
         held = "+".join(str(item) for item in held)
     mods, key = parse_keys(str(held))[0]
@@ -189,12 +216,20 @@ def _whole(raw: Any, what: str, low: int, high: int, default: int) -> int:
     return max(low, min(int(value), high))
 
 
+_DIRECTED = frozenset({"scroll_up", "scroll_down", "scroll_left", "scroll_right"})
+
+
 def _scroll(raw: dict) -> dict:
     action: dict = {"op": "scroll"}
     point = _point(raw)
     if point is not None:
         action["x"], action["y"] = point
     direction = str(raw.get("direction") or raw.get("scroll_direction") or "").strip().lower()
+    name = str(raw.get("action") or raw.get("type") or raw.get("op") or "").strip().lower()
+    name = name.replace("-", "_").replace(" ", "_")
+    sideways = name == "hscroll"
+    if not direction and name.startswith("scroll_"):
+        direction = name.removeprefix("scroll_") if name in _DIRECTED else ""
     amount = raw.get("amount")
     if amount is None:
         amount = raw.get("scroll_amount", raw.get("scrollCount", raw.get("clicks")))
@@ -207,7 +242,10 @@ def _scroll(raw: dict) -> dict:
         dy = {"up": -notches, "down": notches}.get(direction, 0)
     else:
         # OpenAI's scroll_x / scroll_y and Qwen's pixels are pixel distances; a notch is about 100.
-        for key, axis in (("scroll_x", "x"), ("scroll_y", "y"), ("pixels", "qwen")):
+        for key, axis in (
+            ("scroll_x", "x"), ("scroll_y", "y"), ("delta_x", "x"), ("delta_y", "y"),
+            ("deltaX", "x"), ("deltaY", "y"), ("pixels", "x" if sideways else "qwen"),
+        ):  # fmt: skip
             if raw.get(key) in (None, ""):
                 continue
             pixels = _number(raw[key], key)
@@ -235,8 +273,15 @@ def _drag(raw: dict) -> dict:
         start, end = points[0], points[-1]
     else:
         start = _xy(raw) or _named(raw, _START_POINT_KEYS)
-        end = _xy(raw, "to_") or _named(raw, _END_POINT_KEYS)
+        end = _xy(raw, "to_") or _xy(raw, "destination_") or _named(raw, _END_POINT_KEYS)
         other = _named(raw, _POINT_KEYS)
+        if start is None and end is None and other is not None:
+            # Qwen and Claude drag from where the pointer is, naming only the end.
+            return {
+                "op": "drag",
+                "to_x": _coordinate(other[0], "to_x"),
+                "to_y": _coordinate(other[1], "to_y"),
+            }
         if start is None:
             start = other
         elif end is None:
@@ -284,13 +329,34 @@ def _text(raw: dict) -> dict:
     return {"op": "type", "text": text, "submit": submit}
 
 
+def _spelled_keys(value: Any) -> Any:
+    """A list written as a string, `["ctrl", "c"]`, and one shortcut written with spaces, `ctrl c`."""
+    if not isinstance(value, str):
+        return value
+    if value.lstrip().startswith("["):
+        try:
+            listed = json.loads(value)
+        except ValueError:
+            return value
+        return listed if isinstance(listed, list) else value
+    words = value.split()
+    if len(words) > 1 and not any("+" in word for word in words):
+        try:
+            held = [parse_keys(word)[0] for word in words]
+        except ValueError:
+            return value
+        if held[-1][1] is not None and all(key is None for _mods, key in held[:-1]):
+            return words
+    return value
+
+
 def _key(raw: dict) -> dict:
     value = None
     for name in ("keys", "key", "combo", "combination", "text"):
         if raw.get(name) not in (None, "", []):
             value = raw[name]
             break
-    chords = parse_keys(value)
+    chords = parse_keys(_spelled_keys(value))
     return {
         "op": "key",
         "chords": chords,
@@ -354,7 +420,9 @@ def _one(raw: Any) -> dict:
     if op == "wait":
         seconds = raw.get("seconds")
         if seconds is None:
-            seconds = raw.get("duration", raw.get("time", 1))
+            seconds = raw.get("duration", raw.get("time"))
+        if seconds is None:
+            seconds = _number(raw["ms"], "ms") / 1000 if raw.get("ms") is not None else 1
         return {"op": "wait", "seconds": max(0.0, min(_number(seconds, "seconds"), MAX_WAIT_S))}
     if op == "open_app":
         app = raw.get("name") or raw.get("app") or raw.get("application") or raw.get("text")
@@ -364,6 +432,10 @@ def _one(raw: Any) -> dict:
         if len(app) > MAX_APP_NAME_CHARS:
             raise ValueError("name is too long for an application name.")
         return {"op": "open_app", "name": app}
+    if op in _ENDINGS:
+        raise ValueError(
+            "there is no action for that. To finish or to ask the user, answer in text."
+        )
     if not op:
         raise ValueError(f"action is missing. Use one of: {', '.join(ACTIONS)}.")
     raise ValueError(f"'{name}' is not an action. Use one of: {', '.join(ACTIONS)}.")
@@ -403,6 +475,8 @@ def describe(action: dict) -> str:
         )
     if op == "move":
         return f"Move the pointer to ({action['x']:g}, {action['y']:g})"
+    if op == "drag" and "x" not in action:
+        return f"Drag from the pointer to ({action['to_x']:g}, {action['to_y']:g})"
     if op == "drag":
         return (
             f"Drag from ({action['x']:g}, {action['y']:g}) to "

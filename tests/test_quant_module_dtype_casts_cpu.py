@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import types
 
@@ -134,7 +121,7 @@ def test_fp8_lora_base_output_dtype_follows_autocast_at_every_row_count(monkeypa
         for rows in (8, 32):
             dtypes[rows] = base(torch.randn(rows, 64)).dtype
     assert dtypes == {8: torch.bfloat16, 32: torch.bfloat16}
-    assert seen == [torch.bfloat16]  # the FP8 route ran for 32 rows, on the autocast dtype
+    assert seen == [torch.bfloat16]
 
 
 def test_routed_compressed_tensors_fp8_materializes_from_meta_and_shares_memory(monkeypatch):
@@ -203,8 +190,7 @@ def _ct_fp8_with_bf16_scale(monkeypatch, code, scale):
     [(1.125, 0.1, "half"), (1.125, 0.1, "float"), (448.0, 146.0, "half"), (1.125, 0.1, "bfloat16")],
 )
 def test_routed_fp8_merge_rounds_once_to_the_compute_dtype(monkeypatch, code, scale, cast):
-    # The real compressed-tensors decompressor decodes in the scale's dtype: a bf16 scale must not round the merged
-    # weight to bf16 first (1.125 * 0.1 moved 3 fp16 ulps; 448 * 146 = 65408 became inf in fp16).
+    # A bf16 scale must not round the merged weight to bf16 first.
     from unsloth.models import loader_utils
 
     model = _ct_fp8_with_bf16_scale(monkeypatch, code, scale)
@@ -301,7 +287,7 @@ def test_failed_move_leaves_every_quantization_tensor_untouched(monkeypatch):
         calls.append(t.dtype)
         if (
             t.dtype == torch.float32 and t.numel()
-        ):  # the scale's real move fails after the weight's succeeded
+        ):  # the scale's move fails after the weight's succeeded
             raise RuntimeError("injected allocation failure")
         return t.clone()
 

@@ -30,7 +30,6 @@ export type ModelFormatFilter =
   | "checkpoint"
   | "mlx"
   | "npu"
-  /** On Device only: models fine-tuned or exported in Studio. */
   | "unsloth";
 
 export type CapabilityFilter = "all" | CapabilityKey;
@@ -74,15 +73,14 @@ export interface SelectedModelView {
   isPartial?: boolean;
   partialTransport?: string | null;
   partialResumable?: boolean;
-  /** Holds only a GGUF load's borrowed companions: deletable, but neither on device nor partial. */
+  /** Only borrowed GGUF companions: deletable, not on device or partial. */
   isStrataPle?: boolean;
   companionPrefetch?: boolean;
   capabilities: Capability[];
   license: string | null;
   pipelineTag?: string;
-  /** A cached GGUF repo carries this and NOT `pipelineTag`, so modality needs both. */
+  /** A cached GGUF has task, not pipelineTag. */
   task?: string | null;
-  /** The on-device row's audio type; separation is told apart from other audio-to-audio by it. */
   audioType?: string | null;
   libraryName?: string;
   gated?: false | "auto" | "manual";

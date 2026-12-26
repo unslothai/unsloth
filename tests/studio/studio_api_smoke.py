@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""End-to-end Unsloth API & Auth HTTP integration tests against an externally-booted Unsloth."""
-
 import json
 import os
 import stat
@@ -34,7 +32,6 @@ def section(title: str) -> None:
 
 
 def _shape(value):
-    """Credential-free shape descriptor (container type + count only) for an HTTP body."""
     if isinstance(value, dict):
         return f"<dict with {len(value)} keys>"
     if isinstance(value, list):
@@ -45,7 +42,7 @@ def _shape(value):
 
 
 def _emit(prefix: str, msg: str) -> None:
-    """Write a status line via raw os.write to dodge CodeQL's clear-text-logging sink on print()."""
+    """os.write dodges CodeQL's clear-text-logging sink on print()."""
     os.write(1, prefix.encode("utf-8"))
     os.write(1, msg.encode("utf-8", errors = "replace"))
     os.write(1, b"\n")
@@ -56,13 +53,12 @@ def ok(msg: str) -> None:
 
 
 def fail(msg: str) -> None:
-    """Record a failure but keep running so we report ALL failures. `msg` must be credential-free."""
+    """`msg` must be credential-free."""
     _emit("  FAIL ", msg)
     _failed.append(f"{_section[0]}: {msg}")
 
 
 def audit(msg: str) -> None:
-    """Record a non-gating backend regression; STUDIO_API_STRICT_AUDIT=1 escalates to hard fail."""
     if STRICT_AUDIT:
         fail(msg)
     else:
@@ -78,7 +74,6 @@ def http(
     headers: dict | None = None,
     timeout: float = 15.0,
 ) -> tuple[int, dict | bytes]:
-    """Return (status_code, parsed_json_or_raw_bytes)."""
     url = f"{BASE}{path}"
     data = json.dumps(body).encode() if body is not None else None
     h = {"Content-Type": "application/json"} if data is not None else {}
@@ -99,15 +94,13 @@ def http(
         except (json.JSONDecodeError, UnicodeDecodeError):
             return exc.code, raw
     except (TimeoutError, ConnectionError, urllib.error.URLError) as exc:
-        # A transport failure is a failed check, not a crashed run: return status 0 so each call site reports
-        # it, and print the detail here since call sites only show the status.
+        # Transport failures return status 0, so call sites report a failed check without crashing.
         detail = f"{type(exc).__name__}: {exc}"
         _emit("  NET   ", f"{method} {path} failed after {timeout}s -- {detail}")
         return 0, {"error": detail, "timeout": timeout}
 
 
 def login(password: str) -> tuple[int, str | None]:
-    """POST /api/auth/login. Returns (status, access_token-or-None)."""
     code, body = http(
         "POST",
         "/api/auth/login",
@@ -152,7 +145,6 @@ if boot_path.exists():
             with urllib.request.urlopen(req, timeout = 10) as r:
                 body = r.read().decode("utf-8", errors = "ignore")
                 if bootstrap_pw in body:
-                    # AUDIT (P0): bootstrap pw in served HTML is readable cross-origin under wildcard CORS.
                     audit("CORS: GET / leaks bootstrap pw to cross-origin caller")
                 else:
                     ok("CORS: GET / does not include bootstrap pw")
@@ -248,7 +240,6 @@ else:
 
 # The per-IP bucket cannot be reset between tests, so assert the invariant, not a fixed index.
 def _login_with_headers(password: str) -> tuple[int, str | None]:
-    """Like ``login`` but returns ``(status, retry_after_header)``."""
     url = f"{BASE}/api/auth/login"
     data = json.dumps({"username": "unsloth", "password": password}).encode()
     req = urllib.request.Request(
@@ -422,7 +413,6 @@ else:
         if actual_mode == expected_mode:
             ok(f"{path} mode={oct(actual_mode)}")
         else:
-            # AUDIT (P1): auth.db inherits the umask instead of being chmod 0o600.
             audit(f"{path} mode={oct(actual_mode)} (expected {oct(expected_mode)})")
 
 
@@ -444,7 +434,7 @@ code, body = http(
     "/v1/embeddings",
     body = {"model": GGUF_REPO, "input": "hello"},
     headers = AUTH_HEADER,
-    # The first request that forces a model load; ~24s on a healthy macOS runner.
+    # The first request that forces a model load.
     timeout = 90,
 )
 if code == 200 and isinstance(body, dict) and body.get("data"):

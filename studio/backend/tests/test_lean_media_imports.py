@@ -168,6 +168,26 @@ def test_the_package_list_is_read_once(run, tmp_path):
 
 
 @pytest.mark.parametrize(
+    "first",
+    [
+        "from core.inference.diffusion_families import assert_pipeline_class_available as check\n"
+        "check('DiffusionPipeline', 'x')",
+        "import core.inference.diffusion_minimax_h3_image",
+    ],
+)
+def test_the_checks_before_a_load_import_none_of_them(run, tmp_path, first):
+    """The load route asks these before the load itself starts; a load from the API has no page that ran first."""
+    (tmp_path / "diffusers/__init__.py").write_text(
+        "import transformers.generation.candidate_generator\nclass DiffusionPipeline: pass"
+    )
+    body = (
+        "import utils.torch_warmup as warm\nwarm.close_dynamo_import_window = lambda log: True\n"
+        f"{first}\nprint(json.dumps(['diffusers' in sys.modules, heavy()]))"
+    )
+    assert run(body) == [True, []]
+
+
+@pytest.mark.parametrize(
     ("source", "call"),
     [
         ("utils/torch_warmup.py", "def hand_media_imports_to_load"),

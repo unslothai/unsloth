@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cold video load downloads its hosted encoder file and its hosted denoiser file side by side, not one after the
-other (MiniMax-H3: 27.1 GB conditioner + 20.3 GB int8 DiT; LTX-2.5: Gemma int8 + hosted DiT)."""
-
 from __future__ import annotations
 
 import threading
@@ -20,15 +17,14 @@ DIT = PrequantSource(
     kind = "repo", location = "unsloth/MiniMax-H3-FP8", filename = "transformer_int8.safetensors"
 )
 OVERLAP_ENV = "UNSLOTH_VIDEO_HOSTED_FETCH_OVERLAP"
-# How long one fake download waits for the other to start before calling the run serial.
+# Seconds a fake download waits for the other before the run counts as serial.
 MEET_S = 2.0
 REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
-# Covers the cold load setup before the fake downloads start, not just their meeting.
 START_S = 30.0
 
 
 def _h3_backend(monkeypatch, events: list, *, barrier: threading.Barrier) -> tuple:
-    # The base pull asserted here is the released one, whatever this machine has cached.
+    # The released base pull is asserted, whatever this machine has cached.
     monkeypatch.setenv("UNSLOTH_H3_HOSTED_VAE", "0")
     backend = VideoBackend()
     backend._load_token = 7
@@ -50,13 +46,13 @@ def _h3_backend(monkeypatch, events: list, *, barrier: threading.Barrier) -> tup
     monkeypatch.setattr(backend, "_estimate_download_bytes", lambda *a, **k: 1)
     monkeypatch.setattr(backend, "_h3_te_base_index_source", lambda *a, **k: H3_BASE)
     monkeypatch.setattr(backend, "_denoiser_prequant_verified", lambda *a, **k: True)
-    # On the class: _denoiser_prequant_repo_ids reads it there, else the test probes the real Hub.
+    # Patch the class: _denoiser_prequant_repo_ids reads it there, else the real Hub is probed.
     monkeypatch.setattr(
         VideoBackend, "_denoiser_prequant_source_list", staticmethod(lambda *a, **k: [DIT])
     )
     monkeypatch.setattr(backend, "_h3_te_quant_scheme_verified", lambda *a, **k: "int8")
     monkeypatch.setattr(backend, "_fetch_te_prequant", lambda *a, **k: ())
-    # The RAM gate of the test host must not decide the case.
+    # The test host's RAM gate must not decide the case.
     monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(2, n))
 
     def fetch_h3_te(
@@ -116,11 +112,8 @@ def test_h3_encoder_and_denoiser_files_download_side_by_side(monkeypatch):
     backend, seen = _h3_backend(monkeypatch, events, barrier = threading.Barrier(2))
     _load(backend)
     assert seen.get("dit_sources") == [DIT]
-    # Each download started while the other was still running.
     assert seen.get("te_met") is True and seen.get("dit_met") is True, events
-    # Neither ran on the load thread's own event: the pool hands each one its stop event.
     assert seen["te_event"] is not backend._cancel_event
-    # The base pull still waits for both, and still skips the dense encoder the hosted file replaces.
     assert sorted(seen["base_after"]) == sorted(["te_start", "te_end", "dit_start", "dit_end"])
     assert seen["base_skip_te"] == ("text_encoder",)
     assert seen["te_skipped_kw"] == ()
@@ -140,7 +133,6 @@ def test_kill_switches_keep_the_encoder_then_denoiser_order(monkeypatch, env):
     # A barrier of one never waits: the order alone is under test.
     backend, seen = _h3_backend(monkeypatch, events, barrier = threading.Barrier(1))
     if env[0] == diffusion_download_pool.WORKERS_ENV:
-        # The real pool gate reads its worker env: one download at a time.
         monkeypatch.setattr(diffusion_download_pool, "download_workers", REAL_DOWNLOAD_WORKERS)
     _load(backend)
     assert events == ["te_start", "te_end", "dit_start", "dit_end"]
@@ -166,7 +158,6 @@ def test_overlap_gate(monkeypatch):
     monkeypatch.delenv(OVERLAP_ENV, raising = False)
     monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
     assert _gate() == 2
-    # Nothing to overlap: no hosted denoiser, no hosted encoder, or a cache-only load.
     assert _gate(skip_transformer_weights = False) == 1
     assert _gate(denoiser_sources = []) == 1
     assert (
@@ -181,7 +172,6 @@ def test_overlap_gate(monkeypatch):
         kind, filename = "repo", "text_encoder_int8.safetensors"
 
     assert _gate(h3_te_scheme = None, te_sources = {"text_encoder": _Te()}) == 2
-    # The pool's RAM gate says one download at a time.
     monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: 1)
     assert _gate() == 1
 

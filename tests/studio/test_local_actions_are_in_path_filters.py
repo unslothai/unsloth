@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A paths-filtered workflow must list the local actions it uses, or an action-only change skips it."""
-
 import re
 from pathlib import Path
 
@@ -13,7 +11,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
-# Growing this needs a reason next to the entry; the test below prunes stale ones.
+# Growing this needs a reason next to the entry.
 _PRE_EXISTING: set = set()
 
 
@@ -23,7 +21,7 @@ def _triggers(doc: dict) -> dict:
 
 
 def _resolve(used: str) -> str:
-    """Drops leading segments of a uses: path until a real action.yml is found, e.g. a nested checkout."""
+    """Drops leading segments until action.yml is found (nested checkouts)."""
     parts = used.split("/")
     for start in range(len(parts)):
         candidate = "/".join(parts[start:])
@@ -33,7 +31,6 @@ def _resolve(used: str) -> str:
 
 
 def _local_actions(node) -> set:
-    """Every `uses: ./path` in the workflow, at any depth."""
     found = set()
     if isinstance(node, dict):
         uses = node.get("uses")
@@ -48,13 +45,11 @@ def _local_actions(node) -> set:
 
 
 def _matches(pattern: str, path: str) -> bool:
-    """A bare action-directory entry matches only that literal path, not files inside it."""
     regex = re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
     return re.fullmatch(regex, path) is not None
 
 
 def _selects(paths: list, path: str) -> bool:
-    """In ordered paths the last matching entry decides, and '!' negates, so entries are not independent."""
     selected = False
     for entry in paths:
         entry = str(entry).strip("'\"")
@@ -65,7 +60,7 @@ def _selects(paths: list, path: str) -> bool:
 
 
 def _action_files(action: str, root: Path = REPO_ROOT) -> list:
-    """The whole action directory, not just action.yml, since a helper-only change must still trigger."""
+    """A helper-only change must trigger too, so list the whole action directory."""
     directory = root / action
     if not directory.is_dir():
         return [f"{action}/action.yml"]
@@ -105,7 +100,6 @@ def test_a_path_filtered_workflow_lists_the_actions_it_uses(workflow):
 
 
 def test_an_ordered_negation_is_not_read_as_a_literal_bang():
-    """Ordered negation: '.github/actions/**' then '!.github/actions/foo/**' does not select foo."""
     action = ".github/actions/foo/action.yml"
     assert _selects([".github/actions/**"], action)
     assert not _selects([".github/actions/**", "!.github/actions/foo/**"], action)
@@ -117,7 +111,6 @@ def test_an_ordered_negation_is_not_read_as_a_literal_bang():
 
 
 def test_a_helper_file_beside_the_manifest_is_checked_too(tmp_path):
-    """A helper script beside action.yml must also be selected, or helper-only edits skip consumers."""
     action = ".github/actions/grown"
     (tmp_path / action).mkdir(parents = True)
     (tmp_path / action / "action.yml").write_text("name: grown\n")
@@ -135,7 +128,6 @@ def test_a_helper_file_beside_the_manifest_is_checked_too(tmp_path):
 
 
 def test_the_pre_existing_list_does_not_outlive_the_problem():
-    """An entry listed everywhere it's used must leave the waiver, or the regression returns."""
     still_unlisted = set()
     for workflow in _workflows():
         doc = yaml.safe_load(workflow.read_text(encoding = "utf-8"))
@@ -154,7 +146,6 @@ def test_the_pre_existing_list_does_not_outlive_the_problem():
 
 
 def test_the_guard_sees_a_workflow_that_uses_a_local_action():
-    """Vacuity: if nothing in the tree uses a local action, everything above skips."""
     users = [
         w
         for w in _workflows()

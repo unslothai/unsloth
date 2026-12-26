@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Train start path must consult the transformers-upgrade check, pause on the consent
-// dialog, and abandon the start when declined.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -57,7 +54,6 @@ test("a model no installed transformers ships pauses the start on the dialog", a
 });
 
 test("installing a release the sidecar keeps in 4-bit does not report 16-bit", async () => {
-  // Inkling 2: the latest sidecar validates its bnb 4-bit load, so the run stays QLoRA.
   stub.resetStub();
   stub.state.checkResult = {
     upgrade: { ...UPGRADE, model_type: "inkling2_loop" },
@@ -151,7 +147,7 @@ test("a resolved custom-code fallback still loads 4-bit", async () => {
     latestTierActive: false,
     forces16Bit: false,
   };
-  // The fallback resolves true WITHOUT installing, so the sidecar never activates.
+  // The fallback resolves true without installing.
   stub.state.consentResult = true;
   stub.state.installRan = false;
 
@@ -194,8 +190,6 @@ test("an already-routed model reports 16-bit without a dialog", async () => {
 });
 
 test("an exact 4-bit resume is never offered an install that strands it", async () => {
-  // The sidecar is persistent and refuses this checkpoint's attested 4-bit load, while the
-  // model's own code resumes today, so consenting would strand it.
   stub.resetStub();
   stub.state.checkResult = {
     upgrade: UPGRADE,
@@ -225,8 +219,6 @@ test("an exact 4-bit resume is never offered an install that strands it", async 
 });
 
 test("a resume with no custom-code way out is not offered a doomed install", async () => {
-  // Installing would make effective_training_load_in_4bit raise for this config, so the start is
-  // refused with a reason instead of offering the install.
   stub.resetStub();
   stub.state.checkResult = {
     upgrade: UPGRADE,
@@ -255,8 +247,6 @@ test("a resume with no custom-code way out is not offered a doomed install", asy
 });
 
 test("a resume with nothing to install is told the truth about why", async () => {
-  // installBreaksExactResume ignores whether a release exists; for a dev-only architecture the
-  // dev-only explanation is the accurate one.
   stub.resetStub();
   stub.state.checkResult = {
     upgrade: { ...UPGRADE, supported_in_pypi: false },
@@ -279,7 +269,6 @@ test("a resume with nothing to install is told the truth about why", async () =>
 });
 
 test("declining a dev-only upgrade is not told to start again and install it", async () => {
-  // Dev-only architecture: no Install action, so the installable wording would loop forever.
   stub.resetStub();
   stub.state.checkResult = {
     upgrade: { ...UPGRADE, supported_in_pypi: false },
@@ -317,7 +306,6 @@ test("declining an installable upgrade is still told how to get it", async () =>
 });
 
 test("the check is asked about the copy the run will load", async () => {
-  // A cached model loads from its pinned snapshot, whose architecture can differ from the repo's.
   stub.resetStub();
 
   await confirmTrainingTransformersUpgrade({
@@ -357,8 +345,6 @@ test("a backend without the check leaves the start exactly as it was", async () 
 });
 
 test("the custom-code verdict travels to the next gate", async () => {
-  // confirmRemoteCodeIfNeeded falls back to the caller's flag (false on a fresh run) when the
-  // scan fails, so the gate's knowledge of custom code must be carried out.
   stub.resetStub();
   stub.state.checkResult = {
     upgrade: { ...UPGRADE, supported_in_pypi: false },
@@ -393,7 +379,6 @@ test("a model without custom code reports no verdict to carry", async () => {
   assert.equal(outcome.requiresTrustRemoteCode, false);
 });
 
-// A bundle newer than its backend (mid-upgrade) gets a 404 here; the start must still work.
 for (const [label, failure] of [
   ["a 404 from a backend without the route", new Error("404: API endpoint not found")],
   ["a 405 from a backend without the route", new Error("405: Method Not Allowed")],
@@ -446,7 +431,6 @@ test("a field from a newer backend is ignored rather than fatal", async () => {
     latestTierActive: false,
     forces16Bit: false,
   };
-  // Object.assign because the stub's types are deliberately exact, and a newer backend sends unknown keys.
   Object.assign(stub.state.checkResult, {
     someVerdictThisBuildHasNeverHeardOf: { nested: true },
   });

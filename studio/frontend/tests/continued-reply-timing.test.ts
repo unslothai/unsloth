@@ -84,6 +84,7 @@ test("a continued reply's tokens, time and speed cover the whole answer", () => 
   assert.equal(server.draft_n, 64, "a pass without drafts adds none");
   assert.equal(server.draft_n_accepted, 16);
   assert.ok(Math.abs(server.predicted_per_second - (127 + 10) / 4.1) < 1e-9);
+  assert.ok(Math.abs(server.predicted_per_token_ms - 4100 / (127 + 10)) < 1e-9);
   assert.equal(timing.tokensPerSecond, server.predicted_per_second);
 });
 

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Private loopback llama-server at POST /v1/systemone; Clef answers rebuilt with the PyTorch
-formatter so the public response does not depend on the backend; GGUF-only models are checked,
-then passed through"""
+"""Private loopback llama-server for decisions; Clef answers are rebuilt with the PyTorch formatter."""
 
 from __future__ import annotations
 
@@ -23,6 +21,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
+
+from utils import gpu_stop
+from utils.windows_power import full_speed_without_window
 
 DEFAULT_CTX = 16384
 LOAD_TIMEOUT_S = 1800.0
@@ -48,8 +49,6 @@ _SERVER_LOG_LINES = 40
 
 
 class NativeError(RuntimeError):
-    """The server failed or is unusable: 503, and the server is retired."""
-
     status = 503
     error_type = "model_unavailable"
     retire = True
@@ -80,7 +79,7 @@ class NativeContextOverflow(NativeInputError):
         )
 
 
-# A found binary, kept for one settings answer, which would otherwise search for it once per catalog entry.
+# Keeps a found binary for one settings answer, which would otherwise search once per catalog entry.
 _FOUND_BINARY: ContextVar = ContextVar("systemone_found_binary", default = None)
 
 
@@ -116,7 +115,6 @@ def request_gap(questions: Mapping[str, Any]) -> str | None:
 
 
 def _reference_formatter() -> Callable[[dict, dict], dict]:
-    """``systemone_answer`` from the vendored Clef reference, the function the PyTorch path answers with."""
     if (module := sys.modules.get("_unsloth_clef_reference")) is not None:
         return module.systemone_answer
     spec = importlib.util.find_spec("unsloth")
@@ -180,7 +178,6 @@ def _number(answer: Mapping[str, Any], key: str) -> float:
 
 
 def _llama_answer(question: Mapping[str, Any], answer: Any) -> dict[str, Any]:
-    """llama.cpp's own answer in Studio's shape, after checking it names the question's options."""
     probabilities = _probabilities(question, answer)
     kind = question["type"]
     if kind == "noul":
@@ -209,7 +206,6 @@ def normalise(
     questions: Mapping[str, Mapping[str, Any]],
     clef_answers: bool = True,
 ) -> dict[str, Any]:
-    """Studio's decision result from a llama.cpp /v1/systemone body; Clef answers rebuilt by the PyTorch formatter."""
     if not isinstance(data, Mapping) or not isinstance(data.get("answers"), Mapping):
         raise NativeError("llama.cpp returned an invalid decision response.")
     systemone_answer = _reference_formatter() if clef_answers else None
@@ -261,7 +257,6 @@ def _detail(response: httpx.Response) -> str:
 
 
 def map_error(status: int, detail: str) -> NativeError:
-    """The Studio error for a non-2xx llama.cpp answer."""
     if status not in (401, 403):
         for pattern in _OVERFLOW:
             if match := pattern.search(detail):
@@ -282,8 +277,7 @@ def _pick_device(binary: str, env: dict[str, str]) -> str:
             free = LlamaCppBackend._get_gpu_free_memory(binary, for_llama_server = True)
         except Exception:
             free = []
-        # llama.cpp lists CUDA / ROCm GPUs in mask order; free rows come sorted by physical index.
-        # Vulkan ordinals ignore these masks, and HIP on top of ROCR composes, so both keep physical order.
+        # llama.cpp lists CUDA / ROCm GPUs in mask order; Vulkan and HIP on top of ROCR keep physical order.
         by_index = dict(free)
         mask = None
         if all(d.startswith("CUDA") for d in devices):
@@ -308,7 +302,6 @@ def _pick_device(binary: str, env: dict[str, str]) -> str:
 
 
 def _write_key(key: str) -> Path:
-    """The server's API key, readable only by this user, under Studio's auth directory."""
     from utils.paths.storage_roots import auth_root
 
     directory = auth_root()
@@ -321,8 +314,6 @@ def _write_key(key: str) -> Path:
 
 
 class NativeClefAgent:
-    """One llama-server serving one decision GGUF; the Decision API keeps it where it keeps a Clef agent."""
-
     backend = "llama.cpp"
 
     def __init__(
@@ -363,7 +354,13 @@ class NativeClefAgent:
             placement = ["-ngl", "-1", "--device", self.device]
         else:
             self.device = "cpu"
-            env.update(CUDA_VISIBLE_DEVICES = "", HIP_VISIBLE_DEVICES = "-1", ROCR_VISIBLE_DEVICES = "-1")
+            from utils.hidden_cuda import hidden_cuda
+
+            env.update(
+                CUDA_VISIBLE_DEVICES = hidden_cuda(),
+                HIP_VISIBLE_DEVICES = "-1",
+                ROCR_VISIBLE_DEVICES = "-1",
+            )
             # The AMX CPU variant aborts loading Clef in graph_reserve unless weights stay unrepacked.
             placement = ["-ngl", "0", "--device", "none", "--no-repack"]
             if mmproj is not None:
@@ -427,6 +424,7 @@ class NativeClefAgent:
             raise
         finally:
             log.close()
+        full_speed_without_window(self._process)
         adopt_pid(self._process.pid)
         self._client = httpx.Client(trust_env = False, timeout = DECIDE_TIMEOUT_S)
         try:
@@ -548,10 +546,13 @@ class NativeClefAgent:
             client = self._client
             if client is None or not self.is_alive():
                 raise NativeError("The llama.cpp decision server is not running.")
+            pid = self._process.pid
+            gpu_stop.begin_work(pid)
             try:
                 response = client.post(
                     f"{self._base}/v1/systemone", json = body, headers = self._headers
                 )
+                gpu_stop.end_work(pid)
             except httpx.HTTPError as exc:
                 alive = "" if self.is_alive() else " and exited"
                 raise NativeError(
@@ -566,7 +567,7 @@ class NativeClefAgent:
         return normalise(data, questions, self.clef_answers)
 
     def close(self) -> None:
-        """Terminate, then kill, then reap; the pid is forgotten only once it is gone."""
+        """The pid is forgotten only once the process is gone."""
         from utils.process_lifetime import forget_pid
 
         client, self._client = self._client, None
@@ -588,6 +589,7 @@ class NativeClefAgent:
                     process.wait(timeout = CLOSE_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired):
             pass
+        gpu_stop.wake_card_if_it_worked(process.pid)
         if process.poll() is not None:
             forget_pid(process.pid)
             self._remove_files(keep_log = crashed)

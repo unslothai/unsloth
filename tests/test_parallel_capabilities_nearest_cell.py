@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import dataclasses
 import importlib.util
 import os
 import sys
@@ -21,7 +22,8 @@ _spec.loader.exec_module(caps)
 def test_moe_pipeline_refusal_names_the_same_family_and_layout():
     query = caps.Query(
         trainer = "sft",
-        family = "qwen3_moe",
+        family = "gpt_oss",
+        attention = "eager",
         torch = (2, 14),
         pp = 2,
         pp_schedule = "1f1b",
@@ -33,7 +35,7 @@ def test_moe_pipeline_refusal_names_the_same_family_and_layout():
         caps.check(query)
     message = str(refusal.value)
     first = message.split("nearest: ", 1)[1].split("; ", 1)[0]
-    assert first.startswith("'MoE qwen3_moe x lora+experts x aux off x pp"), message
+    assert first.startswith("'MoE gpt_oss x lora+experts x aux off x pp"), message
     assert "compile='block' (supported: eager)" in first, message
     assert "Inkling" not in message, message
 
@@ -61,7 +63,7 @@ def test_a_named_cell_that_needs_a_newer_torch_says_so():
         trainer = "sft",
         family = "qwen3_moe",
         torch = (2, 10),
-        cp = 2,
+        cp = 4,
         cp_backend = "ulysses",
         moe = True,
         compile = "block",
@@ -73,3 +75,27 @@ def test_a_named_cell_that_needs_a_newer_torch_says_so():
         if "block compile' differs in" in part
     ]
     assert named and all("(supported: 2.13+)" in part for part in named), message
+    message = caps.cell_status(dataclasses.replace(query, cp = 2))[1]
+    assert "is proven on torch >= 2.13 only (torch 2.10 < 2.13)" in message, message
+
+
+@pytest.mark.parametrize(
+    "trainer, words", [("sft", "use_gradient_checkpointing = True"), ("dpo", "SFTTrainer")]
+)
+def test_a_refusal_names_the_checkpointing_that_runs(trainer, words):
+    query = caps.Query(
+        trainer = trainer,
+        family = "deepseek_v3",
+        moe = True,
+        memory = "unsloth_offload",
+        loss = "standard" if trainer == "sft" else "fused_rl",
+        cp = 2,
+        cp_backend = "ulysses",
+        torch = (2, 14),
+    )
+    with pytest.raises(NotImplementedError) as refused:
+        caps.check(query)
+    sentence = str(refused.value).split(". Details:")[0]
+    assert "it runs with" in sentence and words in sentence, sentence
+    assert "use_gradient_checkpointing = True" in sentence, sentence
+    caps.check(dataclasses.replace(query, trainer = "sft", loss = "standard", memory = "gc"))

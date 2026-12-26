@@ -3,7 +3,7 @@
 
 import { MTMD_STT_MODELS } from "./stt-model-catalog.ts";
 
-/** Zero lets the backend fit the context to each recording. */
+/** 0 lets the backend fit the context. */
 export const DEFAULT_STT_CONTEXT_LENGTH = 0;
 export const STT_CONTEXT_LENGTHS = [
   1024, 2048, 4096, 8192, 16384, 32768, 65536,
@@ -17,7 +17,6 @@ export function normalizeSttContextLength(value: unknown): number {
     : DEFAULT_STT_CONTEXT_LENGTH;
 }
 
-/** Other engines and custom models have different memory controls. */
 export function sttContextBody(
   model: string,
   engine: string,

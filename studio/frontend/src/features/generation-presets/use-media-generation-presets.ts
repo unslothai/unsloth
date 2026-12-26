@@ -69,7 +69,7 @@ export function useMediaGenerationPresets<Params extends object>({
   const [hydrationSource, setHydrationSource] = useState<
     "pending" | "fresh" | "saved" | "claiming" | "claimed" | "unreadable"
   >("pending");
-  // Settled, not readable: load-state controls only need an answer, not a readable store.
+  // `hydrated` means settled, not that the store was readable.
   const hydrated = hydrationSource !== "pending";
   // Model defaults must not seed over a stored recipe.
   const storedRecipe = hydrationSource === "saved";
@@ -167,7 +167,6 @@ export function useMediaGenerationPresets<Params extends object>({
       };
       baselineParamsRef.current = definition.params;
       setActivePreset(definition.name);
-      // Unconditional: the store answers first, then model defaults fill the rest.
       const restored = hydratedParams(
         settings.currentParams,
         definition,
@@ -254,7 +253,6 @@ export function useMediaGenerationPresets<Params extends object>({
     };
   }, [hydrateSavedSettings]);
 
-  // A pick compares this later: a changed value means something newer owns the form.
   const formClaimId = useCallback(() => formClaim.current, []);
 
   const settings = useMemo<MediaGenerationPresetState<Params>>(
@@ -380,7 +378,7 @@ export function useMediaGenerationPresets<Params extends object>({
     [customPresets, kind, presetsReady],
   );
 
-  // Always select Default after delete; form values follow only if this delete still owns it.
+  // Form values reset to defaults only if this delete still owns the form.
   const restoreDefaultAfterDelete = useCallback(
     (paramsBeforeDelete: Params, ownsForm: boolean) => {
       const formUnchanged =

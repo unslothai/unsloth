@@ -1,20 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 checkpoint resume on a gloo CPU world of 2 (fsdp2_native.py loaded on its own, no GPU):
-train 2 steps, save the model (as Trainer.save_model writes it) and the optimizer with
-native_save_optimizer, resume a freshly built and sharded copy with native_load_model_checkpoint +
-native_load_optimizer, then 2 more steps on both: losses and parameters must be identical. Negative
-control: rank 0's plain `optimizer.state_dict()` (the Trainer's own save) holds only rank 0's shards."""
-
 import os
 import sys
 
 import pytest
 import torch
 
-# Spawned gloo ranks re-import this module: keep them on the CPU (deterministic on GPU hosts; CUDA
-# reads the mask at its lazy first use, after this).
+# Spawned gloo ranks re-import this module: hide CUDA before its first lazy use.
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
@@ -36,7 +29,7 @@ def _model(lora, seed):
 
     config = transformers.AutoConfig.from_pretrained(REPO_ID)
     config.pad_token_id = None  # tiny repo's -1 fails save_pretrained's config check
-    torch.manual_seed(0)  # identical base weights on every build
+    torch.manual_seed(0)
     model = transformers.AutoModelForCausalLM.from_config(config, torch_dtype = torch.float32)
     if getattr(model, "generation_config", None) is not None:
         model.generation_config.pad_token_id = None
@@ -180,5 +173,4 @@ def test_native_resume_replays_exactly(lora, tmp_path):
         assert "error" not in r, r["error"]
         assert r["got"] == r["want"], (rank, r)
         assert r["param_diff"] == 0.0, (rank, r)
-        # Rank 0's plain optimizer.state_dict() is not a valid resume for a sharded model.
         assert r["ctrl_error"] is not None or r["ctrl_differs_any_rank"] > 0, (rank, r)

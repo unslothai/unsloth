@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 helpers shared by the Diffusers and stable-diffusion.cpp paths."""
-
 from __future__ import annotations
 
 import contextvars
@@ -19,19 +17,19 @@ from typing import Any, Callable, Optional
 
 from utils.audio_resampler import AudioResampler, freed_encoders
 
-# Must equal the minimax-h3 family gguf_repo, or the family test passes while downloads come from a community repack (pinned in test_video_backend.py).
+from .video_frames import decoded_frames, frame_threads_first
+
+# Must equal the minimax-h3 family gguf_repo, or downloads come from a community repack.
 H3_GGUF_REPO = "unsloth/MiniMax-H3-GGUF"
-# Video loads never read the Comfy-Org repack, cached or not; the VAEs live in our own repo.
+# Video loads never read the Comfy-Org repack, cached or not.
 H3_COMPONENT_REPO = "unsloth/MiniMax-H3-GGUF"
-# Built from the official MiniMaxAI vae/ and audio_vae/ weights (diffusers layout -> sd.cpp layout; video cast to fp16)
-# and uploaded beside the originals under vae/official/. They are byte-identical to the vae/ copies that came from the
-# Comfy-Org repack, which stay in place for released builds; this build reads only the official-provenance paths.
+# Official MiniMaxAI weights in sd.cpp layout; identical repack copies in vae/ stay for released builds.
 H3_VIDEO_VAE = "vae/official/minimax_h3_video_vae_fp16.safetensors"
 H3_AUDIO_VAE = "vae/official/minimax_h3_audio_vae_fp32.safetensors"
 H3_QWEN_Q2 = "qwen3vl_32b_minimax_h3-Q2_K_M.gguf"
 H3_QWEN_Q4 = "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
 
-# diffusers' H3 grid of n points (terminal 0 included) runs n - 1 evaluations; SGLang/ComfyUI/sd.cpp run n. "0" = old grid.
+# diffusers' grid of n points runs n - 1 evaluations; SGLang/ComfyUI/sd.cpp run n. "0" = old grid.
 H3_STEP_EVALUATIONS_ENV = "UNSLOTH_H3_STEP_EVALUATIONS"
 
 
@@ -48,24 +46,24 @@ def h3_num_inference_steps(steps: int) -> int:
     return int(steps) + 1 if h3_step_evaluations_enabled() else int(steps)
 
 
-# Measured (Diffusers T2VA, component CPU offload, 960x544..1344x768, 124-345 frames); base is largest component plus overhead; margin = allocator variance.
+# Measured with component CPU offload; the base is the largest component plus overhead.
 H3_DIFFUSERS_VRAM_BASE_GB = 68.5
 H3_DIFFUSERS_VRAM_GB_PER_MPIXEL_FRAME = 0.08
 
-# Floor is largest resident component, but a pinned torchao denoiser (cannot move mid-block) makes it additive; 2.6 GB covers that overhead.
+# A pinned torchao denoiser cannot move mid-block, so its size adds to the floor.
 H3_DIFFUSERS_VRAM_OVERHEAD_GB = 1.8
 H3_DIFFUSERS_VRAM_PINNED_OVERHEAD_GB = 2.6
 H3_TEXT_ENCODER_BF16_GB = 66.7
 H3_TRANSFORMER_BF16_GB = 66.3
 # Video + audio VAE (bf16_components_gb), a floor so a tiny conditioner can't claim an unfit base.
 H3_VAE_RESIDENT_GB = 11.1
-# Both VAEs as this loader builds them (video bf16, audio fp32; measured), against the released fp32 files above.
+# Both VAEs as this loader builds them: video bf16, audio fp32.
 H3_VAE_BUILT_GB = 6.2
-# Streamed denoiser's device footprint (running + prefetched group + top-level modules); below the VAE term.
+# Streamed denoiser on the device: running and prefetched groups plus top-level modules.
 H3_TRANSFORMER_STREAMED_GB = 3.0
 
 
-# Resident GB of each hosted prequant denoiser; PRUNED (curve-form adaLN), so well under half of 66.3.
+# Hosted prequant denoisers are pruned (curve-form adaLN), so well under half of the bf16 size.
 H3_TRANSFORMER_PREQUANT_GB: dict[str, float] = {"int8": 20.3, "fp8": 20.3}
 
 
@@ -81,7 +79,6 @@ def h3_diffusers_vram_base_gb(
     transformer_pinned: bool = False,
     vae_gb: Optional[float] = None,
 ) -> float:
-    """H3 Diffusers resident-weights VRAM floor; transformer_pinned is the engaged pin; vae_gb caps the pinned VAE term."""
     text_encoder = H3_TEXT_ENCODER_BF16_GB if text_encoder_gb is None else float(text_encoder_gb)
     transformer = H3_TRANSFORMER_BF16_GB if transformer_gb is None else float(transformer_gb)
     if transformer_pinned:
@@ -106,7 +103,7 @@ def estimate_h3_diffusers_vram_gb(
     vae_gb: Optional[float] = None,
     sink_vae_gb: Optional[float] = None,
 ) -> float:
-    """Measured VRAM floor for H3 Diffusers; unset sizes keep released bf16 floor; streamed transformer means no two large components are ever resident together."""
+    """Unset sizes keep the released bf16 floor."""
     volume_mpixel_frames = width * height * num_frames / 1_000_000
     if text_encoder_streamed:
         from .video_minimax_h3_te import H3_TE_STREAMED_GB
@@ -146,26 +143,23 @@ def estimate_h3_diffusers_vram_gb(
     )
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
-    # 0.0 unless UNSLOTH_H3_SOL_VAE=1: the Sol decode runs after the denoise, so it is a max, not a sum
+    # With UNSLOTH_H3_SOL_VAE=1, the Sol decode runs after the denoise, so it is a max, not a sum.
     return base + max(
         H3_DIFFUSERS_VRAM_GB_PER_MPIXEL_FRAME * volume_mpixel_frames,
         sol_decode_need_gb(width, height, num_frames),
     )
 
 
-# Shipped values kept: offload tier at 132 GB VRAM; no measurement here justifies moving it.
 H3_DIFFUSERS_HOST_RAM_TIER_VRAM_GB = 132.0
 H3_DIFFUSERS_HOST_RAM_HIGH_VRAM_GB = 85.0
-# Offload tier parks everything on host, so floor is the SUM; shipped 150.0 minus released sum.
+# The offload tier parks every component in host RAM, so the floor is their sum plus this.
 H3_DIFFUSERS_HOST_RAM_HEADROOM_GB = 5.9
 # "0" prices a load whose whole set is resident on the GPU as if its weights were parked in host RAM, as before.
 H3_HOST_RESIDENT_FLOOR_ENV = "UNSLOTH_H3_HOST_RESIDENT_FLOOR"
 
 
 def h3_whole_set_host_ram_gb() -> Optional[float]:
-    """Host-RAM floor when every component is resident on the GPU, so none is parked in host RAM: the VAEs, which the
-    load builds there, plus the headroom. Measured on gfx1151 Linux (whole set 67.5 GB on the GPU): 11.3 GiB of
-    anonymous memory at the load's peak, 2.6 GiB after two clips. None with the kill switch."""
+    """Host-RAM floor with the whole set on the GPU: VAEs (built in host RAM) plus headroom; None if disabled."""
     if str(os.environ.get(H3_HOST_RESIDENT_FLOOR_ENV, "1")).strip().lower() in (
         "0",
         "false",
@@ -176,12 +170,11 @@ def h3_whole_set_host_ram_gb() -> Optional[float]:
     return H3_VAE_RESIDENT_GB + H3_DIFFUSERS_HOST_RAM_HEADROOM_GB
 
 
-# Kill switch for the held-memory accounting below; "0" restores MemAvailable + whole RSS.
+# "0" restores MemAvailable plus the whole RSS.
 H3_HOST_GUARD_HELD_ENV = "UNSLOTH_H3_HOST_GUARD_HELD"
 
 
 def _proc_status_kb(fields: tuple[str, ...]) -> Optional[dict[str, int]]:
-    """``/proc/self/status`` fields in kB, or None off Linux / when unreadable."""
     try:
         with open("/proc/self/status", encoding = "utf-8") as handle:
             found = {}
@@ -195,9 +188,7 @@ def _proc_status_kb(fields: tuple[str, ...]) -> Optional[dict[str, int]]:
 
 
 def h3_native_host_available_bytes() -> int:
-    """Host RAM a native (sd-cli / sd-server) render can still take: available RAM, cgroup-capped. Unlike
-    ``h3_host_capacity_bytes`` nothing this process holds is added back: the render is a separate process and
-    reuses none of it."""
+    """Host RAM a native render can take; it is a separate process, so nothing this one holds is added back."""
     from utils import host_memory
 
     usable_mib = host_memory.usable_host_ram_mib()
@@ -221,8 +212,7 @@ H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
 
 
 def h3_host_capacity_bytes(outgoing_bytes: int = 0) -> int:
-    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading. ``outgoing_bytes``: see
-    ``gpu_residency.outgoing_server_host_bytes``."""
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
     import psutil
     from utils import host_memory
 
@@ -239,23 +229,34 @@ def h3_host_capacity_bytes(outgoing_bytes: int = 0) -> int:
     return capacity
 
 
-# Streamed int8 conditioner + int8 / fp8 denoiser floor, measured as non-reclaimable memory (not RSS, which counts
-# mmap'd checkpoint pages the kernel reclaims under a limit): highest MemoryMax kill on main, 34 GiB, plus ~10% margin.
+# Measured as non-reclaimable memory, not RSS, which counts mmap'd pages the kernel can reclaim.
 H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB = 40.0
 # RSS-based floor for streamed sets larger than the measured one (not re-measured).
 H3_DIFFUSERS_HOST_RAM_STREAMED_RSS_GB = 70.0
-# The 40 GB assumes every denoiser block keeps its host copy; a block that stays on the card gives its copy back.
+# A denoiser block that stays on the card gives its host copy back.
 H3_HOST_RELEASED_FLOOR_ENV = "UNSLOTH_H3_HOST_RELEASED_FLOOR"
-# Smallest host such a load was measured on (a 29.8 GiB limit).
+# Floor when the load pins only streaming blocks, measured with the copies the card kept added back.
+H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB = 34.0
+# Below this many GB given back, the released-set floor is not used.
+H3_RELEASED_SET_MIN_GB = 4.0
+# With few host copies given back, pins stop at the reserve and other blocks stream from the mapped file.
+H3_BUDGETED_PINS_GB = 29.0
+# The pin reserve H3_BUDGETED_PINS_GB assumes, above the usual one of a 32 GB PC.
+H3_BUDGETED_PINS_RESERVE_MIB = 5800
+# A clip asks for less than its load, or a load at the limit would refuse its own clips.
+H3_BUDGETED_PINS_CLIP_SLACK_GB = 1.0
+# No lower than the least free RAM a default clip was measured with (24 GB card).
+H3_RELEASED_SET_LEAST_GB = 26.0
+# "0" restores H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB as the floor.
+H3_HOST_RELEASED_SET_ENV = "UNSLOTH_H3_HOST_RELEASED_SET"
+# Smallest host that a load using the released-set floor was measured on.
 H3_RELEASED_LOAD_HOST_GB = 32.0
 # Of the card's total, before a load: driver, CUDA context, a desktop.
 H3_RELEASED_CARD_OTHER_GB = 2.0
 
 
 def h3_host_released_floor_enabled() -> bool:
-    """Also off when the blocks may not stay on the card, or keep their host copies there."""
     from .video_minimax_h3_residency import h3_dit_resident_enabled, h3_resident_unpin_enabled
-
     value = os.environ.get(H3_HOST_RELEASED_FLOOR_ENV, "").strip().lower()
     return (
         platform.system() == "Linux"
@@ -265,8 +266,83 @@ def h3_host_released_floor_enabled() -> bool:
     )
 
 
-def h3_predicted_released_gb(card_gb: float) -> float:
-    """Host copies (GB) the default clip gives back on a card of card_gb, with the int8 denoiser hosted."""
+def h3_released_set_gb() -> float:
+    """What a streamed int8 load needs before the host copies its card gives back are taken off."""
+    from utils.paths.path_utils import _is_wsl
+
+    value = os.environ.get(H3_HOST_RELEASED_SET_ENV, "").strip().lower()
+    # WSL2 is unmeasured: there card memory counts against the PC's RAM too.
+    if (
+        value in ("0", "off", "false", "no")
+        or _is_wsl()
+        or h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    ):
+        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
+
+
+def _h3_budgeted_pins_apply() -> bool:
+    from .diffusion_prequant import prequant_mmap_enabled
+
+    # Unmapped, a block that is not pinned is a private copy as well.
+    return h3_small_host() and prequant_mmap_enabled("cuda")
+
+
+def h3_budgeted_pins_spare_bytes() -> int:
+    """Pin reserve beyond the usual one when every block streams; 0 in a larger PC."""
+    from .diffusion_memory import _pin_reserve_mib
+
+    if not _h3_budgeted_pins_apply():
+        return 0
+    usual = _pin_reserve_mib(h3_host_total_bytes() >> 20)
+    return max(0, H3_BUDGETED_PINS_RESERVE_MIB - usual) << 20
+
+
+def h3_released_host_ram_gb(
+    released_gb: float,
+    clip_gb: Optional[float] = None,
+    *,
+    adapter_gb: float = 0.0,
+    budgeted_pins: bool = False,
+) -> float:
+    """``clip_gb``: frames beyond the default clip's, in RAM twice at most (the frames and the encoder's queue)."""
+    whole = H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb + adapter_gb
+    lowered = whole
+    kept = released_gb >= H3_RELEASED_SET_MIN_GB
+    if kept:
+        lowered = h3_released_set_gb() - released_gb + adapter_gb
+    # A load that keeps that much on the card never copies it, and its clips are judged by the line above alone.
+    if budgeted_pins and not (kept and clip_gb is None) and _h3_budgeted_pins_apply():
+        slack = 0.0 if clip_gb is None else H3_BUDGETED_PINS_CLIP_SLACK_GB
+        lowered = min(lowered, H3_BUDGETED_PINS_GB - slack + adapter_gb)
+    if lowered == whole:
+        return whole
+    return min(whole, max(lowered + 2 * (clip_gb or 0.0), H3_RELEASED_SET_LEAST_GB))
+
+
+def h3_small_host() -> bool:
+    return (
+        h3_host_released_floor_enabled()
+        and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    )
+
+
+def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
+    from .video_families import detect_video_family
+
+    fam = detect_video_family("MiniMaxAI/MiniMax-H3")
+    usual_w, usual_h = fam.ui_default_resolution
+    return max(0, width * height * frames - usual_w * usual_h * fam.default_num_frames) * 3 / 1e9
+
+
+def h3_streamed_card_gib() -> float:
+    return H3_8GB_TIER_GPU_GIB if h3_sink_decode_floor_enabled() else H3_12GB_TIER_GPU_GIB
+
+
+def h3_predicted_released_gb(card_gb: float) -> Optional[float]:
+    """None: the card is too small for any clip."""
+    if card_gb * 1e9 / 2**30 < h3_streamed_card_gib():
+        return None
     from .video_families import detect_video_family
     from .video_minimax_h3_residency import H3_TOP_LEVEL_GB, h3_phase_need_gb
     from .video_minimax_h3_te import H3_TE_STREAMED_GB
@@ -289,11 +365,10 @@ def estimate_h3_diffusers_host_ram_gb(
     whole_set_resident: bool = False,
     shared_render_gb: float = 0.0,
     released_gb: float = 0.0,
+    clip_gb: float = 0.0,
+    budgeted_pins: bool = False,
 ) -> float:
-    """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False.
-    ``whole_set_resident``: no offload is installed, so ``h3_whole_set_host_ram_gb`` applies at any VRAM size, plus
-    ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM.
-    ``released_gb``: denoiser host copies given back because their blocks stay on the card."""
+    """A streamed denoiser counts twice; a slab-arena pin passes ``transformer_streamed`` False."""
     if whole_set_resident:
         resident_floor = h3_whole_set_host_ram_gb()
         if resident_floor is not None:
@@ -315,7 +390,7 @@ def estimate_h3_diffusers_host_ram_gb(
         and _within_measured_streamed_set(text_encoder, transformer)
     ):
         # Both stream from reclaimable page cache, so the component sum overstates the floor.
-        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb
+        return h3_released_host_ram_gb(released_gb, clip_gb, budgeted_pins = budgeted_pins)
     if transformer_streamed:
         transformer *= 2
     total = text_encoder + transformer + H3_VAE_RESIDENT_GB + H3_DIFFUSERS_HOST_RAM_HEADROOM_GB
@@ -325,12 +400,17 @@ def estimate_h3_diffusers_host_ram_gb(
 
 
 def _within_measured_streamed_set(text_encoder_gb: float, transformer_gb: float) -> bool:
-    """Whether a streamed load is no larger than the set ``H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB`` was measured on."""
     from .video_minimax_h3_te import H3_TE_QUANT_RESIDENT_GB
     return (
         text_encoder_gb <= H3_TE_QUANT_RESIDENT_GB["int8"] + 1e-6
         and transformer_gb <= max(H3_TRANSFORMER_PREQUANT_GB.values()) + 1e-6
     )
+
+
+def h3_whole_gb(need_gb: float, free_gb: float) -> tuple[int, int]:
+    """The need always rounds above what is free."""
+    free = int(free_gb)
+    return max(round(need_gb), free + 1), free
 
 
 def h3_host_ram_shortfall(
@@ -343,9 +423,9 @@ def h3_host_ram_shortfall(
     whole_set_resident: bool = False,
     shared_render_gb: float = 0.0,
     released_gb: float = 0.0,
+    clip_gb: float = 0.0,
+    budgeted_pins: bool = False,
 ) -> Optional[str]:
-    """The refusal message when the host-RAM floor exceeds ``h3_host_capacity_bytes`` (free + already held), else
-    None."""
     required_host_gb = estimate_h3_diffusers_host_ram_gb(
         available_vram_gb,
         text_encoder_gb = text_encoder_gb,
@@ -355,12 +435,15 @@ def h3_host_ram_shortfall(
         whole_set_resident = whole_set_resident,
         shared_render_gb = shared_render_gb,
         released_gb = released_gb,
+        clip_gb = clip_gb,
+        budgeted_pins = budgeted_pins,
     )
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
+        need, free = h3_whole_gb(required_host_gb, host_capacity_gb)
         return (
-            f"MiniMax-H3 needs about {required_host_gb:.0f} GB available "
-            f"system RAM at this VRAM tier; {host_capacity_gb:.1f} GB is "
+            f"MiniMax-H3 needs about {need} GB available "
+            f"system RAM at this VRAM tier; {free} GB is "
             f"available.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
         )
     return None
@@ -373,8 +456,7 @@ H3_NATIVE_VAE_PAIR_BYTES = int(5.41 * 1024**3)
 
 
 def h3_gguf_host_room_bytes() -> Optional[int]:
-    """RAM plus swap the GGUF fit reads (``h3_native_host_budgets``) plus what this process holds, which unloading the
-    Diffusers build hands back; None when RAM is unreadable."""
+    """RAM plus swap, plus what this process holds (unloading the Diffusers build frees it); None if RAM unreadable."""
     ram, swap = h3_native_host_budgets()
     if ram is None:
         return None
@@ -385,17 +467,32 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
+def _h3_gguf_fits_a_gpu() -> bool:
+    """Auto renders from a GPU that holds the whole default GGUF pair, and needs no RAM for it."""
+    try:
+        from utils.hardware import get_visible_gpu_utilization
+
+        devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+        need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + H3_NATIVE_VAE_PAIR_BYTES
+        return any(float(d.get("vram_total_gb") or 0) * 1024**3 >= need for d in devices)
+    except Exception:  # noqa: BLE001 - unreadable: judge by RAM alone
+        return False
+
+
 def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
     try:
         import torch
 
+        from .host_pinning import device_integrated_status
         from .sd_cpp_args import _runs_on_apple_metal, gpu_offload_maps_weights, metal_maps_weights
         from .sd_cpp_engine import find_sd_cpp_binary
 
         if _runs_on_apple_metal():
             enough = room_bytes is None or room_bytes >= H3_NATIVE_METAL_MIN_RAM_BYTES
             return enough and metal_maps_weights(find_sd_cpp_binary(), to_install = True)
-        if not (torch.version.cuda and torch.cuda.is_available()):
+        if not torch.cuda.is_available():
+            return False
+        if not torch.version.cuda and device_integrated_status() is not False:
             return False
         return gpu_offload_maps_weights(find_sd_cpp_binary(), to_install = True)
     except Exception:  # noqa: BLE001 - unsure keeps the RAM-only advice
@@ -406,7 +503,7 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     vae_overhead = H3_NATIVE_VAE_PAIR_BYTES + H3_NATIVE_HOST_OVERHEAD_BYTES
     auto_need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + vae_overhead
     q2_need = sum(H3_NATIVE_Q2_PAIR_BYTES) + vae_overhead
-    if room_bytes is None or auto_need <= room_bytes:
+    if room_bytes is None or auto_need <= room_bytes or _h3_gguf_fits_a_gpu():
         return " Load the GGUF artifact instead."
     if room_bytes >= H3_NATIVE_HOST_OVERHEAD_BYTES and (
         _h3_gguf_maps_from_disk(room_bytes) if maps_from_disk is None else maps_from_disk
@@ -425,14 +522,18 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     )
 
 
-# Kill switch for the pre-download refusal below; "0" restores the load-then-refuse-every-render behaviour.
+def h3_or_gguf_advice(outgoing_bytes: int = 0) -> str:
+    room = h3_gguf_host_room_bytes()
+    advice = h3_gguf_host_advice(None if room is None else room + outgoing_bytes)
+    return advice.replace(" Load the GGUF", " Or load the GGUF", 1)
+
+
+# "0" skips the pre-download refusal, so the load succeeds and every render is refused.
 H3_PRELOAD_HOST_RAM_ENV = "UNSLOTH_H3_PRELOAD_HOST_RAM_CHECK"
 
 
 def h3_diffusers_min_host_ram_gb() -> float:
-    """The smallest floor ``h3_host_ram_shortfall`` can apply to any H3 Diffusers load: every resident size the load
-    can record (hosted pre-quantized or bf16 denoiser, quantized or bf16 encoder), streamed or not. The floor never
-    reads the resolution, so no render on a host below it can pass."""
+    """Smallest floor of any load, hosted pre-quantized or bf16; the floor never reads the resolution."""
     from .video_minimax_h3_te import H3_TE_QUANT_RESIDENT_GB
 
     encoders = (*H3_TE_QUANT_RESIDENT_GB.values(), H3_TEXT_ENCODER_BF16_GB)
@@ -452,9 +553,13 @@ def h3_diffusers_min_host_ram_gb() -> float:
     )
 
 
+def h3_shared_memory_host_floor_gb() -> float:
+    """Windows keeps the offload floor, see _h3_unified_pool_holds_whole_set."""
+    whole_set = None if platform.system() == "Windows" else h3_whole_set_host_ram_gb()
+    return h3_diffusers_min_host_ram_gb() if whole_set is None else whole_set
+
+
 def h3_host_total_bytes() -> int:
-    """Physical RAM, capped at the enforcing cgroup limit: no reading of ``h3_host_capacity_bytes`` can exceed it on
-    Linux."""
     import psutil
     from utils import host_memory
 
@@ -469,18 +574,11 @@ def h3_diffusers_preload_host_shortfall(
     env: Optional[dict] = None,
     *,
     whole_set_resident: bool = False,
-    released_gb: float = 0.0,
+    released_gb: Optional[float] = None,
+    adapter_gb: float = 0.0,
     outgoing_bytes: int = 0,
 ) -> Optional[str]:
-    """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
-
-    Before the download and load, so a host that cannot render H3 at any size is not made to pull ~58 GB first. Uses
-    the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
-    both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
-    can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
-    on the GPU, so only that placement's floor applies. ``released_gb`` lowers the floor, but then only free RAM counts:
-    a host this small is killed when other programs hold the rest. ``outgoing_bytes``: what the load unloads first gives
-    back (``gpu_residency.outgoing_server_host_bytes``)."""
+    """released_gb lowers the floor, but then only free RAM counts: so small a host is killed if others hold the rest."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -498,23 +596,27 @@ def h3_diffusers_preload_host_shortfall(
         return None
     if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
         return None
-    if released_gb > 0 and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, floor_gb - released_gb):
-        if capacity_gb + 0.5 >= floor_gb - released_gb:
+    need_gb = floor_gb
+    if released_gb is not None:
+        need_gb = h3_released_host_ram_gb(released_gb, adapter_gb = adapter_gb, budgeted_pins = True)
+    if need_gb < floor_gb and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
+        if capacity_gb + 0.5 >= need_gb:
             return None
         state, advice = "is free", "Close other programs or unload other models and load it again."
         if outgoing_bytes:
             from .gpu_arbiter import VIDEO, residents
 
-            # No tolerance until the other models are gone: the check after the unload must not refuse what passed here.
+            # No tolerance while other models are loaded: the check after the unload must not refuse what passed.
             slack_gb = 0.0 if {*residents()} - {VIDEO} else 0.5
             capacity_gb = min(total_gb, h3_host_capacity_bytes(outgoing_bytes) / 1_000_000_000)
-            if capacity_gb + slack_gb >= floor_gb - released_gb:
+            if capacity_gb + slack_gb >= need_gb:
                 return None
             state = "would be free once Studio unloads the model it has loaded"
             advice = "Close other programs and load it again."
+        need, free = h3_whole_gb(need_gb, capacity_gb)
         return (
-            f"MiniMax-H3 needs about {floor_gb - released_gb:.0f} GB of free system RAM on this GPU; "
-            f"{capacity_gb:.1f} GB of {total_gb:.1f} GB {state}, so it was not downloaded or loaded. {advice}"
+            f"MiniMax-H3 needs about {need} GB of free system RAM on this GPU; {free} GB of {total_gb:.0f} GB {state}, "
+            f"so it was not downloaded or loaded. {advice}{h3_or_gguf_advice(outgoing_bytes)}"
         )
     why = (
         "its text encoder and denoiser weights stay in host RAM between steps"
@@ -528,21 +630,20 @@ def h3_diffusers_preload_host_shortfall(
     )
 
 
-# Extra picker tiers gated by kill switches: VRAM by UNSLOTH_H3_TE_STREAM (else catalog 30), RAM by UNSLOTH_DIFFUSION_PIN_ARENA (else catalog 80).
 H3_DIFFUSERS_FIT_TIERS_ENV = "UNSLOTH_H3_DIFFUSERS_WIDE_TIERS"
 H3_DIFFUSERS_CATALOG_TIER_GPU_GIB = 30.0
 H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
-# Measured with 11.6 GiB free on 12 GB NVIDIA cards; Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
+# Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
 H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 H3_12GB_TIER_GPU_GIB = 11.5
-# 8 and 10 GB cards under the same rules: they render only with the streamed decode's price.
+# 8 and 10 GB cards render only with the streamed decode's price.
 H3_8GB_TIER_GPU_GIB = 7.5
-# "0": the request check charges every decode as a whole clip on the card, and the 8 GB row goes with it.
+# "0" charges every decode as a whole clip on the card and drops the 8 GB row.
 H3_SINK_DECODE_FLOOR_ENV = "UNSLOTH_H3_SINK_DECODE_FLOOR"
 
 
 def h3_sink_decode_floor_enabled() -> bool:
-    """Linux only: on Windows and WSL2 card memory also counts against the PC's RAM, and long clips ran out of it."""
+    """On Windows and WSL2, card memory also counts against the PC's RAM."""
     value = os.environ.get(H3_SINK_DECODE_FLOOR_ENV, "").strip().lower()
     if value in ("0", "off", "false", "no") or platform.system() != "Linux":
         return False
@@ -595,12 +696,11 @@ def _h3_streamed_host_floor_gib(
         transformer_streamed = not single_host_copy,
         text_encoder_streamed = text_encoder_streamed,
     )
-    # The picker reads available RAM in GiB; round up to the next whole GiB.
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
 def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:
-    """Extra H3 Diffusers picker tiers; [] when UNSLOTH_H3_DIFFUSERS_WIDE_TIERS=0; must stay torch-free since /api/system polls it."""
+    """Must stay torch-free: /api/system polls it."""
     import os
 
     flag = os.environ.get(H3_DIFFUSERS_FIT_TIERS_ENV, "1").strip().lower()
@@ -625,9 +725,7 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
     if nvidia and te_streamed and single_copy and h3_12gb_tier_applies(laptop):
         tiers.append(
             {
-                "gpu_gb": H3_8GB_TIER_GPU_GIB
-                if h3_sink_decode_floor_enabled()
-                else H3_12GB_TIER_GPU_GIB,
+                "gpu_gb": h3_streamed_card_gib(),
                 "system_ram_gb": ram_gib,
                 "requires_quantised_streaming": True,
             }
@@ -640,6 +738,16 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
     ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
+        if not laptop and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
+            # 16 GB cards report 15.5 to 16.0 GiB.
+            smaller = h3_12gb_tier_applies() and _h3_budgeted_pins_apply()
+            tiers.append(
+                {
+                    "gpu_gb": h3_streamed_card_gib() if smaller else 15.4,
+                    "system_ram_gb": 27.0,
+                    "requires_quantised_streaming": True,
+                }
+            )
     return tiers
 
 
@@ -659,10 +767,9 @@ def _module_bytes(module: Any) -> int:
 
 
 def trim_h3_video_vae(vae: Any, *, workflow: str) -> dict[str, int]:
-    """Pre-cast VAE weights to float16 so autocast keeps no float32 twin; drop encoder for t2va only; never raises, so renames cost the saving, not the render."""
+    """Pre-casts to float16 so autocast keeps no float32 twin."""
     import torch
 
-    # Lookups are getattr with defaults, so a None vae or moved attributes both report zero.
     report = {"encoder_freed": 0, "decoder_freed": 0}
 
     if workflow == "t2va":
@@ -694,21 +801,17 @@ def trim_h3_video_vae(vae: Any, *, workflow: str) -> dict[str, int]:
     return report
 
 
-# MiniMax-H3's upstream canvas rule, shared by both engines.
 H3_CANVAS_SHORT_EDGE = 768
 H3_CANVAS_MAX_PIXELS = 768 * 1344
 H3_CANVAS_MULTIPLE = 32
-# Trained aspect-ratio range.
 H3_MIN_ASPECT_RATIO = 1 / 4
 H3_MAX_ASPECT_RATIO = 4
 
-# Upstream stretches the first frame and center cover-crops the last.
 H3_ANCHOR_FIRST = "first"
 H3_ANCHOR_LAST = "last"
 
 
 def h3_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[int, int]:
-    """Canvas for an aspect ratio; ValueError outside the trained 1:4 to 4:1 range."""
     if aspect_width <= 0 or aspect_height <= 0:
         raise ValueError(
             f"The source image has no usable aspect ratio ({aspect_width}x{aspect_height})."
@@ -733,7 +836,6 @@ def h3_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[int
 
 
 def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
-    """Fit a keyframe using MiniMax-H3's asymmetric first/last-frame rules."""
     from PIL import Image
 
     target = (max(1, int(width)), max(1, int(height)))
@@ -741,7 +843,6 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         return image.resize(target, Image.LANCZOS)
     if anchor != H3_ANCHOR_LAST:
         raise ValueError(f"Unknown keyframe anchor {anchor!r}.")
-    # The reference's centre crop: a whole-pixel margin, the same on both sides, then LANCZOS.
     source_w, source_h = image.size
     old_aspect, new_aspect = source_w / source_h, target[0] / target[1]
     left = top = 0
@@ -749,7 +850,7 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
-    # Margins that meet would crop to nothing (resized to black): keep the central pair.
+    # Margins that meet would crop to nothing.
     if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
         "UNSLOTH_H3_NONEMPTY_CROP", "1"
     ) != "0":
@@ -759,7 +860,6 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
     return image.crop((left, top, source_w - left, source_h - top)).resize(target, Image.LANCZOS)
 
 
-# Ref2VA uses a separate transformer partition selected at load time.
 H3_TASK_KEYFRAMES = "fl2va"
 H3_TASK_REFERENCES = "ref2va"
 
@@ -767,18 +867,16 @@ H3_MAX_REF_IMAGES = 9
 H3_MAX_REF_VIDEOS = 3
 H3_MAX_REF_AUDIOS = 3
 H3_MAX_REFERENCES = 12
-# A reference video's trained window, in seconds.
 H3_REF_VIDEO_MIN_SECONDS = 2.0
 H3_REF_VIDEO_MAX_SECONDS = 15.0
 # Containers report the longest track, so allow this slack and hold the last frame.
 H3_REF_TRIM_COVERAGE_SLACK_SECONDS = 0.5
 H3_FPS = 24
 
-# "match" uses the generation area. Diffusers-only "max" uses a 2048px short edge.
+# "match" uses the generation area; "max", Diffusers-only, a 2048px short edge.
 H3_REF_SIZE_MATCH = "match"
 H3_REF_SIZE_MAX = "max"
 H3_REF_IMAGE_SHORT_EDGE = 2048
-# H3 downscales references immediately, so this path can accept larger bounded sources
 H3_REF_IMAGE_SOURCE_MAX_SIDE = 8192
 H3_REF_IMAGE_SOURCE_MAX_PIXELS = 32_000_000
 
@@ -786,7 +884,6 @@ H3_REF_IMAGE_SOURCE_MAX_PIXELS = 32_000_000
 def validate_h3_reference_trim(
     start_seconds: Optional[float], end_seconds: Optional[float]
 ) -> Optional[tuple[float, float]]:
-    """Validate an explicit reference-media interval, or return None for the whole source."""
     if start_seconds is None and end_seconds is None:
         return None
     if start_seconds is None or end_seconds is None:
@@ -804,13 +901,12 @@ def validate_h3_reference_trim(
 
 
 def h3_transformer_task(filename: str) -> str:
-    """Which H3 task a picked GGUF denoiser serves, from its published name."""
     name = Path(filename).name.lower()
     return H3_TASK_REFERENCES if name.startswith("minimax_h3_ref2va") else H3_TASK_KEYFRAMES
 
 
 def h3_denoiser_component(task: Optional[str]) -> str:
-    """Denoiser subfolder for a task: transformer_ref for references, else transformer; a wrong one pulls the dense 66.28 GB partition."""
+    """A wrong subfolder pulls the dense 66.28 GB partition."""
     return (
         "transformer_ref" if (task or "").strip().lower() == H3_TASK_REFERENCES else "transformer"
     )
@@ -824,7 +920,6 @@ def fit_h3_reference_image(
     policy: str,
     guard_aspect: bool = False,
 ) -> Any:
-    """Scale a reference to its policy limit without changing its aspect ratio or upscaling."""
     from PIL import Image
 
     source_w, source_h = image.size
@@ -838,7 +933,7 @@ def fit_h3_reference_image(
         H3_CANVAS_MULTIPLE, round(v * scale / H3_CANVAS_MULTIPLE) * H3_CANVAS_MULTIPLE
     )
     fitted_w, fitted_h = snap(source_w), snap(source_h)
-    # Diffusers checks the fitted image before its resize hook; independent grid rounding can break the 4:1 limit.
+    # Grid rounding can break the 4:1 limit, which Diffusers checks before its resize hook.
     if (
         guard_aspect
         and max(source_w, source_h) <= H3_MAX_ASPECT_RATIO * min(source_w, source_h)
@@ -881,8 +976,7 @@ def _h3_sized_reference_setup_class(base: type) -> type:
         def _normalize_video_condition(
             self, frames: Any, fps: float, num_frames: int, *canvas: Any
         ) -> Any:
-            # Studio fitted these frames (never upscaled, each axis on the 32 grid) and put them on 24 fps already;
-            # the stock step would rescale them to the full canvas, upscaling a small reference.
+            # The stock step would rescale fitted frames to the full canvas, upscaling a small reference.
             multiple, target_fps = canvas[0], canvas[-1]
             if id(frames) in self.__dict__.get("_studio_own_frames", ()) and fps == target_fps:
                 import numpy as np
@@ -905,14 +999,6 @@ def _h3_sized_reference_setup_class(base: type) -> type:
 
 
 def keep_h3_reference_image_sizes(pipe: Any) -> int:
-    """Make the Ref2VA setup step take references as Studio prepared them.
-
-    Diffusers rescales every image reference (upscaling too) to ``reference_image_short_edge``
-    (2048), puts every reference video on the full canvas (upscaling a small one) and cuts every
-    soundtrack to the generated length. One config value cannot fit references of different sizes,
-    so the step is swapped for a subclass that skips the rescales and the cut. Idempotent; returns
-    how many steps are switched.
-    """
     try:
         from diffusers.modular_pipelines.minimax_h3.before_encoder import (
             MiniMaxH3Ref2VASetupStep,
@@ -936,8 +1022,8 @@ def keep_h3_reference_image_sizes(pipe: Any) -> int:
 
 
 def h3_reference_video_canvas(source_w: float, source_h: float) -> tuple[int, int]:
-    """768 short edge, 768x1344 cap; per-axis Python round (halves to even) can overshoot it."""
-    h3_canvas_for_aspect(source_w, source_h)  # the 1:4 to 4:1 refusal
+    """Per-axis rounding (halves to even) can overshoot the 768x1344 cap."""
+    h3_canvas_for_aspect(source_w, source_h)
     ratio = source_w / source_h
     if ratio >= 1.0:
         width, height = H3_CANVAS_SHORT_EDGE * ratio, H3_CANVAS_SHORT_EDGE
@@ -953,7 +1039,6 @@ def h3_reference_video_canvas(source_w: float, source_h: float) -> tuple[int, in
 
 
 def h3_reference_frame_size(source_w: float, source_h: float) -> tuple[int, int]:
-    """Resolve a reference-video frame size without upscaling."""
     width, height = h3_reference_video_canvas(source_w, source_h)
     if source_w * source_h < width * height:
         snap = lambda v: max(  # noqa: E731
@@ -963,18 +1048,18 @@ def h3_reference_frame_size(source_w: float, source_h: float) -> tuple[int, int]
     return width, height
 
 
-# Decoded as 8-bit RGB directly; every other pixel format goes through float RGB, as the reference decode does.
+# Every pixel format not listed goes through float RGB, as the reference decode does.
 _H3_RGB24_FORMATS = ("yuvj420p", "yuvj422p", "yuvj444p", "rgb24", "rgba", "pal8")
 
 
 def h3_float_rgb_to_uint8(pixels: Any) -> Any:
-    """Float RGB in [0, 1] to uint8 truncated, as the reference's LANCZOS helper quantises (``astype(uint8)``)."""
+    """Truncated, not rounded, as the reference's LANCZOS helper quantises."""
     import numpy as np
     return np.clip(255.0 * pixels, 0, 255).astype(np.uint8)
 
 
 def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
-    """YUV: float RGB (gbrpf32le), smear-padded to 32 px, cropped so swscale padding stays out."""
+    """YUV is smear-padded to 32 px, then cropped so swscale padding stays out."""
     import numpy as np
     from PIL import Image
 
@@ -1034,13 +1119,10 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
 
 
 def h3_rotation_quarter_turns(rotation: Any) -> int:
-    """Counter-clockwise quarter turns for a frame's display rotation in degrees, read the reference way."""
     return int(round(rotation // 90)) % 4 if rotation else 0
 
 
 def rotate_h3_video_frame(image: Any, rotation: Any) -> Any:
-    """Turn a decoded frame upright by its display rotation (``VideoFrame.rotation``, counter-clockwise), whole
-    quarter turns only, as the reference decode does with ``np.rot90``."""
     from PIL import Image
 
     turns = h3_rotation_quarter_turns(rotation)
@@ -1049,15 +1131,12 @@ def rotate_h3_video_frame(image: Any, rotation: Any) -> Any:
     return image.transpose((Image.ROTATE_90, Image.ROTATE_180, Image.ROTATE_270)[turns - 1])
 
 
-# What the audio VAE takes: 32 kHz stereo, a whole number of 800-sample latent frames.
 H3_AUDIO_SAMPLE_RATE = 32_000
 H3_AUDIO_HOP = 800
 H3_AUDIO_CHANNELS = 2
 
 
-# The dense kernel is [new, 1, 2 * width + orig] after reducing the rates by their gcd. Common rates stay tiny
-# (44.1 kHz -> 32 kHz is 147k elements), but a rate sharing almost nothing with 32 kHz (44,099 Hz) needs
-# 1.4G elements per intermediate. Past this size only the taps inside the filter window are built.
+# Above this dense-kernel size only windowed taps are built.
 _H3_RESAMPLE_DENSE_MAX_ELEMENTS = 1 << 22
 _H3_RESAMPLE_TAPS_CHUNK = 1 << 16
 
@@ -1065,9 +1144,7 @@ _H3_RESAMPLE_TAPS_CHUNK = 1 << 16
 def _resample_h3_audio_taps(
     waveform: Any, orig: int, new: int, base_freq: float, width: int, lowpass_filter_width: int
 ) -> Any:
-    """Same filter as the dense path in ``resample_h3_audio``, evaluated only on the ``2 * width + 1`` taps around
-    each output sample. Every other tap is clamped to the window edge, where the dense kernel is below 1e-20, so
-    the result matches the dense path to float rounding while memory scales with the output length."""
+    """Taps outside the window are below 1e-20, so output matches the dense path to float rounding."""
     import numpy as np
     import torch
     import torch.nn.functional as F
@@ -1082,11 +1159,8 @@ def _resample_h3_audio_taps(
     for begin in range(0, target_length, _H3_RESAMPLE_TAPS_CHUNK):
         n = torch.arange(begin, min(begin + _H3_RESAMPLE_TAPS_CHUNK, target_length), device = device)
         frame, phase = n // new, n % new
-        # first padded input index the filter can reach for this output sample
         start = (phase * orig) // new
-        offset = (
-            start[:, None] + taps[None]
-        ) - width  # tap position relative to the frame, as in the dense ``idx``
+        offset = (start[:, None] + taps[None]) - width
         t = (-phase.to(dtype) / new)[:, None] + offset.to(dtype) / orig
         t = (t * base_freq).clamp_(-lowpass_filter_width, lowpass_filter_width)
         window = torch.cos(t * math.pi / lowpass_filter_width / 2) ** 2
@@ -1099,8 +1173,7 @@ def _resample_h3_audio_taps(
 
 
 def resample_h3_audio(waveform: Any, orig_freq: int, new_freq: int) -> Any:
-    """Bandlimited sinc resampling along the last axis: torchaudio's default kernel (hann window, width 6, rolloff
-    0.99), computed in the waveform's dtype like ``torchaudio.functional.resample``, without needing torchaudio."""
+    """torchaudio's default kernel (hann window, width 6, rolloff 0.99), without needing torchaudio."""
     import numpy as np
     import torch
     import torch.nn.functional as F
@@ -1134,8 +1207,7 @@ def resample_h3_audio(waveform: Any, orig_freq: int, new_freq: int) -> Any:
 
 
 def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, int]:
-    """``(samples, channels)`` waveform as the audio VAE reads it: 32 kHz, centre cropped to whole 800-sample latent
-    frames, two channels (mono duplicated). Shared so both engines get the same samples."""
+    """Shared so both engines get the same samples."""
     import numpy as np
     import torch
 
@@ -1155,7 +1227,6 @@ def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, in
         pad = channels[-1:].expand(H3_AUDIO_CHANNELS - channels.shape[0], -1)
         channels = torch.cat([channels, pad])
     stereo = np.ascontiguousarray(channels.numpy().T, dtype = np.float32)
-    # "0": hand non-finite reference audio samples to the engine instead of refusing them.
     if (
         os.environ.get("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "1") != "0"
         and not np.isfinite(stereo).all()
@@ -1167,13 +1238,11 @@ def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, in
 
 
 def h3_output_audio_samples(sample_rate: int, fps: int, frames: int) -> int:
-    """Soundtrack length that covers ``frames`` at ``fps``: ``ceil(sample_rate / fps * frames)``, exactly."""
     return -(-int(sample_rate) * int(frames) // int(fps))
 
 
 def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
-    """Soundtrack as the reference saves it: divided by ``max(1, 5 * std)`` so loud tracks do not clip, then cut to end
-    with the last frame."""
+    """Divided by max(1, 5 * std), as the reference saves it, so loud tracks do not clip."""
     import torch
 
     std = torch.std(audio.float()) * 5.0
@@ -1203,6 +1272,7 @@ def _check_reference_start() -> None:
         check()
 
 
+@frame_threads_first
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1211,20 +1281,12 @@ def decode_h3_reference_video(
     decode_audio: bool = True,
     frame_limit: Optional[int] = None,
 ) -> tuple[list, Optional[Any], Optional[int]]:
-    """Decode one uploaded video to 24 fps frames plus its soundtrack, if it carries one.
-
-    Returns ``(frames, waveform, sample_rate)``. Both engines receive pictures sampled on
-    MiniMax-H3's 24 fps clock using presentation timestamps, with the declared frame rate
-    as a fallback for clips without usable timestamps. The waveform is float32
-    ``(samples, channels)`` at the container's own rate; both engines resample it themselves.
-    ``decode_audio=False`` avoids touching an embedded track that a replacement will supersede.
-    ``frame_limit`` caps fitted pictures on the timestamp path; duration and audio cover the whole selection.
-    """
+    """frame_limit applies on the timestamp path; duration and audio cover the whole selection."""
     import av
     import numpy as np
 
     trim = validate_h3_reference_trim(trim_start_seconds, trim_end_seconds)
-    # "0": fit every frame of the selection, not only the prefix of frame_limit pictures the model consumes.
+    # "0" fits every frame of the selection, not the frame_limit prefix the model consumes.
     if os.environ.get("UNSLOTH_H3_REF_FIT_PREFIX", "1") == "0":
         frame_limit = None
     try:
@@ -1251,7 +1313,6 @@ def decode_h3_reference_video(
     if frame_limit is not None:
         expected_frames = min(expected_frames, frame_limit)
     if trim is not None and len(frames) < expected_frames:
-        # Hold the last frame across a shortfall within the slack; a larger gap is a real error.
         if len(frames) + math.ceil(H3_REF_TRIM_COVERAGE_SLACK_SECONDS * H3_FPS) < expected_frames:
             raise ValueError("That reference video did not cover the selected range.")
         frames.extend([frames[-1]] * (expected_frames - len(frames)))
@@ -1293,7 +1354,6 @@ def _frame_timestamp_seconds(frame: Any) -> Optional[float]:
 
 
 def _seek_media(container: Any, stream: Any, absolute_seconds: float, *, label: str) -> bool:
-    """Seek backward near an absolute stream timestamp when its time base permits it."""
     time_base = getattr(stream, "time_base", None)
     if time_base is None:
         return False
@@ -1336,7 +1396,6 @@ def _h3_video_track(container: Any) -> int:
 
 
 def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Optional[float]]:
-    """Preserve the existing whole-file rate-based behavior and its 15-second refusal."""
     with _open_reference_media(av, blob) as container:
         if not container.streams.video:
             raise ValueError("That reference file carries no video track.")
@@ -1351,7 +1410,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if decoded_count > max_source_frames:
@@ -1378,7 +1437,6 @@ def _decode_h3_video_by_timestamp(
     trim: Optional[tuple[float, float]],
     frame_limit: Optional[int] = None,
 ) -> tuple[list, Optional[float], float]:
-    """Select pictures on the media timeline and return the selected duration."""
     try:
         return _read_h3_video_timestamps(blob, av, trim, frame_limit, seek_lead = 0.0)
     except _H3LateVideoSeek:
@@ -1441,13 +1499,11 @@ def _read_h3_video_timestamps(
         if seek_lead is not None and timeline_start is not None and start > 0:
             target = timeline_start + max(0.0, start - seek_lead)
             did_seek = _seek_media(container, stream, target, label = "video")
-            # "0": keep a seek landing past the trim start, not retry with a longer lead, then from the top.
             check_seek = did_seek and os.environ.get("UNSLOTH_H3_RETRY_LATE_SEEK", "1") != "0"
 
         frames = []
         fitted_size = None
         candidate = None
-        # "0": build a fresh 32 px pad / RGB filter graph for every frame instead of reusing one per format.
         alignment = {} if os.environ.get("UNSLOTH_H3_REUSE_PAD_GRAPH", "1") != "0" else None
         last_relative = None
         last_duration = None
@@ -1475,7 +1531,7 @@ def _read_h3_video_timestamps(
             )
             frames.extend([image] * (wanted - len(frames)))
 
-        for decoded_count, frame in enumerate(container.decode(video = track), 1):
+        for decoded_count, frame in enumerate(decoded_frames(container, stream), 1):
             _check_reference_start()
             if whole_clip and decoded_count > max_source_frames:
                 raise _H3MediaTimestampsUnavailable
@@ -1483,7 +1539,6 @@ def _read_h3_video_timestamps(
             if timestamp is None:
                 raise _H3MediaTimestampsUnavailable
             if timeline_start is None:
-                # Without a declared start or seek, the first frame is the timeline origin.
                 timeline_start = timestamp
             relative = timestamp - timeline_start
             if check_seek and candidate is None and relative > start + 1e-6:
@@ -1494,7 +1549,7 @@ def _read_h3_video_timestamps(
                 raise _H3MediaTimestampsUnavailable
             time_base = getattr(frame, "time_base", None)
             if candidate is not None:
-                # Matroska/WebM store 1/24 s as 42 ms: half a tick of slack, only on nominal source frames.
+                # Matroska/WebM store 1/24 s as 42 ms: allow half a tick, only on nominal source frames.
                 tolerance = 0.0
                 if time_base and (correct_rounding or (whole_clip and source_fps == H3_FPS)):
                     slot = round((relative - start) * H3_FPS)
@@ -1539,7 +1594,6 @@ def _read_h3_video_timestamps(
 def _decode_h3_video_trim_by_ordinal(
     blob: bytes, av: Any, trim: tuple[float, float]
 ) -> tuple[list, Optional[float]]:
-    """Fallback for streams whose decoded frames carry no presentation timestamps."""
     with _open_reference_media(av, blob) as container:
         if not container.streams.video:
             raise ValueError("That reference file carries no video track.")
@@ -1548,11 +1602,9 @@ def _decode_h3_video_trim_by_ordinal(
         source_fps = float(stream.average_rate or stream.guessed_rate or H3_FPS)
         if source_fps <= 0:
             source_fps = float(H3_FPS)
-        # Start floors, exclusive end ceils: ceiling both skips the frame straddling a fractional start.
         start_source_frame = math.floor(trim[0] * source_fps + 1e-6)
         end_source_frame = math.ceil(trim[1] * source_fps - 1e-6)
         target_count = int(round((trim[1] - trim[0]) * H3_FPS))
-        # "0": step 24 fps slots from the floored start frame, dropping the trim start's fractional source phase.
         keep_phase = os.environ.get("UNSLOTH_H3_ORDINAL_TRIM_PHASE", "1") != "0"
 
         def _source_frame(slot: int) -> int:
@@ -1565,7 +1617,7 @@ def _decode_h3_video_trim_by_ordinal(
         decoded_count = 0
         next_target = 0
         fitted_size = None
-        for source_index, frame in enumerate(container.decode(video = track)):
+        for source_index, frame in enumerate(decoded_frames(container, stream)):
             _check_reference_start()
             decoded_count = source_index + 1
             if source_index < start_source_frame:
@@ -1592,7 +1644,6 @@ def decode_h3_reference_audio(
     trim_start_seconds: Optional[float] = None,
     trim_end_seconds: Optional[float] = None,
 ) -> tuple[Any, int]:
-    """Decode one uploaded audio file to a float32 ``(samples, channels)`` waveform + its rate."""
     import av
     import numpy as np
 
@@ -1611,7 +1662,6 @@ def decode_h3_reference_audio(
 
 
 def _h3_downmix_reference(samples: Any, layout: Any) -> Any:
-    """Fold labelled surround into stereo while the container still identifies each speaker."""
     if layout.name not in ("3.0", "5.0", "5.0(side)", "5.1", "5.1(side)", "7.0", "7.1"):
         return samples
     if os.environ.get("UNSLOTH_H3_SURROUND_DOWNMIX", "1") == "0":
@@ -1620,7 +1670,7 @@ def _h3_downmix_reference(samples: Any, layout: Any) -> Any:
     # swresample's stereo fold at rematrix_maxval=1 (no LFE): headroom for the native PCM16 WAV.
     index = {channel.name: i for i, channel in enumerate(layout.channels)}
     weight = math.sqrt(0.5)
-    stereo = samples[:, :2].copy()  # FL, FR in all of the layouts above
+    stereo = samples[:, :2].copy()
     stereo += samples[:, index["FC"], None] * weight
     scale = 1 + weight
     for left, right in (("BL", "BR"), ("SL", "SR")):
@@ -1641,7 +1691,6 @@ def _decode_audio_stream(
     timeline_start_seconds: Optional[float] = None,
     untrimmed_duration_seconds: Optional[float] = None,
 ) -> tuple[Optional[Any], Optional[int]]:
-    """Decode the default audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
     import av
 
     from core.inference.audio_inputs import default_audio_stream
@@ -1764,7 +1813,6 @@ def _decode_audio_stream(
     if not stopped:
         for resampled in resampler.resample(None):
             _take(resampled)
-    # Short soundtracks are kept, not refused, as in the timestamp path above.
     if not chunks:
         return None, None
     samples = np.concatenate(chunks, axis = 0).astype("float32")
@@ -1781,7 +1829,6 @@ def _decode_audio_trim_by_timestamp(
     *,
     timeline_start_seconds: Optional[float],
 ) -> tuple[Any, int]:
-    """Place decoded samples on the requested media timeline and stop at the endpoint."""
     start, end = trim
     origin = timeline_start_seconds
     if origin is None:
@@ -1809,7 +1856,6 @@ def _decode_audio_trim_by_timestamp(
             origin = timestamp
         block = resampled.to_ndarray().reshape(-1, channels)
         block_start = int(round((timestamp - origin - start) * sample_rate))
-        # Two source timestamps can round in opposite directions by half a tick each.
         if next_sample is not None and abs(block_start - next_sample) <= timestamp_tolerance:
             block_start = next_sample
         if block_start >= target_count:
@@ -1844,7 +1890,6 @@ def _decode_audio_trim_by_timestamp(
 
 
 def write_h3_reference_wav(path: Path, waveform: Any, sample_rate: int) -> None:
-    """Write a reference waveform as the 16-bit PCM WAV sd-cli's --ref-audio loader reads."""
     import wave
 
     import numpy as np
@@ -1861,12 +1906,9 @@ def write_h3_reference_wav(path: Path, waveform: Any, sample_rate: int) -> None:
 
 @dataclass(frozen = True)
 class MiniMaxH3References:
-    """Decoded references in model order: canvas-sized images in <Picture i> order, then videos, then standalone audio."""
-
     images: tuple = ()
     # (frames, waveform, sample_rate) per <Video k>; waveform is None when silent.
     videos: tuple = ()
-    # (waveform, sample_rate) per standalone reference, in <Audio j> order.
     audios: tuple = ()
 
     def __bool__(self) -> bool:
@@ -1878,8 +1920,6 @@ class MiniMaxH3References:
 
 @dataclass(frozen = True)
 class DecodedReferenceAudios:
-    """Untrimmed ``decode_h3_reference_audio`` results for ``sources``, reused only for those exact inputs."""
-
     sources: tuple = ()
     decoded: tuple = ()
 
@@ -1889,8 +1929,6 @@ class DecodedReferenceAudios:
 
 @dataclass(frozen = True)
 class DecodedReferenceImages:
-    """One RGB image and its pre-EXIF dimensions per input slot."""
-
     entries: tuple = ()
 
     def pool(self) -> list:
@@ -1920,23 +1958,20 @@ def take_decoded_image(
 
 @dataclass(frozen = True)
 class MiniMaxH3StagedReferences:
-    """``MiniMaxH3References`` written to disk the way sd-cli reads them back."""
-
     images: tuple[str, ...] = ()
     # frame DIRECTORIES: sd-cli reads a reference video as images sorted lexicographically
     videos: tuple[str, ...] = ()
     video_audios: tuple[str, ...] = ()
     audios: tuple[str, ...] = ()
-    # The 0-based ``videos`` index of each ``video_audios`` entry; () when they pair by position (a leading run).
+    # 0-based index into videos of each video_audios entry; () means paired by position.
     video_audio_indices: tuple[int, ...] = ()
 
 
-# Pillow's zlib encoder releases the GIL, so a few threads write a reference video's PNGs in parallel.
+# Pillow's zlib encoder releases the GIL.
 H3_REF_FRAME_WRITERS = 4
 
 
 def _write_h3_reference_frames(directory: Path, frames: Any) -> None:
-    """Write ``frames`` as 00000.png onward, encoding a repeated frame object (24 fps fill) once."""
     import io
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1966,7 +2001,7 @@ def _write_h3_reference_frames(directory: Path, frames: Any) -> None:
     try:
         futures = [pool.submit(write, slot) for slot in work]
         for future in futures:
-            future.result()  # first failure in frame order, as the sequential loop raised
+            future.result()
     finally:
         pool.shutdown(wait = True, cancel_futures = True)
 
@@ -1977,12 +2012,10 @@ def stage_h3_references(
     *,
     explicit_pairing: bool = False,
 ) -> MiniMaxH3StagedReferences:
-    """Soundtracks pair with videos by position unless ``explicit_pairing`` (the build takes
-    --ref-video-audio-index), which also allows a silent video before one with audio."""
+    """explicit_pairing requires a build that takes --ref-video-audio-index."""
     images: list[str] = []
     for index, image in enumerate(references.images):
         path = scratch / f"ref-image-{index:02d}.png"
-        # Scratch files sd-cli decodes once: zlib level 1 is lossless and faster than Pillow's default.
         image.save(path, format = "PNG", compress_level = 1)
         images.append(str(path))
 
@@ -2028,7 +2061,6 @@ def stage_h3_references(
 
 
 def h3_diffusers_references(references: MiniMaxH3References) -> list:
-    """Convert to Diffusers reference dataclasses in order; each rate travels with its own media."""
     import torch
     from diffusers.modular_pipelines.minimax_h3 import (
         MiniMaxH3AudioReference,
@@ -2037,7 +2069,6 @@ def h3_diffusers_references(references: MiniMaxH3References) -> list:
     )
 
     def waveform_tensor(waveform: Any) -> Any:
-        # the blocks take a (channels, samples) tensor; the decoder produces (samples, channels)
         return torch.from_numpy(waveform).transpose(0, 1).contiguous()
 
     built: list = []
@@ -2059,15 +2090,15 @@ def h3_diffusers_references(references: MiniMaxH3References) -> list:
     return built
 
 
-# "0" plans a reference clip's VRAM as if it had no references, as before.
 H3_REFERENCE_PRICE_ENV = "UNSLOTH_H3_REFERENCE_VRAM_PRICE"
-# Qwen3-VL's pixel limit per picture, in 32 px cells (video_minimax_h3_sampling).
+# Qwen3-VL's pixel limit per picture, in 32 px cells.
 _H3_VISION_MAX_CELLS = 12_845_056 // H3_CANVAS_MULTIPLE**2
 
 
 def h3_reference_rows(references: Any, num_frames: int) -> int:
-    """Rows ``references`` add to the denoiser's packed sequence: their latents, the text rows Qwen3-VL makes of the
-    same pictures (one block per second of video), and their sound. Labels and timestamps are left out."""
+    """Excludes labels and timestamps."""
+    from .video_minimax_h3_sampling import h3_vision_frame_indices
+
     rows = 0
     for image in references.images:
         cells = (image.size[0] // H3_CANVAS_MULTIPLE) * (image.size[1] // H3_CANVAS_MULTIPLE)
@@ -2076,9 +2107,9 @@ def h3_reference_rows(references: Any, num_frames: int) -> int:
         count = min(len(frames), int(num_frames))
         if count < 5:
             continue
-        # 17 frames make 5 latent frames, the first 5 make 2; the conditioner sees 2 frames per second, in pairs.
+        # 17 frames make 5 latent frames; the first 5 make 2.
         latents = (count - 5) // 17 * 5 + 2
-        blocks = math.ceil(math.ceil(count / (H3_FPS / 2)) / 2)
+        blocks = len(h3_vision_frame_indices(count, H3_FPS)[1])
         width, height = frames[0].size
         cells = (width // H3_CANVAS_MULTIPLE) * (height // H3_CANVAS_MULTIPLE)
         rows += cells * (latents + blocks)
@@ -2090,8 +2121,6 @@ def h3_reference_rows(references: Any, num_frames: int) -> int:
 
 
 def h3_reference_mpixel_frames(references: Any, num_frames: int) -> float:
-    """``references`` as generated million pixel-frames, the unit the denoise is priced in; every packed row costs the
-    denoiser the same memory. 0.0 without references."""
     if not references or os.environ.get(H3_REFERENCE_PRICE_ENV, "").strip().lower() in (
         "0",
         "false",
@@ -2109,7 +2138,6 @@ def h3_conditioning_mode(
     has_last: bool = False,
     has_references: bool = False,
 ) -> str:
-    """Task name for a request's conditioning, as MiniMax-H3 and sd.cpp spell it; stored on the clip."""
     if has_references:
         return H3_TASK_REFERENCES
     if has_first and has_last:
@@ -2130,7 +2158,6 @@ def h3_text_encoder_filename(transformer_filename: str) -> str:
 
 
 def validate_h3_transformer_filename(filename: str) -> None:
-    """Only the fl2va and ref2va denoisers are valid; the encoder and VAEs are companions, not denoisers."""
     name = Path(filename).name.lower()
     partitions = ("minimax_h3_fl2va", "minimax_h3_ref2va")
     if not name.startswith(partitions) or not name.endswith(".gguf"):
@@ -2151,7 +2178,6 @@ def _h3_role(filename: str) -> str:
 
 
 def h3_offline_miss_error(repo_id: str, filename: str) -> RuntimeError:
-    """A cache-only load (offline, or an auto-switch) missing an H3 file, e.g. VAEs cached before the vae/official/ move."""
     return RuntimeError(
         f"MiniMax-H3 needs its {_h3_role(filename)} ({filename}) from {repo_id}, and it is not in the local "
         "Hugging Face cache. This load may only use cached files (offline, or a load Studio started on its own), "
@@ -2161,7 +2187,6 @@ def h3_offline_miss_error(repo_id: str, filename: str) -> RuntimeError:
 
 
 def h3_download_error(repo_id: str, filename: str, exc: Exception) -> Exception:
-    """Returns (never raises) an H3 access error naming repo and component, since private/gated look like not-found; other errors pass through unchanged."""
     from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
     if not isinstance(exc, (RepositoryNotFoundError, GatedRepoError)):
@@ -2181,23 +2206,17 @@ def h3_download_error(repo_id: str, filename: str, exc: Exception) -> Exception:
 
 
 def h3_component_source(*files: str) -> str:
-    """The repo to fetch the shared VAEs from: always ``H3_COMPONENT_REPO``.
-
-    An install that pulled them from the Comfy-Org repack before the move re-downloads them from here once: a video
-    load never reads from a Comfy repack, not even bytes already cached under one. ``files`` is kept so the callers
-    that ask per file need not change."""
+    """Never reads from a Comfy repack, even one already cached."""
     del files
     return H3_COMPONENT_REPO
 
 
 def h3_component_metadata_repo(repo_id: str) -> str:
-    """Which repo to read a shared VAE's SIZE from: the repo its bytes come from (kept for the callers)."""
     return repo_id
 
 
-# Resident peak is the four files + ~1 GiB; the estimate adds the compute buffer anyway.
 H3_NATIVE_RESIDENT_ENV = "UNSLOTH_H3_NATIVE_RESIDENT"
-# Unsloth sd.cpp fork: quantized matmuls with >= this many rows run BF16 cuBLAS instead of int8 MMQ. Unset/0 = MMQ.
+# Unsloth sd.cpp fork: quantized matmuls with at least this many rows run BF16 cuBLAS.
 H3_QUANT_CUBLAS_ENV = "GGML_CUDA_QUANT_CUBLAS_MIN_BATCH"
 H3_QUANT_CUBLAS_MIN_BATCH = "1024"
 # The fork's own floor (bf16_mma_hardware_available); below it the env changes nothing.
@@ -2210,7 +2229,7 @@ def h3_quant_cublas_env(
     sage: bool,
     environ: Optional[dict] = None,
 ) -> tuple[tuple[str, str], ...]:
-    """sm80+ always, older never, unknown only with sage; a user-exported value (0 incl.) wins"""
+    """Unknown compute capability counts as supported only with sage; an exported value wins."""
     environ = os.environ if environ is None else environ
     if H3_QUANT_CUBLAS_ENV in environ:
         return ()
@@ -2221,7 +2240,7 @@ def h3_quant_cublas_env(
     return ((H3_QUANT_CUBLAS_ENV, H3_QUANT_CUBLAS_MIN_BATCH),) if take else ()
 
 
-# Denoiser compute buffer at 960x544x124, from sd-cli's log; scaled by pixel volume.
+# Denoiser compute buffer at 960x544x124, from sd-cli's log.
 H3_NATIVE_DIT_COMPUTE_BYTES_H1 = int(5.4 * 1024**3)
 H3_NATIVE_H1_PIXEL_VOLUME = 960 * 544 * 124
 H3_NATIVE_RESIDENT_MARGIN_BYTES = 2 * 1024**3
@@ -2249,7 +2268,6 @@ def h3_native_render_flags(
     need_bytes: Optional[int],
     env: Optional[dict] = None,
 ) -> tuple[list[str], bool]:
-    """Resident only in auto memory and when free VRAM covers need_bytes; else committed flags."""
     flags = list(offload_flags)
     environ = env if env is not None else os.environ
     if str(environ.get(H3_NATIVE_RESIDENT_ENV, "")).strip().lower() in ("0", "false", "no", "off"):
@@ -2261,16 +2279,13 @@ def h3_native_render_flags(
     return [f for f in flags if f not in _H3_STREAM_ONLY_FLAGS], True
 
 
-# --offload-to-cpu pins GPU-run weights in the device host buffer (GTT on Vulkan/radv, capped by TTM pages_limit,
-# overflow = "device lost"); --clip-on-cpu modules use plain RAM. Measured Q4_K, 864x480x124: 31.35 vs 15.49 GiB pinned.
+# --offload-to-cpu pins GPU-run weights in the host buffer: GTT on Vulkan/radv, overflow loses the device.
 H3_NATIVE_PINNED_MARGIN_BYTES = 1 << 30
-# sd-cli's own host use beyond the weights (CPU compute buffers, decoded frames, audio), and Studio itself.
 H3_NATIVE_HOST_OVERHEAD_BYTES = 3 << 30
-# Apple Silicon, weights from disk: the GPU's working copy is RAM too. The floor covers the overhead above, a 2 GiB
-# --max-vram reserve, and 5 GiB for the denoiser's activations (4.2 GiB measured at 864x480x124) plus a few layers.
+# Apple Silicon: the GPU's working copy is RAM too, even with weights read from disk.
 H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
-# Published sizes of the smallest pair (minimax_h3_fl2va_pruned-Q2_K + its Q2_K_M encoder), for the refusal text.
+# Published sizes of the smallest pair: pruned Q2_K and its Q2_K_M encoder.
 H3_NATIVE_Q2_PAIR_BYTES = (int(6.26 * 1024**3), int(12.2 * 1024**3))
 
 
@@ -2282,7 +2297,6 @@ def _sysfs_int(path: Path) -> Optional[int]:
 
 
 def _sysfs_pci_slot(device_dir: Path) -> Optional[str]:
-    """``DDDD:BB:DD.F`` of a DRM card's PCI device, lower-cased, or None."""
     try:
         for line in (device_dir / "uevent").read_text(encoding = "utf-8").splitlines():
             if line.startswith("PCI_SLOT_NAME="):
@@ -2297,7 +2311,6 @@ def _sysfs_pci_slot(device_dir: Path) -> Optional[str]:
 
 
 def h3_native_fit_check_enabled(env: Optional[dict] = None) -> bool:
-    """The one kill switch for every H3 native memory guard (UNSLOTH_H3_NATIVE_FIT_CHECK=0 turns them all off)."""
     environ = env if env is not None else os.environ
     return str(environ.get(H3_NATIVE_FIT_ENV, "")).strip().lower() not in (
         "0",
@@ -2310,13 +2323,7 @@ def h3_native_fit_check_enabled(env: Optional[dict] = None) -> bool:
 def amdgpu_gtt_reading(
     pci_slot: Optional[str] = None, sysfs_root: str = "/sys"
 ) -> "tuple[Optional[int], bool]":
-    """``(free GTT, use known)`` from ONE pass over sysfs, so both halves describe the same reading.
-
-    TTM's page limit is shared by every amdgpu device, so what is left is the pool's size less the GTT used on ALL
-    amdgpu cards, not only on the selected one. The pool's size is the ``mem_info_gtt_total`` of the card at
-    ``pci_slot`` (``DDDD:BB:DD.F``, or ``DDDD:BB:DD`` for any function), or the smallest total when the slot is
-    unknown; that bound is never above the selected card's own ``total - used``. A card whose use cannot be read
-    makes ``use known`` False. ``(None, True)`` when no amdgpu card, or none at that slot, reports a total."""
+    """TTM's page limit is shared by all amdgpu devices, so GTT use is summed over every card."""
     want = pci_slot.lower() if pci_slot else None
     selected_total: Optional[int] = None
     smallest_total: Optional[int] = None
@@ -2348,14 +2355,12 @@ def amdgpu_gtt_reading(
 def amdgpu_vram_free_bytes(
     pci_slot: Optional[str] = None, sysfs_root: str = "/sys"
 ) -> Optional[int]:
-    """Free VRAM of the amdgpu card at pci_slot, or the sole one; None without both readings."""
     return amdgpu_vram_reading(pci_slot, sysfs_root)[0]
 
 
 def amdgpu_vram_reading(
     pci_slot: Optional[str] = None, sysfs_root: str = "/sys"
 ) -> "tuple[Optional[int], Optional[int]]":
-    """(free, total) VRAM bytes of the amdgpu card at pci_slot, or the sole one; (None, None) without both."""
     want = pci_slot.lower() if pci_slot else None
     found: list[tuple[int, int]] = []
     for total_path in Path(sysfs_root, "class", "drm").glob("card*/device/mem_info_vram_total"):
@@ -2385,13 +2390,12 @@ def amdgpu_gtt_used_unknown(pci_slot: Optional[str] = None, sysfs_root: str = "/
 
 
 def vulkan_device_is_amd(description: Optional[str]) -> bool:
-    """Whether a ggml Vulkan device description names an AMD GPU (RADV, AMDVLK, or the Radeon marketing name)."""
     text = (description or "").lower()
     return any(token in text for token in ("radv", "amd", "radeon"))
 
 
 class H3NativeMemoryRefusal(RuntimeError):
-    """A render refused because it cannot fit; its message is built only from fixed text and sizes."""
+    """The message is built only from fixed text and sizes."""
 
 
 def h3_native_offloaded_render_flags(
@@ -2401,7 +2405,6 @@ def h3_native_offloaded_render_flags(
     offloaded_flags: Optional["tuple[str, ...]"],
     offload_refusal: Optional[str],
 ) -> list[str]:
-    """Resident renders keep flags; offloaded ones take the GTT-fitted set or are refused."""
     if render_resident or "--offload-to-cpu" not in render_flags:
         return list(render_flags)
     if offload_refusal:
@@ -2412,10 +2415,8 @@ def h3_native_offloaded_render_flags(
 @dataclass(frozen = True)
 class H3NativeFit:
     flags: tuple[str, ...]
-    # Why the flags changed, for the log and the resolved record; None when they did not.
     note: Optional[str] = None
     refusal: Optional[str] = None
-    # The --max-vram value a UMA device needs (its budget less the pinned weights), or None to keep the committed one.
     max_vram: Optional[str] = None
     notice: Optional[str] = None
 
@@ -2439,7 +2440,6 @@ def h3_mac_speed_notice() -> Optional[str]:
 def h3_native_with_max_vram(
     flags: "tuple[str, ...] | list[str]", value: Optional[str]
 ) -> list[str]:
-    """``flags`` with the value after ``--max-vram`` replaced by ``value`` (unchanged when None or absent)."""
     out = list(flags)
     if value is not None:
         for i in range(len(out) - 1):
@@ -2470,14 +2470,7 @@ def h3_native_memory_fit(
     mappable: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
-    """Fit offloaded sd-cli flags to the host: pinned weights must fit RAM alone (swap covers only CPU-run modules)
-    and ``pinned_free_bytes`` (free GTT, None skips). ``device_spill_bytes`` is the part of the render's device memory
-    that VRAM cannot hold, which a Vulkan build takes from GTT too. ``reserve_pinned`` (a UMA device, whose free memory
-    sd.cpp reads before it pins anything) sets ``--max-vram`` to reserve the pinned weights. ``pageable_offload`` (a
-    build that keeps Vulkan-offloaded weights in pageable RAM, ``vulkan_pageable_offload``) charges GTT only for what
-    the GPU holds at once: on a UMA device the one module running (the denoiser with its activations, else the text
-    encoder or VAE when they run on the GPU), on a discrete card only the activation spill; the weights then count against RAM plus swap
-    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal; "metal" maps by itself, so its flags stay."""
+    """Pinned weights must fit RAM alone; swap cannot hold them."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2497,9 +2490,10 @@ def h3_native_memory_fit(
     mapped_need = H3_NATIVE_METAL_MIN_RAM_BYTES if metal else overhead
     budget = int(pinned_free_bytes) - H3_NATIVE_PINNED_MARGIN_BYTES if vulkan_gtt else None
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
-    # Weights in pageable RAM: GTT holds only the device copy of the module that is running (a UMA device's VRAM is
-    # GTT); they are evicted between modules, so the largest one, not the sum, is what has to fit.
+    # With pageable weights GTT holds only the running module, so the largest module, not the sum, must fit.
     pageable = bool(pageable_offload) and vulkan_gtt
+    # A build that pins its Vulkan weights cannot leave them in the file.
+    mappable = mappable and (pageable or not vulkan_gtt)
     activations = (
         f" That includes about {_gib(spill)} of activations, which this GPU keeps in the same memory as the "
         f"weights; they grow with resolution and length."
@@ -2512,7 +2506,7 @@ def h3_native_memory_fit(
         te = 0 if te_on_cpu else te_bytes
         vae = 0 if vae_on_cpu else vae_bytes
         if pageable:
-            # A discrete card holds the running module in VRAM; only the activations it cannot hold spill to GTT.
+            # A discrete card holds the running module in VRAM; only excess activations spill to GTT.
             return max(spill + dit, te, vae) if reserve_pinned else spill
         return spill + dit + te + vae
 
@@ -2523,12 +2517,12 @@ def h3_native_memory_fit(
         if host_ram_bytes is None:
             return None
         if metal:
-            # Mapped weights never swap, so only RAM counts; a user-set CPU encoder is loaded, not mapped.
+            # Mapped weights never swap, so only RAM counts; a user-set CPU encoder is loaded, so then swap counts too.
             room = host_ram_bytes if mappable and not te_given else host_ram_bytes + swap
             return "total" if total + overhead > room else None
         if pinned(te_on_cpu) + overhead > host_ram_bytes:
             return "pinned"
-        # Pageable weights sit in RAM beside the GPU's own copy (on UMA that copy is RAM too).
+        # Pageable weights sit in RAM beside the GPU's own copy.
         if total + (pinned(te_on_cpu) if pageable else spill) + overhead > host_ram_bytes + swap:
             return "total"
         return None
@@ -2547,7 +2541,7 @@ def h3_native_memory_fit(
         te_on_cpu: bool,
         note: Optional[str] = None,
     ) -> H3NativeFit:
-        # Only where GTT was read (no sysfs on Windows). A pageable build pins nothing there, so --max-vram stands.
+        # A pageable build pins nothing in GTT, so its --max-vram stands.
         if pageable or not (reserve_pinned and vulkan_gtt and "--max-vram" in fitted):
             return H3NativeFit(fitted, note = note)
         # A negative --max-vram reserves that much of the free memory sd.cpp reads at startup.
@@ -2560,9 +2554,10 @@ def h3_native_memory_fit(
     ram = _gib(int(host_ram_bytes)) if host_ram_bytes is not None else "unknown"
 
     def from_disk() -> Optional[H3NativeFit]:
-        # Only what the CPU runs still needs RAM of its own: its weights are repacked, so sd.cpp loads them.
+        # CPU-run weights are repacked, so sd.cpp loads them into RAM.
         loaded = (te_bytes if te_given else 0) + (vae_bytes if vae_on_cpu else 0)
-        if not mappable or vulkan_gtt or loaded + mapped_need > (host_ram_bytes or 0):
+        need = loaded + mapped_need + spill
+        if not mappable or not gtt_ok(te_given) or need > (host_ram_bytes or 0):
             return None
         note = (
             f"weights read from disk as needed (--mmap): they take {_gib(total)} and {ram} of RAM is available, "
@@ -2635,8 +2630,8 @@ def h3_native_memory_fit(
         if te_given
         and not te_forced
         and mappable
-        and not vulkan_gtt
-        and mapped_need <= (host_ram_bytes or 0)
+        and gtt_ok(False)
+        and mapped_need + spill <= (host_ram_bytes or 0)
         else ""
     )
     if metal and mappable and not from_disk_hint:
@@ -2695,9 +2690,6 @@ def h3_native_memory_fit(
 
 @dataclass(frozen = True)
 class H3NativeFitInputs:
-    """What ``h3_native_live_fit`` needs that does not change between renders, resolved once at load (the device
-    listing and torch PCI reading included), so a re-fit reads only files."""
-
     base_flags: tuple[str, ...]  # the committed offload flags BEFORE the device pin
     accelerator: Optional[str]
     check_gtt: bool
@@ -2708,15 +2700,13 @@ class H3NativeFitInputs:
     device_name: Optional[str]
     # ggml-vulkan's "uma: 1": device memory and the pinned weights come from one pool.
     uma: bool = False
-    # The build keeps Vulkan-offloaded weights in pageable RAM (sd_cpp_args.vulkan_pageable_offload).
     pageable_offload: bool = False
     mappable: bool = False
     split: Any = field(default = None, compare = False, hash = False)
 
 
 def h3_native_host_budgets() -> "tuple[Optional[int], int]":
-    """RAM is cgroup-capped less Studio's RSS (cgroup v1: at most RAM+swap memsw); swap is bounded
-    so the sum fits the cgroup. (None, 0) only if RAM unreadable; unreadable swap is 0."""
+    """(None, 0) means RAM is unreadable."""
     try:
         ram = h3_native_host_available_bytes()
     except Exception:  # noqa: BLE001 - an unreadable reading skips the host check
@@ -2746,23 +2736,20 @@ def h3_native_live_fit(
     memory_mode: Optional[str],
     compute_bytes: Optional[int] = None,
 ) -> H3NativeFit:
-    """``h3_native_memory_fit`` on live RAM, swap, GTT and VRAM readings: /proc, cgroup and sysfs files only.
-    ``compute_bytes`` is the render's denoiser compute buffer; None leaves activations out."""
+    """None for compute_bytes leaves activations out."""
     ram, swap = h3_native_host_budgets()
     gtt_free, gtt_known = (
         amdgpu_gtt_reading(inputs.gtt_pci_slot) if inputs.check_gtt else (None, True)
     )
     if inputs.check_gtt and gtt_free is None and inputs.gtt_pci_slot:
-        # The device is AMD but its slot matched no amdgpu card: read the tightest card rather than skip the check.
         gtt_free, gtt_known = amdgpu_gtt_reading(None)
     spill = 0
     if inputs.check_gtt and inputs.uma and compute_bytes:
-        # Compute buffer beyond the carve-out comes from GTT; weights are left to sd.cpp's capacity
-        # check; an unreadable or ambiguous carve-out (several cards, no slot) holds none.
+        # Compute buffer beyond the carve-out comes from GTT; an unreadable or ambiguous carve-out counts as empty.
         vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot) or 0
         spill = max(int(compute_bytes) - vram_free, 0)
     elif inputs.check_gtt and inputs.pageable_offload and compute_bytes:
-        # Discrete card: GTT holds only what free VRAM cannot, so read it. Unreadable VRAM charges none.
+        # Discrete card: GTT holds only what free VRAM cannot; unreadable VRAM charges none.
         vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot)
         if vram_free is not None:
             spill = max(int(compute_bytes) - int(vram_free), 0)
@@ -2800,10 +2787,6 @@ def _h3_ram_with_mapped_credit() -> Optional[int]:
 
 
 def h3_native_render_overhead_refusal(from_disk: bool = False) -> Optional[str]:
-    """Why a render that places no new weights (a reused server, or a resident render) cannot start: live
-    available RAM (``h3_native_host_budgets``) below the per-render host overhead. None when it fits or RAM cannot
-    be read. File reads only. ``from_disk``: the live server maps its weights, so a container's limit is full of
-    pages the system can drop."""
     if not h3_native_fit_check_enabled():
         return None
     ram, _swap = h3_native_host_budgets()
@@ -2835,34 +2818,28 @@ class MiniMaxH3NativeRuntime:
     engine: Any
     files: Any
     offload_flags: tuple[str, ...]
-    # sd-cli identity taken at load; every generation compares against it since an install can replace the binary in place; None means cannot vouch.
+    # An install can replace the binary in place; None means it cannot be vouched for.
     binary_identity: Optional[tuple[int, int]] = None
-    # The card the load resolved, kept for failure records: re-resolving at failure time can read None.
+    # Re-resolving the card at failure time can read None.
     selected_card: Optional[str] = None
     env: tuple[tuple[str, str], ...] = ()
-    # sd_cpp_cudnn.CudnnAttention; its env is already in ``env``.
     cudnn: Any = None
-    # H3NativeServerSlot, or None for one-shot sd-cli only.
     server_slot: Any = None
-    # Auto only: the GTT-fitted flags an OFFLOADED render runs with, and the refusal when none fits.
     offloaded_flags: Optional[tuple[str, ...]] = None
     offload_refusal: Optional[str] = None
-    # Auto only: re-fit inputs, so an offloaded render is judged on live readings rather than the load's.
+    # Auto only: an offloaded render is re-fit on live readings.
     fit_inputs: Any = None
-    # Free VRAM now (bytes or ``{device: bytes}``), read per launch for the explicit ``--max-vram`` budget.
+    # Returns free VRAM now (bytes or {device: bytes}), read per launch for the explicit --max-vram budget.
     vram_free_probe: Optional[Callable[[], Any]] = None
     vram_reserve_probe: Optional[Callable[[], Optional[int]]] = None
     multi_gpu: Optional[dict] = field(default = None, compare = False, hash = False)
-    # Set once the engine refused --sage-attn on this device: later launches leave it out.
     sage_refused: bool = field(default = False, compare = False, hash = False)
 
 
-# 0 / false / off: every render on a fresh one-shot sd-cli.
 H3_NATIVE_SERVER_ENV = "UNSLOTH_H3_NATIVE_SERVER"
 H3_NATIVE_SERVER_IDLE_ENV = "UNSLOTH_H3_NATIVE_SERVER_IDLE_S"
-# Covers watching a clip and editing the next prompt; an absent user gets the memory back within 3 minutes.
 H3_NATIVE_SERVER_IDLE_DEFAULT_S = 180.0
-# Idle server stays only while VRAM and RAM keep max(4 GiB, 15%); same as _PIN_RESERVE_*.
+# An idle server stays only while VRAM and RAM keep max(4 GiB, 15%) free; same values as _PIN_RESERVE_*.
 H3_NATIVE_SERVER_RESERVE_MIN_BYTES = 4 << 30
 H3_NATIVE_SERVER_RESERVE_FRACTION = 0.15
 
@@ -2873,7 +2850,6 @@ def h3_native_server_enabled() -> bool:
 
 
 def h3_native_server_idle_s(env: Optional[dict] = None) -> float:
-    """The idle window in seconds; an unreadable or negative value falls back to the default."""
     environ = env if env is not None else os.environ
     raw = str(environ.get(H3_NATIVE_SERVER_IDLE_ENV, "") or "").strip()
     if not raw:
@@ -2882,7 +2858,7 @@ def h3_native_server_idle_s(env: Optional[dict] = None) -> float:
         value = float(raw)
     except ValueError:
         return H3_NATIVE_SERVER_IDLE_DEFAULT_S
-    if value != value or value < 0:  # NaN or negative
+    if value != value or value < 0:
         return H3_NATIVE_SERVER_IDLE_DEFAULT_S
     return value
 
@@ -2899,7 +2875,7 @@ def h3_native_server_pressure(
     host_available: Optional[int],
     host_total: Optional[int],
 ) -> Optional[str]:
-    """Why an idle server must not be kept, or None. An unknown reading decides nothing for its side."""
+    """An unknown VRAM or RAM reading does not count against keeping the server."""
     if vram_free is not None and vram_total:
         floor = h3_native_server_reserve_bytes(vram_total)
         if int(vram_free) < floor:
@@ -2912,8 +2888,7 @@ def h3_native_server_pressure(
 
 
 def h3_sibling_server_binary(cli_binary: Optional[str]) -> Optional[str]:
-    """The ``sd-server`` beside the vetted ``sd-cli``, or None. Not ``find_sd_server_binary``: that may resolve an
-    unvetted build from ``SD_SERVER_PATH`` / ``PATH``."""
+    """Not find_sd_server_binary: that may pick an unvetted sd-server from SD_SERVER_PATH or PATH."""
     if not cli_binary:
         return None
     cli = Path(cli_binary)
@@ -2926,7 +2901,7 @@ _LIVE_SLOTS: "weakref.WeakSet[H3NativeServerSlot]" = weakref.WeakSet()
 
 
 def release_h3_native_servers(reason: str) -> int:
-    """Stop every resident H3 sd-server (a busy one after its render). Returns how many; never raises."""
+    """Never raises; a busy server stops after its render."""
     count = 0
     for slot in list(_LIVE_SLOTS):
         try:
@@ -2938,12 +2913,7 @@ def release_h3_native_servers(reason: str) -> int:
 
 
 class H3NativeServerSlot:
-    """At most one resident ``sd-server`` for a loaded MiniMax-H3 native runtime, so renders skip the ~32 GB reload.
-
-    Spawned with exactly the flags and env the one-shot sd-cli would get; another signature respawns it. Stopped by
-    the idle timer, ``pressure_probe`` after a render, ``release`` (busy: at render end) and ``stop`` on unload.
-    Registered as a managed-tree holder while alive so an install stands down.
-    """
+    """Registered as a managed-tree holder while alive, so an install stands down."""
 
     def __init__(
         self,
@@ -2965,7 +2935,6 @@ class H3NativeServerSlot:
         self._stopping: Any = None
         self._signature: Optional[tuple] = None
         self.launched_flags: Optional[tuple[str, ...]] = None
-        # Set before a start runs; ``launched_flags`` only after it succeeds.
         self.attempted_flags: Optional[tuple[str, ...]] = None
         self._lock = threading.RLock()
         self._busy = 0
@@ -3004,12 +2973,7 @@ class H3NativeServerSlot:
         pre_spawn: "Optional[Callable[[], Any]]" = None,
         launch_transform: "Optional[Callable[[tuple[str, ...]], Any]]" = None,
     ) -> Any:
-        """The live server for this (flags, env), (re)spawning one if needed. ``cancel_event`` aborts a start: the
-        render holds the generate lock through the model load, so unload and Cancel would otherwise wait it out.
-        ``pre_spawn`` runs only when a process is about to start, under the slot lock and after any old server has
-        stopped: it returns the flags to start with (a live memory fit) or raises to refuse the start.
-        ``launch_transform`` rewrites only the argv; the signature keeps untransformed flags so a varying budget
-        never makes a reusable server look stale."""
+        """pre_spawn runs only before a start; it returns the flags or raises to refuse."""
         import threading
 
         from .sd_cpp_backend import register_tree_holder, unregister_tree_holder
@@ -3030,7 +2994,6 @@ class H3NativeServerSlot:
             if cancel_event is not None and cancel_event.is_set():
                 raise SdCppCancelled("sd-server start was cancelled before launch.")
             if pre_spawn is not None:
-                # Reuse was decided above, under this lock: from here a process starts, so it is fitted now.
                 flag_tuple = tuple(pre_spawn())
                 wanted = self._signature_for(flag_tuple, env_pairs)
             launch_tuple = (
@@ -3064,7 +3027,7 @@ class H3NativeServerSlot:
                     offload = list(launch_tuple),
                     threads = _explicit_threads(),
                     env = dict(env_pairs) or None,
-                    # A context flag on sd-server (per-run on sd-cli); same RNG keeps seeds identical across paths.
+                    # The sd-cli path uses this RNG too, so seeds match.
                     extra_args = ["--rng", "cpu"],
                 )
             except BaseException:
@@ -3091,15 +3054,12 @@ class H3NativeServerSlot:
             self._cancel_timer_locked()
 
     def end_render(self) -> Optional[str]:
-        """Stop the server (pending release, memory pressure, idle 0) or arm the idle timer. Returns the stop reason."""
         with self._lock:
             self._busy = max(0, self._busy - 1)
             if self._busy:
                 return None
             if self._server is None:
-                self._release_pending = (
-                    None  # nothing left to release; a stale one would refuse the next retry
-                )
+                self._release_pending = None  # A stale release would refuse the next retry.
                 return None
             reason = self._release_pending
         if reason is None and self.pressure_probe is not None:
@@ -3122,7 +3082,7 @@ class H3NativeServerSlot:
         return None
 
     def release(self, reason: str) -> bool:
-        """Never waits on a server start under the lock (minutes; caller may hold the GPU arbiter); busy server defers stop to end_render; True if one was stopped."""
+        """Never waits on a server start: the caller may hold the GPU arbiter."""
         if not self._lock.acquire(timeout = 0.5):
             self._release_pending = reason
             return True
@@ -3143,7 +3103,7 @@ class H3NativeServerSlot:
         return self._release_pending
 
     def restart_for_retry(self, reason: str) -> bool:
-        """Retry stop unless a release is pending; one lock, or a racing release is cleared."""
+        """One lock hold, so a racing release is not cleared."""
         with self._lock:
             if self._release_pending is not None:
                 return False
@@ -3218,7 +3178,6 @@ def transcode_video_to_mp4(
     fps: int,
     h3: bool = False,
 ) -> bytes:
-    """Convert sd.cpp's container (MJPG or uncompressed AVI, WebM) to H.264/AAC MP4 entirely in PyAV, not Diffusers, so the no-torch native runtime can export the clip."""
     import av
 
     tmp = tempfile.NamedTemporaryFile(suffix = ".mp4", delete = False)
@@ -3232,7 +3191,6 @@ def transcode_video_to_mp4(
             source_video = src.streams.video[0]
             from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
 
-            # The lossless H3 transport carries full-range BGR. Leave Restyle and older YUV transports alone.
             reference = (
                 h3
                 and source_video.codec_context.name == "rawvideo"
@@ -3242,7 +3200,6 @@ def transcode_video_to_mp4(
             reformatter = x264_reformatter(av, reference = reference)
             rgb = x264_reformatter(av, reference = reference)
 
-            # The Diffusers export's stream: frame threads, and libx264 capped at AVX2 so output depends on frames only.
             output_video = add_x264_stream(
                 dst,
                 fps,
@@ -3267,7 +3224,7 @@ def transcode_video_to_mp4(
                 for frame in packet.decode():
                     if packet.stream.type == "video":
                         if reference:
-                            # Match the RGB save path. Direct BGR to YUV uses different swscale rounding.
+                            # Direct BGR to YUV uses different swscale rounding than the RGB save path.
                             frame = reference_x264_frame(
                                 rgb.reformat(frame, format = "rgb24"), reformatter
                             )
@@ -3302,7 +3259,7 @@ def transcode_video_to_mp4(
 
 
 def _unforced_picture_type(frame: Any) -> Any:
-    """Clear the picture type (MJPG/raw are I) so libx264 picks I/P/B, as Diffusers does."""
+    """MJPG and raw frames are marked I, which would force libx264 to all I-frames."""
     try:
         from av.video.frame import PictureType
         frame.pict_type = PictureType.NONE
@@ -3315,7 +3272,6 @@ def _unforced_picture_type(frame: Any) -> Any:
 
 
 def _finite_audio_frame(frame: Any) -> Any:
-    """Clamp to [-1,1], zero NaN: AAC refuses NaN; sd.cpp float PCM keeps it; 16-bit PCM clips."""
     import av
     import numpy as np
 
@@ -3332,7 +3288,6 @@ def _finite_audio_frame(frame: Any) -> Any:
 
 
 def _shown_vp8_key_frames(container: Any, stream: Any) -> Optional[int]:
-    """Frames of a VP8 track whose every packet is a shown key frame (sd.cpp's WebM), from headers; else None."""
     if getattr(stream.codec_context, "name", None) != "vp8":
         return None
     count = 0
@@ -3377,13 +3332,11 @@ def inspect_video(path: Path) -> tuple[int, int, int, bool]:
 
 
 def _full_scale_constant(samples: Any) -> Optional[float]:
-    """The one value every sample of ``samples`` holds when it is a full-scale (+-1) DC level, else None."""
     import numpy as np
 
     if samples.size == 0:
         return None
     if np.issubdtype(samples.dtype, np.floating) and not np.isfinite(samples).any():
-        # sd.cpp's float PCM (uncompressed AVI) carries a NaN render's samples as NaN, not a clamped level.
         return float("inf")
     lo, hi = samples.min(), samples.max()
     if lo != hi:
@@ -3395,8 +3348,7 @@ def _full_scale_constant(samples: Any) -> Optional[float]:
 
 
 def h3_native_clip_is_nan_render(path: Path) -> bool:
-    """True for an sd.cpp NaN render: flat 0/255 frames AND constant full-scale PCM, since frames
-    alone false-flag lossy near-black clips; no audio or unreadable is never flagged"""
+    """Checks audio as well as frames, since frames alone would false-flag lossy near-black clips."""
     import av
 
     with av.open(str(path)) as container:
@@ -3419,7 +3371,7 @@ def h3_native_clip_is_nan_render(path: Path) -> bool:
             if pixels.size == 0:
                 return False
             lo, hi = int(pixels.min()), int(pixels.max())
-            # Black must be exact: a near-black scene decodes to 1-2. A white JPEG can come back at 253-255.
+            # Near-black decodes to 1-2; a white JPEG can decode to 253-255.
             if not (hi == 0 or lo >= 250):
                 return False
             seen = True

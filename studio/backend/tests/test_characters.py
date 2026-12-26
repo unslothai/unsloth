@@ -1110,6 +1110,28 @@ def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
     assert start(["none", "minimal", "low", "medium", "high", "xhigh"]) == "xhigh"
 
 
+def test_an_assistant_that_reads_web_pages_starts_with_search_when_the_model_needs_it(client):
+    def start(assistant, **body):
+        made = client.post(
+            "/api/characters",
+            json = {"name": "Reader", "description": "Reads links.", "assistant": assistant},
+        ).json()
+        body = {"characterIds": [made["id"]], **body}
+        chat = client.post("/api/characters/chats", json = body).json()
+        settings = studio_db.get_chat_thread(chat["threadId"])["settings"]
+        temporary = client.post("/api/characters/chats", json = {**body, "temporary": True}).json()
+        assert temporary["chatSettings"] == settings
+        return settings
+
+    for assistant in ({"webFetch": True}, {"webFetch": True, "deepResearch": True}):
+        plain = start(assistant)
+        assert (plain["toolsEnabled"], plain["webFetchToolsEnabled"]) == (False, True)
+        assert start(assistant, searchOpensLinks = False) == plain
+        assert start(assistant, searchOpensLinks = True) == {**plain, "toolsEnabled": True}
+    for assistant in ({}, {"webFetch": False}, {"webFetch": True, "webSearch": False}):
+        assert start(assistant, searchOpensLinks = True) == start(assistant)
+
+
 def test_malformed_assistant_extension_reads_as_clean_settings(client):
     card = {
         **V2,
@@ -1780,3 +1802,121 @@ def test_assistant_mcp_servers_are_kept_trimmed_and_bounded(client):
         client.patch(f"/api/characters/{helper['id']}", json = {"assistant": too_many}).status_code
         == 422
     )
+
+
+_LIST_URL = "/api/characters"
+
+
+def _fastapi_body(characters):
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
+    return JSONResponse(jsonable_encoder({"characters": characters})).body
+
+
+def _odd_value(rng, depth = 0):
+    kinds = [
+        lambda: rng.choice(
+            ["", "a\u2014b", "\u65e5\u672c \U0001f600", '"_sa" \\ </x>', "\x00\x1f\u2028"]
+        ),
+        lambda: rng.choice([0, -1, 2**63, 0.1, 1e300, -0.0, 1.0]),
+        lambda: rng.choice([None, True, False]),
+    ]
+    if depth < 3:
+        keys = ["k", "", "_sa_kept_out", "\u00e9", "5"]
+        kinds += [
+            lambda: {rng.choice(keys): _odd_value(rng, depth + 1) for _ in range(3)},
+            lambda: [_odd_value(rng, depth + 1) for _ in range(rng.randint(0, 3))],
+        ]
+    return rng.choice(kinds)()
+
+
+def test_the_library_is_sent_exactly_as_fastapi_encoded_it(client):
+    import random
+    from routes import characters as routes
+
+    client.get(_LIST_URL)
+    rng = random.Random(7)
+    for i in range(60):
+        db.create_character(
+            {
+                "name": f"C{i} {_odd_value(rng, 3)}",
+                "description": str(_odd_value(rng)),
+                "tags": [str(_odd_value(rng, 3))],
+                "characterBook": {"entries": [_odd_value(rng)], "x": _odd_value(rng)},
+                "extensions": {"custom": _odd_value(rng), "_sa_x": 1},
+            }
+        )
+    expected = _fastapi_body([routes._without_card(c) for c in db.list_characters()])
+    response = client.get(_LIST_URL)
+    assert response.content == expected
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_the_library_is_encoded_off_the_event_loop(client, monkeypatch):
+    import threading
+
+    _character(client, name = "Ada of the loop")
+    loop_thread = client.portal.call(threading.get_ident)
+    threads = []
+    dumps = json.dumps
+
+    def recorded(value, *args, **kwargs):
+        text = dumps(value, *args, **kwargs)
+        if "Ada of the loop" in text:
+            threads.append(threading.get_ident())
+        return text
+
+    monkeypatch.setattr(json, "dumps", recorded)
+    assert client.get(_LIST_URL).status_code == 200
+    assert threads and loop_thread not in threads
+
+
+def test_an_unchanged_library_answers_304_and_any_change_sends_it_again(client):
+    def tag(asked = None):
+        response = client.get(_LIST_URL, headers = {"If-None-Match": asked} if asked else {})
+        if response.status_code == 304:
+            assert response.content == b""
+            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["etag"] == asked.split(", ")[-1].removeprefix("W/")
+            return None
+        assert response.status_code == 200
+        return response.headers["etag"]
+
+    ada = _character(client, name = "Ada", firstMes = "Hi")["id"]
+    url = f"{_LIST_URL}/{ada}"
+    current = tag()
+    chat = []
+
+    def start_chat():
+        chat.append(client.post(f"{_LIST_URL}/chats", json = {"characterIds": [ada]}).json())
+
+    changes = [
+        lambda: client.patch(url, json = {"description": "New"}),
+        lambda: client.patch(url, json = {"favorite": True}),
+        lambda: client.put(f"{url}/avatar", content = _png()),
+        lambda: client.delete(f"{url}/avatar"),
+        start_chat,
+        lambda: studio_db.delete_chat_threads([t["id"] for t in studio_db.list_chat_threads()]),
+        lambda: _character(client, name = "Bo"),
+        lambda: client.delete(url),
+    ]
+    for change in changes:
+        assert tag(current) is None
+        assert tag(f'"other", W/{current}') is None
+        time.sleep(0.02)  # Windows' clock ticks every 16 ms.
+        change()
+        newer = tag(current)
+        assert newer is not None and newer != current
+        current = newer
+    assert tag('"other"') == current
+
+
+def test_the_library_tag_is_readable_by_the_desktop_app():
+    import main
+    exposed = {
+        header.lower()
+        for middleware in main.app.user_middleware
+        for header in middleware.kwargs.get("expose_headers", ())
+    }
+    assert "etag" in exposed

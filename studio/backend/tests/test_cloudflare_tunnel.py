@@ -2091,8 +2091,7 @@ def test_download_does_not_retry_an_unwritable_cache(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("fails_on", ["write", "close", "publish"])
 def test_download_does_not_retry_a_disk_that_fills_mid_transfer(monkeypatch, tmp_path, fails_on):
-    """The temporary file is buffered, so a full volume surfaces at the write, at the close
-    that flushes it, or at the rename. None of the three gains space on a retry."""
+    """Full-disk errors surface at write, close or rename; a retry gains no space."""
     import io
     import pathlib
     import urllib.request
@@ -2203,8 +2202,6 @@ def test_download_does_not_retry_when_a_reset_unwinds_into_a_full_disk(monkeypat
 
 
 def test_download_retries_share_one_deadline(monkeypatch, tmp_path):
-    """A transfer that stalls for most of the budget and then resets gets what is left,
-    not a fresh budget. Three fresh budgets would hold the launch banner for minutes."""
     import urllib.request
 
     clock = [1000.0]

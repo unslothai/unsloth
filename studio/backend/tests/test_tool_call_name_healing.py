@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A sampled tool name that differs from an enabled tool only in case or ``-``/``_`` runs that tool. Never an
-execution-class or MCP tool, never an ambiguous match, and only with auto-heal on."""
+"""Auto-heal fixes case or -/_ in tool names, never for execution-class, MCP or ambiguous ones."""
 
 from __future__ import annotations
 

@@ -376,6 +376,28 @@ test("accepting a job already adopted from status preserves live progress", () =
   assert.equal(current.resetGeneration, generation);
 });
 
+test("reopening a very long run takes its whole history in one merge", () => {
+  const steps = Array.from({ length: 200_000 }, (_, index) => index + 1);
+  const values = steps.map(() => 1);
+  useTrainingRuntimeStore.setState({
+    jobId: "job-long",
+    lossHistory: [{ step: 1, value: 1 }],
+  });
+  useTrainingRuntimeStore.getState().applyMetrics({
+    job_id: "job-long",
+    step_history: steps,
+    loss_history: values,
+    lr_history: values,
+    grad_norm_step_history: steps,
+    grad_norm_history: values,
+    current_step: 200_000,
+    current_loss: 1,
+    current_lr: 1,
+  });
+  assert.equal(useTrainingRuntimeStore.getState().lossHistory.length, 200_000);
+  useTrainingRuntimeStore.getState().resetRuntime();
+});
+
 test("same-job updates cannot roll live progress backward", () => {
   useTrainingRuntimeStore.getState().resetRuntime();
   useTrainingRuntimeStore.getState().setStartPending("job-current", "Starting");

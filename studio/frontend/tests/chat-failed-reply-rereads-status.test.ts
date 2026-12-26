@@ -23,7 +23,7 @@ test("a failed local reply quietly re-reads what the server still holds", () => 
     FAILURE,
     /if \(!isExternalRequest\) \{\s*void syncInferenceStatusToStore\(\{[^}]*quiet: true/,
   );
-  // An idle-unload armed refresh would read the crash reap's empty status as idle-unloaded and keep the dead pick.
+  // Preserving idle unload keeps a crashed model picked.
   assert.doesNotMatch(FAILURE, /preserveIdleUnloaded/);
   const catchBlock = SYNC_FAILURE.slice(SYNC_FAILURE.lastIndexOf("} catch (error) {"));
   assert.match(catchBlock, /if \(options\?\.quiet\) return;[\s\S]*setModelsError\(message\)/);

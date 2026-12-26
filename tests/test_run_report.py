@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_MEMORY_REPORT / UNSLOTH_BATCH_REPORT (unsloth/utils/run_report.py): counts, wiring, off by default."""
-
 import ast
 from collections import Counter
 import importlib.util
@@ -37,7 +35,7 @@ def test_padded_rows_count_attention_mask_and_labels():
 
 
 def test_supervised_counts_only_shifted_causal_targets():
-    # The causal loss shifts labels by one, so a row's first label never reaches the loss.
+    # The causal loss shifts labels, so a row's first label never reaches the loss.
     batch = {
         "input_ids": torch.ones(2, 4, dtype = torch.long),
         "attention_mask": torch.tensor([[1, 1, 1, 1], [1, 1, 0, 0]]),
@@ -57,7 +55,6 @@ def test_packed_row_counts_packed_seq_lengths():
         "packed_seq_lengths": torch.tensor([5, 7], dtype = torch.int32),
         "labels": torch.full((1, 16), 3),
     }
-    # 12 real tokens in 16 slots (4 pad-to-multiple slots); labels say 16 supervised before masking.
     assert rr.batch_token_counts(batch).tolist()[:2] == [16, 12]
 
 
@@ -142,7 +139,7 @@ def test_batch_report_flushes_short_runs(monkeypatch, capsys):
 
 
 def _fake_cuda(monkeypatch, used):
-    """Device 0 in use, device 1 untouched; mem_get_info on device 1 is an error (would open a context)."""
+    """mem_get_info on device 1 raises because it would open a context."""
     gb = 1024**3
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
@@ -238,7 +235,6 @@ def test_trainer_end_to_end_both_reports(monkeypatch, tmp_path, capsys):
         "Unsloth: first 2 micro-batches (padded rows): 12 of 16 token slots hold real tokens (75.0%), "
         "8 carry a loss (50.0%); 4 rows, widest 4 tokens."
     ) in out
-    # One-shot forward hook plus the per-step callback (report_memory dedupes the later steps).
     assert stages[0] == "first forward" and stages.count("first forward") == 1
     assert stages.count("first optimizer step") == 3
 
@@ -270,7 +266,7 @@ def test_wiring():
 
 
 def test_memory_report_skips_current_device_without_context(monkeypatch):
-    # Model on cuda:1 while the current device stays cuda:0: querying cuda:0 would open a context there.
+    # Querying cuda:0 would open a context there.
     gb = 1024**3
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
@@ -282,7 +278,6 @@ def test_memory_report_skips_current_device_without_context(monkeypatch):
 
 
 def test_cpu_memory_report_lines(monkeypatch, capsys):
-    """The CPU backend reports host RAM (RSS, peak, available); the GPU path's output is unchanged."""
     monkeypatch.setenv("UNSLOTH_MEMORY_REPORT", "1")
     rss, peak, available, total = rr.cpu_memory_snapshot()
     assert peak is not None and peak > 0
@@ -296,14 +291,13 @@ def test_cpu_memory_report_lines(monkeypatch, capsys):
     lines = rr.report_memory("load", owner, cpu = True)
     assert len(lines) == 1 and "memory at load on cpu: process RSS" in lines[0]
     assert "on cpu" in capsys.readouterr().out
-    assert rr.report_memory("load", owner, cpu = True) is None  # once per (stage, owner)
-    # Without cpu = True nothing about the host is printed (no CUDA device in use here).
+    assert rr.report_memory("load", owner, cpu = True) is None
     if not torch.cuda.is_available():
         assert rr.report_memory("first forward", Owner()) == []
 
 
 def test_cpu_memory_report_wired_on_cpu_route():
-    """_cpu_init loads run_report by file (unsloth.utils imports the GPU stack) at load and trainer init."""
+    """_cpu_init loads run_report by file because unsloth.utils imports the GPU stack."""
     source = (ROOT / "unsloth" / "_cpu_init.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
@@ -313,8 +307,6 @@ def test_cpu_memory_report_wired_on_cpu_route():
 
 
 def test_cpu_available_ram_capped_by_cgroup_headroom(monkeypatch, tmp_path):
-    """An 8 GiB cgroup with 6 GiB used on a host with 48 GiB available reports 2 GiB available of 8 GiB; an
-    ancestor's tighter allowance wins, and an unlimited tree keeps the host numbers."""
     if not pathlib.Path("/proc/self/status").exists():
         pytest.skip("Linux /proc only")
     GiB = 1024**3
@@ -391,7 +383,6 @@ def test_sync_counter_buckets_by_step_and_site():
             count
         )
     assert by_caller == {"_site_a": 5, "_site_b": 1}
-    # The site starts at the innermost frame outside torch: the function that issued the sync.
     assert all(site.split(" <- ")[0].endswith("_fake_sync") for site in sites)
     lines = rr.format_sync_report(counter)
     assert "3.0 on average over 2 step(s)" in lines[0] and "first step" in lines[0]
@@ -422,7 +413,7 @@ def test_sync_report_off_by_default(monkeypatch):
 
 
 def test_sync_report_trainer_end_to_end(monkeypatch, tmp_path, capsys):
-    # CPU has no sync debug mode: start the counter without CUDA and issue fake syncs per step.
+    # CPU has no sync debug mode, so start the counter without CUDA and fake the syncs.
     monkeypatch.setenv("UNSLOTH_SYNC_REPORT", "2")
     original_start = rr.SyncCounter.start
     monkeypatch.setattr(
@@ -441,7 +432,6 @@ def test_sync_report_trainer_end_to_end(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     counter = trainer._unsloth_sync_report
     assert not counter.active
-    # max_steps 3 but only the first 2 are counted.
     assert counter.summary()[0] == {1: 1, 2: 1}
     assert "host-device syncs per optimizer step: 1.0 on average over 1 step(s)" in out
 
@@ -475,7 +465,7 @@ def test_sync_report_window_starts_at_the_resumed_step(monkeypatch, tmp_path, ca
         0
     ]
     state = type("S", (), {"global_step": 100})()
-    for _ in range(2):  # a second train() on the same trainer measures its own window
+    for _ in range(2):
         state.global_step = 100
         callback.on_train_begin(None, state, None)
         callback.on_step_begin(None, state, None)
@@ -493,7 +483,6 @@ def test_sync_report_window_starts_at_the_resumed_step(monkeypatch, tmp_path, ca
 
 
 def test_sync_report_ignores_a_step_that_never_ran(monkeypatch, tmp_path, capsys):
-    # Training ends inside the window: no bucket for a step that did not begin.
     monkeypatch.setenv("UNSLOTH_SYNC_REPORT", "16")
     original_start = rr.SyncCounter.start
     monkeypatch.setattr(
@@ -514,7 +503,7 @@ def test_sync_report_ignores_a_step_that_never_ran(monkeypatch, tmp_path, capsys
 
 
 def test_sync_report_restores_hooks_when_train_raises(monkeypatch, tmp_path):
-    # on_train_end never runs on an exception: the train() wrapper must still restore the warning hooks.
+    # on_train_end never runs on an exception, so the train() wrapper must restore the warning hooks.
     import warnings
 
     monkeypatch.setenv("UNSLOTH_SYNC_REPORT", "16")

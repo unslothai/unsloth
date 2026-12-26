@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Triton row-wise fp8 GEMM for cards whose torch build has no row-wise ``_scaled_mm`` (the Windows wheels).
-
-Epilogue = ``_scale_epilogue``'s fp32 ops in the same order, each ``mul.rn.f32`` / ``add.rn.f32`` inline PTX (round to
-nearest, denormals kept, never contracted to an FMA), rounded once to the output dtype. The accumulator is not cuBLAS's:
-a request kind (output dtype x fast / precise accumulate) takes the kernel only where its error vs fp64 is within
-1.05x of the tensorwise path it replaces, or under a floor far below the output rounding (``verify_accuracy``).
-sm_89 is eager only (up to 1.24x slower than the compiled fallback)."""
+"""Fused Triton row-wise fp8 GEMM for torch builds without a row-wise _scaled_mm (the Windows wheels)."""
 
 from __future__ import annotations
 
@@ -24,7 +18,7 @@ _OFF_WORDS = ("0", "off", "false", "no", "none")
 _MAX_ELEMS = (1 << 31) - 1
 # Autotune key: rows rounded up to a power of two (capped), so a new resolution reuses a tuned config.
 _MAX_BUCKET = 8192
-# Older Triton: Triton 3.0 compile failures can kill the process; 3.2 is the oldest the kernel was built against.
+# Triton 3.0 compile failures can kill the process; 3.2 is the oldest the kernel was built against.
 _MIN_TRITON = (3, 2)
 # An autotune that hit an OOM retries the shape after this many seconds, doubling up to the cap.
 _SKIP_RETRY_S = 30.0
@@ -61,7 +55,7 @@ _STATE: dict = {
 }
 
 try:
-    # First: triton-windows alone picks an amdhip64 DLL outside torch's own (another ROCm version), and torch then runs on it.
+    # Import torch first: triton-windows alone picks an amdhip64 DLL outside torch's own.
     import torch  # noqa: F401
     import triton
     import triton.language as tl
@@ -215,7 +209,7 @@ if triton is not None:
     ):
         _UNFIT += tuple(getattr(_m, n) for n in _names if isinstance(getattr(_m, n, None), type))
 
-    # ARCH (compute capability): Triton's in-memory tuning cache keys on the key args only, not on the device.
+    # ARCH (compute capability): Triton's in-memory tuning cache keys on the key args, not on the device.
     _fp8_rowwise_gemm = triton.autotune(
         configs = _configs(), key = ["M_BUCKET", "N", "K", "ARCH"], **_autotune_kwargs()
     )(_fp8_rowwise_gemm_kernel)
@@ -352,7 +346,7 @@ def _largest_sum(w: Any) -> Any:
 
 
 def acc16_weight(w: Any, w_scale: Any) -> tuple:
-    """Rows shifted down by the fewest powers of two keeping 448 x their largest run-sum under _ACC16_LIMIT."""
+    """Shifts rows down by the fewest powers of two keeping 448 x their largest run-sum under _ACC16_LIMIT."""
     import torch
 
     f = w.to(torch.float32)
@@ -413,7 +407,7 @@ def _shift_(w: Any, s: Any) -> None:
 
 
 def weight_written(weight: Any) -> None:
-    """Shift a prepared weight rewritten in place (LoRA re-merge): recorded graphs keep the short-sum kernel. Never raises."""
+    """Call after an in-place weight rewrite (LoRA re-merge): shifts it again for the short-sum kernel."""
     import torch
     try:
         w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
@@ -495,8 +489,7 @@ _ARCH: dict = {}
 
 
 def _arch(device: Any) -> int:
-    """Compute capability as ``major * 10 + minor`` (0 off CUDA), cached per card: primed by the eager self-check, so
-    a trace only reads it."""
+    """Compute capability as major * 10 + minor; the eager self-check primes the cache, so a trace only reads it."""
     if getattr(device, "type", None) != "cuda":
         return 0
     import torch
@@ -511,8 +504,7 @@ def _arch(device: Any) -> int:
 def eligible(
     a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> bool:
-    """Operands the kernel handles: 2-D e4m3 a [M, K] row-major, b [K, N] column-major (torchao's weight.t()),
-    a_scale [M, 1], b_scale [1, N], optional 1-D bias [N], bf16 / fp16 out, 32-bit offsets."""
+    """a [M, K] row-major, b [K, N] column-major (torchao's weight.t()), a_scale [M, 1], b_scale [1, N], bias [N]."""
     import torch
     try:
         if output_dtype not in (torch.bfloat16, torch.float16):
@@ -656,7 +648,7 @@ def eager_gemm(
     output_dtype: Any,
     acc16: bool = False,
 ) -> Optional[Any]:
-    """The fused GEMM for an eager call, or None (tensorwise fallback). A launch failure turns it off for the card."""
+    """Returns None when the caller must take the tensorwise fallback."""
     import torch
 
     index = a.device.index
@@ -668,7 +660,7 @@ def eager_gemm(
     skip = _STATE["skip"].get(key)
     if skip is not None and time.monotonic() < skip[0]:
         return None
-    # Autotuning and the self-check sync the host: never first inside a CUDA graph capture, nothing recorded.
+    # Autotuning and the self-check sync the host: never run them first inside a CUDA graph capture.
     if not verified(index, output_dtype) and (
         _capturing(a.device) or not verify(index, output_dtype)
     ):
@@ -690,8 +682,7 @@ def eager_gemm(
             and _is_oom(exc)
             and not getattr(exc, "_fp8_gemm_output_oom", False)
         ):
-            # Autotuning's benchmark buffers did not fit: this shape keeps the fallback for a while, then tunes again
-            # (memory frees between renders), backing off 30 s, 60 s, ... up to 16 min.
+            # Autotuning's benchmark buffers did not fit: retry this shape later, since memory frees between renders.
             delay = _SKIP_RETRY_S if skip is None else min(2 * skip[1], _SKIP_RETRY_MAX_S)
             _STATE["skip"][key] = (time.monotonic() + delay, delay)
             return None
@@ -759,7 +750,7 @@ def _run_op(
 
 
 def _build_op() -> Any:
-    """Opaque to Inductor: a ``triton_op`` is inlined and ran at about half the eager speed on Windows sm_12x."""
+    """A custom op stays opaque to Inductor; a triton_op is inlined and ran slower on Windows sm_12x."""
     if _STATE["op"] is not None or _STATE["op_error"] is not None:
         return _STATE["op"]
     try:
@@ -834,15 +825,12 @@ def traced_gemm(
     )
 
 
-# Self-check K: 7 / 13 iterations of BLOCK_K 128 / 64, past every config's num_stages (3-4) prologue, so the
-# pipelined loop runs in steady state; not a multiple of 64 (a masked tail tile).
+# K runs past every config's num_stages prologue and is not a multiple of 64 (a masked tail tile).
 _CHECK_K = 784
 
 
 def _check_operands(device: str) -> tuple:
-    """Integer fp8 operands, power-of-two scales: integer sums (|sum| <= 36 * K < 2**24) are exact in fp32, so a
-    correct kernel matches bit for bit. Odd M; K, N multiples of 16 (the production specialization) but of no
-    BLOCK_K / BLOCK_N."""
+    """Integer operands, power-of-two scales: sums stay below 2**24, exact in fp32, so a match is bit for bit."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(0)
@@ -862,7 +850,6 @@ def _check_operands(device: str) -> tuple:
 
 
 def verified(index: Any, output_dtype: Any) -> bool:
-    """The self-check passed for this card and dtype, and no launch on the card has failed since."""
     return bool(_STATE["verified"].get((index, output_dtype))) and not _STATE["failed"].get(index)
 
 
@@ -871,7 +858,7 @@ def card_failed(index: Any) -> bool:
 
 
 def check_pending(index: Any, output_dtype: Any) -> bool:
-    """The self-check has no verdict for this card and dtype yet (it hit an OOM): a later call may still pass it."""
+    """No verdict yet (the self-check hit an OOM): a later call may still pass."""
     return (
         triton is not None
         and (index, output_dtype) not in _STATE["verified"]
@@ -880,7 +867,6 @@ def check_pending(index: Any, output_dtype: Any) -> bool:
 
 
 def accuracy_pending(index: Any) -> bool:
-    """The accuracy check has no verdict for this bf16-verified card yet (it hit an OOM)."""
     import torch
     return (
         triton is not None and index not in _STATE["accuracy"] and verified(index, torch.bfloat16)
@@ -897,8 +883,7 @@ def _device(index: int) -> str:
 
 
 def verify(index: int, output_dtype: Any) -> bool:
-    """Bit-exact self-check of every config, with and without bias, cached per (card, dtype); a pass is persisted
-    across processes (``_namespace``). OOM is no verdict: False now, retried next call. Never raises."""
+    """Bit-exact self-check of every config; an OOM is no verdict: returns False and is retried next call."""
     import torch
 
     key = (index, output_dtype)
@@ -908,7 +893,7 @@ def verify(index: int, output_dtype: Any) -> bool:
     slot = f"verify|{_dtype_name(output_dtype)}"
     if triton is not None and not _STATE["failed"].get(index) and _persisted(index, slot) is True:
         try:
-            _arch(torch.device(_device(index)))  # primed as the measured check does
+            _arch(torch.device(_device(index)))
         except Exception:  # noqa: BLE001 - unreadable card: measure instead
             pass
         else:
@@ -963,9 +948,7 @@ _ACC_SHAPES = ((512, 3072, 3072), (512, 9216, 3072), (4096, 3072, 3072), (4096, 
 _ACC_RATIO = 1.05
 # Short sums: the multiply's own error may grow this much; the total keeps _ACC_RATIO.
 _ACC16_CODE_RATIO = 1.25
-# Absolute floor on the mean relative error vs fp64: 1/64 of half an ulp of the output dtype (bf16 2**-8, fp16
-# 2**-11). An fp32-level difference that small changes about 1 in 64 output roundings or fewer, by one ulp; a reduced
-# precision (Hopper-style 14-bit) accumulator sits around 2**-12 and fails it.
+# Floor on mean relative error vs fp64: 1/64 of half an ulp of the output dtype (bf16 2**-8, fp16 2**-11).
 _ACC_FLOOR = {"bfloat16": 2.0**-14, "float16": 2.0**-17}
 _ACC_KINDS = tuple((dt, fast) for dt in ("bfloat16", "float16") for fast in (True, False))
 
@@ -986,8 +969,7 @@ def _accuracy_operands(
     seed: int,
     unquantised: bool = False,
 ) -> tuple:
-    """Production-like operands: activation rows spread over ~e^+-2 in magnitude, small weights, each quantised to
-    e4m3 with its own amax / 448 scale. ``unquantised``: the same fp32 values before quantising, at unit scales."""
+    """Spread activation rows, small weights, e4m3 at amax / 448 scales; ``unquantised``: fp32 at unit scales."""
     import torch
 
     g = torch.Generator(device = device).manual_seed(seed)
@@ -1031,17 +1013,7 @@ def _rel_error(out: Any, ref: Any, denom: float) -> float:
 
 
 def verify_accuracy(index: int) -> bool:
-    """Per-op error of the kernel vs the tensorwise path it replaces (``_scaled_mm`` at unit scale, fp32 out where the
-    card has it, then ``_scale_epilogue``), both against fp64, on production-like operands at ``_ACC_SHAPES``; every
-    shipped config, the worst one counts. Verdict per request kind (output dtype x fast / precise accumulate), each
-    needing, at every shape:
-
-    * fp32 level (accumulator + epilogue, before the output rounding; the bit-exact self-check proves the rounding
-      itself): kernel <= max(1.05 x the existing path at that accumulate mode, ``_ACC_FLOOR[dtype]``);
-    * bf16 output (bf16 kinds): kernel <= 1.05 x the existing path's bf16 output.
-
-    Needs the bf16 self-check; cached per card, and a measured verdict persisted across processes (``_namespace``;
-    an error is not); an OOM is no verdict (retried). True when any kind passed."""
+    """True if any kind passes: worst error vs fp64 within _ACC_RATIO of the tensorwise path (fp32: or _ACC_FLOOR)."""
     import torch
 
     if index in _STATE["accuracy"]:
@@ -1210,8 +1182,7 @@ def verify_acc16(index: int) -> bool:
 
 
 def _stored_accuracy(index: int, existing_acc: str) -> Optional[dict]:
-    """The persisted accuracy verdict for this card, or None (missing, stale, malformed, or measured against another
-    existing-path accumulator). Never raises."""
+    """None when missing, stale, malformed, or measured against another existing-path accumulator."""
     try:
         got = _persisted(index, "accuracy")
         kinds = {_kind(d, f) for d, f in _ACC_KINDS}
@@ -1231,16 +1202,13 @@ def _stored_accuracy(index: int, existing_acc: str) -> Optional[dict]:
         return None
 
 
-# ---------------------------------------------------------------- verdicts persisted across processes
-
 # Bump when the self-check / accuracy rule changes in a way the source digest does not see.
 _PERSIST_VERSION = 1
 _PERSIST: list = []  # [Namespace or None], built once
 
 
 def _persist_extra() -> dict:
-    """Key components beyond the probe fingerprint (card name + UUID + capability, driver, torch, CUDA, Triton,
-    UNSLOTH_DIFFUSION_* env) and the source digest of this file and the tensorwise path it is measured against."""
+    """Key parts beyond the probe fingerprint and the source digests of this file and the tensorwise path."""
     return {
         "version": _PERSIST_VERSION,
         "check_k": _CHECK_K,
@@ -1288,14 +1256,11 @@ def _persist(index: Any, slot: str, value: Any) -> None:
 
 
 def accurate(index: Any, output_dtype: Any, fast: Any) -> bool:
-    """The accuracy check passed for this card and request kind."""
     info = _STATE["accuracy"].get(index)
     return bool(info and info.get("ok", {}).get(_kind(output_dtype, bool(fast))))
 
 
 class _ConfigLaunch:
-    """``kernel[grid](...)`` with one fixed autotune config."""
-
     def __init__(self, cfg: Any) -> None:
         self.cfg = cfg
 

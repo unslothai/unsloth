@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block FP8 weights with in_features <= block_size[1] carry a (ceil(out / b0), 1) scale grid. It has one column
-like a per-row scale, and was routed as one: weight_dequant raised or scaled the wrong axis, fp8_linear sent it to
-the rowwise GEMM."""
-
 from pathlib import Path
 
 import pytest
@@ -46,14 +42,12 @@ def test_imports_this_tree():
     [
         ((256, 64, (128, 128), True)),
         ((384, 96, (128, 128), True)),
-        (
-            (384, 128, (128, 128), True)
-        ),  # evenly tiled, host resident: torch expansion, no Triton launch
+        ((384, 128, (128, 128), True)),  # evenly tiled, on host: no Triton launch
         (
             (1024, 8, (128, 128), True)
         ),  # 8 scale rows == 8 columns: only the tag tells it from a transposed row scale
         ((200, 100, (64, 128), True)),
-        ((256, 64, (128, 128), False)),  # untagged: HF FP8Linear's default 128 x 128
+        ((256, 64, (128, 128), False)),  # untagged: defaults to 128 x 128
         ((384, 120, (128, 128), False)),
     ],
 )
@@ -61,7 +55,6 @@ def test_weight_dequant_one_column_block_grid(out_f, in_f, block, tag):
     w, s = _weights(out_f, in_f, block, tag)
     got = F8.weight_dequant(w, s, torch.float32)
     torch.testing.assert_close(got, _reference(w, s, block), rtol = 0, atol = 0)
-    # The transposed view dequantizes its stored layout.
     got_t = F8.weight_dequant(w.t(), s, torch.float32)
     torch.testing.assert_close(got_t, _reference(w, s, block).t(), rtol = 0, atol = 0)
 
@@ -99,7 +92,6 @@ def test_fp8_linear_one_column_grid_dequantizes_with_its_block_size(routes, tag)
     X = torch.randn(3, 64)
     got = F8.fp8_linear(X, w, s)
     torch.testing.assert_close(got, X @ _reference(w, s, (128, 128)).t(), rtol = 1e-5, atol = 1e-4)
-    # Per-row (out, 1) scales stay rowwise.
     assert F8.fp8_linear(X, w, torch.rand(256, 1)) == "rowwise"
     assert routes == ["rowwise"]
 
@@ -172,13 +164,13 @@ def test_fp8_linear_one_column_grid_matches_the_dequantized_matmul_on_gpu(in_f):
 
 
 def test_fp8_linear_ambiguous_untagged_scale_keeps_the_rowwise_reading(routes):
-    # (1024, 8) weight, untagged (8, 1) scale: as long as the weight's columns, so the reading main had stays.
+    # An untagged (8, 1) scale as long as the columns stays rowwise.
     g = torch.Generator().manual_seed(1)
     w = torch.randn(1024, 8, generator = g).to(torch.float8_e4m3fn)
     s8 = torch.rand(8, 1, generator = g) + 0.5
     assert F8._one_column_block_grid(w, s8) is None
     assert F8.fp8_linear(torch.randn(2, 8), w, s8) == "rowwise"
-    s8.block_size = [128, 128]  # tagged: a block grid
+    s8.block_size = [128, 128]
     assert F8._one_column_block_grid(w, s8) == [128, 128]
 
 
@@ -269,11 +261,11 @@ def test_one_column_route_adds_the_bias_before_narrowing_to_fp16():
 
 
 def test_one_column_route_keeps_an_fp32_bias_under_fp16_autocast():
-    # fp32 input, fp16 autocast: a 70000 bias overflows fp16, the biased sum fits.
+    # A 70000 bias overflows fp16, but the biased sum fits.
     w = torch.full((1024, 8), -256.0).to(torch.float8_e4m3fn)
     s = torch.full((8, 1), 1.0)
     w.block_size = [128, 128]
-    x = torch.full((1, 8), 10.0)  # 8 x 10 x -256 = -20480
+    x = torch.full((1, 8), 10.0)
     bias = torch.full((1024,), 70000.0)
     with torch.autocast("cpu", dtype = torch.float16):
         out = F8.fp8_linear(x, w, s, bias)

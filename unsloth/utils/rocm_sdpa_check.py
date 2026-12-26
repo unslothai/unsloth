@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm: whether AOTriton's flash / memory-efficient SDPA kernels compute the right answer on this GPU.
-
-Unsloth sets TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 on import, so on archs AOTriton only lists as
-experimental (RDNA: gfx11xx, gfx12xx) torch offers those kernels to every SDPA call. On some of them
-(gfx1200 RX 9060 XT, #18403) they fail with hipErrorInvalidValue or corrupt memory, and the fault
-then surfaces elsewhere as an illegal memory access. A fault poisons the HIP context, so the check
-runs in a child process: the GQA shapes Unsloth's attention sends (per-segment strided
-views, expanded K/V, a boolean block mask), forward and backward, against an fp32 reference.
-A backend that errors, faults, hangs or disagrees is not used by Unsloth's attention on that GPU;
-one whose check ran out of memory (the model is often resident already) is kept, with a warning.
-CDNA (gfx9xx) is AOTriton's release target and is trusted. gfx1200 is refused without a check: on
-torch 2.14 + ROCm 7.2 both kernels pass it, yet padding-free training still faults on them (#18403).
-UNSLOTH_ROCM_SDPA_CHECK=0 skips the check (and the gfx1200 refusal).
-
-Passing checks are cached on disk: run in every process, the first training step took ~110 s, not ~2 s (7900 XTX).
-Cache: $XDG_CACHE_HOME (else ~/.cache)/unsloth/rocm_sdpa_check.json; UNSLOTH_ROCM_SDPA_CHECK_CACHE=0 turns it off.
-"""
+"""Checks AOTriton's SDPA kernels in a child process, since a GPU fault poisons the HIP context."""
 
 from __future__ import annotations
 
@@ -319,8 +303,7 @@ def _run_children(index):
     env["AMD_SERIALIZE_KERNEL"] = "3"
     env.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-    # `python -c` puts its cwd first on sys.path, so a shared temp dir would let another user's
-    # json.py / torch.py run in the child: give it a private (0700) directory instead.
+    # `python -c` puts its cwd first on sys.path, so a shared temp dir could run another user's json.py.
     try:
         workdir = tempfile.mkdtemp(prefix = "unsloth_rocm_sdpa_")
     except Exception:
@@ -405,9 +388,7 @@ def _child_result(returncode, stdout, stderr):
 
 
 def rocm_sdpa_verdict(device_index = 0) -> dict:
-    """{"flash", "efficient": usable, "arch", "source", "detail"} for this device, computed once.
-    source: "not_rocm" (both usable), "env" (check skipped), "cdna" (trusted), "arch" (both refused),
-    "cache" (an earlier passing check), "check" (child result)."""
+    """source: not_rocm, env (skipped), cdna (trusted), arch (refused), cache or check (child result)."""
     index = 0 if device_index is None else int(device_index)
     verdict = _VERDICTS.get(index)
     if verdict is not None:

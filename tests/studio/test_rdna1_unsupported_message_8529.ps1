@@ -1,10 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# RDNA 1 "not covered by ROCm" wording in install.ps1 and studio/setup.ps1. RDNA 1 now
-# routes to AMD's multi-arch index, so Polaris (gfx803) exercises the unsupported wording.
-# Runs the table under .NET, the only place -match semantics are real.
-# Run: pwsh -NoProfile -File tests/studio/test_rdna1_unsupported_message_8529.ps1
+# RDNA 1 "not covered by ROCm" wording; Polaris (gfx803) exercises it, since RDNA 1 routes.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -49,7 +46,6 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
     Check "Radeon Pro V520 no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro V520"))
     Check "Radeon Pro 5600M no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro 5600M"))
     Check "RX 5500 XT no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon RX 5500 XT"))
-    # Professional boards LLVM's table omits, mapped via libdrm amdgpu.ids and pci.ids.
     Check "Radeon Pro W5700 no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro W5700"))
     Check "Radeon Pro W5700X no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro W5700X"))
     Check "Radeon Pro W5500 no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro W5500"))
@@ -57,7 +53,6 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
     Check "Radeon Pro W5300M no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro W5300M"))
     Check "RX 5300 no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon RX 5300"))
     Check "RX 5300M no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon RX 5300M"))
-    # Mac Pro MPX boards: Navi 10 parts with neither "RX 5700" nor a W prefix.
     Check "Radeon Pro 5700 XT no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro 5700 XT"))
     Check "Radeon Pro 5700 no longer unsupported (routes on Windows, #11614)" ($null -eq (Resolve-Unsupported "AMD Radeon Pro 5700"))
     # "W5700" must not be read out of "W7500".
@@ -65,14 +60,12 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
     Check "PRO W6500 unclaimed"            ($null -eq (Resolve-Unsupported "AMD Radeon PRO W6500"))
     Check "PRO W6400 unclaimed"            ($null -eq (Resolve-Unsupported "AMD Radeon PRO W6400"))
 
-    # RX 580: Polaris 20, gfx803, with no ROCm PyTorch wheels.
     Check "RX 580 -> gfx803"               ((Resolve-Unsupported "AMD Radeon RX 580") -eq 'gfx803')
     Check "RX 580 Series -> gfx803"        ((Resolve-Unsupported "AMD Radeon RX 580 Series") -eq 'gfx803')
     Check "RX 570 -> gfx803"               ((Resolve-Unsupported "AMD Radeon RX 570") -eq 'gfx803')
     Check "RX 590 -> gfx803"               ((Resolve-Unsupported "AMD Radeon RX 590") -eq 'gfx803')
     Check "RX 480 -> gfx803"               ((Resolve-Unsupported "AMD Radeon RX 480") -eq 'gfx803')
     Check "RX 470 -> gfx803"               ((Resolve-Unsupported "AMD Radeon RX 470") -eq 'gfx803')
-    # Polaris 10 workstation names carry no RX number.
     Check "Radeon Pro WX 7100 -> gfx803"   ((Resolve-Unsupported "AMD Radeon Pro WX 7100") -eq 'gfx803')
     Check "Radeon Pro WX 5100 -> gfx803"   ((Resolve-Unsupported "AMD Radeon Pro WX 5100") -eq 'gfx803')
 
@@ -111,15 +104,12 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
     Check "RX 580 still gets no supported arch"   ($null -eq (Resolve-Supported "AMD Radeon RX 580"))
     Check "RX 9070 XT still maps to gfx1201"  ((Resolve-Supported "AMD Radeon RX 9070 XT") -eq 'gfx1201')
 
-    # One table routes to a wheel index; the other exists because nothing routes.
     $bothTables = @($unsupportedNameArchTable | ForEach-Object { $_.A }) |
         Where-Object { @($nameArchTable | ForEach-Object { $_.A }) -contains $_ }
     Check "the two tables share no arch"   ($bothTables.Count -eq 0)
 
-    # Both files ship CRLF, so normalise before matching multi-line needles.
     $src = (Get-Content -Raw $path) -replace "`r`n", "`n"
 
-    # Ordering claims are guarded on "was found", so two -1s cannot pass vacuously.
     $unsupArm = 'step "gpu" "AMD GPU detected ($'
     $unknownArm = 'step "gpu" "AMD GPU detected -- arch unknown"'
     Check "unsupported gpu arm is present"  ($src.Contains($unsupArm))
@@ -128,7 +118,6 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
         ($src.IndexOf($unsupArm) -ge 0 -and $src.IndexOf($unknownArm) -ge 0 -and
          $src.IndexOf($unsupArm) -lt $src.IndexOf($unknownArm))
 
-    # Scoped to the card: a host can pair an uncovered GPU with a covered one.
     $disclaimer = "setting UNSLOTH_ROCM_GFX_ARCH will not change that for it."
     Check "unsupported arm says the override cannot help" ($src.Contains($disclaimer))
 
@@ -144,7 +133,6 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
     })
     Check "the emitted advice offers Vulkan" `
         (($emitted -join "`n").Contains("through Vulkan"))
-    # Verified by parsing: a bare NAME=vulkan parses as a command and sets nothing.
     $setter = '$env:UNSLOTH_LLAMA_CPP_BACKEND = "vulkan"'
     Check "the emitted advice teaches the current spelling" `
         (($emitted -join "`n").Contains($setter))
@@ -156,11 +144,9 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
         (@($setterAst.FindAll({ param($n)
             $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)).Count -eq 1)
 
-    # New text must not teach UNSLOTH_FORCE_VULKAN; setup.ps1 still reads it for back-compat.
     $teachesLegacy = @($emitted | Where-Object { $_ -match 'UNSLOTH_FORCE_VULKAN' })
     Check "the legacy spelling is not taught" ($teachesLegacy.Count -eq 0)
 
-    # Per site: install.ps1 prints this advice twice.
     $mentions = @(0..($emitted.Count - 1) | Where-Object {
         $emitted[$_].Contains($setter)
     })
@@ -171,8 +157,6 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
             ($window.Contains("install time"))
     }
 
-    # Evaluate the real if/elseif chain on the reported host and assert the FIRST true clause
-    # is the unsupported arm; offsets cannot see unreachable branches.
     $chainAst = [System.Management.Automation.Language.Parser]::ParseFile(
         $path, [ref]$null, [ref]$null)
     $chains = @($chainAst.FindAll({ param($n)
@@ -203,11 +187,9 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
             ($winner -eq $unsupIdx)
     }
 
-    # The unsupported lookup must never assign the arch the installers route on.
     $tableSrc = Get-AssignmentSource $path '$unsupportedNameArchTable'
     Check "the table assigns no routable arch" (-not ($tableSrc -match 'gfx1(0[3-9]|1|2)'))
 
-    # The table has to be READ by the message arms, not just declared.
     $consumer = if ($file -eq "install.ps1") {
         'foreach ($row in $unsupportedNameArchTable) {'
     } else {
@@ -239,8 +221,6 @@ $unconditional = @($assignments | Where-Object {
 })
 Check "the unsupported-arch state is initialised outside every conditional" ($unconditional.Count -gt 0)
 
-# The WMI fallback takes adapter [0], so a host pairing RX 5700 with RX 7900 must keep the
-# arch-unknown arm. Runs the REAL block via AST.
 Write-Host ""
 Write-Host "=== install.ps1 mixed-adapter guard ==="
 $installPath = Join-Path $root "install.ps1"
@@ -252,10 +232,8 @@ $guardBlocks = @($installAst.FindAll({
     $n.Extent.Text.Contains('$ROCmUnsupportedGfxArch') -and
     $n.Extent.Text.Contains('$wmiAmdNames')
 }, $true) | Sort-Object { $_.Extent.Text.Length })
-# Requiring $wmiAmdNames makes deleting the peer scan fail here.
 Check "the unsupported lookup block consults the peer list" ($guardBlocks.Count -gt 0)
 
-# The peer list is report-only: it must never write the label or arch the inference reads.
 $peerAssign = @($installAst.FindAll({
     param($n)
     $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -281,7 +259,6 @@ Check "install.ps1's peer scan writes neither the label nor the arch" (
     -not $peerBlock.Extent.Text.Contains('$ROCmGfxArch =')
 )
 
-# $script:ROCmGpuLabels feeds the arch inference, so peer names must not go there.
 $setupPath = Join-Path $root "studio/setup.ps1"
 $setupAst = [System.Management.Automation.Language.Parser]::ParseFile($setupPath, [ref]$null, [ref]$null)
 $setupPeer = @($setupAst.FindAll({
@@ -321,7 +298,6 @@ foreach ($pair in @(
         Check "$($pair.F) does not count CUDA_VISIBLE_DEVICES" (
             -not $decl.Contains('CUDA_VISIBLE_DEVICES')
         )
-        # Both label sources keep adapter 0, so the masked branch goes silent once a peer exists.
         $window = $text.Substring($i, [Math]::Min(1200, $text.Length - $i))
         Check "$($pair.F) drops the verdict when the mask may name another adapter" (
             $window -match '(ROCmPeerLabels|wmiAmdNames)\.Count -gt (1|\$gpuNames\.Count)'
@@ -329,7 +305,7 @@ foreach ($pair in @(
     }
 }
 
-# Get-WmiObject is gone from PowerShell 7 and the scans catch silently; parse for calls.
+# Get-WmiObject is gone from PowerShell 7 and the scans catch silently.
 foreach ($pair in @(
     @{ F = "install.ps1";      A = $installAst },
     @{ F = "studio/setup.ps1"; A = $setupAst }
@@ -345,12 +321,10 @@ foreach ($pair in @(
 Invoke-Expression (Get-AssignmentSource $installPath '$nameArchTable')
 Invoke-Expression (Get-AssignmentSource $installPath '$unsupportedNameArchTable')
 
-# SCRIPT scope on purpose: inside a function the block's assignment lands locally and
-# every "claims nothing" case passes vacuously.
+# Script scope: a function-local assignment lets "claims nothing" cases pass vacuously.
 $guardCases = @(
     @{ N = "lone RX 580 is still named gfx803"
        L = "AMD Radeon RX 580"; A = @("AMD Radeon RX 580"); E = 'gfx803' }
-    # Mixed host: stay quiet and keep the arch-unknown arm.
     @{ N = "RX 580 beside an RX 7900 XTX claims nothing"
        L = "AMD Radeon RX 580"; A = @("AMD Radeon RX 580", "AMD Radeon RX 7900 XTX"); E = $null }
     @{ N = "RX 580 beside an RX 9070 XT claims nothing"
@@ -361,7 +335,6 @@ $guardCases = @(
        L = "AMD Radeon RX 5700 XT"; A = @("AMD Radeon RX 5700 XT"); E = $null }
     @{ N = "RX 580 beside an unmappable Radeon is still named"
        L = "AMD Radeon RX 580"; A = @("AMD Radeon RX 580", "AMD Radeon Graphics"); E = 'gfx803' }
-    # The amd-smi paths never enter the WMI scan, so the peer list is empty there.
     @{ N = "an empty peer list does not suppress the verdict"
        L = "AMD Radeon RX 580"; A = @(); E = 'gfx803' }
     @{ N = "a masked lone RX 580 is still named"

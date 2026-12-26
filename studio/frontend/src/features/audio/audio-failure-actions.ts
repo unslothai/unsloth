@@ -25,7 +25,6 @@ export interface AudioFailure {
   onCpu: boolean;
 }
 
-/** A structured audio.cpp failure from a FastAPI `detail`, or a body / `_deferred_error` wrapping one. */
 export function parseAudioFailure(
   detail: unknown,
   depth = 0,
@@ -54,7 +53,6 @@ export function parseAudioFailure(
   };
 }
 
-/** The failure an API error carries (AudioApiError / LoadModelError keep `detail`). */
 export function audioFailureOf(error: unknown): AudioFailure | null {
   return error instanceof Error
     ? parseAudioFailure((error as { detail?: unknown }).detail)
@@ -63,7 +61,7 @@ export function audioFailureOf(error: unknown): AudioFailure | null {
 
 export interface AudioFailureContext {
   deviceIsCpu: boolean;
-  /** MiniMax Music 3 needs CUDA, so CPU RAM is never offered for it. */
+  /** MiniMax Music 3 needs CUDA. */
   cpuUnsupported?: boolean;
   canUpdateRuntime: boolean;
   onUpdateRuntime: () => void;
@@ -103,8 +101,7 @@ export function audioFailureActions(
     : [{ label: "Choose a different model", onClick: ctx.onChooseModel }];
 }
 
-/** Records the failure behind a generation error, so the page can offer its actions while that
- *  error shows. An unclassified error clears it. */
+/** An unclassified error clears the recorded failure. */
 export function reportAudioFailure(error: unknown): AudioFailure | null {
   const failure = audioFailureOf(error);
   useAudioWorkspaceStore

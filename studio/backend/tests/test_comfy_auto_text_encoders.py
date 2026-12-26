@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local DiT inside a ComfyUI tree takes its text encoder from the tree's ``text_encoders/`` folder instead of
-downloading the base repo's (unslothai/unsloth#8950). CPU only, tiny Qwen3 encoders in the ComfyUI layout."""
+"""A DiT in a ComfyUI tree takes its text encoder from text_encoders/ (unslothai/unsloth#8950)."""
 
 from __future__ import annotations
 
@@ -99,7 +98,6 @@ def test_text_encoder_folders_of_the_dits_own_layout(tmp_path):
     (models / "text_encoders" / "notes.txt").write_text("x")
     found = comfy_text_encoder_files(models / "diffusion_models" / "dit.safetensors")
     assert [str(p) for p in found] == [te, legacy]
-    # A file beside the text encoders, or in a plain folder, is no ComfyUI DiT pick.
     assert comfy_text_encoder_files(models / "text_encoders" / "qwen_3_4b.safetensors") == ()
     (tmp_path / "plain").mkdir()
     assert comfy_text_encoder_files(tmp_path / "plain" / "dit.safetensors") == ()
@@ -242,7 +240,6 @@ def test_backend_opt_out_and_pipeline_loads_keep_the_base_repo(tmp_path, monkeyp
 
 
 def test_download_plan_drops_the_base_encoder_a_comfy_file_replaces(tmp_path, monkeypatch):
-    """Through the plan the Images page stages: the base repo's text_encoder/ is no longer fetched."""
     from core.inference import diffusion
 
     models = tmp_path / "ComfyUI" / "models"
@@ -268,7 +265,7 @@ def test_download_plan_drops_the_base_encoder_a_comfy_file_replaces(tmp_path, mo
         model_kind = "single_file",
         allow_device_probe = False,
         memory_verdict = False,
-        # z-image defaults to its hosted int8 ConvRot encoder, which a bf16 file never displaces; pin the dense one
+        # z-image defaults to a hosted int8 ConvRot encoder a bf16 file never displaces; pin the dense one.
         text_encoder_quant = "none",
     )
     assert "text_encoder" in seen["skip_te_components"]

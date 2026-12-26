@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -497,8 +489,7 @@ def Gemma2Attention_fast_forward_inference(
 
     # Manual matmul: SDPA has no softcapping.
     Qn *= self.scalar
-    # (Q * scalar) @ K beats (Q @ K) * scalar for stopping overflows; see ggerganov/llama.cpp#7805 (comment 2153349963).
-    # Grouped query attention: the KV heads are read in place, not repeated per query head.
+    # Scale Q before Q @ K to avoid overflow; see llama.cpp#7805
     A = _gqa_decode_scores(Qn, Knn, self.attention[:, :, :, :cached_len])
 
     # Softcapping must happen BEFORE the mask is applied.

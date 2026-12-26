@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the gallery pin/archive flag store: patch semantics, the fail-safe read,
-atomic writes and orphan pruning."""
-
 from __future__ import annotations
 
 import json
@@ -54,7 +51,6 @@ def test_none_leaves_the_other_flag_alone(gdir):
 def test_toggling_everything_off_removes_the_entry(gdir):
     flags.set_flags(gdir, "a", pinned = True)
     flags.set_flags(gdir, "a", pinned = False)
-    # Ids back at their defaults must not leave a row.
     assert flags.read(gdir) == {}
 
 
@@ -67,7 +63,7 @@ def test_pin_rank_orders_most_recently_pinned_first(gdir):
 
 
 def test_a_coarse_clock_still_orders_two_pins(gdir, monkeypatch):
-    # Windows time.time() has ~16 ms resolution, so back-to-back pins can share a timestamp.
+    # Windows time.time() has ~16 ms resolution, so back-to-back pins can tie.
     import time as _time
 
     monkeypatch.setattr(_time, "time", lambda: 1000.0)
@@ -77,7 +73,6 @@ def test_a_coarse_clock_still_orders_two_pins(gdir, monkeypatch):
     items = flags.read(gdir)
     ranks = [flags.pin_rank(items, i) for i in ("first", "second", "third")]
     assert ranks[0] < ranks[1] < ranks[2], ranks
-    # Re-pinning an already pinned id moves it to the front.
     flags.set_flags(gdir, "first", pinned = True)
     items = flags.read(gdir)
     assert flags.pin_rank(items, "first") > flags.pin_rank(items, "third")
@@ -107,7 +102,6 @@ def test_a_pin_never_stores_a_non_finite_timestamp(gdir):
     ],
 )
 def test_a_corrupt_store_degrades_to_no_flags(gdir, raw):
-    # Losing a pin beats failing to list the gallery, so unreadable stores read empty.
     _store(gdir).write_text(raw, encoding = "utf-8")
     assert flags.read(gdir) == {}
 
@@ -184,7 +178,7 @@ def test_a_corrupt_store_is_replaced_rather_than_blocking_new_flags(gdir):
 
 
 def test_a_store_rebuilt_from_illegible_contents_stays_untrusted(gdir):
-    # Writing over an unread store must not mark it trusted, or clear() could delete archived items.
+    # Writing over an unread store must not mark it trusted, or clear() may delete archives.
     _store(gdir).write_text("[]", encoding = "utf-8")
     flags.set_flags(gdir, "a", archived = True)
     with pytest.raises(flags.FlagsUnavailable):
@@ -206,7 +200,7 @@ def test_a_malformed_entry_taints_the_whole_store_for_trusted_reads(gdir):
 
 
 def test_exclusive_serializes_against_set_flags(gdir):
-    # clear() snapshots then unlinks; a concurrent archive must wait, not slip in between.
+    # clear() snapshots then unlinks, so a concurrent archive must wait.
     import threading
 
     started = threading.Event()
@@ -228,7 +222,7 @@ def test_exclusive_serializes_against_set_flags(gdir):
 
 
 def test_forget_locked_does_not_deadlock_inside_exclusive(gdir):
-    # The cross-process lock is per descriptor, so nested forget() would self-deadlock; use forget_locked.
+    # The file lock is per descriptor, so forget() inside exclusive() would self-deadlock.
     flags.set_flags(gdir, "a", pinned = True)
     with flags.exclusive(gdir):
         flags.forget_locked(gdir, ["a"])
@@ -264,7 +258,7 @@ def test_an_unusable_pin_time_does_not_hide_the_archived_flag(gdir):
 
 
 def test_a_write_repairs_a_store_with_a_malformed_entry(gdir):
-    # A pin write must repair the bad entry, not merge it back and block every later clear().
+    # A pin write must repair a bad entry, or every later clear() stays blocked.
     _store(gdir).write_text(
         json.dumps({"version": 1, "items": {"good": {"archived": True}, "bad": "corrupt"}}),
         encoding = "utf-8",
@@ -280,7 +274,6 @@ def test_a_write_repairs_a_store_with_a_malformed_entry(gdir):
 
 @pytest.mark.parametrize("archived", [None, 1, "yes", []])
 def test_a_non_bool_archived_is_refused_rather_than_read_as_active(gdir, archived):
-    # Readers treat non-bool as not archived (what clear() deletes on), so the store must refuse.
     _store(gdir).write_text(
         json.dumps({"version": 1, "items": {"a": {"archived": archived}}}), encoding = "utf-8"
     )
@@ -318,7 +311,6 @@ def test_a_write_never_repairs_an_archive_into_an_active_item(gdir):
 
 
 def test_an_absent_archived_key_is_not_treated_as_damage(gdir):
-    # Unarchiving removes the key, so absent means active.
     _store(gdir).write_text(
         json.dumps({"version": 1, "items": {"a": {"pinned_at": 10**400}}}), encoding = "utf-8"
     )
@@ -336,7 +328,7 @@ def test_archived_false_is_a_shape_we_write_and_stays_trusted(gdir):
 
 
 def test_a_filesystem_that_cannot_lock_still_completes_the_write(gdir, monkeypatch):
-    # Some filesystems refuse to lock, so unlock must tolerate it; fcntl is absent on Windows.
+    # Some filesystems refuse to lock, so unlock must tolerate it.
     if os.name == "nt":
         import msvcrt as locking
         primitive = "locking"
@@ -356,7 +348,6 @@ def test_a_filesystem_that_cannot_lock_still_completes_the_write(gdir, monkeypat
 
 
 def _shelf(gdir, mtimes):
-    """The shelf in listing order, as the galleries sort it."""
     items = flags.read(gdir)
     pairs = list(mtimes.items())
     pairs.sort(

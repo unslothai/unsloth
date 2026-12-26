@@ -1,4 +1,4 @@
-"""Behavior checks for the final macOS disk image notarization step."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -73,7 +73,6 @@ def _run_notarization_step(
     artifact_paths: str | None = None,
     staple_failures: int = 0,
 ):
-    """Run the step's shell body against stubbed Apple tooling and report the calls it made."""
     dmg = tmp_path / "Final Desktop.dmg"
     dmg.write_bytes(b"signed dmg")
     fake_bin = tmp_path / "bin"
@@ -137,7 +136,6 @@ exit 0
 
 
 def _command_names(commands):
-    """Reduce recorded argv lines to `tool subcommand` for sequence assertions."""
     names = []
     for line in commands:
         fields = line.split()
@@ -150,8 +148,7 @@ def test_notarization_step_runs_after_the_macos_build_and_before_staging():
     step = _step(workflow, "Notarize final macOS disk image")
     assert step["if"] == "matrix.platform == 'macos-latest'"
     assert step["env"]["ARTIFACT_PATHS"] == "${{ steps.build_macos.outputs.artifactPaths }}"
-    # notarytool's own --timeout only caps the polling, so the step still needs a backstop or a stalled upload holds the
-    # serial matrix until GitHub's 6h job limit.
+    # notarytool --timeout only caps polling; a stalled upload would hold the serial matrix for hours.
     assert isinstance(step["timeout-minutes"], int)
 
     names = _step_names(workflow)
@@ -227,8 +224,7 @@ def test_submission_carries_every_credential_and_a_bounded_wait(tmp_path):
     _, commands = _run_notarization_step(_workflow(), tmp_path)
     submit = next(line for line in commands if line.startswith("xcrun notarytool submit"))
     fields = submit.split()
-    # Without --wait the submission returns before Apple has a verdict and the staple would race it;
-    # --timeout then bounds that wait.
+    # Without --wait the staple would race Apple's verdict.
     for flag in ("--apple-id", "--password", "--team-id", "--wait", "--timeout"):
         assert flag in fields, submit
     assert fields[fields.index("--timeout") + 1] != "--wait"

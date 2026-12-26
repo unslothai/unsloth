@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The default load of a Gemma 3n / 4 E model keeps its per-layer embedding table in host RAM when the model would not
-fit the GPU otherwise, and changes nothing for other models, larger cards or a placement the caller chose."""
-
 import types
 
 import pytest
@@ -56,7 +53,7 @@ def test_table_size():
 
 def test_small_card_asks_for_a_plan(card):
     assert _asks()
-    # What FastModel / FastLanguageModel / FastVisionModel hand to the load when the caller chose nothing.
+    # FastModel / FastLanguageModel / FastVisionModel pass this when the caller chose nothing.
     assert _asks(device_map = lu.requested_device_map(lu.DEFAULT_DEVICE_MAP))
 
 
@@ -83,8 +80,7 @@ def test_a_planner_that_cannot_size_the_model_says_nothing(capsys):
 
 
 def _planner(room):
-    """plan_block_swap for 5 GiB of weights beside a 5.25 GiB table on a card with `room` GiB, reserve 1.5 GiB. Like
-    the real one it plans with 90% of the free memory for a bitsandbytes load."""
+    """room is in GiB; like the real planner, a bitsandbytes load plans with 90% of it."""
 
     def plan(
         name,

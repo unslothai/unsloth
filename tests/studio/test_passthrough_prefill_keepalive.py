@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Relay must keep sending bytes during prefill: undici aborts a response after 300s with no bytes."""
+"""Relay must keep sending bytes during prefill: undici aborts after 300s with no bytes."""
 
 from __future__ import annotations
 
 import ast
 import math
 import asyncio
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,9 +27,11 @@ _WANTED = {"_LlamaStreamKeepalive", "_LLAMA_STREAM_KEEPALIVE", "_aiter_llama_str
 
 
 def _load_pump():
-    """The real pump, cut from disk and exec'd against stubs: importing
-    `routes.inference` would pull in the whole backend package."""
-    from studio.backend.core.inference import llama_server_preempt
+    """Exec'd from disk: importing `routes.inference` would pull in the whole backend."""
+    backend_dir = str(SOURCE_PATH.parents[1])
+    if backend_dir not in sys.path:
+        sys.path.append(backend_dir)
+    from core.inference import llama_server_preempt as preempt
 
     chunks = []
     for node in _TREE.body:
@@ -46,7 +49,7 @@ def _load_pump():
     assert len(chunks) == len(_WANTED), f"expected {len(_WANTED)} definitions, cut {len(chunks)}"
 
     namespace = {
-        "_llama_server_preempt": llama_server_preempt,
+        "_llama_server_preempt": preempt,
         "asyncio": asyncio,
         "httpx": httpx,
         "time": time,
@@ -69,8 +72,7 @@ def _load_pump():
 
 
 class _ScriptedIter:
-    """Yields, blocks on a gate, yields again. Counts `__anext__` entries so a
-    test can prove the pump waited on one read rather than restarting per tick."""
+    """Counts `__anext__` entries to prove the pump does not restart the read on each tick."""
 
     def __init__(
         self,
@@ -243,8 +245,6 @@ def test_teardown_cancels_the_in_flight_read():
 
 
 def test_closing_the_pump_first_leaves_the_iterator_closable():
-    """Closing the iterator while the pump still holds its read raises
-    "already running"; closing the pump first must make it clean."""
     pump_ns = _load_pump()
     keepalive = pump_ns["_LLAMA_STREAM_KEEPALIVE"]
 
@@ -331,7 +331,7 @@ def _load_env_accessors():
         ("0", None),
         ("-1", None),
         ("2.5", 2.5),
-        ("garbage", 5.0),  # unparseable falls back, never crashes a stream
+        ("garbage", 5.0),
     ],
 )
 def test_keepalive_interval_env(monkeypatch, raw, expected):
@@ -382,7 +382,6 @@ _PUMP_LOCAL = "items_iter"
 
 
 def _pump_constructions():
-    """`items_iter = _aiter_llama_stream_items(...)` assignments."""
     made = []
     for node in ast.walk(_TREE):
         if not isinstance(node, ast.Assign):
@@ -408,8 +407,7 @@ def _passthrough_relay_loops():
 
 
 def test_pump_is_bound_not_inlined_so_teardown_can_close_it():
-    """Inlining the pump in the `async for` leaves it unnameable, so teardown
-    cannot aclose() it before the iterator it is still reading."""
+    """An inlined pump cannot be aclose()d before the iterator it is still reading."""
     made = _pump_constructions()
     assert len(made) == 4, (
         "expected the 4 passthrough surfaces to each bind the pump to a local; "
@@ -517,7 +515,6 @@ def test_sentinel_is_an_object_not_a_string():
 
 @pytest.mark.parametrize("module_name", ["openai", "anthropic"])
 def test_sdk_sse_readers_ignore_the_keepalive_comment(module_name):
-    """The whole fix rests on `:` comments being invisible to SSE readers."""
     streaming = pytest.importorskip(f"{module_name}._streaming")
     decoder = streaming.SSEDecoder()
     # split, not splitlines: the trailing blank line is the dispatch point.
@@ -531,7 +528,7 @@ def test_sdk_sse_readers_ignore_the_keepalive_comment(module_name):
 
 
 def test_the_tick_is_a_whole_comment_frame_not_a_bare_line():
-    """Tick is a complete SSE comment frame, blank line included, or readers drop the next chunk."""
+    """The tick needs its blank line, or readers drop the next chunk."""
     assert '_OPENAI_PASSTHROUGH_SSE_KEEPALIVE = ": keep-alive\\n\\n"' in SRC
     assert (
         "_OPENAI_PASSTHROUGH_SSE_KEEPALIVE_LINE" not in SRC

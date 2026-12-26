@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 attention on consumer RDNA cards: RX 9060 XT (gfx1200, RDNA4) and RX 7900 XTX (gfx1100, RDNA3) run the R9700's
-(gfx1201) Triton config and race Qwen-Image-2.1 and FLUX.3 Klein under Auto on Linux. CPU only: the routing tables,
-no kernel launch."""
-
 from __future__ import annotations
 
 import types
@@ -47,7 +43,7 @@ KLEIN = "Flux3Transformer2DModel"
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
 def test_consumer_rdna_linux_auto_races_qwen_image_21_and_klein_only(arch):
     assert D.ROCM_AUTO_DITS[(arch, "linux")] == frozenset({Q21, KLEIN})
-    # Z-Image-Turbo is faster here but its LPIPS against flash (0.025 mean) is too high; Krea-2 is unmeasured
+    # Z-Image-Turbo is faster but too inaccurate (LPIPS); Krea-2 is unmeasured.
     assert "ZImageTransformer2DModel" not in D.ROCM_AUTO_DITS[(arch, "linux")]
     assert "Krea2Transformer2DModel" not in D.ROCM_AUTO_DITS[(arch, "linux")]
     assert (arch, "win32") not in D.ROCM_AUTO_DITS

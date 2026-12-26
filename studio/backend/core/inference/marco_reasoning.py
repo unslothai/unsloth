@@ -19,8 +19,7 @@ _ANSWER_INSTRUCTION = (
     "Write the final answer once inside <answer> and </answer>, after any thinking. "
     "Follow the requested answer format inside the tags."
 )
-# Marco's template leaves the opening thought tag to the model. The thought rule
-# stops at its first </think> so the model enters its trained answer format.
+# The thought rule stops at the first </think> so the model enters its trained answer format.
 MARCO_ANSWER_GRAMMAR = (
     r'root ::= ("<think>" thought "</think>" [ \t\r\n]*)? '
     + json.dumps(_ANSWER_OPEN)
@@ -111,8 +110,6 @@ def _split_extra_thoughts(text: str) -> tuple[str, str]:
 
 
 def _split_answer_tail(text: str) -> tuple[str, str]:
-    # Keep only enough lookahead to remove the terminal wrapper. A quoted
-    # </answer> inside the body becomes visible as soon as more body text arrives.
     for start in range(max(0, len(text) - len(_ANSWER_CLOSE)), len(text)):
         if _ANSWER_CLOSE.startswith(text[start:]):
             return text[:start], text[start:]

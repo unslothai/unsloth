@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Q8_0 dequant+cast for GGUFLinear: bit-identical to the stock dequant then cast, no graph breaks or
-recompiles, other quant types untouched, reversible. Runs on CPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -25,8 +22,7 @@ needs_fused = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _clean():
-    # Other Studio tests record inductor knobs (emulate_precision_casts among them) that the guarded compile
-    # re-applies; start every test from torch's defaults so results do not depend on test order.
+    # Reset the inductor knobs other tests record, which the guarded compile re-applies.
     from core.inference import diffusion_compile_config as cc
 
     from core.inference import diffusion_gguf_exact as ex
@@ -49,7 +45,6 @@ def _q8_0_bytes(
     seed = 0,
     adversarial = False,
 ):
-    """Q8_0 blocks from gguf, or adversarial scales: fp16 overflow, subnormal and tie cases."""
     rng = np.random.default_rng(seed)
     if not adversarial:
         w = (rng.standard_normal((rows, cols)) * 0.02).astype(np.float32)
@@ -67,7 +62,6 @@ def _stock_dense(
     dtype,
     qtype = Q8_0,
 ):
-    # diffusers' own eager path: GGUFLinear.forward_native's dequantize_gguf_tensor(weight).to(compute_dtype).
     return gguf_utils.dequantize_gguf_tensor(_param(raw, qtype)).to(dtype)
 
 
@@ -86,7 +80,7 @@ def _bits(t):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 @needs_fused
 def test_fused_q8_0_is_bit_identical_eager_and_compiled(adversarial, dtype, emulate):
-    # Studio sets emulate_precision_casts on some renders, so the fused kernel must be exact with and without it.
+    # Studio sets emulate_precision_casts on some renders, so the kernel must be exact either way.
     raw = _q8_0_bytes(96, 256, adversarial = adversarial)
     ref = _stock_dense(raw, dtype)
     eager = gc._q8_0_dequant_cast(raw, dtype)
@@ -114,7 +108,7 @@ def _linear(
 
 @needs_fused
 def test_naive_fusion_would_not_be_bit_identical():
-    """Guards the int16 bitcast in _q8_0_dequant_cast: without it inductor skips the fp16 rounding."""
+    """Without the int16 bitcast, inductor skips the fp16 rounding."""
 
     def naive(raw, dtype):
         blocks = raw.reshape(-1, 34)
@@ -131,7 +125,7 @@ def test_patched_q8_0_linear_skips_the_unfused_dequant_and_matches_stock(monkeyp
     raw = _q8_0_bytes(64, 128, seed = 3)
     lin = _linear(raw, Q8_0, 64, 128)
     x = torch.randn(5, 128, generator = torch.Generator().manual_seed(2)).to(torch.bfloat16)
-    expected = lin.forward_native(x)  # stock, nothing installed
+    expected = lin.forward_native(x)
 
     assert gc.install_compiled_dequant() is True
     assert gc.is_fused_q8_0_installed() is True
@@ -141,14 +135,12 @@ def test_patched_q8_0_linear_skips_the_unfused_dequant_and_matches_stock(monkeyp
         gguf_utils, "dequantize_gguf_tensor", lambda t: calls.append(1) or compiled_dequant(t)
     )
     got = lin(x)
-    assert calls == []  # one fused kernel, not the compiled dequant plus an eager cast
+    assert calls == []
     assert torch.equal(_bits(got), _bits(expected))
 
 
 def test_other_quant_types_take_the_stock_forward(monkeypatch):
-    monkeypatch.setenv(
-        "UNSLOTH_DIFFUSION_GGUF_FUSED_CAST", "0"
-    )  # their own fusion: test_diffusion_gguf_fused_cast
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_FUSED_CAST", "0")
     rng = np.random.default_rng(4)
     block = gguf.GGML_QUANT_SIZES[Q4_K][1]
     raw = rng.integers(0, 256, size = (16, 256 // 256 * block), dtype = np.uint8)
@@ -158,7 +150,7 @@ def test_other_quant_types_take_the_stock_forward(monkeypatch):
     x = torch.randn(3, 256, generator = torch.Generator().manual_seed(5)).to(torch.bfloat16)
     stock_forward = gguf_utils.GGUFLinear.forward_native
     assert gc.install_compiled_dequant() is True
-    expected = stock_forward(lin, x)  # the stock forward over the same compiled dequant
+    expected = stock_forward(lin, x)
     calls = []
     compiled_dequant = gguf_utils.dequantize_gguf_tensor
     monkeypatch.setattr(
@@ -183,7 +175,7 @@ def test_fused_q8_0_has_no_graph_breaks_and_one_dynamic_graph():
     for rows, cols in [(32, 128), (48, 256), (64, 4096), (17, 64)]:
         out = gc._q8_0_dequant_cast(_q8_0_bytes(rows, cols), torch.bfloat16, fn)
         assert out.shape == (rows, cols)
-    assert counter.frame_count == 1  # new layer shapes reuse the graph: no recompiles
+    assert counter.frame_count == 1
 
 
 @needs_fused
@@ -198,7 +190,7 @@ def test_fused_q8_0_uninstall_and_kill_switch(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_FUSED_Q8_0", "0")
     assert gc.install_compiled_dequant() is True
     assert gc.is_fused_q8_0_installed() is False
-    assert gc.is_fused_cast_installed() is True  # the other types still fuse their cast
+    assert gc.is_fused_cast_installed() is True
     gc.uninstall_all()
     monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_FUSED_CAST", "0")
     assert gc.install_compiled_dequant() is True

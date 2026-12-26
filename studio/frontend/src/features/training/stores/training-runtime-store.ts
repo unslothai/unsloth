@@ -2,8 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-// Clears with the session. Relative and extensioned because the test runs under
-// `node --experimental-strip-types`, which cannot resolve `@/`.
+// Relative .ts path: the test cannot resolve `@/`.
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
 import { normalizeRunParallel } from "../lib/parallel-plan.ts";
 import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
@@ -263,15 +262,14 @@ function mergeSeries(
     }
   }
 
-  if (currentIndex < current.length) {
-    merged.push(...current.slice(currentIndex));
+  if (!added && incomingIndex === incoming.length) {
+    return current;
   }
-  if (incomingIndex < incoming.length) {
-    merged.push(...incoming.slice(incomingIndex));
-    added = true;
-  }
-
-  return added ? merged : current;
+  // concat, not push(...rest): a long run has more points than a call takes.
+  return merged.concat(
+    current.slice(currentIndex),
+    incoming.slice(incomingIndex),
+  );
 }
 
 function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {

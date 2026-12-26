@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Install cells hash their specs, not comments or spacing, so a pin bump reaches the container."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -201,8 +199,6 @@ def test_yaml_nesting_inside_a_string_literal_is_not_cosmetic(sig, tmp_path: Pat
 
 
 def test_a_string_literal_beside_a_real_install_is_still_compared(sig, tmp_path: Path):
-    """The reviewer's case: the cell really does install, so it is an install cell,
-    but the code around the install must not be flattened with it."""
     before = _INSTALL + 'script = "echo # pip install foo"\n'
     after = _INSTALL + 'script = "echo # pip install bar"\n'
     assert not _same(
@@ -227,7 +223,6 @@ def test_a_quoted_hash_on_a_compound_install_line_is_data(sig, tmp_path: Path):
 
 
 def test_a_pin_after_a_quoted_hash_is_still_visible(sig, tmp_path: Path):
-    """The cost of cutting at the quoted `#`: every spec behind it vanished too."""
     assert not _same(
         sig,
         tmp_path,
@@ -255,7 +250,6 @@ def test_whitespace_inside_a_string_is_data_too(sig, tmp_path: Path):
 
 
 def test_a_shell_cell_needs_no_bang_prefix(sig, tmp_path: Path):
-    """`%%bash` makes the cell shell, so the marker needs no `!` prefix there."""
     cell = {"cell_type": "code", "source": ["%%bash\npip install unsloth\n"]}
     assert sig._is_install_code(cell)
     churned = "%%bash\npip install  unsloth\n# comment\n"
@@ -296,12 +290,12 @@ def test_a_mention_is_not_an_invocation(sig, line):
 
 
 def test_pip3_is_deliberately_absent_from_the_markers(sig):
-    """pip3 is absent from the install markers on purpose: unrecognised cells compare byte for byte."""
+    """pip3 is deliberately not an install marker: unrecognised cells compare byte for byte."""
     assert not any("pip3 install" == m for m in sig._INSTALL_MARKERS)
     assert not sig._is_install_code({"cell_type": "code", "source": ["!pip3 install x\n"]})
 
 
-# In %%bash cells quoted `# ...` and spacing are data, so they must not be normalised away.
+# In %%bash cells quoted `# ...` and spacing are data, so do not normalise them away.
 _SHELL_MENTION = '%%bash\nmsg="pip install foo # bar"\necho "$msg"\n'
 
 
@@ -340,8 +334,6 @@ def test_a_real_shell_invocation_still_counts(sig, line):
 
 
 def test_the_whole_shipped_corpus_is_unaffected(sig):
-    """All marker lines inside the shipped %%bash notebook cells open a command, so narrowing the
-    marker changes no digest; only the review-found tail is removed."""
     for line in (
         "pip install -q unsloth",
         "apt install -y git",

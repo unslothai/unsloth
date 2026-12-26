@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO on a Low VRAM load this process cannot compile: native int8 W8A8 (streamed, eager fused kernels) only where the
-card runs both kernels, else bf16 as before; the pick feeds the native offload build exactly as an explicit int8 does."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -38,7 +35,7 @@ def test_low_vram_without_compile_picks_int8_where_the_route_serves(d, monkeypat
     assert pick(target, fam, "low_vram", "default") is not None
     assert pick(target, fam, "low_vram", None) is not None
     assert pick(target, fam, "low_vram", "max") is not None
-    assert pick(target, fam, None, "default") is None  # resident / planner-placed loads: unchanged
+    assert pick(target, fam, None, "default") is None
     assert pick(target, fam, "balanced", "default") is None
     assert pick(target, fam, "low_vram", "off") is None
     assert pick(target, fam, "low_vram", "eager") is None

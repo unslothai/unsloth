@@ -245,6 +245,21 @@ def test_resident_groups_of_a_mapped_file_go_up_together(mapped, ring, monkeypat
     assert fl.upload_mapped(tensors, "cpu") == {}
 
 
+def test_a_radeon_that_shares_the_memory_takes_groups_only_when_asked(mapped, ring, monkeypatch):
+    path, tensors, _ = mapped
+    room = [True]
+    monkeypatch.setattr("core.inference.host_pinning.host_pinning_allowed", lambda *_a: False)
+    monkeypatch.setattr(fl, "_windows_rocm_igpu_ring", lambda device: True)
+    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes, *_device: (room[0], ""))
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", MIB)
+    assert fl.upload_mapped(tensors, "cpu") == {}
+    got = fl.upload_mapped(tensors, "cpu", windows_igpu = True)
+    assert set(got) == {id(t) for t in tensors}
+    assert bytes(got[id(tensors[1])].tolist()) == path.read_bytes()[2 * MIB + 256 :]
+    room[0] = False
+    assert fl.upload_mapped(tensors, "cpu", windows_igpu = True) == {}
+
+
 def test_the_groups_take_the_uploaded_copies_and_copy_the_rest_themselves(monkeypatch):
     hooks = pytest.importorskip("diffusers.hooks")
     from core.inference import diffusion_cuda_graph, diffusion_memory as dm
@@ -533,3 +548,21 @@ def test_the_resident_ltx25_encoder_goes_up_through_the_ring_on_an_rtx_spark(
     monkeypatch.setattr(worker, "_widen_shared_table", lambda *_a: None)
     worker._load({"repo": "tiny", "device": "cuda", "resident": True, "min_transformers": "4.0"})
     assert seen == [("cuda", int(integrated))]
+
+
+@pytest.mark.parametrize("commit_mib, staged_tensors", [(200_000, 2), (4_000, 0)])
+def test_the_h3_video_placement_takes_the_ring_on_a_radeon_that_shares_the_ram(
+    mapped, spark, monkeypatch, commit_mib, staged_tensors
+):
+    """All of the card's memory before the files are read; short of commit the plain copy, as before."""
+    from core.inference import windows_free_pages
+
+    module = _module(*mapped[1])
+    monkeypatch.setattr(fl, "_mapped_only_ring", lambda device: False)
+    monkeypatch.setattr(fl, "_windows_rocm_igpu_ring", lambda device: True)
+    monkeypatch.setattr(fl, "_host_room_for", lambda nbytes, *_device: (True, ""))
+    monkeypatch.setattr(windows_free_pages, "_memory_status_mib", lambda: (100_000, commit_mib))
+    with fl.mapped_upload([module], "cuda") as staged:
+        assert staged == 0  # the other loaders keep their copy
+    with fl.mapped_upload([module], "cuda", shared_radeon = True) as staged:
+        assert staged == staged_tensors

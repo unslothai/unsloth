@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Peer OS user (/proc/net/tcp{,6}), None if unknown; keeps first-run password from others."""
-
 from __future__ import annotations
 
 import ipaddress
@@ -11,7 +9,7 @@ import sys
 from typing import Optional
 
 _PROC_TABLES = ("/proc/net/tcp", "/proc/net/tcp6")
-# TIME_WAIT, CLOSE, LISTEN: orphaned (UID 0) or not a connection; a half-closed client keeps its UID.
+# TIME_WAIT, CLOSE, LISTEN are not live clients; a half-closed client keeps its UID.
 _TCP_NOT_A_LIVE_CLIENT = frozenset(("06", "07", "0A"))
 
 
@@ -25,7 +23,7 @@ def _ip(value) -> Optional[ipaddress._BaseAddress]:
 
 
 def _endpoint(field: str):
-    """`0100007F:1F90` (tcp) or 32-hex-digit (tcp6) address:port, kernel byte order, as (ip, port)."""
+    """/proc/net/tcp{,6} hex address:port in kernel byte order, returned as (ip, port)."""
     try:
         hexaddr, hexport = field.split(":")
         raw = bytes.fromhex(hexaddr)
@@ -39,7 +37,6 @@ def _endpoint(field: str):
 
 
 def loopback_peer_uid(client, server) -> Optional[int]:
-    """UID of the live socket whose full (host, port) tuple is local=client, remote=server, else None."""
     if not sys.platform.startswith("linux") or not client or not server:
         return None
     want = ((_ip(client[0]), client[1]), (_ip(server[0]), server[1]))
@@ -65,7 +62,6 @@ def loopback_peer_uid(client, server) -> Optional[int]:
 
 
 def peer_is_another_local_user(request) -> bool:
-    """True only when the peer is provably a different non-root OS user than this process."""
     try:
         client = getattr(request, "client", None)
         scope = getattr(request, "scope", None) or {}
@@ -75,7 +71,7 @@ def peer_is_another_local_user(request) -> bool:
         uid = loopback_peer_uid(client_ep, server_ep)
         if uid is None:
             return False
-        # root can already read the 0600 password file, so it gains nothing here.
+        # root can already read the 0600 password file.
         return uid not in (os.geteuid(), 0)
     except Exception:
         return False

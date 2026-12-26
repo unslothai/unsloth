@@ -29,7 +29,6 @@ const BAR_COUNT = 48;
 const MIN_HEIGHT = 4;
 const MAX_HEIGHT = 26;
 const PUSH_INTERVAL_MS = 120;
-// No mic level for this long (e.g. no Web Audio): fall back to an idle shimmer.
 const IDLE_AFTER_MS = 450;
 const WAVE_BAR_IDS = Array.from(
   { length: BAR_COUNT },
@@ -88,7 +87,7 @@ export const ChatDictationBar: FC<{
     startedAt === null ? 0 : Math.max(0, (stoppedAt ?? now) - startedAt);
   const recordingRef = useRef(true);
   recordingRef.current = phase === "recording";
-  // Extra slot: newest sample lands here; the last visible bar slides toward it.
+  // The extra slot takes the newest sample; bars slide toward it.
   const barsRef = useRef<number[]>(new Array(BAR_COUNT + 1).fill(0));
   const rowRef = useRef<HTMLDivElement | null>(null);
 
@@ -105,7 +104,7 @@ export const ChatDictationBar: FC<{
           (el): el is HTMLElement => el instanceof HTMLElement,
         )
       : [];
-    // Painted imperatively so React never overwrites these heights on a timer re-render.
+    // Painted imperatively so React timer re-renders never overwrite heights.
     for (const el of barEls) {
       el.style.height = barHeight(0);
       el.style.opacity = "0.45";
@@ -129,7 +128,7 @@ export const ChatDictationBar: FC<{
       }
     };
 
-    // Keep the loudest level between advances so downsampling does not swallow peaks.
+    // Keeps the peak between advances so downsampling doesn't drop it.
     const unsub = subscribeDictationLevel((level) => {
       if (level > peak) {
         peak = level;
@@ -155,7 +154,7 @@ export const ChatDictationBar: FC<{
         lastPushAt += PUSH_INTERVAL_MS;
         steps++;
       }
-      // Drop stale backlog if rAF was paused (tab backgrounded).
+      // Drops stale backlog if rAF was paused.
       if (now - lastPushAt >= PUSH_INTERVAL_MS) {
         lastPushAt = now;
       }
@@ -165,7 +164,7 @@ export const ChatDictationBar: FC<{
         const a = bars[i] ?? 0;
         const b = bars[i + 1] ?? a;
         const v = a + (b - a) * phase;
-        // Height, not scaleY, so the rounded caps stay round at every level.
+        // Height, not scaleY, keeps the rounded caps round.
         barEls[i].style.height = barHeight(v);
         barEls[i].style.opacity = `${0.45 + v * 0.55}`;
       }
@@ -179,7 +178,6 @@ export const ChatDictationBar: FC<{
     };
     raf = requestAnimationFrame(frame);
 
-    // Reset in cleanup, not with a synchronous setState in the effect body.
     return () => {
       unsub();
       cancelAnimationFrame(raf);
@@ -193,7 +191,7 @@ export const ChatDictationBar: FC<{
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      // defaultPrevented: an open dialog or menu already claimed this Escape.
+      // defaultPrevented means a dialog or menu claimed this Escape.
       if (event.key !== "Escape" || event.defaultPrevented) {
         return;
       }

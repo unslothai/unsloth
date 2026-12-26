@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: the checkpointing budget in the SDXL, MiniMax-H3 and MiniMax-H3-Image trainers, its step-down after an
-out-of-memory error (instead of checkpointing every block), and planning past a block that does not fit."""
-
 from __future__ import annotations
 
 import inspect
@@ -26,11 +23,8 @@ def _planned(class_cost, blocks):
     return budget
 
 
-# --- plan + step-down arithmetic ---------------------------------------------------------------------------------
-
-
 def test_plan_keeps_cheaper_blocks_after_one_that_does_not_fit():
-    # (36 - 4 - 4) * 0.85 = 23.8 GiB: block 1 (30 GiB) cannot fit, the three 4 GiB blocks after it still do.
+    # (36 - 4 - 4) * 0.85 = 23.8 GiB: block 1 cannot fit, the three 4 GiB blocks after it still do.
     budget = _planned({"A": 4.0, "B": 30.0}, [("A", GIB), ("B", GIB), ("A", GIB), ("A", GIB)])
     assert budget.plan(4 * GIB, 36 * GIB, 0, 40 * GIB) == 3
     assert budget.keep == frozenset({0, 2, 3})
@@ -53,7 +47,6 @@ def test_step_down_halves_the_kept_bytes_until_nothing_is_left():
 
 
 def test_step_down_drops_at_least_one_block():
-    # One kept block holds most of the bytes: half of them still drops a block.
     budget = _planned({"A": 10.0, "B": 1.0}, [("A", GIB), ("B", GIB)])
     budget.plan(0, 80 * GIB, 0, 80 * GIB)
     assert budget.keep == frozenset({0, 1})
@@ -72,15 +65,12 @@ def test_step_down_while_measuring_checkpoints_every_block():
 def test_step_down_scales_like_the_plan():
     budget = _planned({"B": 1.0}, [("B", GIB)] * 8)
     budget.probe_area = 100
-    # Every block costs 2 GiB at the largest bucket: 4 fit in 8 GiB of headroom, the step-down keeps 2 (4 GiB).
+    # At area 200 each block costs 2 GiB: 4 fit in 8 GiB, and the step-down keeps 2.
     budget.plan(0, 80 * GIB, 0, 80 * GIB, max_canvas_area = 200)
     budget.keep = frozenset(range(4))
     budget.kept_bytes = 8 * GIB
     assert budget.step_down() is True
     assert budget.keep == frozenset({0, 1}) and budget.kept_bytes == 4 * GIB
-
-
-# --- BudgetedSteps: the loop helper the three trainers use ----------------------------------------------------------
 
 
 class _Optim:
@@ -92,7 +82,6 @@ class _Optim:
 
 
 def _loop(budget, fail_calls):
-    """A 3-micro-batch step whose forward draws RNG; calls in ``fail_calls`` raise out of memory after their draw."""
     calls = {"n": 0}
 
     def fn(x):
@@ -125,9 +114,7 @@ def test_rerun_replays_the_step_bit_identically(fail_calls):
     got, after, warnings, opt, steps = _loop(budget, fail_calls)
     assert len(got) == 3
     assert all(torch.equal(a, b) for a, b in zip(got, ref))
-    # The RNG is left where one clean pass leaves it.
     assert torch.equal(after, ref_after)
-    # Two failures inside one rerun step down twice; each step-down zeroes the step's partial gradients.
     assert opt.zeroed == len(warnings) == budget.step_downs == steps.reruns
     assert all("Ran out of GPU memory" in w for w in warnings)
     assert budget.keep and not budget.disabled
@@ -179,9 +166,6 @@ def test_after_update_plans_once(monkeypatch):
     assert seen == [(5, 3, 7)]
 
 
-# --- the three trainers route checkpointing through the budget --------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "module, function",
     [
@@ -195,7 +179,6 @@ def test_trainer_uses_the_budget_and_its_replay(module, function):
 
     mod = importlib.import_module(module)
     src = inspect.getsource(getattr(mod, function))
-    # The plain path stays the fallback (ROCm, non-CUDA, UNSLOTH_DIFFUSION_GC_MODE=plain|partial).
     assert (
         "enable_budgeted_checkpointing(" in src
         and "enable_diffusion_gradient_checkpointing(" in src
@@ -210,11 +193,7 @@ def test_trainer_uses_the_budget_and_its_replay(module, function):
         assert call in src, call
 
 
-# --- end to end on CPU: tiny SDXL and tiny MiniMax-H3-Image -------------------------------------------------------
-
-
 def _force_budget(monkeypatch, trainer_module, budgets):
-    """CPU stand-in for CUDA: the trainer gets a real BudgetedCheckpoint, planned to keep every block."""
     counter = iter(range(0, 1 << 50, 1 << 20))
     monkeypatch.setattr(gb, "_memory_allocated", lambda: next(counter))
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda *a, **k: 0)
@@ -231,7 +210,7 @@ def _force_budget(monkeypatch, trainer_module, budgets):
 
 
 def _failing(real, fail_calls):
-    """``real`` that runs out of memory on the calls in ``fail_calls`` (after drawing its RNG, as a real failure has)."""
+    """Draws RNG before raising, as a real out-of-memory failure has."""
     calls = {"n": 0}
 
     def wrapped(*a, **k):
@@ -284,7 +263,6 @@ def _run_sdxl(
         _force_budget(monkeypatch, trainer, budgets)
     from diffusers import UNet2DConditionModel
 
-    # One U-Net forward per micro-batch.
     monkeypatch.setattr(
         UNet2DConditionModel, "forward", _failing(UNet2DConditionModel.forward, set(fail_calls))
     )
@@ -326,7 +304,7 @@ def test_sdxl_budget_keeps_blocks_and_matches_full_checkpointing(tmp_path, monke
             tmp_path / "budget", monkeypatch, tiny_sdxl, budget = True
         )
         monkeypatch.undo()
-        # Step 2's second micro-batch, after the plan kept every block.
+        # Call 4 is step 2's second micro-batch.
         oom_lora, oom_losses, warnings, oom_budgets = _run_sdxl(
             tmp_path / "oom", monkeypatch, tiny_sdxl, budget = True, fail_calls = {4}
         )
@@ -396,7 +374,7 @@ def _run_h3_image(
     budgets = []
     if budget:
         _force_budget(monkeypatch, trainer, budgets)
-    # One denoiser call per training micro-batch (no previews, no eval here).
+    # One denoiser call per training micro-batch, with no previews or eval.
     monkeypatch.setattr(
         trainer, "denoise_velocity", _failing(trainer.denoise_velocity, set(fail_calls))
     )
@@ -441,7 +419,7 @@ def test_h3_image_budget_keeps_blocks_and_matches_full_checkpointing(
         b = budgets[0]
         n_blocks = b.total_blocks
         monkeypatch.undo()
-        # Step 2's second micro-batch, after the plan kept every block.
+        # Call 4 is step 2's second micro-batch.
         oom_lora, oom_losses, warnings, oom_budgets = _run_h3_image(
             h3_image_release,
             h3_image_dataset,

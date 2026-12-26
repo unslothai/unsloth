@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The text-encoder release maps tensors to the encoder's own safetensors names. Those names come from the
-checkpoint's publisher: a name made of many dots must not make the suffix index quadratic in memory."""
-
 from __future__ import annotations
 
 import tracemalloc
@@ -51,7 +48,7 @@ def test_dotted_tensor_name_does_not_blow_up_the_suffix_index(tmp_path, monkeypa
     monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
     torch.manual_seed(0)
     encoder = _Encoder()
-    # 20k dots: every suffix kept would be ~200 MB of strings; a real tensor name is under 200 chars.
+    # 20k dots: keeping every suffix would take ~200 MB; real tensor names are under 200 chars.
     hostile = {"." * 20_000 + "weight": torch.zeros(0)}
     keys, peak = _matched(encoder, _source(encoder, tmp_path / "te.safetensors", hostile))
     assert keys == ["text_encoder.embed.weight", "text_encoder.proj.weight"]
@@ -59,7 +56,6 @@ def test_dotted_tensor_name_does_not_blow_up_the_suffix_index(tmp_path, monkeypa
 
 
 def test_nested_checkpoint_names_still_match(tmp_path, monkeypatch):
-    """Checkpoint names one level deeper (``model.``) or shallower than the module keep matching."""
     monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
     torch.manual_seed(0)
     encoder = _Encoder()

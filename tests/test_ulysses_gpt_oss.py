@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses CP for gpt-oss on CPU gloo: fp64 parity vs one process, plus controls that must fail."""
-
 import copy
 import inspect
 import os
@@ -59,10 +57,10 @@ def _model(
         g = torch.Generator().manual_seed(3)
         for module in model.modules():
             if isinstance(module, gpt_oss.GptOssAttention):
-                # The default init is N(0, 0.02): near-zero sinks would hide a wrong head slice.
+                # Default N(0, 0.02) init leaves sinks near zero, hiding a wrong head slice.
                 module.sinks.copy_(1.5 * torch.randn(module.sinks.shape, generator = g))
     model = model.to(dtype).train()
-    # gpt-oss has no SDPA path (sdpa ignores the sinks): eager is the attention it trains with.
+    # gpt-oss has no SDPA path (sdpa ignores the sinks), so it trains with eager.
     model.config._attn_implementation = "eager"
     model.config.use_cache = False
     for module in model.modules():
@@ -83,7 +81,7 @@ def _model(
         g = torch.Generator().manual_seed(5)
         with torch.no_grad():
             for name, p in model.named_parameters():
-                if "lora_B" in name:  # nonzero B: the adapter changes the forward
+                if "lora_B" in name:
                     p.copy_(0.05 * torch.randn(p.shape, generator = g, dtype = p.dtype))
     return model
 
@@ -112,10 +110,9 @@ def _loss(logits, shift_labels, count):
 def _batch(labels_scheme):
     ids = torch.randint(1, 64, (2, SEQ), generator = torch.Generator().manual_seed(1))
     mask = torch.ones_like(ids)
-    mask[1, 6:] = 0  # row 1: 6 valid tokens, right padded (unequal lengths, odd total)
+    mask[1, 6:] = 0
     labels = ids.masked_fill(mask == 0, -100)
     if labels_scheme == "prompt_masked":
-        # Completion-only labels: the first shard(s) carry no labels at all.
         labels[:, :9] = -100
     return ids, mask, labels
 
@@ -157,8 +154,6 @@ def _cp_groups(world, size):
 
 
 class _FirstHeadsSinks(uh._HeadShard):
-    """Control: every rank gets the first heads' sinks (rank 0's), as a slice that ignores the rank would."""
-
     def __init__(self, module, **overrides):
         if "sinks" in overrides:
             overrides["sinks"] = module.sinks[: overrides["sinks"].shape[0]]
@@ -166,16 +161,13 @@ class _FirstHeadsSinks(uh._HeadShard):
 
 
 class _UnslicedSinks(uh._HeadShard):
-    """Control: the shard keeps all heads' sinks (no slicing at all)."""
-
     def __init__(self, module, **overrides):
         overrides.pop("sinks", None)
         super().__init__(module, **overrides)
 
 
 def _install_zoo_attention_forward():
-    """Install zoo's GptOssAttention forward (worker only); under Ulysses the stashed HF forward must run.
-    On CPU zoo installs nothing, so a must-not-run forward goes in via the same patch_function_past_key_values."""
+    """On CPU zoo installs nothing, so the must-not-run forward goes in via zoo's patch function."""
     from unsloth_zoo.temporary_patches import gpt_oss as zoo_gpt_oss
     from unsloth_zoo.temporary_patches.utils import patch_function_past_key_values
 
@@ -194,7 +186,7 @@ def _install_zoo_attention_forward():
         ):
             raise AssertionError("the zoo forward ran under Ulysses")
 
-        # Zoo's strict signature match; keep the past_key_values spelling zoo's forward uses (5.24 renamed it cache).
+        # Zoo matches signatures strictly and expects past_key_values (transformers 5.24 renamed it cache).
         signature = inspect.signature(hf_forward)
         forward.__signature__ = signature.replace(
             parameters = [
@@ -204,7 +196,7 @@ def _install_zoo_attention_forward():
         )
         if not patch_function_past_key_values(gpt_oss.GptOssAttention, "forward", [forward]):
             raise RuntimeError("patch_function_past_key_values refused the stand-in forward")
-    # RuntimeError, not assert: the zoo_unrouted control expects AssertionError and must not pass on a setup failure.
+    # RuntimeError: the zoo_unrouted control expects AssertionError and must not pass on setup failure.
     stashed = vars(gpt_oss.GptOssAttention).get(
         "_original_modeling_gpt_oss_GptOssAttention_forward"
     )
@@ -304,7 +296,7 @@ def _model_case(
         if expected is None:
             assert statuses == [0] * world, (name, statuses)
             continue
-        # Every rank holds a gradient (a rank without labels too), or the reduction desyncs.
+        # Every rank needs a gradient, even one without labels, or the reduction desyncs.
         assert 0 not in statuses, (name, statuses)
         grad = param.grad
         dist.all_reduce(grad)
@@ -315,7 +307,7 @@ def _model_case(
         sinks_checked += name.endswith("sinks")
     if case.get("lora") is None:
         assert sinks_checked == text.num_hidden_layers, sinks_checked
-    # Large eps: GptOssRMSNorm runs in float32 even under float64, so gradients carry float32 rounding.
+    # Large eps: GptOssRMSNorm runs in float32, so gradients carry float32 rounding.
     for net in (reference, model):
         trainable = [p for p in net.parameters() if p.requires_grad]
         torch.optim.AdamW(trainable, lr = 1e-3, eps = 1e-3, weight_decay = 0.1).step()
@@ -351,7 +343,6 @@ def test_gpt_oss_cp_matches_fp64_reference(name):
     _spawn(_case_worker, case["world"], case)
 
 
-# Expected failure per control (unsliced sinks: shape error).
 CONTROLS = {
     "shard_local": AssertionError,
     "dropped_window": AssertionError,

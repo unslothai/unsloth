@@ -57,6 +57,7 @@ export function toApiProvider(
       command: provider.command?.trim() ?? "",
       args: (provider.args ?? []).map((value) => value.trim()).filter(Boolean),
       env,
+      ...(provider.imported ? { imported: true } : {}),
     };
   }
   return {

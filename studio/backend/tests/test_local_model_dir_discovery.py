@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows, macOS and WSL are simulated on Linux here; only the per-OS CI matrix proves them."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ BACKEND_ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture
 def fake_home(monkeypatch, tmp_path):
-    """Point ``Path.home()`` at an empty tmp dir so the host's real home is never read."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
@@ -33,14 +30,12 @@ def fake_home(monkeypatch, tmp_path):
 
 
 class _RecordingLogger:
-    """Stands in for the module logger; logging is structlog and stdout config is not pinned here."""
-
     def __init__(self):
         self.debug_calls: list[tuple] = []
 
     def debug(self, event, *args, **kwargs):
         self.debug_calls.append((event, args))
-        # Mirror structlog %-interpolation so a broken format string raises here.
+        # Interpolate like structlog so a broken format string raises here.
         if args:
             event % args
 
@@ -69,7 +64,6 @@ def settings_json(downloads: Path | str, *, bom: bool = False) -> bytes:
 
 @pytest.mark.parametrize("bom", [False, True], ids = ["no_bom", "utf8_bom"])
 def test_downloads_folder_is_found_with_or_without_a_bom(fake_home, bom):
-    """The bug in #9748: a BOM'd settings file used to drop the folder on the hub side."""
     downloads = fake_home / "lmstudio-models"
     downloads.mkdir()
     write_settings(fake_home, settings_json(downloads, bom = bom))
@@ -112,7 +106,6 @@ def test_bom_with_crlf_line_endings_is_still_read(fake_home):
     ],
 )
 def test_unusable_settings_never_raise_and_never_invent_a_directory(fake_home, payload, label):
-    """Degenerate LM Studio settings files degrade to no custom folder, never a crash or invented dir."""
     write_settings(fake_home, payload)
 
     assert storage_roots.lmstudio_model_dirs() == []
@@ -121,7 +114,6 @@ def test_unusable_settings_never_raise_and_never_invent_a_directory(fake_home, p
 
 
 def test_a_parse_failure_is_logged_once_with_its_cause(fake_home, recording_logger):
-    """The old code swallowed this into ``except Exception: pass``."""
     write_settings(fake_home, b"{ not json")
 
     assert storage_roots.lmstudio_model_dirs() == []
@@ -157,7 +149,6 @@ def test_a_configured_path_that_is_a_file_is_dropped(fake_home):
 
 
 def test_a_symlinked_folder_keeps_the_spelling_the_user_configured(fake_home, tmp_path):
-    """Do not resolve symlinked roots: model ids come from the configured path and would be renamed."""
     real = tmp_path / "real-models"
     real.mkdir()
     link = fake_home / "linked-models"
@@ -177,7 +168,6 @@ def test_a_broken_symlink_is_dropped(fake_home, tmp_path):
 
 
 def test_a_symlink_loop_is_dropped_without_taking_the_list_with_it(fake_home):
-    """A candidate whose resolve() raises is dropped alone; one bad entry must not empty the whole list."""
     loop = fake_home / "loop"
     loop.symlink_to(loop)
     write_settings(fake_home, settings_json(loop))
@@ -249,7 +239,7 @@ def test_an_unreadable_settings_file_is_logged_not_raised(fake_home, recording_l
 
 @pytest.fixture
 def as_host(monkeypatch):
-    """Simulated host for normalizers only (os.name patched); such tests must avoid tmp_path."""
+    """os.name is patched, so these tests must avoid tmp_path."""
 
     def _apply(label: str, *, automount: str = "/mnt/"):
         is_wsl = label == "wsl"
@@ -288,7 +278,7 @@ def test_a_drive_letter_path_is_mapped_under_the_default_automount_root(as_host)
 
 
 def test_a_drive_letter_path_honours_a_custom_automount_root(as_host):
-    """host_normalize_path honours a custom WSL automount root; normalize_path keeps predicting /mnt/."""
+    """normalize_path keeps predicting /mnt/ under a custom automount root."""
     as_host("wsl", automount = "/c-drive-root/")
     assert path_utils.host_normalize_path("C:\\models") == "/c-drive-root/c/models"
     assert path_utils.normalize_path("C:\\models") == "/mnt/c/models"
@@ -304,13 +294,11 @@ def test_a_unc_path_gets_forward_slashes_on_every_host(as_host):
 
 @pytest.mark.parametrize("host", ["linux", "macos", "wsl"])
 def test_a_backslash_in_a_posix_name_is_left_alone(as_host, host):
-    """A backslash is a legal POSIX filename character, so rewriting it to / would hide the real folder."""
     as_host(host)
     assert path_utils.host_normalize_path("/home/u/models\\backup") == "/home/u/models\\backup"
 
 
 def test_a_backslash_is_a_separator_on_windows(as_host):
-    """Only there can it not be part of a name."""
     as_host("windows")
     assert path_utils.host_normalize_path("relative\\models") == "relative/models"
 
@@ -330,7 +318,6 @@ def as_wsl(monkeypatch):
 
 
 def test_a_windows_downloads_folder_is_discovered_under_wsl(fake_home, tmp_path, as_wsl):
-    """A drive-letter path means nothing to a WSL process until mapped, so the picker must map it too."""
     mount = tmp_path / "mnt"
     models = mount / "c" / "Users" / "u" / "models"
     models.mkdir(parents = True)
@@ -341,18 +328,15 @@ def test_a_windows_downloads_folder_is_discovered_under_wsl(fake_home, tmp_path,
 
 
 def test_a_windows_downloads_folder_is_dropped_on_plain_linux(fake_home):
-    """No WSL, no drive mapping: "C:\\..." is not a path this host can open."""
     write_settings(fake_home, settings_json("C:\\Users\\u\\models"))
     assert storage_roots.lmstudio_model_dirs() == []
 
 
 @pytest.mark.skipif(
     os.name == "nt",
-    # POSIX-only: on Windows mkdir reads the backslash as a separator.
     reason = "a backslash cannot be part of a filename on Windows",
 )
 def test_a_posix_folder_with_a_backslash_survives_discovery(fake_home):
-    """End-to-end form of the normalizer guard above; legal on Linux and macOS."""
     downloads = fake_home / "models\\backup"
     downloads.mkdir()
     write_settings(fake_home, settings_json(downloads))
@@ -369,7 +353,6 @@ def test_hub_and_picker_share_one_function_object(name):
 
 
 def test_the_hub_normalizer_stays_separate_from_the_loader_normalizer():
-    """The hub normalizer answers where a file is on disk; the loader one answers where the loader looks."""
     assert hub_paths.normalize_path is not path_utils.normalize_path
     assert hasattr(hub_paths, "_IS_WSL")
     assert hasattr(hub_paths, "_WSL_AUTOMOUNT_ROOT")
@@ -418,7 +401,6 @@ def test_lm_studio_sorts_ahead_of_ollama_in_the_quick_picks(fake_home, monkeypat
 
 
 def test_the_same_directory_reached_two_ways_appears_once(fake_home):
-    """First spelling wins; the alias is dropped."""
     default = fake_home / ".lmstudio" / "models"
     default.mkdir(parents = True)
     write_settings(fake_home, settings_json(str(default) + "/./"))
@@ -507,8 +489,6 @@ def test_the_modules_import_in_either_order_without_a_cycle(first, second):
 
 
 def test_ollama_model_dirs_is_exported_from_the_paths_package():
-    """It was defined only on the hub side before, so the package never exported it."""
     import utils.paths as paths_pkg
-
     assert paths_pkg.ollama_model_dirs is storage_roots.ollama_model_dirs
     assert "ollama_model_dirs" in paths_pkg.__all__

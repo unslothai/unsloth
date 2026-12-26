@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Invariant checks use argv and fixture facts, never Studio's helpers, so a planner bug cannot hide itself."""
+"""Invariants use argv and fixture facts, never Studio's helpers, so planner bugs cannot hide."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ if HERE not in sys.path:
 import _launch_plan_harness as H  # noqa: E402
 
 _PLAN_TIMEOUT = 900
-# Any test can build the shared plan first. Let subprocess.run reap it before xdist loses the worker.
+# Let subprocess.run reap the shared plan build before xdist loses the worker.
 pytestmark = [pytest.mark.xdist_group("launch_plan_guard"), pytest.mark.timeout(_PLAN_TIMEOUT + 30)]
 
 GIB = 1 << 30
@@ -54,6 +54,7 @@ def plan(tmp_path_factory):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",
@@ -102,7 +103,7 @@ def _launches(plan):
 
 
 def _spilled(plan, cell):
-    # A "-cpubuild" / "-static" group is a build that cannot use its card: nothing to spill from.
+    # A "-cpubuild" / "-static" build cannot use its card, so nothing spills.
     if not cell["vram_gb"] or cell["group"].count("-") > 1:
         return False
     return plan["facts"][cell["model"]]["weight_bytes"] > cell["vram_gb"] * GIB
@@ -123,7 +124,6 @@ def test_every_cell_launches(plan):
 
 
 def test_each_library_mapped_at_most_once_per_load(plan):
-    """binary_scan answers every marker a load asks of a file from one read of it."""
     twice = [
         f"{cid}: {path} x{n}"
         for cid, row in sorted(plan["results"].items())
@@ -135,7 +135,7 @@ def test_each_library_mapped_at_most_once_per_load(plan):
 
 
 def test_no_default_moe_cache_cpu_share(plan):
-    """Opt-in (#22968) except the thin-link default; share 1 on PCIe 3 cut decode to 0.40-0.70x (#22404, #22522)."""
+    """Opt-in (#22968) except on thin links; share 1 on PCIe 3 slowed decode (#22404, #22522)."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         if "--moe-cache-cpu-share" not in argv and "LLAMA_ARG_MOE_CACHE_CPU_SHARE" not in env:
@@ -157,7 +157,7 @@ def test_no_default_moe_cache_cpu_share(plan):
 
 
 def test_spilled_mtp_depth_at_most_two(plan):
-    """#22765 drafted a spilled Qwen4 MTP 3 deep: prose decode lost 10-20%. Depth 2 since #22859."""
+    """A spilled Qwen4 MTP 3 deep slows prose decode (#22765); depth 2 since #22859."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         if not _spec_types(argv) & {"mtp", "draft-mtp"} or not _spilled(plan, cell):
@@ -186,7 +186,7 @@ def _planner_has(symbol):
 
 
 def test_rollback_drafter_micro_batch_above_keep_tail(plan, request):
-    """Rollback drafters on recurrent targets need min(-b, -ub) > n_max + 1 (llama-batch.cpp GGML_ASSERT; #22344 broke it)."""
+    """Rollback drafters on recurrent targets need min(-b, -ub) > n_max + 1 (llama-batch.cpp; #22344)."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         st = ",".join(sorted(_spec_types(argv) & ROLLBACK_SPEC))
@@ -202,8 +202,7 @@ def test_rollback_drafter_micro_batch_above_keep_tail(plan, request):
 
 
 def test_rocm_expert_copy_kept_when_it_fits(plan):
-    """Skip the ROCm expert copy (MATERIALIZE=0, #22718) only when experts cannot fit beside the
-    lookup table every token reads (#23388). Windows only: Linux HIP never copies."""
+    """MATERIALIZE=0 (#22718) only if experts do not fit beside the lookup table (#23388); Windows only."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         if cell["group"] != "rocm-win" or env.get("LLAMA_MOE_CACHE_MATERIALIZE") != "0":
@@ -221,7 +220,7 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
 
 
 def _loads_mapped(argv, env):
-    """mmap / mmap+mlock map the weights; auto (none on an integrated GPU), none, mlock and dio do not."""
+    """ "auto" does not count as mapped: it is none on an integrated GPU."""
     mode = _flag(argv, "--load-mode", "-lm")
     if not isinstance(mode, str):
         mode = env.get("LLAMA_ARG_LOAD_MODE")
@@ -229,11 +228,7 @@ def _loads_mapped(argv, env):
 
 
 def _unified_margin_problems(cid, cell, argv, env, ft):
-    """An integrated GPU's --fit-target is judged against the free memory the fitter itself reads:
-    the driver's, or with unslothai/llama.cpp#489 on an unmapped load min(driver free, available
-    RAM). The budget it leaves (reading - margin) must keep a quarter of that reading, so a margin
-    can never swallow the device (#24607 follow-up: 61602 MiB against a 55019 MiB reading on the
-    RTX Spark), and on Windows it must stay within the commit that backs every GPU byte."""
+    """An iGPU --fit-target must keep a quarter of the fitter's free-memory reading (#24607)."""
     if ft is None or _flag(argv, "--fit", "-fit") in ("off", "0"):
         return []
     prof = H.PROFILES[cell["profile"]]
@@ -276,7 +271,7 @@ def test_launch_sanity(plan):
             bad.append(f"{cid}: {st} with n_max {n_max}")
         if "--moe-cache-cpu-share" in argv and "--moe-cache-mib" not in argv:
             bad.append(f"{cid}: CPU share without an expert cache")
-        # llama.cpp keeps only the last --fit-target and warns; an earlier pair is a planner leak.
+        # llama.cpp keeps only the last --fit-target; an earlier pair is a planner leak.
         n_ft = sum(1 for a in argv if a in ("--fit-target", "-fitt"))
         if n_ft > 1:
             bad.append(f"{cid}: {n_ft} --fit-target pairs (llama.cpp uses only the last)")
@@ -294,7 +289,6 @@ def test_launch_sanity(plan):
 
 
 def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
-    """Auto dropping the NemoChonk drafter for the expert cache (one 16 GB card) launches the spec-off plan."""
     res = plan["results"]
     cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v{:02d}|g4|r64|{}"
     auto, off = res[cell.format(16, "r142")], res[cell.format(16, "r142_off")]
@@ -310,7 +304,6 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
 
 
 def test_short_chat_turns_on_strix_halo(plan):
-    """LLAMA_SERVER_CKPT_MIN_SPAN: the measured models on Linux only, and nothing else of the launch changes."""
     res = plan["results"]
     cell = "{}|{}|v100|g4|r128|gfx1151_torch_span{}"
     want = {
@@ -320,7 +313,7 @@ def test_short_chat_turns_on_strix_halo(plan):
         cell.format("rocm-linux", "qwen4_35b_a3b_q4kxl", ""): "64",
         cell.format("rocm-linux", "gemma4_26b_a4b_q4kxl", ""): None,
         cell.format("rocm-linux", "qwen38_27b_q4kxl", "_off"): None,
-        cell.format("rocm-win", "qwen38_27b_q4kxl", ""): None,
+        cell.format("rocm-win", "qwen38_27b_q4kxl", ""): "64",
     }
     got = {c: (res[c].get("env_added") or {}).get("LLAMA_SERVER_CKPT_MIN_SPAN") for c in want}
     assert got == want
@@ -331,8 +324,6 @@ def test_short_chat_turns_on_strix_halo(plan):
 
 
 def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
-    """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
-    Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
     res = plan["results"]
     want = {
         "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
@@ -355,8 +346,6 @@ def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
 
 
 def test_rdna4_prompt_kernels_keep_the_context(plan):
-    """On Linux a build with the RDNA4 prompt kernels reads Qwen4 prompts at 2048 on a 32 GB card at the context it has
-    today; Windows, a split model and the kill switch keep today's launch."""
     res = plan["results"]
 
     def ctx(cid):
@@ -397,8 +386,6 @@ def test_rdna4_prompt_kernels_keep_the_context(plan):
 
 
 def test_strix_halo_prompt_kernels_change_nothing_else(plan):
-    """Qwen4 whole on a Linux gfx1151: the seven switches, same arguments. Windows, a launch llama.cpp fits itself (no
-    ROCm torch), Gemma 4 and the kill switch keep today's launch."""
     res = plan["results"]
     kernels = {
         "GGML_HIP_PROMPT_GFX11",
@@ -417,7 +404,7 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
         cell = f"{group}|qwen4_35b_a3b_q4kxl|v100|g4|r128|"
         for name in ("gfx1151_hip", "gfx1151_torch"):
             old, new = cell + name, cell + name + "_pk"
-            on = (group, name) == ("rocm-linux", "gfx1151_torch")
+            on = name == "gfx1151_torch"
             assert added(new) - added(old) == (kernels if on else set()), new
             assert (
                 H.summary(res[new], plan["models_dir"]).split(" env")[0]
@@ -427,9 +414,9 @@ def test_strix_halo_prompt_kernels_change_nothing_else(plan):
     assert added(linux + "_pk_off") - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(linux)
     assert not kernels & added("rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pk")
     five = kernels - {"GGML_HIP_LI_WMMA", "GGML_HIP_HC_UPMIX"}
-    for group, want in (("rocm-linux", five), ("rocm-win", set())):
+    for group in ("rocm-linux", "rocm-win"):
         old = f"{group}|qwen36_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
-        assert added(old + "_pk") - added(old) == want
+        assert added(old + "_pk") - added(old) == five
         assert (
             H.summary(res[old + "_pk"], plan["models_dir"]).split(" env")[0]
             == (H.summary(res[old], plan["models_dir"]).split(" env")[0])
@@ -478,7 +465,6 @@ def test_golden_launch_table(plan):
 
 
 def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
-    """UNSLOTH_MOE_PIN_AVAIL_EXPERTS=0 relaunches every cell the pinned-expert RAM pricing moves exactly as before."""
     H.needs_fork()
     path = os.path.join(H.FIXTURES, "golden_moe_pin_avail_off.txt")
     with open(path, encoding = "utf-8") as f:
@@ -489,7 +475,6 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         golden = dict(
             ln.rstrip("\n").split("  ", 1) for ln in f if ln.strip() and not ln.startswith("#")
         )
-    # Each listed cell really moves with the pricing on, so the switch is exercised, not a no-op.
     same = [cid for cid in want if golden.get(cid) == want[cid]]
     assert not same, (
         f"{len(same)} cells listed as moved do not differ in golden.txt:\n" + "\n".join(same[:20])
@@ -508,6 +493,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         [
             sys.executable,
             os.path.join(HERE, "_launch_plan_harness.py"),
+            "--release",
             "--out",
             str(out),
             "-j",

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clef decision models run in a spawn child: CUDA memory is only returned when that process exits."""
+"""Clef runs in a spawn child: CUDA memory is returned only when that process exits."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _BACKEND_PATH = str(Path(__file__).resolve().parent.parent.parent)
 LOAD_TIMEOUT_S = 1800.0
 DECIDE_TIMEOUT_S = 300.0
 CLOSE_TIMEOUT_S = 10.0
-# Clef's own default; the model reads 64K, but a longer prompt only costs prefill memory.
+# The model reads 64K, but a longer prompt only costs prefill memory.
 MAX_LENGTH = 16384
 # bf16 weights plus activations must fit, else the backbone loads in 4-bit.
 _BF16_HEADROOM = 1.2
@@ -34,15 +34,11 @@ def _weight_bytes(folder: Path) -> int:
 
 
 class _Events:
-    # The training worker's installers report progress to a queue; nobody watches this one.
     def put(self, event) -> None:
         pass
 
 
 def _fast_paths(folder: str) -> None:
-    # Clef is a Qwen3.5 backbone: the unsloth_zoo Triton causal conv is used and nothing is
-    # installed; where it cannot run, the prebuilt causal-conv1d is installed; a failed install
-    # leaves the slower transformers torch path.
     try:
         from utils.ssm_runtime import zoo_triton_causal_conv1d_usable
 
@@ -75,7 +71,7 @@ def _load(folder: str):
     if (path / "config.json").is_file():
         load_in_4bit = free < _weight_bytes(path) * _BF16_HEADROOM
     else:
-        # LoRA adapters over a base LLM: served on the base they trained on (4-bit for QLoRA).
+        # LoRA adapters are served on the base they trained on (4-bit for QLoRA).
         saved = path / "unsloth_decision_config.json"
         config = json.loads(saved.read_text(encoding = "utf-8")) if saved.is_file() else {}
         load_in_4bit = bool(config.get("load_in_4bit"))
@@ -90,13 +86,12 @@ def _load(folder: str):
 
 
 def _decide(model, tokenizer, state, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    # The trainer's own rule: per type, or per (type, option count) bucket, after any folded scale.
     from unsloth.models.decision import _clef_decide
     return _clef_decide(model, tokenizer, state, questions, max_length = MAX_LENGTH)
 
 
 def run_clef_worker(conn, folder: str) -> None:
-    """Child entrypoint, imported by name in the spawn child."""
+    """Imported by name in the spawn child."""
     if _BACKEND_PATH not in sys.path:
         sys.path.insert(0, _BACKEND_PATH)
     try:
@@ -122,8 +117,6 @@ def run_clef_worker(conn, folder: str) -> None:
 
 
 class ClefAgent:
-    """Parent-side handle; the Decision API keeps it where it keeps a laya agent."""
-
     device = "cuda"
 
     def __init__(
@@ -156,7 +149,7 @@ class ClefAgent:
                     name = "systemone-clef",
                     daemon = True,
                 )
-                # Linux PDEATHSIG follows the spawning thread, and this runs on a loader thread that ends after the load.
+                # Linux PDEATHSIG follows the spawning thread, and this loader thread ends after the load.
                 spawn_on_lifetime_thread(self._process.start)
         finally:
             if env is None:
@@ -164,7 +157,7 @@ class ClefAgent:
         adopt_pid(self._process.pid)
         child.close()
         try:
-            # Polled in slices so a training run starting mid-load stops the worker before both need the GPU.
+            # Polled in slices so a training run can stop the load before both need the GPU.
             deadline = time.monotonic() + LOAD_TIMEOUT_S
             while time.monotonic() < deadline and not self._conn.poll(1.0):
                 if is_process_shutting_down():
@@ -196,7 +189,7 @@ class ClefAgent:
 
     def decide(self, state, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
         with self._lock:
-            # After a timeout the late answer is still in the pipe, so the worker is never asked again.
+            # After a timeout the late answer stays in the pipe, so never ask this worker again.
             if self._broken is not None:
                 raise ClefWorkerError(self._broken)
             try:

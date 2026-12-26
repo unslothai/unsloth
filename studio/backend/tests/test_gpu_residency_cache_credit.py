@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Idle media headroom already cached by the allocator is in NVML's used figure: don't subtract it twice."""
+"""Cached media headroom is already in NVML's used figure; don't subtract it twice."""
 
 import os
 import sys
@@ -30,7 +30,7 @@ from test_gpu_residency_coexistence import (  # noqa: E402
 MIB = 1024 * 1024
 TOTAL_GB = 24.0
 WEIGHTS_GB = 12.0
-HEADROOM = 6000  # the resident's priced generation headroom, MiB
+HEADROOM = 6000  # MiB
 
 
 def _allocator(
@@ -71,7 +71,6 @@ class TestIdleCacheCredit(_ArbiterResetMixin, unittest.TestCase):
         graph_mib = 0,
         initialised = True,
     ):
-        """free_mib for a 6 GiB chat load beside the idle image resident, NVML used = weights + cached pool."""
         used_gb = WEIGHTS_GB + cached_mib / 1024
         with (
             _cuda(),
@@ -126,7 +125,7 @@ TILE_POOL = 1500  # MiB of unused bytes in one VAE tile-graph replica's private 
 
 
 class TestTileGraphPoolIsNotCredited(_ArbiterResetMixin, unittest.TestCase):
-    """recheck #20205: tile-graph private pools are reserved but unusable by ordinary allocations."""
+    """#20205: tile-graph private pools are unusable by ordinary allocations."""
 
     def setUp(self):
         super().setUp()
@@ -140,7 +139,7 @@ class TestTileGraphPoolIsNotCredited(_ArbiterResetMixin, unittest.TestCase):
         self.graphs = canvas.TileGraphs(
             lambda x: x, (1, 4, 8, 8), torch.float16, torch.device("cuda", 0)
         )
-        # a captured replica as TileGraphs.grow leaves it: its private pool handle and recorded growth
+        # Mimics a captured replica as TileGraphs.grow leaves it.
         self.graphs.replicas.append(types.SimpleNamespace(pool = (0, 77), bytes = TILE_POOL * MIB))
 
     def _free(self):

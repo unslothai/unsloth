@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default-on CUDA pins for Qwen4 DFlash2 launches: #682 fused depthwise conv
-(``LLAMA_DFLASH2_CONV_FUSE=1``) and #683 restricted-vocab draft head view
-(``LLAMA_DFLASH2_HEAD_VIEW=1``)."""
-
 from __future__ import annotations
 
 import sys
@@ -25,7 +21,6 @@ PINNED = None  # a lib dir whose libraries carry both pins (set per module below
 
 
 def _build(lib_dir, libs):
-    """Write fake libraries into lib_dir; each carries the env names listed for it."""
     for name, keys in libs.items():
         (lib_dir / name).write_bytes(b"x\0" + b"".join(k.encode() + b"\0" for k in keys))
     return lib_dir
@@ -57,7 +52,6 @@ DFLASH_CMD = [
 
 
 def _ours(out, env):
-    """Launch env restricted to the two DFlash2 pins, or None when neither was added."""
     if out is None:
         return None
     added = {k: v for k, v in out.items() if k in KEYS and k not in env}
@@ -242,9 +236,9 @@ def test_windows_build_markers(tmp_path):
     assert _pin(DFLASH_CMD, lib_dir = _build(tmp_path, {"llama.dll": KEYS})) == BOTH
 
 
-def test_golden_cells_wait_for_the_prebuilt():
-    """The golden harness models today's prebuilt, whose libllama lacks both pins, so no cell carries them yet."""
-    text = GOLDEN.read_text(encoding = "utf-8")
-    assert " spec=dflash:" in text
+def test_golden_cells_carry_the_pins():
+    rows = GOLDEN.read_text(encoding = "utf-8").splitlines()
     for key in KEYS:
-        assert key not in text
+        got = [r for r in rows if f"{key}=1" in r]
+        assert got, key
+        assert all(r.startswith("cuda-") and "dflash:" in r for r in got), key

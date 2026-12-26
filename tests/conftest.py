@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pre-load unsloth_zoo.device_type with torch.cuda.is_available mocked, so its @cache captures cuda."""
-
 from __future__ import annotations
 
-# Must run before torch is imported anywhere below, so it is not a fixture.
+# Must run before torch is imported.
 import importlib.util as _ilu  # noqa: E402
 import pathlib as _pathlib  # noqa: E402
 
@@ -15,7 +13,7 @@ for _up in _iso.parents:
     if _candidate.is_file():
         _spec = _ilu.spec_from_file_location("_unsloth_compile_cache_isolation", _candidate)
         _mod = _ilu.module_from_spec(_spec)
-        _spec.loader.exec_module(_mod)  # sets the env vars on import
+        _spec.loader.exec_module(_mod)
         break
 
 _amx = _iso.parents[1] / "unsloth" / "_onednn_amx_env.py"
@@ -25,13 +23,10 @@ if _amx.is_file():
     _spec.loader.exec_module(_mod)
     _mod.install()
 
-# One CPU share per xdist worker, set before torch import or each worker's OpenMP pool spans the
-# machine; an explicit thread setting wins; loaded by path, as tests/_shared is not on sys.path.
+# Before torch import, or each xdist worker's OpenMP pool spans the machine.
 import os as _os  # noqa: E402
 
-# The suite predates the CPU training backend: a GPU-less runner must keep refusing `import unsloth`
-# (so GPU-path tests skip there, as before) and stubbed-torch tests must not inherit this host's
-# CPU-fallback answer. tests/test_cpu_backend_init.py removes it to exercise the backend itself.
+# GPU-less runners must refuse `import unsloth`.
 _os.environ.setdefault("UNSLOTH_DISABLE_CPU_FALLBACK", "1")
 
 _share_path = _iso.parent / "_shared" / "xdist_cpu_share.py"
@@ -41,19 +36,12 @@ if _share_path.is_file():
     _spec.loader.exec_module(_mod)
     _mod.apply(_os.environ)
 
-# --- shared test helpers on sys.path -----------------------------------------------
-# tests/_shared holds no package marker and pytest only puts a *test file's* own
-# directory on sys.path, so tests/python/, tests/studio/install/ and tests/security/
-# cannot reach it by import. Adding it here (this conftest is collected for anything
-# under tests/) is what lets all four levels share one module rather than each growing
-# a private copy -- see tests/_shared/unsloth_pwsh_runner.py for the case that forced it.
 import sys as _sys  # noqa: E402
 
 _shared_dir = _iso.parent / "_shared"
 if _shared_dir.is_dir() and str(_shared_dir) not in _sys.path:
     _sys.path.insert(0, str(_shared_dir))
 
-# pytest 9.2's monkeypatch deletes a torch config entry on undo instead of restoring it; see torch_config_guard.py.
 from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
@@ -63,14 +51,12 @@ import os
 import sys
 import threading
 import types
+import warnings
 
 import pytest
 
-# A test that hides nvidia-smi to fake a CPU host must not find the real GPUs through NVML.
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
-# A fake CPU host must not take the Vulkan route through this machine's real GPUs.
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
-# Installer tests mock subprocess, not downloads: never fetch the HNSW pair into this venv.
 os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
 
 
@@ -111,10 +97,6 @@ def pytest_runtest_setup_orphaned_global_torch_hooks(item):
 
 @pytest.hookimpl(wrapper = True, specname = "pytest_runtest_teardown")
 def pytest_runtest_teardown_orphaned_global_torch_hooks(item, nextitem):
-    """A test that leaves a global optimizer / nn.Module hook from a module that cannot be imported (a file executed
-    under a private name) errors at its own teardown, and the hook is removed: a later compiled optimizer step in the
-    worker would inline it and fail to import it. After the fixtures, so a monkeypatched sys.modules is restored.
-    See tests/_shared/global_hook_guard.py."""
     try:
         result = yield
     except BaseException:
@@ -134,8 +116,6 @@ def pytest_runtest_teardown_orphaned_global_torch_hooks(item, nextitem):
 
 @pytest.hookimpl(wrapper = True)
 def pytest_runtest_teardown(item, nextitem):
-    # studio/backend (put first on sys.path by the CLI) holds another `tests` package: left there, later spawn
-    # children in the worker cannot import `tests.<file>`. Checked once monkeypatch has been undone.
     result = yield
     before, origin = item.stash.get(_TESTS_PACKAGE_BEFORE, (None, None))
     after = _tests_package_origin()
@@ -146,21 +126,17 @@ def pytest_runtest_teardown(item, nextitem):
         or os.path.realpath(after) == _REPO_TESTS_INIT
     ):
         return result
-    # Restore rather than fail: Studio's helpers put studio/backend on sys.path by design.
     sys.path[:] = [p for p in sys.path if p in before]
 
 
 @pytest.fixture(autouse = True)
 def _contain_installer_venv_root(tmp_path_factory, monkeypatch):
-    """Imported in the body because tests/_shared is added to sys.path further down this file."""
     from installer_venv_root import contain_installer_venv_root
     contain_installer_venv_root(monkeypatch, tmp_path_factory)
 
 
 @pytest.fixture(autouse = True)
 def _no_deleted_torch_config_entries():
-    """A test that leaves a dynamo / inductor config entry deleted errors at its own teardown; see
-    tests/_shared/torch_config_guard.py."""
     from torch_config_guard import check_after_test, install_delete_recorder
 
     install_delete_recorder()
@@ -170,8 +146,6 @@ def _no_deleted_torch_config_entries():
 
 @pytest.fixture(autouse = True)
 def _no_leftover_unsloth_trainer_stand_in():
-    """A test that leaves a stand-in for unsloth.trainer in sys.modules errors at its own teardown; see
-    tests/_shared/module_identity_guard.py."""
     from module_identity_guard import after_test, before_test
 
     before_test()
@@ -181,9 +155,6 @@ def _no_leftover_unsloth_trainer_stand_in():
 
 @pytest.fixture(autouse = True)
 def _no_leftover_torch_function_mode():
-    """A test that leaves a default device or TorchFunctionMode active (set_default_device("meta") restored
-    with set_default_device(<cpu>) keeps a DeviceContext pushed) makes later tests in its worker see a
-    mode: offload_layers then refuses its windows. Fail the leaking test at its teardown and pop the mode."""
     torch = sys.modules.get("torch")
     overrides = getattr(torch, "overrides", None)
     _get_current_function_mode_stack = getattr(overrides, "_get_current_function_mode_stack", None)
@@ -213,23 +184,17 @@ def _no_leftover_torch_function_mode():
         )
 
 
-_MAIN_TORCH_THREADS: list = []  # [count, setter], recorded at the first test that finds torch imported
+_MAIN_TORCH_THREADS: list = []
 
 
 @pytest.fixture(autouse = True)
 def _main_torch_threads_reasserted():
-    """Re-set this worker's torch thread count after every test. torch.set_num_threads on any thread
-    (CpuStepEngine's worker sets its own) also stores ATen's process-wide count, and every Inductor CPU
-    kernel module re-initialises the calling thread from that count on its first call. A flex_attention
-    kernel sizes its per-thread scratch for the count it was compiled with, so a later call that runs
-    wider overruns the heap and aborts the worker (tests/test_gemma3_generate_off_flex.py after
-    tests/test_cpu_optimizer_step_ga_stage_cap.py). Calling it from the main thread rewrites both."""
+    """More threads than a flex_attention kernel was compiled for overrun the heap."""
     torch = sys.modules.get("torch")
     if torch is None or not hasattr(torch, "get_num_threads"):
         yield
         return
     if not _MAIN_TORCH_THREADS:
-        # Only OpenMP keeps a per-thread count; the native backend fixes its one count on the first set call.
         try:
             openmp = "parallel backend: OpenMP" in torch.__config__.parallel_info()
         except Exception:
@@ -239,20 +204,17 @@ def _main_torch_threads_reasserted():
         )
     yield
     count, set_num_threads = _MAIN_TORCH_THREADS
-    # Only on a leak: set_num_threads also starts ATen's pthreadpool, native threads the gloo tests then fork.
+    # Only on a leak: set_num_threads starts threads gloo tests fork.
     if set_num_threads is not None and (
         torch.get_num_threads() != count or _fresh_thread_torch_threads(torch) != count
     ):
         set_num_threads(count)
 
 
-_Thread = (
-    threading.Thread
-)  # bound now: a test's monkeypatched threading.Thread may still be in place at teardown
+_Thread = threading.Thread  # Bound now: tests may patch threading.Thread.
 
 
 def _fresh_thread_torch_threads(torch) -> int:
-    """The count a newly started thread takes: ATen's process-wide value, which the main thread cannot read."""
     out = []
     probe = _Thread(target = lambda: out.append(torch.get_num_threads()))
     probe.start()
@@ -262,9 +224,7 @@ def _fresh_thread_torch_threads(torch) -> int:
 
 @pytest.fixture(autouse = True)
 def _fresh_parallel_layout():
-    """unsloth.models.tp_env reads the UNSLOTH_TP_SIZE / UNSLOTH_PARALLEL layout once per process. A test
-    that read it under another environment would hand every later test in its worker that stale layout,
-    so each test starts with it unread. Only when the module is already imported: no unsloth import here."""
+    """Only if already imported."""
     tp_env = sys.modules.get("unsloth.models.tp_env")
     if tp_env is not None:
         tp_env._reset_env_layout()
@@ -272,7 +232,6 @@ def _fresh_parallel_layout():
 
 @pytest.fixture(autouse = True)
 def _fresh_new_mapper_cache():
-    """Reset loader_utils' process-wide mapper cache; never imports unsloth."""
     loader_utils = sys.modules.get("unsloth.models.loader_utils")
     if loader_utils is not None and hasattr(loader_utils, "_NEW_MAPPER_CACHE"):
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
@@ -280,29 +239,60 @@ def _fresh_new_mapper_cache():
 
 @pytest.fixture(autouse = True)
 def _fresh_bitsandbytes_overrides():
-    """Reset bitsandbytes' process-wide overrides if it is already loaded; never imports it."""
     optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
     if manager is not None:
         manager.initialize()
 
 
+# Written once per process by an import of unsloth or a kernel module, which a later test does not run again.
+_ENV_SET_BY_IMPORTS = {
+    "UNSLOTH_BNB_ROCM_VERSION_SOURCE",
+    "UNSLOTH_FORCE_SINGLE_COMPILE_WORKER",
+    "UNSLOTH_HAS_FBGEMM",
+    "UNSLOTH_IGNORED_TOKENIZER_NAMES",
+    "UNSLOTH_IS_PRESENT",
+    "UNSLOTH_PATCHED",
+    "UNSLOTH_TRITON_LIBHIP",
+}
+# Unsloth itself writes these at each load or training start: put back like the others, but no fault of the test.
+_ENV_SET_BY_LOADS = {
+    "UNSLOTH_FORCE_FLOAT32",
+    "UNSLOTH_MIXED_PRECISION",
+    "UNSLOTH_MODEL_NAME",
+    "UNSLOTH_RETURN_HIDDEN_STATES",
+    "UNSLOTH_RETURN_LOGITS",
+}
+
+
+def _unsloth_env() -> dict:
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name.startswith("UNSLOTH_") and name not in _ENV_SET_BY_IMPORTS
+    }
+
+
 @pytest.fixture(autouse = True)
-def _mode_switch_env_restored():
-    """Undo the env writes of for_inference / for_training so the next test in the worker does not inherit them."""
-    names = ("UNSLOTH_RETURN_LOGITS", "UNSLOTH_RETURN_HIDDEN_STATES")
-    before = {name: os.environ.get(name) for name in names}
+def _a_test_leaves_no_unsloth_env(request):
+    """Undo what a test, or a load in it, wrote around monkeypatch, and name the test: a left UNSLOTH_TP_SIZE=2
+    fails every later GRPO test of the process. Autouse fixtures start by name: `_a` comes before those that take
+    monkeypatch, so this ends after monkeypatch has put back its own."""
+    before = _unsloth_env()
     yield
-    for name, value in before.items():
-        if value is None:
-            os.environ.pop(name, None)
+    after = _unsloth_env()
+    changed = sorted(n for n in {*before, *after} if before.get(n) != after.get(n))
+    for name in changed:
+        if name in before:
+            os.environ[name] = before[name]
         else:
-            os.environ[name] = value
+            del os.environ[name]
+    named = [name for name in changed if name not in _ENV_SET_BY_LOADS]
+    if named:
+        left = ", ".join(f"{name}={after.get(name)}" for name in named)
+        warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)
 
 
-# The variables that pick unsloth's device route. Every test in a worker, and every interpreter it spawns,
-# inherits them, so a test module that sets one while it is collected decides the route for all of them
-# (tests/test_pp_native_fused_ce.py once left UNSLOTH_FORCE_CPU=1: 14 tests elsewhere in its shard failed).
 _DEVICE_ROUTE_ENV = (
     "UNSLOTH_FORCE_CPU",
     "UNSLOTH_ALLOW_CPU",
@@ -314,17 +304,29 @@ _DEVICE_ROUTE_ENV = (
 _DEVICE_ROUTE_AT_START = {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
 
 
-def device_route_changes(before: dict, after: dict) -> list[str]:
+def device_route_changes(
+    before: dict,
+    after: dict,
+    platform = sys.platform,
+) -> list[str]:
+    def hides_on_windows(
+        name,
+    ):  # `import unsloth` turns "" into "-1" there: no GPU, before and after
+        return (
+            platform == "win32"
+            and name == "CUDA_VISIBLE_DEVICES"
+            and (before[name], after[name]) == ("", "-1")
+        )
+
     return [
         f"{name}: {before[name]!r} -> {after[name]!r}"
         for name in before
-        if before[name] != after[name]
+        if before[name] != after[name] and not hides_on_windows(name)
     ]
 
 
 @pytest.hookimpl(hookwrapper = True)
 def pytest_make_collect_report(collector):
-    """Fails the collection of a test module that leaves a device route variable changed, and puts it back."""
     outcome = yield
     if not isinstance(collector, pytest.Module):
         return
@@ -349,7 +351,6 @@ def pytest_make_collect_report(collector):
 
 @pytest.hookimpl(trylast = True)
 def pytest_collection_modifyitems(config, items):
-    """After xdist tags grouped tests; see tests/_shared/xdist_group_check.py; then UNSLOTH_TEST_SPLIT."""
     from shard_split import select
     from xdist_group_check import check
 
@@ -358,13 +359,12 @@ def pytest_collection_modifyitems(config, items):
 
 
 def _has_real_accelerator() -> bool:
-    """Calls the probe before any spoof; the name is pinned by a test that reads this file's AST."""
+    """Call before any spoof; a test reads this AST for the name."""
     from real_accelerator import has_real_accelerator
     return has_real_accelerator()
 
 
 def _preload_device_type(package: str, prereqs: tuple[str, ...] = ()) -> bool:
-    """Mocks is_available() True so @cache captures cuda; prereqs first; False if unimportable."""
     target = f"{package}.device_type"
     if target in sys.modules:
         return True
@@ -416,11 +416,8 @@ def _preload_device_type(package: str, prereqs: tuple[str, ...] = ()) -> bool:
 
 
 def _patch_torch_cuda_for_import() -> None:
-    """Stub torch.cuda import probes (DEVICE_TYPE=cuda) with Ampere values; tests run on CPU."""
     try:
         import torch.cuda.memory as _cuda_memory  # type: ignore
-
-        # Zero free is an exhausted card, which callers treat as fatal.
         _cuda_memory.mem_get_info = lambda *a, **k: (60 * 1024**3, 80 * 1024**3)
     except Exception:
         pass
@@ -447,7 +444,6 @@ def _install_device_type_stub(name: str) -> None:
     stub.arch_lacks_bf16 = lambda arch: (
         str(arch or "").split(":", 1)[0].strip().lower().startswith("gfx10")
     )
-    # gfx101x (RDNA1) only; gfx103x (RDNA2) must not match.
     stub.arch_lacks_buffer_ops = lambda arch: (
         str(arch or "").split(":", 1)[0].strip().lower().startswith("gfx101")
     )
@@ -469,7 +465,7 @@ def _install_device_type_stub(name: str) -> None:
 
 
 def _preimport_bitsandbytes() -> None:
-    """Import bitsandbytes before the CUDA spoof; inside it, a CPU-only torch raises AttributeError."""
+    """Import before the CUDA spoof on CPU-only torch."""
     try:
         import bitsandbytes  # noqa: F401
     except Exception:
@@ -485,9 +481,6 @@ if not _has_real_accelerator():
     _patch_torch_cuda_for_import()
 
 
-# Import unsloth to apply its import-time upstream-drift fixes; ImportError is swallowed.
-
-
 def _apply_upstream_import_fixes_for_tests() -> None:
     try:
         import unsloth  # noqa: F401  # runs unsloth/import_fixes.py
@@ -498,6 +491,20 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 _apply_upstream_import_fixes_for_tests()
 
 
+def _spawned_processes_get_the_stand_in() -> None:
+    """Without the bitsandbytes package, `import unsloth` puts its stand-in into this process only."""
+    shim = sys.modules.get("unsloth.bnb_shim")
+    if shim is not None and shim.is_active():
+        path = [
+            str(_pathlib.Path(__file__).resolve().parent / "_spawned_ranks"),
+            os.environ.get("PYTHONPATH"),
+        ]
+        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, path))
+
+
+_spawned_processes_get_the_stand_in()
+
+
 @pytest.fixture(scope = "session")
 def _kernel_lock_dir(tmp_path_factory):
     return str(tmp_path_factory.mktemp("kernel-locks"))
@@ -505,11 +512,10 @@ def _kernel_lock_dir(tmp_path_factory):
 
 @pytest.fixture(autouse = True)
 def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
-    # Tests never take (or create) the environment's real kernel install locks.
+    # Never take the real install lock.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
 
 
-# Gloo ranks fork from a zygote that already ran this file and imported unsloth.
 if os.environ.get("UNSLOTH_TEST_RANK_ZYGOTE") == "1":
     import rank_zygote
     rank_zygote.install()

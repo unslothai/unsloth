@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""pwsh can crash at startup with SIGABRT; retry only signal deaths, and never a normal exit."""
-
 from __future__ import annotations
 
 import atexit
@@ -12,18 +10,16 @@ import signal
 import subprocess
 import tempfile
 
-# pwsh aborting prints this with empty stdout and a normal exit, so there is no signal to key on.
+# pwsh may crash with a normal exit and empty stdout.
 PWSH_CRASH_BANNER = "The PowerShell process will exit"
 
 PWSH = shutil.which("pwsh") or shutil.which("powershell")
 
 
-# Workers sharing $HOME race on pwsh's StartupProfileData cache and crash; one dir per worker.
 _CACHE_ROOT = None
 
 
 def _pwsh_cache_dir() -> str:
-    """Fresh per-worker cache dir for this pytest session, so a torn cache cannot poison later sessions."""
     global _CACHE_ROOT
     if _CACHE_ROOT is None:
         worker = os.environ.get("PYTEST_XDIST_WORKER", "master")
@@ -33,7 +29,7 @@ def _pwsh_cache_dir() -> str:
 
 
 def pwsh_env(env: dict | None = None) -> dict:
-    """Copy of env with the private pwsh cache, minus PYTEST_CURRENT_TEST (a long test id stops pwsh starting on Linux)."""
+    """A long PYTEST_CURRENT_TEST stops pwsh on Linux."""
     env = dict(os.environ if env is None else env)
     env["XDG_CACHE_HOME"] = _pwsh_cache_dir()
     env.pop("PYTEST_CURRENT_TEST", None)
@@ -45,9 +41,7 @@ class PwshInterpreterCrash(AssertionError):
 
 
 def _crash_reason(proc: subprocess.CompletedProcess) -> str | None:
-    """Why this run produced no verdict, or None if it produced one."""
     if proc.returncode < 0:
-        # Negative returncode means killed by signal (SIGABRT, SIGSEGV, OOM SIGKILL): the script did not finish.
         try:
             name = signal.Signals(-proc.returncode).name
         except ValueError:
@@ -66,7 +60,7 @@ def _crash_reason(proc: subprocess.CompletedProcess) -> str | None:
     return None
 
 
-# UTF8Encoding($false): [Text.Encoding]::UTF8 would emit a BOM into stdout.
+# [Text.Encoding]::UTF8 would emit a BOM.
 _UTF8_PROLOGUE = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
 
 
@@ -74,14 +68,13 @@ _UTF8_ALIASES = frozenset({"utf-8", "utf8", "u8", "utf", "u-8", "cp65001"})
 
 
 def _agree_on_utf8(argv: list[str], kwargs: dict) -> list[str]:
-    """Make pwsh write UTF-8 and decode it as UTF-8, both halves together; the list is never mutated."""
     if not (kwargs.get("text") or kwargs.get("universal_newlines")):
         return argv
     named = kwargs.get("encoding")
     if named is not None and named.lower().replace("_", "-") not in _UTF8_ALIASES:
         return argv
     kwargs["encoding"] = "utf-8"
-    # Only exact -Command; prepending to the wrong element runs the prologue as a file path.
+    # Prepend only to the -Command script; on the wrong element the prologue runs as a file path.
     try:
         script = argv.index("-Command") + 1
     except ValueError:
@@ -99,13 +92,11 @@ def run_pwsh(
     check: bool = False,
     **kwargs,
 ) -> subprocess.CompletedProcess:
-    """Retry a pwsh run killed by a signal, up to attempts times; any normal exit is returned at once."""
     if attempts < 1:
         raise ValueError(f"attempts must be >= 1, got {attempts}")
 
     argv = _agree_on_utf8(argv, kwargs)
 
-    # Only redirect pwsh's startup cache; env=None still means inherit.
     kwargs["env"] = pwsh_env(kwargs.get("env"))
 
     proc = None

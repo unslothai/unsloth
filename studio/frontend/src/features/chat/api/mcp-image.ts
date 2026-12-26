@@ -3,7 +3,6 @@
 
 import type { McpImageInputMapping, McpServerConfig } from "./mcp-servers-api";
 
-/** Sent with a tool_start that would send the user's image; approval covers this one call. */
 export type ImageDisclosure = {
   server: string;
   tool: string;
@@ -25,7 +24,6 @@ export function isMcpToolOnly(value: unknown): boolean {
   );
 }
 
-/** A project's own server set, or every server when it inherits (null / absent). */
 export function projectMcpServers<T extends { id: string }>(
   servers: readonly T[],
   selected: readonly string[] | null | undefined,
@@ -44,9 +42,7 @@ export function mcpImageMappingsEnabled(
   );
 }
 
-/** The message without its tool-only images, which the model never receives. */
 export function modelVisibleMessage<T extends Message>(message: T): T {
-  // The part is flagged too: a reloaded thread can carry the image as message content.
   if (
     !message.attachments?.some(isMcpToolOnly) &&
     !message.content.some(isMcpToolOnly)
@@ -60,7 +56,6 @@ export function modelVisibleMessage<T extends Message>(message: T): T {
   };
 }
 
-/** Data URLs of the message's tool-only images; the request's mcp_image carries one. */
 export function toolOnlyImages(message: Message | undefined): string[] {
   const parts = [
     ...(message?.attachments ?? [])
@@ -74,7 +69,7 @@ export function toolOnlyImages(message: Message | undefined): string[] {
   return [...new Set(images)];
 }
 
-/** Top-level string fields a mapping can target; the backend applies the same rule. */
+/** Must match the backend's rule for which fields a mapping can target. */
 export function imageFieldCandidates(schema: unknown): string[] {
   const properties = (schema as { properties?: unknown } | null)?.properties;
   if (!properties || typeof properties !== "object") return [];
@@ -87,7 +82,6 @@ export function imageFieldCandidates(schema: unknown): string[] {
 
 type ImageField = { tool: string; field: string };
 
-/** The tool / field pairs not mapped yet, so picking one always changes something. */
 export function unmappedImageFields<T extends ImageField>(
   options: readonly T[],
   mappings: readonly McpImageInputMapping[],
@@ -98,7 +92,6 @@ export function unmappedImageFields<T extends ImageField>(
   );
 }
 
-/** Maps `option`; the backend takes one field per tool, so it replaces that tool's row in place. */
 export function withImageField(
   mappings: readonly McpImageInputMapping[],
   option: ImageField,
@@ -111,18 +104,16 @@ export function withImageField(
   };
   const index = mappings.findIndex((m) => m.tool === option.tool);
   if (index < 0) return [...mappings, next];
-  // A server saved through the API can hold two rows for one tool; keep only the replacement.
   return mappings.flatMap((m, i) =>
     i === index ? [next] : m.tool === option.tool ? [] : [m],
   );
 }
 
-/** The mappings an edit should send, or undefined when they are unchanged and the update can leave them alone. */
 export function changedImageMappings(
   saved: readonly McpImageInputMapping[],
   current: McpImageInputMapping[],
 ): McpImageInputMapping[] | undefined {
-  // A legacy server can hold two rows per tool, which the backend now rejects: skip unchanged lists, else keep each tool's first row.
+  // The backend rejects two rows per tool, but legacy servers can hold them.
   if (JSON.stringify(saved) === JSON.stringify(current)) return undefined;
   const tools = new Set<string>();
   return current.filter((m) => !tools.has(m.tool) && tools.add(m.tool));

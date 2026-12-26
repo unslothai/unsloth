@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""WSL2 pins streamed weights like native Linux, within its own share of the VM's RAM; what it refuses to pin streams
-through the prefetcher's window. Read as capped near 1 GiB, every 8 to 16 GB NVIDIA card loaded the bf16 image model."""
-
 from __future__ import annotations
 
 import builtins
@@ -73,7 +70,6 @@ def _auto_pick(
     host_total_mib = 31_800,
     host_free_mib = 24_000,
 ):
-    """The denoiser Auto plans before any download: the real planner on faked card and host readings."""
     fam = detect_family_for_pick(model, None, None)
     target = DiffusionDeviceTarget(
         device = "cuda",
@@ -157,7 +153,6 @@ def test_native_linux_and_the_kill_switches_keep_their_pick(monkeypatch):
 
 @pytest.mark.parametrize("version, free, partial", [(NATIVE, 11_200, True), (WSL2, 12_200, False)])
 def test_only_native_linux_plans_a_pin_of_the_streamed_part(monkeypatch, version, free, partial):
-    """A 16 GB PC that cannot pin the whole denoiser: native Linux pins the part that streams, WSL2 stages it."""
     _kernel(monkeypatch, version)
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: True)
     planned = []
@@ -173,7 +168,7 @@ def test_only_native_linux_plans_a_pin_of_the_streamed_part(monkeypatch, version
 
 
 def test_a_wsl2_vm_without_room_for_the_host_copy_keeps_its_pick(monkeypatch):
-    # Krea-2's int8 blocks (13.8 GB) in a 16 GB VM: same answer as native Linux with that much free RAM
+    # Krea-2's int8 blocks are 13.8 GB and the VM has 16 GB.
     _kernel(monkeypatch, WSL2)
     assert _auto_pick("krea/Krea-2-Turbo", 12_282, 15_700, 12_000) == PIPELINE_SEED_DECLINED
 
@@ -222,7 +217,6 @@ def test_int8_denoiser_blocks_keep_the_copy_stream(monkeypatch):
     _refuse_pins()
     asked = _kwargs("block_level")
     assert dm._torchao_group_offload_kwargs(net, dict(asked), [0]) == asked
-    # a leaf-level text encoder has no block prefetcher: unchanged
     assert dm._torchao_group_offload_kwargs(net, _kwargs("leaf_level"), [0])["use_stream"] is False
     monkeypatch.setenv(SWITCH, "0")
     assert dm._torchao_group_offload_kwargs(net, dict(asked), [0])["use_stream"] is False
@@ -308,8 +302,6 @@ def _resident_output(net, x):
 
 
 def test_staged_int8_blocks_render_the_resident_output(monkeypatch):
-    """Real torchao int8 weights and diffusers hooks on a fake card (CPU): every block is staged through the
-    prefetcher's window from an unpinned host copy, and the output is bit-identical to the unhooked module."""
     net = _int8_net()
     x = torch.randn(2, 64, dtype = torch.bfloat16)
     want = _resident_output(net, x)
@@ -334,7 +326,6 @@ def test_staged_int8_blocks_render_the_resident_output(monkeypatch):
             assert torch.equal(net(x), want)
     assert pf.stats["copies"] >= 12 and len(staged) >= 12
     assert 0 < pf.peak_staged_bytes <= pf.window
-    # every block left the card again: its weight reads the host copy it was loaded with
     assert {id(p): _host_pointer(p) for p in net.parameters()} == host
 
 
@@ -344,8 +335,6 @@ class _Pinned(np.ndarray):
 
 @pytest.mark.parametrize("fits", (0, 1, 2, 4))
 def test_a_refusal_at_any_block_renders_the_same_and_leaves_nothing_pinned(monkeypatch, fits):
-    """The driver pins ``fits`` of four int8 blocks, then refuses: the load and three forwards still end with the
-    resident output, staging has the headroom, and dropping the model gives back every pinned byte."""
     net = _int8_net()
     x = torch.randn(2, 64, dtype = torch.bfloat16)
     want = _resident_output(net, x)
@@ -395,12 +384,12 @@ def test_a_refusal_at_any_block_renders_the_same_and_leaves_nothing_pinned(monke
     assert kwargs["use_stream"] is True and kwargs["low_cpu_mem_usage"] is False
     _hook_blocks(net, kwargs)
     assert bool(refused) is (fits < 4) and dm._pinned_memory_capped() is (fits < 4)
-    assert sum(live.values()) <= fits * block  # the headroom is free again
+    assert sum(live.values()) <= fits * block
     at_load = len(refused)
     with torch.no_grad():
         for _ in range(3):
             assert torch.equal(net(x), want)
-    assert len(refused) == at_load  # staging never hit the limit
+    assert len(refused) == at_load
     op.end_cross_forward(types.SimpleNamespace(transformer = net))
     del net
     gc.collect()
@@ -408,7 +397,6 @@ def test_a_refusal_at_any_block_renders_the_same_and_leaves_nothing_pinned(monke
 
 
 def _streaming_offload(monkeypatch, net, resident_mib):
-    """Studio's own entry point, not diffusers directly, on a fake card ("meta"). Returns the pipe and what it asked."""
     hooks = pytest.importorskip("diffusers.hooks")
     pipe = types.SimpleNamespace(components = {"transformer": net}, transformer = net)
     real_apply, real_keep, asked = hooks.apply_group_offloading, dm._keep_groups_resident, []
@@ -452,7 +440,6 @@ def _where(net):
 
 
 def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkeypatch):
-    """The int8 blocks left on the card keep an unpinned host copy, so the prompt encode gets that memory back."""
     net = _int8_net()
     host = {id(p): _host_pointer(p) for p in net.parameters()}
     _kernel(monkeypatch, WSL2)
@@ -467,9 +454,9 @@ def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkey
 @pytest.mark.parametrize(
     "resident,encode_mib,budget_mib,want",
     (
-        (4, 0, 1 << 20, []),  # every block stays on the card: nothing is read from RAM again
-        (4, 2, 1 << 20, [2, 3]),  # two of them leave for each prompt encode
-        (2, 0, 1 << 20, [2, 3]),  # two stream on every step
+        (4, 0, 1 << 20, []),
+        (4, 2, 1 << 20, [2, 3]),
+        (2, 0, 1 << 20, [2, 3]),
         (2, 1, 1 << 20, [1, 2, 3]),
         (0, 0, 1 << 20, [0, 1, 2, 3]),
         (2, 1, 3, [2, 3]),  # room for two: the ones copied on every step first
@@ -479,7 +466,7 @@ def test_resident_int8_blocks_return_to_ram_through_the_streaming_offload(monkey
 def test_only_int8_blocks_that_leave_the_card_pin(
     monkeypatch, resident, encode_mib, budget_mib, want
 ):
-    """Pinned RAM only buys speed for a block that is copied again. A block is just over 1 MiB."""
+    """A block is just over 1 MiB."""
     net = _int8_net(width = 1030)
     weights = [b.weight.dequantize().clone() for b in net.blocks]
     pinned = set()
@@ -512,9 +499,7 @@ def test_only_int8_blocks_that_leave_the_card_pin(
     groups = [next(g for g in dm._offload_groups(net) if b in g.modules) for b in net.blocks]
     copies = [g.cpu_param_dict[b.weight] for g, b in zip(groups, net.blocks)]
     assert [i for i, c in enumerate(copies) if c.is_pinned()] == want
-    dm.release_resident_groups(
-        pipe, 100, None
-    )  # every block back in RAM, from whichever copy it has
+    dm.release_resident_groups(pipe, 100, None)
     assert set(_where(net)) == {"cpu"}
     assert [i for i, b in enumerate(net.blocks) if b.weight.is_pinned()] == want
     assert all(torch.equal(b.weight.dequantize(), w) for b, w in zip(net.blocks, weights))
@@ -559,7 +544,6 @@ def test_wsl2_pins_within_its_share_of_the_vm(monkeypatch, total, free, want):
 
 
 def test_wsl2_share_counts_what_is_already_locked(monkeypatch):
-    """The denoiser pins, then the text encoder reads the budget again: both together stay within the share."""
     total, free = 62_600, [60_000]
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: total)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free[0])
@@ -601,7 +585,6 @@ def test_a_registered_buffer_is_counted_until_it_is_released(monkeypatch):
 
 
 def test_a_refused_pin_keeps_the_weight_pageable_on_wsl2_only(monkeypatch):
-    """WSL2 answers "out of memory" long before RAM is full on some PCs: the load goes on with a pageable copy."""
     hooks = pytest.importorskip("diffusers.hooks")
     from core.inference.diffusion_pinned_arena import pinned_arena_for_group_offload
 
@@ -632,10 +615,10 @@ def test_video_loads_keep_the_pageable_streaming_on_wsl2(monkeypatch, video):
     monkeypatch.setattr(dm, "_pin_available_mib", lambda available: available)
     dm.wsl2_pins_for(video = video)
     assert dm._pinned_memory_capped() is video
-    # a video keeps the budget main reads (15% reserve); an image load gets WSL2's own share
+    # A video keeps main's budget (15% reserve); an image load gets WSL2's own share.
     assert dm._pin_budget_mib() == (60_000 - 9_600 if video else 25_600)
     assert dm._pins_int8_later(_int8_net()) is not video
-    # what an image load would pick is planned before it starts, maybe with a video still loaded
+    # An image load's pick is planned before it starts, maybe with a video still loaded.
     assert dm.torchao_stream_staged()
 
 

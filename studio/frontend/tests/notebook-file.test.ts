@@ -4,9 +4,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { notebookText, outputDocument, readNotebook } from "../src/components/file-viewer/notebook.ts";
-import { readableText } from "../src/features/chat/readable-text.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { DOMParser as XmlDomParser } from "@xmldom/xmldom";
+
+import { outputDocument, readNotebook } from "../src/components/file-viewer/notebook.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { readableText } = await import("../src/features/chat/readable-text.ts");
 
 const PNG = "iVBORw0KGgo=";
 const image = { kind: "image", src: `data:image/png;base64,${PNG}` };
@@ -45,8 +49,42 @@ test("saved HTML gets a policy before anything of its own, in a frame that runs 
 
 test("the model reads the cells and their output, not the file's markup", () => {
   const text = notebook(code([result({ "text/plain": "a\n1", "text/html": "<table></table>" }), result({ "image/png": PNG })]));
-  assert.equal(notebookText(text), "Code cell [2]:\n```python\ndf\n```\n\nOutput:\na\n1\n[picture]");
+  assert.equal(readableText("a.ipynb", text), "Code cell [2]:\n```python\ndf\n```\n\nOutput:\na\n1\n[picture]");
   const long = "x".repeat(300_000);
-  for (const cell_type of ["code", "raw"]) assert.ok(notebookText(notebook({ cell_type, source: `${long}END` })).includes(`${long}END`));
+  for (const cell_type of ["code", "raw"]) assert.ok(readableText("a.ipynb", notebook({ cell_type, source: `${long}END` })).includes(`${long}END`));
   assert.equal(readableText("a.ipynb", "{broken"), "{broken");
+});
+
+test("an output saved only as HTML reaches the model in words, its tables as rows", () => {
+  const globals = globalThis as { DOMParser?: unknown };
+  const original = globals.DOMParser;
+  globals.DOMParser = class {
+    parseFromString(html: string) {
+      const body = new XmlDomParser().parseFromString(`<body>${html}</body>`, "text/html").documentElement;
+      const querySelectorAll = (tags: string) =>
+        tags.split(", ").flatMap((tag) =>
+          Array.from(body.getElementsByTagName(tag), (element) =>
+            Object.assign(element, { remove: () => element.parentNode!.removeChild(element) }),
+          ),
+        );
+      return { body, querySelectorAll };
+    }
+  };
+  const sent = (data: Record<string, unknown>) => readableText("a.ipynb", notebook(code([result(data)]))).split("Output:\n")[1];
+  const name = "<IPython.core.display.HTML object>";
+  const losses =
+    "<style>td { color: red }</style><div><progress value='2' max='2'></progress> [2/2 00:41, Epoch 1/1]</div>" +
+    "<table><thead><tr><th>Step</th><th>Training Loss</th></tr></thead><tbody><tr><td>1</td><td>1.822800</td></tr> <tr><td>2</td><td>0.054552</td></tr></tbody></table>";
+  const rows = "[2/2 00:41, Epoch 1/1]\n\nStep\tTraining Loss\n\n1\t1.822800\n\n2\t0.054552";
+  try {
+    for (const plain of [name, "<pandas.io.formats.style.Styler at 0x7f5779156090>", "\n", undefined]) {
+      assert.equal(sent({ "text/plain": plain, "text/html": losses }), rows, plain);
+    }
+    assert.equal(sent({ "text/plain": name, "text/html": "<pre>a  1\nb  2</pre>" }), "a  1\nb  2");
+    assert.equal(sent({ "text/plain": "   loss\n0  0.5", "text/html": losses }), "   loss\n0  0.5");
+    const player = '<audio controls><source src="data:audio/wav;base64,UklG">Your browser does not support the audio element.</audio>';
+    assert.equal(sent({ "text/plain": "<IPython.lib.display.Audio object>", "text/html": player }), "<IPython.lib.display.Audio object>");
+  } finally {
+    globals.DOMParser = original;
+  }
 });

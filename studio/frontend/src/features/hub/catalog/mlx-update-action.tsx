@@ -12,7 +12,7 @@ import { fingerprintToken } from "../lib/token-fingerprint";
 import { useHfTokenStore } from "../stores/hf-token-store";
 import { UpdateConfirmDialog } from "./download-card";
 
-/** Whether a downloaded MLX copy's root weights are behind the Hub; false while unknown. */
+/** False while the verdict is unknown. */
 export function useMlxRootUpdate(
   repoId: string,
   loadId: string | null | undefined,
@@ -20,7 +20,7 @@ export function useMlxRootUpdate(
 ): boolean {
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
-  // A finished download invalidates the repo's listing; the verdict is read again with it.
+  // A finished download invalidates the repo listing, so the verdict is re-read.
   const version = useGgufVariantsCacheVersion(repoId);
   const key = `${repoId}::${loadId ?? ""}::${fingerprintToken(hfToken)}::${version}`;
   const [answer, setAnswer] = useState<{ key: string; stale: boolean }>();
@@ -39,7 +39,6 @@ export function useMlxRootUpdate(
   return checking && answer?.key === key && answer.stale;
 }
 
-/** Re-downloads one MLX copy into the cache it lives in: the root weights, or one precision folder. */
 export function MlxUpdateAction({
   repoId,
   variant,

@@ -10,12 +10,12 @@ import math
 import os
 import re
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from heapq import heapify, heappop, heappush, heapreplace
-from itertools import accumulate, groupby, islice, zip_longest
+from itertools import accumulate, chain, groupby, islice, zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin
@@ -71,15 +71,13 @@ _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
 _URL = re.compile(r"https?://\S+")
-# A number with a point in it is one word: "1.16" has nothing to do with a 1 in the request. A name
-# in Latin letters is one, also where the text around it has no spaces or joins a letter to it.
+# A number with a point (1.16) is one word; so is a Latin-letter name, even inside unspaced text.
 _NAME = rf"[{LATIN}][{LATIN}\d]*(?:['’][{LATIN}\d]+)?"
 _TOKEN = re.compile(
     rf"{_NAME}|[{UNSPACED}]+|\d+(?:[.,:]\d+)+|\d+{_NAME}"
     rf"|[^\W_{LATIN}{UNSPACED}]+(?:['’][^\W_]+)?"
 )
 _UNSPACED_RUN = re.compile(rf"[{UNSPACED}]+")
-# Next to one of these a word goes on.
 _WORD_CHAR = rf"[^\W{UNSPACED}]"
 _HEADING = re.compile(r"\s*#{1,6}\s")
 # From a line's start only: tried at each character, one long run of spaces takes quadratic time.
@@ -132,7 +130,6 @@ class _Exchange(NamedTuple):
     note: str
     # The body without the notice of where it was cut.
     text: str
-    # What that notice said.
     cut: str = ""
     # Of a page read: its address, and (start, end, characters of the page).
     url: str = ""
@@ -172,8 +169,7 @@ class _Line(NamedTuple):
     # One line of what the call printed, and what a short mention of the call adds of it.
     printed: str = ""
     said: str = ""
-    # The whole address of a page that was read to its end in one go, and as it stands on a line it
-    # shares with the page read before it.
+    # page: address of a page read to its end in one go; shared: its form on a line shared with the previous page.
     page: str = ""
     shared: str = ""
 
@@ -218,16 +214,13 @@ def recall_budget(prompt_target: int) -> int:
 
 
 def room_for(prompt_target: int, *, tokens: int, left: int, free: int) -> int:
-    """Its share of ``left``, plus ``free`` room under the headroom line. The newest result can take
-    all of ``left``; a short record then goes into what the prompt of ``tokens`` has beyond it, or
-    nothing tells the model what it did before."""
+    """The newest result can take all of ``left``, so a short record may also use the prompt's unused room."""
     share = token_budget(prompt_target)
     room = max(min(share, left), free, min(share, prompt_target - tokens))
     return min(room, max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
 
 def room_for_every_call(prompt_target: int, tokens: int) -> int:
-    """What a prompt of ``tokens`` can give at most where that names every removed call."""
     return min(2 * token_budget(prompt_target), _FREE_TOKENS, prompt_target - tokens)
 
 
@@ -357,8 +350,7 @@ def _shape(line: str) -> list[str]:
 
 
 def _same_kind(ours: list[str], theirs: list[str]) -> bool:
-    """Whether two lines differ only in numbers, or read like two rows of a table: "3 jam 9 pieces" and
-    "4 glue 2 pieces", but not "345 total" under "12 main.py"."""
+    """Whether two lines differ only in numbers or read like two rows of a table."""
     if ours == theirs or len(ours) != len(theirs):
         return ours == theirs
     pairs = list(zip(ours, theirs))
@@ -369,11 +361,10 @@ def _same_kind(ours: list[str], theirs: list[str]) -> bool:
     )
 
 
-def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
-    """One line of what a command printed: the last, or the first when the end was cut off or is one
-    of many lines alike, as in a table under its title."""
-    lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
-    if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
+def _printed(text: str, cut: bool) -> tuple[str, str]:
+    """The last line of the output, or the first when the end was cut off or is one of many lines alike."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
         return "", ""
     # One line can be a whole result, so each is read once, and only when enough of them could be alike.
     shape = lru_cache(None)(_shape)
@@ -383,7 +374,7 @@ def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
         and len([*islice(like_last, _ALIKE_RUN)]) == _ALIKE_RUN
         and not any(_same_kind(shape(line), shape(lines[0])) for line in lines[1:])
     )
-    return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
+    return ("first line: ", lines[0]) if cut or alike else ("last line: ", lines[-1])
 
 
 def _spans(reads: list[_Exchange]) -> list[list[float]]:
@@ -400,13 +391,15 @@ def _span_text(spans: list[list[float]]) -> str:
     return ", ".join(f"{a}-{'end' if b == math.inf else b}" for a, b in spans)
 
 
-def _call_line(exchange: _Exchange) -> _Line:
+def _call_line(exchange: _Exchange, printed: Callable = _printed) -> _Line:
     subject = next(
         (str(exchange.arguments[k]) for k in _SUBJECT_KEYS if exchange.arguments.get(k)), ""
     )
     subject = " ".join(subject.split())
     status = _status(exchange)
-    which, line = _printed(exchange, status)
+    which, line = "", ""
+    if exchange.name in _SHELLS and status.startswith("finished"):
+        which, line = printed(exchange.text, bool(exchange.cut))
     name, brief = (f"{exchange.name} {subject[:size]}".rstrip() for size in (120, 60))
     if not status.startswith("finished"):
         brief += ": " + re.split("[:,]", status)[0]
@@ -432,9 +425,12 @@ def _page_line(url: str, reads: list[_Exchange], live: list[_Exchange]) -> _Line
     return _Line(f"web_search {url}", text, f"web_search {url[:120]}: read {gone}", page = whole)
 
 
-def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Line], list[int]]:
-    """A line for each dropped call, one for all reads of a page, by the newest of each; and which
-    line each call has."""
+def _progress(
+    dropped: list[_Exchange],
+    live: list[_Exchange],
+    printed: Callable = _printed,
+) -> tuple[list[_Line], list[int]]:
+    """A line per dropped call, one for all reads of a page, and the index of each call's line."""
     groups: dict = {}
     for index, exchange in enumerate(dropped):
         key = exchange.url or index
@@ -442,7 +438,7 @@ def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Li
     lines = [
         _page_line(key, group, [read for read in live if read.url == key])
         if group[0].url
-        else _call_line(group[0])
+        else _call_line(group[0], printed)
         for key, group in groups.items()
     ]
     for index, (before, line) in enumerate(zip(lines, lines[1:]), 1):
@@ -468,7 +464,7 @@ def _words(text: str) -> list[tuple[str, int, int]]:
 
 
 def _features(text: str, wanted: Optional[frozenset] = None) -> frozenset:
-    """Content words, and neighbouring pairs of them: 'folk engineer' tells apart what 'folk' cannot."""
+    """Content words, and neighbouring pairs of them as tuples."""
     found: set = set()
     previous = None
     for word, start, end in _words(text):
@@ -509,6 +505,10 @@ def _blocks(body: str):
             offset += len(line) + 1
 
 
+def _passages(text: str) -> list[tuple[int, str, str]]:
+    return list(_blocks(text))
+
+
 def _name(heading: str) -> str:
     return heading.strip().lstrip("#").strip()
 
@@ -518,9 +518,10 @@ def _units(
     source_of: list[int],
     wanted: frozenset,
     visible: Mapping[str, int] = {},
-    features: Callable = _features,
+    once: Mapping[Callable, Callable] = {},
 ) -> list[_Unit]:
-    """The passages of the dropped results. ``visible``: lines in the prompt already, how often each."""
+    """``visible``: lines in the prompt already, with how often each occurs."""
+    features, blocks = (once.get(work, work) for work in (_features, _passages))
     rows: list[tuple[int, Optional[int], str, str]] = []
     # What a call returned again is still one passage, not one that many results repeat.
     told: set = set()
@@ -533,7 +534,7 @@ def _units(
         long = start or end != math.inf or len(exchange.text) > _SHORT_PAGE_CHARS
         placed = exchange.url and long
         call = exchange.url or (exchange.name, str(exchange.arguments))
-        read = [(start + offset, lead, text) for offset, lead, text in _blocks(exchange.text)]
+        read = [(start + offset, lead, text) for offset, lead, text in blocks(exchange.text)]
         if exchange.url:
             read += _further(exchange)
         found = []
@@ -547,6 +548,8 @@ def _units(
         rows[:0] = found
     # A line most passages repeat says nothing about any one of them.
     repeated = Counter(line for *_, text in rows for line in set(text.split("\n")))
+    often = {line for line, count in repeated.items() if count > 2 and len(line) >= 24}
+    shown = {line for line in repeated if line.strip() in visible} if visible else often
 
     # The title of a page stands above every passage of it, so it tells none of them apart.
     under = Counter((source, _name(lead)) for source, _, lead, _ in rows if _HEADING.match(lead))
@@ -564,18 +567,19 @@ def _units(
         said = repeated[line] + visible.get(line.strip(), 0)
         return said < _COMMON and _gives_value(line, wanted)
 
-    units: list[_Unit] = []
+    units: list[tuple] = []
     seen: set = set()
     for source, where, lead, text in rows:
         own = lead == _OWN
-        kept = [
-            line
-            for line in text.split("\n")
-            if (repeated[line] < 3 or len(line) < 24)
-            and (line.strip() not in visible or not own and few_say(line))
-        ]
-        if not any(line.strip() for line in kept):
-            continue
+        kept = text.split("\n")
+        if not (often.isdisjoint(kept) and shown.isdisjoint(kept)):
+            kept = [
+                line
+                for line in kept
+                if line not in often and (line not in shown or not own and few_say(line))
+            ]
+            if not any(line.strip() for line in kept):
+                continue
         leads = 0 < len(lead) <= _LEAD_CHARS and lead not in kept
         said = "\n".join(kept)
         text = f"{lead}\n{said}".strip() if leads else said.strip()
@@ -589,13 +593,13 @@ def _units(
             title = re.escape(titles[source])
             said = re.sub(rf"(?<!{_WORD_CHAR}){title}(?!{_WORD_CHAR})", " ", said)
         found = features(said, wanted) if _LETTER.search(text) else frozenset()
-        units.append(_Unit(source, len(units), where, text, found, own))
-    shapes = [_DIGITS.sub("0", unit.text) for unit in units]
-    alike, most = Counter(shapes), math.log(1 + len(units))
-    return [
-        unit._replace(rare = math.log(1 + len(units) / alike[shape]) / most)
-        for unit, shape in zip(units, shapes)
-    ]
+        units.append((source, len(units), where, text, found, own))
+    shapes = [_DIGITS.sub("0", unit[3]) for unit in units]
+    most = math.log(1 + len(units))
+    rare = {
+        shape: math.log(1 + len(units) / count) / most for shape, count in Counter(shapes).items()
+    }
+    return [_Unit(*unit, rare[shape]) for unit, shape in zip(units, shapes)]
 
 
 def _lines(texts) -> frozenset:
@@ -708,16 +712,16 @@ def _ranked(
     items: list[frozenset],
     extra_words: Callable = _extra_words,
 ) -> tuple[list[_Unit], int]:
-    """Most useful first, and how many things the request asks for. Each of those gets its best passage
-    in turn, then its next best: "Best Latin Album" must not lose its place to "Southern Best Latin Album"."""
+    """Most useful first, and the number of things asked; each of those gets its best passage in turn."""
     wanted = frozenset().union(*items)
-    counts = Counter(feature for unit in units for feature in unit.features)
+    asked = [unit for unit in units if unit.features]
+    counts = Counter(feature for unit in asked for feature in unit.features)
     weight = {
         feature: math.log(1 + len(units) / counts[feature]) * (2 if type(feature) is tuple else 1)
         for feature in wanted
         if counts[feature]
     }
-    covering = _covering(units, weight)
+    covering = _covering(asked, weight)
     if len(items) < 2:
         return covering, len(items)
     telling = _telling(units)
@@ -725,7 +729,7 @@ def _ranked(
     for item in items:
         whole = sum(weight.get(feature, 0) for feature in item)
         scored = []
-        for unit in units:
+        for unit in asked:
             value = sum(weight[feature] for feature in item & unit.features)
             if value and value >= whole * 0.5 and unit.rare >= _RARE_ENOUGH:
                 extra = extra_words(unit.text, item)
@@ -748,9 +752,9 @@ def _gives_value(text: str, asked: frozenset) -> bool:
     )
 
 
-def _plain_words(text: str) -> str:
+def _plain_words(text: str) -> tuple[str, ...]:
     words = {word for word, *_ in _words(_URL.sub(" ", text))}
-    return " ".join(word for word in words - _FUNCTION_WORDS if word.isalpha())
+    return tuple(word for word in words - _FUNCTION_WORDS if word.isalpha())
 
 
 def _standing_out(units: list[_Unit], plain_words: Callable = _plain_words) -> list[_Unit]:
@@ -758,12 +762,16 @@ def _standing_out(units: list[_Unit], plain_words: Callable = _plain_words) -> l
     results = len({unit.source for unit in units})
     if results < _ALIKE_RESULTS:
         return []
-    words = [plain_words(unit.text).split() for unit in units]
-    pairs = {(word, unit.source) for unit, own in zip(units, words) for word in own}
-    used_in = Counter(word for word, _ in pairs)
+    words = [plain_words(unit.text) for unit in units]
+    used: dict[int, set] = defaultdict(set)
+    for unit, own in zip(units, words):
+        used[unit.source].update(own)
+    rare = {
+        word: math.log(results / count)
+        for word, count in Counter(chain.from_iterable(used.values())).items()
+    }
     unusual = {
-        unit.order: sum(math.log(results / used_in[word]) for word in own)
-        / (math.log(results) * len(own))
+        unit.order: sum([rare[word] for word in own]) / (math.log(results) * len(own))
         for unit, own in zip(units, words)
         if own and not unit.own
     }
@@ -888,8 +896,7 @@ def _fill(
 def _call_lines(
     lines: list[_Line], listed: dict[int, str], quotes: dict[int, list[str]]
 ) -> list[str]:
-    """A line for each call, its quotes taken from ``quotes`` below it; pages read to the end one
-    after the other share theirs, and their quotes stay in ``quotes``."""
+    """Moves quotes under the lines of their calls; calls that share a line leave theirs in ``quotes``."""
     out: list[str] = []
     order = sorted(listed)
     key = lambda place: (order[place] - place, bool(lines[order[place]].page))
@@ -908,8 +915,7 @@ def _call_lines(
 
 
 def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Unit]:
-    """For a request that names little of what it wants: how each result begins, then the passages
-    with the words the rest returns to, each word once."""
+    """For a vague request: how results begin, then passages with words the rest returns to, each word once."""
     held = {id(unit) for unit in picked}
     left = [unit for unit in units if id(unit) not in held]
     words = [
@@ -1009,7 +1015,6 @@ def _render(count: int, lines: list[_Line], listed: dict[int, str], parts: _Part
 
 
 def _own_result(line: _Line, parts: _Parts) -> str:
-    """What is left of the newest removed result, in its place."""
     units, recent, overview, unusual = parts
     if recent and recent[0].whole and not any(unit.own for unit in units):
         return recent[0].text
@@ -1031,7 +1036,6 @@ def _own_result(line: _Line, parts: _Parts) -> str:
 
 
 def _standins(exchange: _Exchange) -> tuple[dict, dict]:
-    """A removed call and its result, for a result that is still to come."""
     call, name = exchange.call, exchange.name
     reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
     host = {"role": "assistant", "content": "", "tool_calls": [call]}
@@ -1050,12 +1054,16 @@ def _size(texts: list[str]) -> int:
 
 
 class _Notes:
-    """What the prompt says of the removed calls: a list of them, and after it the newest as a call of
-    its own. A small model takes a list inside the result of the last call for the output of that call,
-    and then makes calls again or skips some; one call with its own result after the list prevents it."""
+    """The newest call stands alone after the list, or a small model takes the list for that call's output."""
 
-    def __init__(self, dropped: list[_Exchange], live: list[_Exchange], searchable: bool):
-        self.lines, self.source_of = _progress(dropped, live)
+    def __init__(
+        self,
+        dropped: list[_Exchange],
+        live: list[_Exchange],
+        searchable: bool,
+        printed: Callable = _printed,
+    ):
+        self.lines, self.source_of = _progress(dropped, live, printed)
         self.searchable = searchable
         self.last = len(self.lines) - 1
         newest = dict(zip(self.source_of, dropped))
@@ -1095,7 +1103,7 @@ class TurnRecord:
         # Each compaction goes through all the removed results again: what a passage says stays.
         self.once = {
             work: lru_cache(maxsize = _PASSAGES)(work)
-            for work in (_features, _extra_words, _plain_words)
+            for work in (_printed, _passages, _features, _extra_words, _plain_words)
         }
 
     def preview(self) -> "TurnRecord":
@@ -1128,8 +1136,7 @@ class TurnRecord:
 
 
 def request_text(messages: list[dict], question: Optional[dict] = None) -> str:
-    """What the ``question`` (the newest user message) asks, or for one like "continue" the last
-    message before it that asks anything."""
+    """What ``question`` asks, or for one like "continue" the last message before it that asks anything."""
     users = [message for message in messages if message.get("role") == "user"]
     question = question or (users[-1] if users else {})
     text = instruction_pin._text_of(question)
@@ -1166,9 +1173,9 @@ class _Draft:
         if share <= _FREE_TOKENS:
             return share
         if self.most is None:
-            notes = _Notes(self.exchanges, [], True)
             once = self.record.once
-            units = _units(self.exchanges, notes.source_of, self.wanted, {}, once[_features])
+            notes = _Notes(self.exchanges, [], True, once[_printed])
+            units = _units(self.exchanges, notes.source_of, self.wanted, {}, once)
             ranked, _ = _ranked(units, self.items, once[_extra_words])
             chars = _size(notes.texts(notes.listed(share * _CHARS_PER_TOKEN), _Parts(ranked)))
             self.most = _FREE_TOKENS // 4 + int(chars / _CHARS_PER_TOKEN)
@@ -1203,23 +1210,23 @@ class _Draft:
         at = self._position(kept, projected) if dropped else None
         if at is None or room < _MIN_TOKENS or projected[at].get("role") == "tool":
             return projected, tokens
-        notes = _Notes(dropped, live, searchable)
+        once = self.record.once
+        notes = _Notes(dropped, live, searchable, once[_printed])
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
-        # What the model said in the messages that stay is in the prompt too. Its notes are counted above.
+        # What the model said in the kept messages is in the prompt too; its notes are counted above.
         visible |= Counter(_lines(_text_of(m) for m in kept if m.get("role") == "assistant"))
-        once = self.record.once
-        units = _units(dropped, source_of, self.wanted, visible, once[_features])
+        units = _units(dropped, source_of, self.wanted, visible, once)
         ranked, leads = _ranked(units, self.items, once[_extra_words])
         unusual = _standing_out(units, once[_plain_words])
         common: list[_Unit] = []
         if unusual:
             telling = _telling(units)
             said = Counter(unit.text for unit in units)
+            asked = (unit for unit in units if unit.features)
             common = [
                 unit
-                for unit in sorted(units, key = lambda unit: (unit.own, unit.order))
-                # "Status: final" on each page tells nothing.
+                for unit in sorted(asked, key = lambda unit: (unit.own, unit.order))
                 if not unit.features & telling
                 and said[unit.text] < _COMMON
                 and _gives_value(unit.text, unit.features)
@@ -1344,7 +1351,7 @@ def fit_without_reset(
     on_evict: Optional[Callable[[], None]] = None,
     **_other_fits,
 ) -> Optional[tuple[list[dict], Optional[dict]]]:
-    """Fit without a reset, for a chat that cannot reset; None without results or when it cannot fit."""
+    """Fits a chat that cannot reset; None without results or when it cannot fit."""
     from core.inference import context_window
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)

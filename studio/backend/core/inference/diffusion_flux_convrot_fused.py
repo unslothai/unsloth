@@ -1,28 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1 / FLUX.2 / FLUX.3 int8 ConvRot without the separate rotate + quantize pass over each bf16 activation.
-
-On the int8 GEMM swap (``diffusion_int8_gemm``) every rotated Linear quantizes its own input with ``rotq_h16``: the
-producer writes bf16, the kernel reads it back. Here:
-  * Linears reading one activation (Q / K / V, and on FLUX.3 also the MLP input) share one rotation + act quant
-    (``shared_rotq_linears``: the same op on the same tensor, so bit-identical);
-  * the MLP down projection and FLUX.2's single-block output projection read the SwiGLU halves (and the attention
-    output) straight from the producers' buffers (``rotq_h16x``), so neither the product nor the concat is written.
-Every patch checks its Linears per call and runs the stock code when they are not swapped rotated int8 Linears.
-Kill switch ``UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED=0`` (main's path exactly, every family);
-``UNSLOTH_DIFFUSION_INT8_ROTQUANT_PRODUCER=0`` keeps only the shared quants, and on FLUX.1
-``UNSLOTH_DIFFUSION_FLUX1_GELU_FUSED=0`` does the same (the shared Q / K / V quant is the same op on the same tensor,
-so images stay bit-identical to main either way; only ``..._FLUX_CONVROT_FUSED=0`` removes it). FLUX.1's patches sit
-on module-wide diffusers functions / classes other families reuse (Chroma's attention, every ``FeedForward``): they act
-only on the modules ``install`` marked on a FLUX.1 denoiser. On a resident FLUX.3 denoiser Q / K / V also run as one int8 GEMM over their rows concatenated in one
-buffer (the weights become row slices of it, so memory is unchanged; bit-identical) where torch attention reads them
-(the INT8 attention route keeps three GEMMs);
-``UNSLOTH_DIFFUSION_FLUX3_FUSED_QKV=0`` keeps three GEMMs."""
+"""Fused int8 ConvRot for FLUX.1/2/3; other Linears run stock. UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED=0: off."""
 
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import threading
 from typing import Any, Optional
@@ -38,12 +22,12 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 FLUX_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
 FLUX3_SPAN_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED"
 FLUX3_FUSED_QKV_ENV = "UNSLOTH_DIFFUSION_FLUX3_FUSED_QKV"
-# Flux3Attention.__dict__: (to_q, to_k, to_v, merge_payloads result) while the three run as one GEMM
+# (to_q, to_k, to_v, merge_payloads result) while the three run as one GEMM
 _QKV_ATTR = "_unsloth_f3_fused_qkv"
 _MARK = "__unsloth_flux_convrot_fused__"
 _LOCK = threading.Lock()
 _STOCK: dict = {}  # (owner, attr) -> original
-# Flux3SingleTransformerBlock class -> the diffusers forward diffusion_cond_blocks records as its stock (span patch)
+# Flux3SingleTransformerBlock class -> the stock forward diffusion_cond_blocks recorded
 _SPAN_STOCK: dict = {}
 _CALLS = {
     "shared": [0],
@@ -57,7 +41,7 @@ _F3_MERGED = "_unsloth_f3_merged_qkv_mlp"
 _F3_FP8_SHARED = "_unsloth_f3_fp8_shared_quant"
 _MERGED_FIRST_CALL = "merged_quant_linears"
 _SHARED_FIRST_CALL = "shared_fp8_act_quant"
-# FLUX.1 modules ``install`` marked (the GELU patches sit on shared diffusers classes: only these take the fused path)
+# Mark for FLUX.1 modules: GELU patches sit on shared diffusers classes, so only marked ones use the fused path.
 _F1_MARK = "_unsloth_f1_convrot_gelu"
 
 # Stock lines each replacement mirrors; a diffusers whose body lacks any keeps the stock function.
@@ -142,8 +126,6 @@ _NEEDLES = {
 
 
 def span_single_enabled() -> bool:
-    """FLUX.3 joint blocks under the span-aware forward share the quant too (``UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED=0``:
-    they keep a separate MLP-input quant, as before)."""
     return (os.environ.get(FLUX3_SPAN_FUSED_ENV) or "").strip().lower() not in (
         "0",
         "off",
@@ -162,7 +144,7 @@ def fused_qkv_disabled() -> bool:
 
 
 def _merged_qkv(attn: Any) -> Any:
-    """Merged Q / K / V rows while the projections are still the merged modules (LoRA / replaced: three GEMMs)."""
+    """Merged Q / K / V rows while the projections are still the merged modules (replaced: three GEMMs)."""
     rec = attn.__dict__.get(_QKV_ATTR)
     if rec is None:
         return None
@@ -173,7 +155,7 @@ def _merged_qkv(attn: Any) -> Any:
 
 
 def _int8_attention_route(attn: Any) -> bool:
-    """INT8 attention route: keeps three GEMMs, column views of the merged output cost +2.3% per step (L4)."""
+    """The INT8 attention route keeps three GEMMs: column views of the merged output are slower."""
     return bool(getattr(getattr(attn, "processor", None), "_unsloth_int8", False))
 
 
@@ -190,7 +172,7 @@ def _shared_qkv(
 
 
 def merge_qkv(transformer: Any, logger: Any = None) -> int:
-    """Merge each FLUX.3 attention's Q / K / V into one int8 GEMM; resident denoisers, before compile. Idempotent."""
+    """For resident denoisers; run before compile."""
     if fused_qkv_disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
         return 0
     attn_cls = _CLS.get("Flux3Attention")
@@ -208,7 +190,8 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
             count += 1
             continue
         parts = (m.to_q, m.to_k, m.to_v)
-        merged = _gemm.merge_payloads(parts, logger)
+        bases = tuple(_gemm.lora_base(p) for p in parts)
+        merged = None if None in bases else _gemm.merge_payloads(bases, logger)
         if merged is not None:
             m.__dict__[_QKV_ATTR] = (*parts, merged)
             count += 1
@@ -274,13 +257,12 @@ def _flux_modules() -> tuple:
 
 
 def _count(kind: str) -> None:
-    """Engagement census, eager calls only (a traced forward counts nothing: no side effect in the graph)."""
+    """Counts eager calls only: a traced forward must have no side effect in the graph."""
     if not _thread_compiling():
         _CALLS[kind][0] += 1
 
 
 def _stock(owner: Any, attr: str) -> Any:
-    """The original ``owner.attr`` (ours stashed it), else the live one."""
     return _STOCK.get((owner, attr), getattr(owner, attr, None))
 
 
@@ -290,8 +272,10 @@ def _has(fn: Any, key: str) -> bool:
 
 
 def _rotated(lin: Any) -> bool:
-    """``lin`` is a swapped rotated int8 Linear whose act quant the fused rotation covers, or a native int8 Linear on
-    the ROCm RDNA or eager NVIDIA W8A8 kernels (``shared_rotq_linears`` shares its rotation + act quant)."""
+    """True for swapped rotated int8 Linears and for native ones on the ROCm RDNA or eager NVIDIA W8A8 kernels."""
+    lin = _gemm.lora_base(lin)
+    if lin is None:
+        return False
     if _gemm.rdna_native_rotated(lin):
         return True
     if (
@@ -305,7 +289,7 @@ def _rotated(lin: Any) -> bool:
 
 
 def _plain_swiglu(act: Any, cls_name: str) -> bool:
-    """``act`` is the stock FLUX SwiGLU (``silu(x[:half]) * x[half:]``) with an unhooked ``nn.SiLU``."""
+    """Stock FLUX SwiGLU: silu(x[:half]) * x[half:], unhooked."""
     return (
         act is not None
         and type(act) is _CLS.get(cls_name)
@@ -327,7 +311,7 @@ def _ff_ready(ff: Any, act_cls: str) -> bool:
 
 
 def _ff_tail(ff: Any, h: Any) -> Any:
-    """``ff.linear_out(ff.act_fn(h))``: the down projection reads the two halves of ``h`` directly when it can."""
+    """The down projection reads the two halves of h directly when it can."""
     half = h.shape[-1] // 2
     y = _gemm.producer_linear(ff.linear_out, None, h[..., :half], h[..., half:])
     if y is None:
@@ -399,8 +383,7 @@ def _make_f3_projections(stock: Any) -> Any:
 
 
 def _parallel_ready(attn: Any) -> bool:
-    """FLUX.2 single-block attention whose output projection can read [attention | SwiGLU] from the producers.
-    Traced: plain attribute reads only (no try / except)."""
+    """to_out can read [attention | SwiGLU] from the producers. Traced: plain attribute reads, no try / except."""
     proj = getattr(attn, "to_qkv_mlp_proj", None)
     out = getattr(attn, "to_out", None)
     act = getattr(attn, "mlp_act_fn", None)
@@ -469,8 +452,7 @@ def _make_f2_parallel_call(stock: Any, mod: Any) -> Any:
 
 
 def _f3_block_ready(block: Any) -> bool:
-    """A FLUX.3 block whose attention and MLP can share one rotation + act quant of their common input. Traced: plain
-    attribute reads only."""
+    """Attention and MLP can share one act quant of their input. Traced: plain attribute reads only."""
     attn, ff = getattr(block, "attn", None), getattr(block, "ff", None)
     if attn is None or ff is None or getattr(attn, "fused_projections", False):
         return False
@@ -643,7 +625,6 @@ def _make_f3_single_forward(stock: Any, mod: Any) -> Any:
 
 
 def _plain_gelu_tanh(act: Any, cls: Any) -> bool:
-    """``act`` is an unhooked ``cls`` (diffusers ``GELU`` / ``nn.GELU``) with the tanh approximation."""
     return (
         act is not None
         and cls is not None
@@ -654,8 +635,7 @@ def _plain_gelu_tanh(act: Any, cls: Any) -> bool:
 
 
 def _gelu_ff_ready(ff: Any) -> bool:
-    """A FLUX.1 ``FeedForward`` (GELU(tanh) -> Dropout -> rotated int8 Linear) ``install`` marked, with no hook or
-    ``forward`` override on the GELU or the Dropout (the fused path calls neither). Traced: plain attribute reads only; the mark (an instance ``__dict__`` read) first, so unmarked modules pay one dict lookup."""
+    """The fused path skips GELU and Dropout, so neither may be hooked. Traced: plain attribute reads only."""
     if not ff.__dict__.get(_F1_MARK, False) or _gemm._hooked(ff):
         return False
     net = ff.net
@@ -689,7 +669,7 @@ def _make_gelu_ff_forward(stock: Any) -> Any:
 
 
 def _f1_single_ready(block: Any) -> bool:
-    """A FLUX.1 single block ``install`` marked whose ``proj_out`` can read [attention | GELU] from the producers."""
+    """proj_out can read [attention | GELU] from the producers."""
     if not block.__dict__.get(_F1_MARK, False):
         return False
     attn = getattr(block, "attn", None)
@@ -702,8 +682,7 @@ def _f1_single_ready(block: Any) -> bool:
 
 
 def _make_f1_single_forward(stock: Any, addcmul: bool) -> Any:
-    """``FluxSingleTransformerBlock.forward`` (diffusers' or, ``addcmul``, the arch patch's gated residual) with the
-    GELU, the concat and ``proj_out``'s rotation + act quant in one kernel."""
+    """addcmul: mirrors the arch patch's gated residual, not diffusers' body."""
 
     def forward(
         self,
@@ -772,7 +751,7 @@ def _arch_single_forward() -> Any:
 
 
 def _patch_f1_single(cls: Any) -> bool:
-    """Wrap ``cls.forward`` when it is diffusers' body or the arch patch's addcmul rewrite of it; idempotent."""
+    """Accepts diffusers' body or the arch patch's addcmul rewrite of it."""
     current = getattr(cls, "forward", None)
     if current is None:
         return False
@@ -788,8 +767,6 @@ def _patch_f1_single(cls: Any) -> bool:
 
 
 def _install_f1_patches() -> dict:
-    """FLUX.1: Q / K / V (and the added context Q / K / V) on one rotation + act quant; the FF and single-block down
-    projections read GELU(tanh) (and the attention output) straight from their producers."""
     done: dict = {}
     f1 = _flux1_module()
     if f1 is None:
@@ -815,9 +792,7 @@ def _install_f1_patches() -> dict:
 
 
 def _mark_f1(transformer: Any) -> int:
-    """Mark the denoiser's FLUX.1 FeedForward / single blocks / attentions for the class- and module-wide patches
-    (Chroma reuses ``transformer_flux``'s attention; the mark keeps it on the stock projections). Returns the
-    FeedForward + single block count."""
+    """Chroma reuses transformer_flux's attention; the mark keeps it on the stock projections."""
     n = 0
     for m in transformer.modules():
         name = type(m).__name__
@@ -832,7 +807,6 @@ def _mark_f1(transformer: Any) -> int:
 
 
 def _make_f1_projections(stock: Any) -> Any:
-    """FLUX.1's ``_get_projections``: the FLUX.2 shared-quant body, on marked FLUX.1 attentions only."""
     shared = _make_f2_projections(stock)
 
     def _get_projections(
@@ -850,7 +824,6 @@ def _make_f1_projections(stock: Any) -> Any:
 
 
 def _patch(owner: Any, attr: str, key: str, make: Any) -> bool:
-    """Swap ``owner.attr`` for ``make(stock)`` when the stock body carries ``_NEEDLES[key]``; idempotent."""
     current = getattr(owner, attr, None)
     if current is None:
         return False
@@ -864,9 +837,7 @@ def _patch(owner: Any, attr: str, key: str, make: Any) -> bool:
 
 
 def _patch_span_single(cls: Any, mod: Any) -> bool:
-    """FLUX.3 joint block under ``diffusion_cond_blocks``' span-aware forward (installed first, at load): that forward
-    runs the stock diffusers one recorded in ``_PATCHED_SINGLE`` whenever a render has no reference span, so the
-    shared quant goes there; with a span its own body reads ``JOINT_ATTN_FF`` (``_f3_attn_ff``). Idempotent."""
+    """Without a reference span, the span-aware forward runs _PATCHED_SINGLE's stock one, so patch the quant there."""
     try:
         from . import diffusion_cond_blocks as cond
     except Exception:  # noqa: BLE001
@@ -893,8 +864,7 @@ _SPAN_MOD: list = [None]
 
 
 def _span_attn_ff(block: Any, x: Any, image_rotary_emb: Any) -> Optional[tuple]:
-    """``diffusion_cond_blocks.JOINT_ATTN_FF``: one stable function, so a compiled span block never guards on a new
-    object per install."""
+    """One stable function, so a compiled span block never guards on a new object per install."""
     return _f3_attn_ff(block, x, image_rotary_emb, _SPAN_MOD[0])
 
 
@@ -987,7 +957,7 @@ def _merge_into(owner: Any, key: str, linears: tuple) -> int:
 
 
 def merge_linears(transformer: Any, logger: Any = None) -> int:
-    """Idempotent; run before compile."""
+    """Run before compile."""
     if _mql.disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
         return 0
     attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
@@ -1114,7 +1084,7 @@ def _shared_card_ok(transformer: Any) -> bool:
 
 
 def share_linears(transformer: Any, logger: Any = None) -> int:
-    """Idempotent; run before compile."""
+    """Run before compile."""
     if _mql.shared_disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
         return 0
     attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
@@ -1198,23 +1168,52 @@ def _rotated_linears(transformer: Any) -> int:
     )
 
 
+def _onload_cards(transformer: Any) -> tuple:
+    if type(transformer).__name__ != "Flux3Transformer2DModel":
+        return ()
+    try:
+        from .rocm_bf16 import is_rocm_torch
+
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
+            return ()
+        from .diffusion_memory import _offload_groups
+
+        devices = [getattr(g, "onload_device", None) for g in _offload_groups(transformer) or ()]
+        cards = {torch.device(d) for d in devices if d is not None}
+        return tuple(
+            sorted(
+                {
+                    torch.cuda.current_device() if d.index is None else d.index
+                    for d in cards
+                    if d.type == "cuda"
+                }
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug("diffusion.flux_convrot_fused: no onload card (%r)", exc)
+        return ()
+
+
 def _arm_cards(transformer: Any, logger: Any = None) -> list:
-    """``rotq_h16x`` on every card the denoiser sits on (outside any trace / capture)."""
+    """Arm rotation kernels on resident cards and a streamed FLUX.3's compute card, outside any trace or capture."""
     from .diffusion_convrot_quant import _arm_gelu, _arm_producer
     from .diffusion_int8_fused import resident_cuda_cards
 
+    onload: tuple = ()
     if type(transformer).__name__ == "FluxTransformer2DModel":
         cards = [
             index for index in resident_cuda_cards(transformer) or () if _arm_gelu(index, logger)
         ]
     else:
-        cards = [index for index in resident_cuda_cards(transformer) or () if _arm_producer(index)]
+        resident = resident_cuda_cards(transformer)
+        onload = () if resident else _onload_cards(transformer)
+        cards = [index for index in resident or onload if _arm_producer(index)]
     try:
         merge_qkv(transformer, logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only: three GEMMs stay
         if logger is not None:
             logger.info("diffusion.flux_convrot_fused: Q / K / V kept as three GEMMs (%s)", exc)
-    _step.try_install(transformer, logger)
+    _step.try_install(transformer, logger, onload)
     if logger is not None:
         logger.info(
             "diffusion.flux_convrot_fused: %d swapped rotated int8 Linears; producer-fused rotation on cards %s",
@@ -1225,7 +1224,6 @@ def _arm_cards(transformer: Any, logger: Any = None) -> list:
 
 
 def producer_probe_expected(transformer: Any) -> bool:
-    """``install`` will arm (and probe) ``rotq_h16x`` for this denoiser."""
     return not flux_convrot_fused_disabled() and type(transformer).__name__ in (
         "Flux2Transformer2DModel",
         "Flux3Transformer2DModel",
@@ -1233,16 +1231,13 @@ def producer_probe_expected(transformer: Any) -> bool:
 
 
 def gelu_probe_expected(transformer: Any) -> bool:
-    """``install`` will arm (and probe) the GELU ``rotq_h16x`` for this denoiser (FLUX.1)."""
     return (
         not flux_convrot_fused_disabled() and type(transformer).__name__ == "FluxTransformer2DModel"
     )
 
 
 def install(transformer: Any, logger: Any = None) -> dict:
-    """After the int8 GEMM swap, before the regional compile: patch the FLUX.1 / FLUX.2 / FLUX.3 helpers (each checks its
-    Linears per call) and arm ``rotq_h16x`` on the denoiser's cards, at the first forward when the weights (and so
-    the swap) are not on the GPU yet. Nothing without ConvRot Linears."""
+    """Call after the int8 GEMM swap and before the regional compile."""
     result = {"rotated": 0, "producer_cards": None, "patches": {}}
     if flux_convrot_fused_disabled():
         uninstall()
@@ -1254,6 +1249,7 @@ def install(transformer: Any, logger: Any = None) -> dict:
     ):
         return result
     try:
+        _gemm.resolve_peft_forward()  # before any trace: the gates look through LoRA layers
         result["rotated"] = _rotated_linears(transformer)
         if not result["rotated"]:
             if type(transformer).__name__ == "Flux3Transformer2DModel" and _merged_candidates(
@@ -1310,7 +1306,7 @@ def install(transformer: Any, logger: Any = None) -> dict:
 
 
 def install_eager_rdna(transformer: Any, logger: Any = None) -> dict:
-    """``install`` at load for FLUX.3 when all ConvRot Linears are native (nothing to arm); bit-identical."""
+    """For FLUX.3 when all ConvRot Linears are native, so there is nothing to arm."""
     if flux_convrot_fused_disabled():
         uninstall()
         return {}

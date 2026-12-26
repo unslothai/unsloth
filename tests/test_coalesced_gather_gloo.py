@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""coalesced_full_tensors is bitwise DTensor.full_tensor() with one all_gather per bucket, and leaves the
-layouts it cannot pack to the per-tensor path. CPU only: gloo torchrun ranks."""
-
 import json
 import os
 import pathlib

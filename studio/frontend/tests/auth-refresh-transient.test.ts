@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A busy auth.db answers /api/auth/refresh with 503 + Retry-After and keeps the refresh
-// token valid. Only a 401 may end the session; anything else keeps both tokens.
+// Only a 401 may end the session; busy auth.db gives 503.
 
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";

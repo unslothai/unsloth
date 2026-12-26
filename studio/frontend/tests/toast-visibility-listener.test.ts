@@ -6,8 +6,6 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 
-// Sonner 2.0.7 added this listener to `document` and removed it from `window`, so every toast ever
-// shown stayed in memory with it.
 test("a closed toast takes its visibility listener off the object it put it on", () => {
   const sonner = readFileSync(createRequire(import.meta.url).resolve("sonner"), "utf8");
   const targets = (method: string) =>

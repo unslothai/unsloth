@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Long chats on a cloud connection are summarised, not cut: the summary fit, its fallback,
-/compact, the per-connection trigger and the retry after a provider's overflow refusal."""
-
 from __future__ import annotations
 
 import asyncio
@@ -1507,8 +1504,7 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Native Anthropic, OpenAI and Claude Agent (local CLI) have their own tests; Lemonade is a managed
-# engine. Subscription logins (`auth_kind`) route to a fixed host this fake server cannot stand in for.
+# Native and managed engines are excluded; subscription logins use fixed hosts.
 _NATIVE_PATHS = {"anthropic", "openai", "lemonade", "claude_agent"}
 _SUMMARISED_PROVIDERS = sorted(
     name

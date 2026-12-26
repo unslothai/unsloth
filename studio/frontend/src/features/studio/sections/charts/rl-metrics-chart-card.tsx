@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/chart";
 import type { ChartConfig } from "@/components/ui/chart";
 import { useT } from "@/i18n";
-import type { ReactElement } from "react";
+import { type ReactElement, useMemo } from "react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import {
   CHART_CONTAINER_CLASS,
@@ -19,6 +19,7 @@ import {
   DEFAULT_CHART_MARGIN,
   DEFAULT_Y_AXIS_WIDTH,
   buildYDomain,
+  compressRlRows,
   formatAxisMetric,
   formatMetric,
   formatStepTick,
@@ -56,6 +57,10 @@ export function RlMetricsChartCard({
       .filter((value): value is number => Number.isFinite(value)),
   );
   const domain = buildYDomain(values);
+  const shownRows = useMemo(
+    () => compressRlRows(data, visibleStepDomain),
+    [data, visibleStepDomain],
+  );
   const showPoint = data.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
 
   return (
@@ -66,7 +71,7 @@ export function RlMetricsChartCard({
       <CardContent>
         <ChartContainer config={config} className={CHART_CONTAINER_CLASS}>
           <LineChart
-            data={data}
+            data={shownRows}
             syncId={CHART_SYNC_ID}
             syncMethod="value"
             accessibilityLayer={true}

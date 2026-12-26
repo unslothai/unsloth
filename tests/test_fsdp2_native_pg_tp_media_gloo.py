@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2:
-
-* the process group native setup creates uses TrainingArguments.ddp_backend / ddp_timeout (or the
-  arguments' own device setup), with the NCCL-or-gloo default only when none is given;
-* a model already on CUDA shards onto cuda:LOCAL_RANK, not its first weight's GPU; quantized weights on
-  another GPU, or a model split over GPUs, are refused;
-* transformers 5 parallelism_config (TP / CP / SP / replicate) and tp_plan models are refused;
-* FSDP2 names resolve on torch 2.4 / 2.5's `torch.distributed._composable.fsdp` too;
-* Phi-4-multimodal-style `image_embed` / `audio_embed` towers (and an unrecognised encoder, through
-  the fallback) get the per-modality agreement (gloo world of 2)."""
-
 import multiprocessing
 import os
 
@@ -54,9 +43,6 @@ def _fake_cuda(monkeypatch):
     monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
 
 
-# ---- 1. backend / timeout ---------------------------------------------------------------------
-
-
 def test_process_group_uses_trainer_backend_and_timeout(native_env, monkeypatch):
     pytest.importorskip("transformers")
     import torch.distributed as dist
@@ -76,14 +62,13 @@ def test_process_group_uses_trainer_backend_and_timeout(native_env, monkeypatch)
         native.native_fsdp2_trainer_setup(model = _tiny_llama(), phase = "pre", training_args = args)
     assert calls[-1].get("backend") == "gloo", calls
     assert calls[-1].get("timeout") == datetime.timedelta(seconds = 123), calls
-    # No ddp_backend: the default (NCCL for CUDA when available, else gloo), still with the timeout.
     args = types.SimpleNamespace(ddp_backend = None, ddp_timeout = 77, **BASE_ARGS)
     with pytest.raises(_Stop):
         native.native_fsdp2_trainer_setup(model = _tiny_llama(), phase = "pre", training_args = args)
     assert calls[-1]["backend"] == ("nccl" if dist.is_nccl_available() else "gloo"), calls
     assert calls[-1].get("timeout") == datetime.timedelta(seconds = 77), calls
 
-    # Real TrainingArguments: their own device setup (PartialState with backend / timeout) runs first.
+    # Real TrainingArguments run their own device setup (PartialState) first.
     class Args(types.SimpleNamespace):
         @functools.cached_property
         def _setup_devices(self):
@@ -95,9 +80,6 @@ def test_process_group_uses_trainer_backend_and_timeout(native_env, monkeypatch)
             model = _tiny_llama(), phase = "pre", training_args = Args(**BASE_ARGS)
         )
     assert calls[-1] == {"setup_devices": True}, calls
-
-
-# ---- 2. cuda:LOCAL_RANK -----------------------------------------------------------------------
 
 
 class _T:
@@ -144,9 +126,6 @@ def test_placed_model_shards_onto_the_local_rank_gpu(native_env, monkeypatch):
     )
 
 
-# ---- 3. parallelism_config / tp_plan ----------------------------------------------------------
-
-
 def test_parallelism_config_and_tp_models_are_refused(native_env, monkeypatch):
     pytest.importorskip("transformers")
     native = native_env
@@ -176,15 +155,13 @@ def test_parallelism_config_and_tp_models_are_refused(native_env, monkeypatch):
     args = types.SimpleNamespace(parallelism_config = pc(dp_shard_size = 2), **BASE_ARGS)
     with pytest.raises(_Stop):
         native.native_fsdp2_trainer_setup(model = _tiny_llama(), phase = "pre", training_args = args)
-    # A tensor-parallel model (from_pretrained(tp_plan = ...) sets tp_size).
+    # from_pretrained(tp_plan = ...) sets tp_size.
     model = _tiny_llama()
     model._tp_size = 2
     with pytest.raises(RuntimeError, match = "already distributed"):
         native.native_fsdp2_trainer_setup(
             model = model, phase = "pre", training_args = types.SimpleNamespace(**BASE_ARGS)
         )
-    # transformers expert parallelism (DistributedConfig(tp_size = N, enable_expert_parallel = True)):
-    # refused with a message that names it.
     for tp_size in (2, 4):
         for dc in (
             types.SimpleNamespace(enable_expert_parallel = True, tp_size = tp_size),
@@ -206,9 +183,6 @@ def test_parallelism_config_and_tp_models_are_refused(native_env, monkeypatch):
             enable_expert_parallel = enable, tp_size = 1
         )
         native._refuse_tensor_parallel_model(model)
-
-
-# ---- 4. torch 2.4 / 2.5 layout ----------------------------------------------------------------
 
 
 def test_fsdp_names_resolve_on_the_composable_layout(native_env, monkeypatch):
@@ -233,8 +207,6 @@ _FSDP_FILES = (
 
 
 def test_no_unguarded_public_fsdp2_import():
-    """Every `from torch.distributed.fsdp import <FSDP2 name>` sits in a try with an ImportError (or
-    Exception) handler, so torch 2.4 / 2.5 falls back to `_composable.fsdp`."""
     names = {
         "fully_shard",
         "FSDPModule",
@@ -276,9 +248,7 @@ def test_no_unguarded_public_fsdp2_import():
                 and id(node) not in guarded
             ):
                 bad.append(f"{name}:{node.lineno}")
-            # FSDP2's private modules move with the layout (`_composable.fsdp.<name>` on 2.4 / 2.5):
-            # a direct import must sit in a try whose ImportError handler imports the same module
-            # from `torch.distributed._composable.fsdp` (the _fsdp_private loaders).
+            # Private FSDP2 imports need an ImportError fallback to `_composable.fsdp` (torch 2.4 / 2.5).
             if (
                 isinstance(node, ast.ImportFrom)
                 and (node.module or "").startswith("torch.distributed.fsdp._fully_shard")
@@ -286,9 +256,6 @@ def test_no_unguarded_public_fsdp2_import():
             ):
                 bad.append(f"{name}:{node.lineno} (private)")
     assert not bad, bad
-
-
-# ---- 5. Phi-4 multimodal-style towers (gloo) --------------------------------------------------
 
 
 class _ImageEmbed(torch.nn.Module):
@@ -310,8 +277,6 @@ class _AudioEmbed(torch.nn.Module):
 
 
 class _FeatureEmbedding(torch.nn.Module):
-    """Phi4MultimodalFeatureEmbedding's shape: image_embed / audio_embed run only for their input."""
-
     def __init__(self):
         super().__init__()
         self.embed = torch.nn.Embedding(16, 8)
@@ -350,7 +315,7 @@ class _Phi4Like(torch.nn.Module):
 
 
 class _Unknown(torch.nn.Module):
-    """Takes pixel_values, runs an encoder no name rule recognises, only for images."""
+    """Runs an encoder that no name rule recognises, only for images."""
 
     def __init__(self):
         super().__init__()

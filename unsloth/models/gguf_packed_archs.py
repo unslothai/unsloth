@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""GGUF -> transformers weight mappings for architectures transformers' GGUF quantizer does not map itself
-(it maps qwen35, qwen35moe and lfm2), in its own WeightRenaming / WeightConverter terms. Each mirrors what
-transformers' legacy loader does to the same file (`modeling_gguf_pytorch_utils` TENSOR_PROCESSORS), with
-row permutations kept on the packed blocks. Imported only on transformers >= 5.18."""
+"""GGUF to transformers weight mappings; import only on transformers >= 5.18."""
 
 import torch
 from transformers.core_model_loading import ConversionOps, WeightConverter, WeightRenaming
@@ -276,16 +263,7 @@ def _gemma(config):
     return renamings + offset
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Inkling 2 (`inkling2` = Small, `inkling2_loop` = Mini): llama.cpp's conversion/inkling2.py writes the text
-# backbone under ggml leaf names. Beyond the renames it changes four things, each undone here on the values it
-# stores (every one of them F32 in the file, or rows only, so the quantized linears and expert stacks stay packed):
-#   1. the dynamic short convolutions of the full-attention layers store `static_weight` (K, C) as its flipped
-#      transpose; the static ones store `conv1d.weight` (C, 1, K) squeezed to (C, K);
-#   2. `relative_position_bias.proj` (d_rel, extent) is stored transposed;
-#   3. the unembedding keeps the padded vocabulary rows, which transformers' lm_head drops;
-#   4. the loop model's message queries, one (L, 4, H) parameter, are stored per loop layer as (4, H).
-# ----------------------------------------------------------------------------------------------------------
+# llama.cpp's conversion/inkling2.py changes layouts beyond the renames; the ops below undo that.
 
 
 def _one(input_dict):
@@ -333,8 +311,7 @@ class _StackSources(ConversionOps):
 
 
 def _inkling2(config):
-    # Packed weight loads only (GPU and CPU; the tokenizer reads the config builder alone): older transformers
-    # lack the 5.24 layout and would fail later on shape mismatches.
+    # Older transformers lack the 5.24 layout and would fail later on shape mismatches.
     from .inkling2 import raise_if_inkling2_unsupported
 
     raise_if_inkling2_unsupported()
@@ -523,8 +500,7 @@ def _inkling2_config(
         "mlp_gate_softcap": get("activation.situ_beta"),
         "mlp_up_softcap": get("activation.situ_linear_beta"),
         "final_logit_softcapping": softcap,
-        # lm_head drops the padded vocabulary rows, so it is never the embedding; the tensor names may not be at
-        # hand either (the first shard of a split file holds metadata only).
+        # lm_head drops the padded vocabulary rows, so it is never the embedding.
         "tie_word_embeddings": False,
         "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
         "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
@@ -1021,8 +997,7 @@ def qwen4exp_after_gguf_load(model):
 
 
 def _lfm2moe(config):
-    """LFM2 MoE per llama.cpp conversion/lfm2.py `LFM2MoeModel`. LFM2 renamings are spelled out because
-    transformers 5.18 (the gguf_packed floor) has no `lfm2` GGUF mapping."""
+    """LFM2 renamings are spelled out because transformers 5.18 has no `lfm2` GGUF mapping."""
     renamings = [
         WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
         WeightRenaming(r"^token_embd_norm\.", "model.embedding_norm."),
@@ -1201,8 +1176,7 @@ def _gpt_oss(config):
 
 
 def _gpt_oss_layer_types(pattern, layers):
-    """llama.cpp's reading of `attention.sliding_window_pattern`: a per-layer flag array, else a period (default 2)
-    whose last layer is full attention; period 0 makes every layer sliding."""
+    """A per-layer flag array, or a period whose last layer is full attention; period 0 makes every layer sliding."""
     if isinstance(pattern, (list, tuple)):
         if len(pattern) < layers:
             raise ValueError(
@@ -1561,65 +1535,18 @@ def glm5_next_causal_lm():
     global _GLM5_NEXT_CAUSAL_LM
     if _GLM5_NEXT_CAUSAL_LM is not None:
         return _GLM5_NEXT_CAUSAL_LM
-    from torch import nn
-    from transformers import AutoModelForCausalLM, GenerationMixin
+    from transformers import AutoModelForCausalLM
     from transformers.modeling_outputs import MoeCausalLMOutputWithPast
     from transformers.models.glm5_next import modeling_glm5_next as glm
 
-    class Glm5NextForCausalLM(glm.Glm5NextPreTrainedModel, GenerationMixin):
-        config_class = glm.Glm5NextTextConfig
-        _tp_plan = {"lm_head": "colwise_gather_output"}
-        _keys_to_ignore_on_load_unexpected = [r"^model\.visual\.", r"\.shared_head\."]
+    Glm5NextForCausalLM = getattr(glm, "Glm5NextForCausalLM", None)
+    if Glm5NextForCausalLM is None:
+        from ._glm5_next_causal_lm import Glm5NextForCausalLM
 
-        def __init__(self, config):
-            super().__init__(config)
-            self.model = glm.Glm5NextTextModel(config)
-            self.vocab_size = config.vocab_size
-            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias = False)
-            self.post_init()
-
-        def forward(
-            self,
-            input_ids = None,
-            attention_mask = None,
-            position_ids = None,
-            inputs_embeds = None,
-            labels = None,
-            use_cache = None,
-            logits_to_keep = 0,
-            **kwargs,
-        ):
-            outputs = self.model(
-                input_ids = input_ids,
-                attention_mask = attention_mask,
-                position_ids = position_ids,
-                inputs_embeds = inputs_embeds,
-                use_cache = use_cache,
-                **kwargs,
-            )
-            hidden_states = outputs.last_hidden_state
-            if isinstance(logits_to_keep, int):
-                hidden_states = (
-                    hidden_states[:, -logits_to_keep:, :] if logits_to_keep else hidden_states
-                )
-            else:
-                hidden_states = hidden_states[:, logits_to_keep, :]
-            logits = self.lm_head(hidden_states)
-            loss = None
-            if labels is not None:
-                loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
-            cache_field = (
-                "cache"
-                if "cache" in getattr(MoeCausalLMOutputWithPast, "__dataclass_fields__", {})
-                else "past_key_values"
-            )
-            return MoeCausalLMOutputWithPast(
-                loss = loss,
-                logits = logits,
-                hidden_states = outputs.hidden_states,
-                attentions = outputs.attentions,
-                **{cache_field: getattr(outputs, cache_field, None)},
-            )
+        # The compiler walks glm's namespace, so it fuses this class's loss.
+        if not hasattr(glm, "MoeCausalLMOutputWithPast"):
+            glm.MoeCausalLMOutputWithPast = MoeCausalLMOutputWithPast
+        glm.Glm5NextForCausalLM = Glm5NextForCausalLM
 
     # Unsloth's MoE backends call `_apply_gate` (clamps gate and up) only for experts flagged here, else eager.
     glm.Glm5NextTextExperts._unsloth_own_apply_gate = True
@@ -1883,8 +1810,7 @@ def muse_glimmer_finish_gguf_load(model, tensor_paths, metadata):
     return len(infos)
 
 
-# `tokenizer.ggml.pre` -> split regex, for names transformers' GGUF tokenizer reader lacks (it then falls back to
-# GPT-2's byte-level split). Inkling 2's tokenizer.json splits with the GPT-4o pattern; llama.cpp maps `inkling2` to it.
+# Inkling 2's tokenizer.json splits with the GPT-4o pattern; llama.cpp maps `inkling2` to it.
 _GPT4O_SPLIT = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
@@ -1927,9 +1853,7 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
         r"(?!\p{N}))|\p{N}{1,2}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
     ),
 }
-# `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
-# `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
-# LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
+# `tokenizer.ggml.pre` -> Split regexes applied in order; `joyai-llm` is verbatim from DeepSeek V4.1.
 EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
     # Single digits, then GPT-2's split (llama.cpp's SMOLLM pre-type; tokenizer.json is Digits + ByteLevel).
     **dict.fromkeys(
@@ -2033,8 +1957,7 @@ def gguf_stripped_specials(architecture, tokens):
 
 
 class _InverseSigmoid(ConversionOps):
-    """GGUF weights that llama.cpp's converter already passed through a sigmoid -> our logits.
-    mode "read": sigmoid(x); "write": 2 sigmoid(x); "keep": diag(1 - max_forget * sigmoid(-x))."""
+    """Sigmoid values to logits; read: sigmoid(x), write: 2 sigmoid(x), keep: diag(1 - max_forget * sigmoid(-x))."""
 
     def __init__(
         self,

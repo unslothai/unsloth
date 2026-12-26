@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Static registry of LLM providers, all OpenAI-compatible (/v1/chat/completions, Bearer auth, SSE)."""
-
 import ipaddress
 import json
 import os
@@ -44,25 +42,28 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "OpenAI",
         "api_key_url": "https://platform.openai.com/api-keys",
         "base_url": "https://api.openai.com/v1",
+        "model_capabilities": {
+            "gpt-3.5-turbo": {"vision": False},
+            "gpt-4": {"vision": False},
+            "o3-mini": {"vision": False},
+        },
         "supports_streaming": True,
         "supports_vision": True,
         "supports_tool_calling": True,
         "studio_tools": True,
-        # OpenAI-run server tools on /v1/responses, cloud base URL only (_stream_openai_responses rechecks).
+        # Cloud base URL only; _stream_openai_responses rechecks.
         "hosted_tools": ("web_search", "code_execution", "image_generation"),
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        # Denylist: new families must appear. Bar is servable on /v1/responses. Feature words match mid-id since OpenAI qualifies variants; bases stay anchored.
+        # Denylist so new families appear; feature words match mid-id because OpenAI qualifies variants.
         "model_id_denylist": re.compile(
             r"(?:^|-)(?:embedding|tts|whisper|moderation|image|"
             r"transcribe|translate|instruct|sora)\b"
-            # Chat Completions only per OpenAI model docs; `-search-api` is the standalone endpoint.
             r"|(?:^|-)(?:audio|realtime)\b"
             r"|(?:^|-)search-(?:preview|api)\b"
-            # Needs a data source and a Studio turn sends no tools.
             r"|(?:^|-)deep-research\b"
             r"|^o1-(?:mini|preview)\b"
-            # Retired canonical id retained by /v1/models.
+            # Retired id still listed by /v1/models.
             r"|^gpt-5\.3$"
             # `^(?:text|code)-` needs the hyphen, so `codex-mini-latest` stays.
             r"|^(?:babbage|davinci|ada|curie)\b"
@@ -70,9 +71,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             r"|davinci|curie|babbage|ada|cushman)\b"
             r"|^dall-e\b"
             r"|^computer-use\b"
-            # Fine-tunes carry the user's tenant in the id.
             r"|^ft:"
-            # Snapshots: modern `-YYYY-MM-DD` and legacy `-MMDD` (`gpt-4-1106-preview`).
             r"|-\d{4}-\d{2}-\d{2}$"
             r"|-\d{4}(?:-preview)?$"
         ),
@@ -86,7 +85,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "supports_vision": True,
         "supports_tool_calling": True,
         "studio_tools": True,
-        # Anthropic's own server tools, appended by `_stream_anthropic`.
         "hosted_tools": ("web_search", "web_fetch", "code_execution"),
         "auth_header": "x-api-key",
         "auth_prefix": "",
@@ -111,15 +109,12 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     "gemini": {
         "display_name": "Google Gemini",
         "api_key_url": "https://aistudio.google.com/apikey",
-        # Native Gemini REST, not OpenAI-compatible; translated in `_stream_gemini`.
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
         "supports_streaming": True,
         "supports_vision": True,
         "supports_tool_calling": True,
         "studio_tools": True,
-        # Gemini grounding (googleSearch, codeExecution) and Nano Banana images, wired in _stream_gemini.
         "hosted_tools": ("web_search", "code_execution", "image_generation"),
-        # Native API takes the bare key on `x-goog-api-key`.
         "auth_header": "x-goog-api-key",
         "auth_prefix": "",
         "openai_compatible": False,
@@ -128,7 +123,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "API key from https://aistudio.google.com/apikey. "
             "See https://ai.google.dev/gemini-api/docs for endpoint shapes."
         ),
-        # Shut down and auto-aliased to gemini-3.1-pro-preview; deny the old id so users see one card.
+        # Shut down and aliased to gemini-3.1-pro-preview.
         "model_id_deny_exact": ("gemini-3-pro-preview",),
         "model_id_allowlist": re.compile(r"^(?:gemini|nano-banana)-"),
         "model_id_denylist": re.compile(
@@ -141,7 +136,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "DeepSeek",
         "api_key_url": "https://platform.deepseek.com/api_keys",
         "base_url": "https://api.deepseek.com/v1",
-        # https://api-docs.deepseek.com/guides/vision: deepseek-flash reads images, deepseek-v4-pro is text-only.
+        # https://api-docs.deepseek.com/guides/vision
         "model_capabilities": {
             "deepseek-flash": {"vision": True},
             "deepseek-v4-pro": {"vision": False},
@@ -162,7 +157,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "supports_vision": True,
         "supports_tool_calling": True,
         "studio_tools": True,
-        # The router's universal web plugin (`plugins: [{id: "web"}]`).
         "hosted_tools": ("web_search",),
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
@@ -204,21 +198,18 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "Kimi",
         "api_key_url": "https://platform.kimi.ai/console/api-keys",
         "base_url": "https://api.moonshot.ai/v1",
-        # Docs: https://platform.kimi.ai/docs/models
-        # Listing/overview: https://platform.kimi.ai/docs/api/list-models
-        #                   https://platform.kimi.ai/docs/api/overview
+        # https://platform.kimi.ai/docs/models, https://platform.kimi.ai/docs/api/list-models and https://platform.kimi.ai/docs/api/overview
         "supports_streaming": True,
         "supports_vision": True,
         "supports_tool_calling": True,
         "studio_tools": True,
-        # `$web_search` builtin_function, driven by `_stream_kimi_web_search`.
         "hosted_tools": ("web_search",),
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
         "notes": "Moonshot API key. China: use base URL https://api.moonshot.cn/v1",
         "model_id_allowlist": re.compile(r"^kimi-k\d"),
         "model_id_denylist": re.compile(r"-preview$|^kimi-k2-thinking"),
-        # Reasoning models reject custom temperature/top_p; strip both for server defaults.
+        # Reasoning models reject custom temperature/top_p.
         "body_omit": ("temperature", "top_p"),
     },
     "mistral": {
@@ -253,9 +244,9 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
         "notes": "MiniMax API key. China: use base URL https://api.minimaxi.com/v1",
-        # /v1/models lists every model on the account, retired M2.x (404) included; keep M3 and up.
+        # /v1/models also lists retired M2.x, which return 404.
         "model_id_allowlist": re.compile(r"^MiniMax-M(?:[3-9]|\d\d)", re.IGNORECASE),
-        # Fixed at 1 / 0.95 server-side (https://platform.minimax.io/docs/api-reference/text-openai-api).
+        # temperature/top_p are fixed server-side (https://platform.minimax.io/docs/api-reference/text-openai-api).
         "body_omit": ("temperature", "top_p", "presence_penalty"),
     },
     "xai": {
@@ -268,9 +259,8 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "studio_tools": True,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        # /v1/models also lists image, video and voice models.
         "model_id_denylist": re.compile(r"^grok-(?:imagine|voice)-"),
-        # Reasoning models error on it, and every current chat id but one reasons (docs.x.ai chat-completions reference).
+        # Reasoning models error on it (docs.x.ai chat-completions reference).
         "body_omit": ("presence_penalty",),
         # max_tokens is deprecated there.
         "max_tokens_field": "max_completion_tokens",
@@ -287,7 +277,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "studio_tools": True,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        # The list has no capability fields, so embedding, guard, OCR and translation models go by name.
         "model_id_denylist": re.compile(
             r"embed|nvclip|rerank|guard|safety|topic-control|jailbreak|parse|riva|translate|gliner"
             r"|reward|detector|deplot|kosmos|fuyu|neva|vila|paligemma|calibration"
@@ -307,7 +296,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "probe_with_chat": True,
         "supports_streaming": True,
         "supports_vision": False,
-        # Sonar searches by itself; function calling is not documented for it.
         "supports_tool_calling": False,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
@@ -318,7 +306,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "api_key_url": "https://dashboard.cohere.com/api-keys",
         "base_url": "https://api.cohere.ai/compatibility/v1",
         "supports_streaming": True,
-        # Image parts are not documented on the compatibility endpoint.
         "supports_vision": False,
         "supports_tool_calling": True,
         "studio_tools": True,
@@ -348,7 +335,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "azure": {
         "display_name": "Azure OpenAI",
-        # The resource's own endpoint, ending in /openai/v1.
         "base_url": "",
         "default_models": [],
         # `model` is the deployment name, which no key-authenticated endpoint lists.
@@ -359,8 +345,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "studio_tools": True,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        # The deployment name hides the model, and reasoning deployments reject these and max_tokens
-        # (learn.microsoft.com/azure/foundry/openai/how-to/reasoning#unsupported-parameters).
+        # The deployment name hides the model, and reasoning deployments reject these and max_tokens.
         "max_tokens_field": "max_completion_tokens",
         "body_omit": ("temperature", "top_p", "presence_penalty"),
         "reasoning_effort_values": ("none", "minimal", "low", "medium", "high", "xhigh"),
@@ -368,8 +353,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "bedrock": {
         "display_name": "Amazon Bedrock",
-        # The region is part of the host. This route takes a Bedrock API key as a bearer token; it does
-        # not serve Claude, Nova or Llama, and has no /models (docs.aws.amazon.com inference-chat-completions).
+        # The region is part of the host; this route does not serve Claude, Nova or Llama and has no /models.
         "base_url": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
         "default_models": [],
         "probe_with_chat": True,
@@ -382,7 +366,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "reasoning_effort_values": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
         "hidden": True,
     },
-    # Console is pay as you go, Go a subscription; both translate every text model to /chat/completions.
     "opencode": {
         "display_name": "OpenCode Console",
         "api_key_url": "https://opencode.ai/auth",
@@ -454,9 +437,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "returns the cross-provider chat catalog. See "
             "https://huggingface.co/docs/inference-providers/index."
         ),
-        # Remote for live availability; loadModels() keeps defaults visible if the remote call fails.
         "model_list_mode": "remote",
-        # Limit to first-party org repos; the raw list is full of community fine-tunes and mirrors.
         "model_id_allowlist": re.compile(
             r"^(openai|deepseek-ai|google|meta-llama|Qwen|moonshotai|mistralai|zai-org)/"
         ),
@@ -465,7 +446,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     "vllm": {
         "heals_text_tool_calls": True,
         "display_name": "vLLM",
-        # User-supplied via provider_base_url; falls back to the payload base_url when the entry has none.
         "base_url": "",
         "default_models": [],
         "supports_streaming": True,
@@ -474,16 +454,14 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "studio_tools": True,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        # Force /v1/chat/completions: vLLM /v1/responses re-templates messages and 400s on strict-alternation templates.
+        # vLLM /v1/responses returns 400 on strict-alternation templates.
         "notes": "Self-hosted vLLM server. Always routed to /v1/chat/completions.",
         "supports_chat_template_kwargs": True,
-        # Surfaced via the frontend's CUSTOM_PROVIDER_PRESETS, not the dropdown.
         "hidden": True,
     },
     "custom": {
         "heals_text_tool_calls": True,
         "display_name": "Custom",
-        # User-supplied via provider_base_url.
         "base_url": "",
         "default_models": [],
         "supports_streaming": True,
@@ -496,9 +474,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "User-supplied OpenAI-compatible server. Routed to "
             "/v1/chat/completions; /models is optional."
         ),
-        # A strict gateway 400s on unknown keys; a base_url says nothing about what serves it.
         "body_omit": ("top_k", "min_p", "repetition_penalty"),
-        # Surfaced by the frontend's generic Custom option, not the dropdown.
         "hidden": True,
     },
     "ollama": {
@@ -517,7 +493,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "/v1/chat/completions; API key optional (required by Ollama "
             "cloud). Surfaced via CUSTOM_PROVIDER_PRESETS in the frontend."
         ),
-        # Ollama's /v1 silently drops these (native /api/chat options); this route is public.
+        # Ollama's /v1 silently drops these.
         "body_omit": ("top_k", "min_p", "repetition_penalty"),
         "hidden": True,
     },
@@ -536,7 +512,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "Local llama.cpp server (llama-server). OpenAI-compatible "
             "/v1/chat/completions. Surfaced via CUSTOM_PROVIDER_PRESETS."
         ),
-        # llama-server reads chat_template_kwargs when started with --jinja, and ignores it otherwise.
+        # llama-server ignores chat_template_kwargs unless started with --jinja.
         "supports_chat_template_kwargs": True,
         "hidden": True,
     },
@@ -658,18 +634,16 @@ def is_vertex_host(host: str | None) -> bool:
 
 
 def is_google_gemini_host(host: str | None) -> bool:
-    """Hosts that speak native generateContent: the Gemini Developer API and Vertex AI."""
     return (host or "").lower() == "generativelanguage.googleapis.com" or is_vertex_host(host)
 
 
 def speaks_native_gemini(base_url: str | None) -> bool:
-    """Vertex's /endpoints/openapi path is its OpenAI-compatible Chat Completions, not generateContent."""
+    """Vertex's /endpoints/openapi path is OpenAI-compatible, not generateContent."""
     parts = urlsplit(base_url or "")
     return is_google_gemini_host(parts.hostname) and "/endpoints/openapi" not in parts.path.lower()
 
 
 def is_deepseek_api(provider_type: str | None, base_url: str | None) -> bool:
-    """The DeepSeek connection, or a custom one pointed at DeepSeek's own API."""
     if provider_type != "custom":
         return provider_type == "deepseek"
     try:
@@ -679,7 +653,6 @@ def is_deepseek_api(provider_type: str | None, base_url: str | None) -> bool:
 
 
 def provider_probes_with_chat(provider_type: str, base_url: str | None = None) -> bool:
-    """No usable model list, so a connection check has to send a one-token chat."""
     info = PROVIDER_REGISTRY.get(provider_type) or {}
     if info.get("probe_with_chat"):
         return True
@@ -692,7 +665,7 @@ def get_base_url(provider_type: str) -> str | None:
 
 
 def provider_runs_local_tools(provider_type: str | None) -> bool:
-    # isinstance: a list/dict from the body would raise TypeError (500 instead of 400).
+    # A list or dict from the body would raise TypeError.
     if not isinstance(provider_type, str):
         return False
     info = PROVIDER_REGISTRY.get(provider_type)
@@ -707,11 +680,10 @@ def provider_heals_text_tool_calls(provider_type: str | None) -> bool:
 
 
 def provider_model_runs_local_tools(provider_type: str | None, model: str | None) -> bool:
-    """Gemini image models are excluded: _stream_gemini emits no functionDeclarations for them."""
     if not provider_runs_local_tools(provider_type):
         return False
     if provider_type == "gemini" and isinstance(model, str):
-        # Same test _stream_gemini applies, kept in step with it deliberately.
+        # Keep in step with the same test in _stream_gemini.
         model_lc = model.lower()
         if "-image" in model_lc or "nano-banana" in model_lc:
             return False
@@ -719,7 +691,6 @@ def provider_model_runs_local_tools(provider_type: str | None, model: str | None
 
 
 def provider_hosted_tools(provider_type: str | None) -> frozenset[str]:
-    """Provider-run tools (not Unsloth's); empty for self-hosted presets and openai_codex."""
     if not isinstance(provider_type, str):
         return frozenset()
     info = PROVIDER_REGISTRY.get(provider_type)
@@ -733,7 +704,6 @@ HOSTED_TOOL_NAMES: frozenset[str] = frozenset(
 
 
 def is_server_builtin_call(tool_call: Any) -> bool:
-    """True for the card of a tool the provider ran itself; a user function of the same name has no marker."""
     function = tool_call.get("function") if isinstance(tool_call, dict) else None
     name = function.get("name") if isinstance(function, dict) else None
     if not isinstance(name, str) or name.lower() not in HOSTED_TOOL_NAMES:
@@ -752,8 +722,7 @@ def is_server_builtin_call(tool_call: Any) -> bool:
     )
 
 
-# If a request names both sides the local tool wins. code_execution has no local
-# implementation, so it is never treated as replaced.
+# If a request names both sides, the local tool wins.
 LOCAL_STANDINS_FOR_HOSTED_TOOLS: dict[str, frozenset[str]] = {
     "web_search": frozenset({"web_search"}),
     "code_execution": frozenset({"python", "terminal"}),
@@ -761,7 +730,7 @@ LOCAL_STANDINS_FOR_HOSTED_TOOLS: dict[str, frozenset[str]] = {
 
 
 def hosted_only_tools(provider_type: str | None, enabled_tools: Any) -> list[str]:
-    """Hosted tools with no local version are forwarded, or they silently vanish while their toggle stays on; code_execution is dropped when its local twin is on."""
+    """Hosted tools with no local version are forwarded, or they silently vanish while their toggle stays on."""
     if not isinstance(enabled_tools, list):
         return []
     hosted = provider_hosted_tools(provider_type)
@@ -797,7 +766,6 @@ _METADATA_IPS = frozenset(
         "fd20:ce::254",
         "100.100.100.200",
         "100.100.100.110",
-        # metadata.tencentyun.com; listed since the resolved-address check reads this set.
         "169.254.0.23",
         "169.254.10.10",
         # Oracle, EKS Pod Identity, Scaleway and Akamai IPv6 metadata; Azure's wire server.
@@ -811,10 +779,8 @@ _METADATA_IPS = frozenset(
 # Matched as a network so names like 169.254.gateway.example.com are not mistaken.
 _METADATA_NETWORK = ipaddress.ip_network("169.254.0.0/16")
 
-# Opt-in via UNSLOTH_STUDIO_BLOCK_PRIVATE_PROVIDER_URLS: refuse provider URLs resolving to non-public addresses; loopback and LAN are the normal case.
 _BLOCK_PRIVATE_ENV = "UNSLOTH_STUDIO_BLOCK_PRIVATE_PROVIDER_URLS"
 
-# Named in one place: a managed account meets this refusal from save, send and recipe alike.
 MANAGED_PRIVATE_URL_HINT = (
     " The installation owner can allow private and LAN addresses in Settings > Accounts."
 )
@@ -822,7 +788,6 @@ MANAGED_PUBLIC_ONLY_TEXT = "Managed accounts may only use public-network provide
 
 
 def managed_private_url_hint() -> str:
-    """The hint, omitted when the environment lock means the owner cannot act on it either."""
     return "" if os.environ.get(_BLOCK_PRIVATE_ENV) == "1" else MANAGED_PRIVATE_URL_HINT
 
 
@@ -838,14 +803,12 @@ _IDNA_DOTS = str.maketrans({"。": ".", "．": ".", "｡": "."})
 
 
 def _canonical_host(hostname: str) -> str:
-    """Return the dotted-quad form of a numeric host, else ``hostname``."""
     parts = hostname.split(".")
     if len(parts) > 4 or not all(_NUMERIC_HOST_PART.fullmatch(part) for part in parts):
         return hostname
     import socket
 
     try:
-        # inet_aton parses every legacy spelling and never touches DNS.
         return socket.inet_ntoa(socket.inet_aton(hostname))
     except OSError:
         return hostname
@@ -868,18 +831,17 @@ def _metadata_host(hostname: str) -> bool:
     return ip in _METADATA_IPS or (ip.version == 4 and ip in _METADATA_NETWORK)
 
 
-# Metadata IP DNS aliases; short timeout (sync blocks async); timeout allowed on default path.
+# Short because the synchronous lookup blocks the async caller.
 _DNS_TIMEOUT_SECONDS = 0.5
 _DNS_CACHE_TTL_SECONDS = 300.0
 _DNS_CACHE_MAX_ENTRIES = 512
 # Only answers are cached; failures and timeouts are cheap to repeat and wrong to remember.
 _dns_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
 _dns_cache_lock = threading.Lock()
-# Timed-out lookups are abandoned, not cancelled; rotating hostnames would pile threads past the cache, so the in-flight count is capped.
+# Timed-out lookups are abandoned, not cancelled, so the in-flight count is capped.
 _DNS_MAX_IN_FLIGHT = 32
 _dns_in_flight = threading.BoundedSemaphore(_DNS_MAX_IN_FLIGHT)
 
-# Hard-coded destinations, not caller-controlled, so learning their addresses buys nothing.
 _REGISTRY_HOSTNAMES = frozenset(
     host
     for host in (
@@ -892,7 +854,6 @@ _REGISTRY_HOSTNAMES = frozenset(
 
 
 def _public_registry_hostname(host: str) -> bool:
-    """A shipped public vendor hostname, usable by a managed account without a lookup."""
     host = (host or "").lower().rstrip(".")
     if host not in _REGISTRY_HOSTNAMES:
         return False
@@ -921,26 +882,22 @@ _HOST_SAFE_CHARS = "!$&'()*+,;=" + '"`{}%|\\'
 
 
 def _transport_host(hostname: str) -> str:
-    """Encodes the host the way httpx does (IDNA 2008), so the checked name is the one actually dialled."""
+    """Encodes the host as httpx does (IDNA 2008), so the checked name is the one dialled."""
     try:
-        # An address is dialled as written; quoting one would corrupt IPv6.
         ipaddress.ip_address(hostname)
         return hostname
     except ValueError:
         pass
     if hostname.isascii():
-        # Match httpx percent-encoding so we resolve the same name it dials.
         return quote(hostname.lower(), safe = _HOST_SAFE_CHARS)
     try:
         import idna
         return idna.encode(hostname.lower()).decode("ascii")
     except Exception:
-        # httpx raises InvalidURL for this name, so returning the name as written is as good as any answer.
         return hostname
 
 
 def _cached_addresses(hostname: str) -> tuple[str, ...] | None:
-    """What ``_resolve_host`` already learned about ``hostname``, if anything."""
     now = time.monotonic()
     with _dns_cache_lock:
         cached = _dns_cache.get(_transport_host(hostname))
@@ -976,12 +933,12 @@ def _resolve_host(hostname: str, port: int | None, scheme: str) -> tuple[str, ..
         except (OSError, UnicodeError, ValueError):
             return
         finally:
-            # Released by the worker, so an abandoned lookup frees its slot only when the resolver does.
+            # Released by the worker: an abandoned lookup keeps its slot until the resolver returns.
             in_flight.release()
         resolved.extend(str(info[4][0]) for info in infos)
         answered = True
 
-    # Daemon thread so a silent resolver cannot block shutdown; timeouts count as lookup failures.
+    # Daemon thread so a silent resolver cannot block shutdown.
     thread = threading.Thread(target = _resolve, daemon = True)
     thread.start()
     thread.join(_DNS_TIMEOUT_SECONDS)
@@ -1005,7 +962,6 @@ def _resolves_to_metadata(hostname: str, port: int | None, scheme: str) -> bool:
     if not hostname or hostname in _REGISTRY_HOSTNAMES:
         return False
     try:
-        # Literals were already classified by _metadata_host; no lookup needed.
         ipaddress.ip_address(_canonical_host(hostname))
         return False
     except ValueError:
@@ -1032,7 +988,6 @@ INFERENCE_KEY_PUBLIC_ONLY_TEXT = (
 )
 
 
-# Per request context: only that request's egress is pinned.
 _PUBLIC_ONLY_EGRESS: ContextVar[bool] = ContextVar("unsloth_public_only_egress", default = False)
 
 
@@ -1045,7 +1000,7 @@ def pin_public_egress() -> None:
 
 
 def refuse_private_url_for_inference_key(base_url: str) -> bool:
-    """For request-chosen URLs only; True means pin the dial too, since a name can rebind after this check."""
+    """For request-chosen URLs only. True means pin the dial too, since a name can rebind after this check."""
     if not _inference_key_caller():
         return False
     try:
@@ -1083,10 +1038,9 @@ def _reject_non_public(hostname: str, port: int | None, scheme: str, reason: str
     try:
         addresses = [ipaddress.ip_address(hostname)]
     except ValueError:
-        # Reuse the metadata check's cached answer instead of a second bounded lookup.
         resolved = _cached_addresses(hostname)
         if resolved is None:
-            # Unbounded fallback: slow resolvers are normal (5s x 2), and here no answer fails closed.
+            # Unbounded fallback: slow resolvers are normal, and here no answer fails closed.
             import socket
             try:
                 infos = socket.getaddrinfo(
@@ -1132,7 +1086,7 @@ METADATA_REFUSED_REASON = "Cloud metadata endpoints cannot be used as a provider
 
 
 def provider_address_excluding_metadata(url: str) -> str:
-    """Re-resolves, returns one address, refuses only metadata IPs (callers allowed private addresses), since a name may later answer 169.254.169.254."""
+    """Re-resolves because a name may later answer 169.254.169.254; private addresses stay allowed."""
     import socket
 
     parts = urlsplit(url)
@@ -1155,7 +1109,6 @@ def provider_address_excluding_metadata(url: str) -> str:
         addresses = [ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos]
     if not addresses:
         raise ValueError("Provider base URL hostname could not be resolved.")
-    # Same split as the validator, so a saved URL dials: literals refuse all of 169.254.0.0/16; DNS answers get the narrower metadata-address check.
     refuses = _metadata_host if literal else _metadata_address
     if any(refuses(str(ip)) for ip in addresses):
         raise ValueError(METADATA_REFUSED_REASON)
@@ -1169,24 +1122,7 @@ _PASTED_ENDPOINT_PATH = re.compile(
 
 
 def validate_provider_base_url(base_url: str) -> str:
-    """Return a normalized provider base URL, or raise ``ValueError``.
-
-    The backend issues outbound requests to this URL with the caller's decrypted
-    API key attached, so it is caller-controlled server-side egress. Only shapes
-    that can never be a real provider endpoint are refused: a non-http(s) scheme,
-    control characters, a missing host, and cloud metadata services. Plain http,
-    loopback, LAN hosts, odd ports, query strings and basic-auth userinfo all
-    stay valid -- Ollama, llama.cpp, vLLM and custom gateways rely on them. A
-    caller-supplied hostname is resolved far enough to apply the metadata block
-    to DNS aliases of it; rejecting other private addresses stays opt-in for the
-    owner, and is on for a managed account until the owner turns it off for the
-    installation (``utils.managed_provider_url_settings``), which is how a team
-    sharing one LAN model server gets to use it from more than one account.
-
-    Normalization is strip, trailing-slash removal and dropping a pasted endpoint
-    path such as ``/chat/completions``, so validating an already-validated URL
-    returns it unchanged.
-    """
+    """Raises ValueError; plain http, loopback, LAN hosts and userinfo stay valid for local servers."""
     if not isinstance(base_url, str) or not base_url.strip():
         raise ValueError("Provider base URL is required.")
 
@@ -1204,7 +1140,7 @@ def validate_provider_base_url(base_url: str) -> str:
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError("Provider base URL must use http or https.")
-    # Userinfo stays allowed for gateways behind basic auth; checks read the parsed hostname, so http://api.openai.com@169.254.169.254/ is caught.
+    # Userinfo is allowed; checks read the parsed hostname.
     if not hostname:
         raise ValueError("Provider base URL must contain a hostname.")
 
@@ -1225,7 +1161,6 @@ def validate_provider_base_url(base_url: str) -> str:
         and not _public_registry_hostname(hostname)
         and not _managed_private_urls_allowed()
     ):
-        # Caller-controlled egress: the owner's loopback and LAN, unless the owner opened them.
         _reject_non_public(hostname, port, scheme, managed_public_only_reason())
 
     path = parts.path.rstrip("/")
@@ -1240,7 +1175,7 @@ def list_available_providers(
     include_oauth: bool = False,
     catalog_models: dict[str, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Hidden rows need include_hidden (old cached bundles would duplicate presets); OAuth rows are opt-in too (pre-OAuth bundles break); either flag opts in."""
+    """Old cached bundles would duplicate hidden presets and break on OAuth rows, so both are opt-in."""
     result = []
     for provider_type, info in PROVIDER_REGISTRY.items():
         if (info.get("hidden") and not include_hidden) or info.get("managed"):

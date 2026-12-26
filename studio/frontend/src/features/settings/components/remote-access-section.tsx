@@ -124,7 +124,7 @@ function AccessStatus({
       <span
         className={cn(
           "size-2 rounded-full",
-          // Beside the inline title the heading font sets its caps high: lift the dot onto their centre.
+          // Lifts the dot onto the centre of the heading font's high caps.
           inline && "relative -top-[0.0625em]",
           stateDotClass(status?.state),
         )}
@@ -237,7 +237,7 @@ function RemoteUrlPanel({
   );
 }
 
-// The desktop owner uses a local secret, so this password is for remote browsers only.
+// The desktop owner uses a local secret; this password is for remote browsers only.
 function RemotePasswordRow({
   status,
   onDone,
@@ -451,13 +451,11 @@ export function RemoteAccessSection({
         <HugeiconsIcon
           icon={ChevronRightStandardIcon}
           strokeWidth={2}
-          // Trims the glyph's ~5px side bearing.
           className="-mx-1 size-3.5"
         />
       )}
     </Button>
   );
-  // The QR sits beside the one button, so the URL below needs no heading of its own.
   const actions = (
     <div className="flex items-center gap-2">
       {status?.url ? <RemoteUrlQrButton url={status.url} /> : null}
@@ -505,8 +503,7 @@ export function RemoteAccessSection({
     </>
   );
 
-  // The API screens: title, state and the one button on a single line. The password and
-  // Start automatically stay on Remote & LAN.
+  // The inline API screens omit Password and Start automatically; those stay on Remote & LAN.
   if (inline) {
     const needsSetup =
       !stopAction &&

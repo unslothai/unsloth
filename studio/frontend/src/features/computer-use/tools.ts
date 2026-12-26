@@ -4,7 +4,6 @@
 import { computerUseReady, useComputerUseStore } from "./store";
 import { COMPUTER_USE_TOOL } from "./summary";
 
-/** The computer tool for this turn: none unless the composer switch is on and the server offers it. */
 export function computerUseToolsForTurn(): string[] {
   const { enabled, status } = useComputerUseStore.getState();
   return enabled && computerUseReady(status) ? [COMPUTER_USE_TOOL] : [];

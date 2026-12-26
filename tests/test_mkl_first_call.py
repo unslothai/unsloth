@@ -62,11 +62,11 @@ def test_importing_the_tests_package_settles_it_once_torch_is_there(first):
         + "assert ('torch' in sys.modules) == bool(%r)\n" % first
         + "seen = []\nreal = m.settle\nm.settle = lambda t: (seen.append(hasattr(t, 'sqrt')), real(t))\n"
         + "m.install()\nimport importlib.util\n"
-        # A lookup alone (transformers does one before importing torch) must not use up the hook.
+        # A find_spec lookup alone must not use up the hook.
         + "assert importlib.util.find_spec('torch')\nimport torch\nm.install()\n"
         + "print(seen, any(type(f).__name__ == '_AfterTorch' for f in sys.meta_path))"
     )
-    # Before torch: once from the import, once from the second install(). After: once from each install().
+    # Before torch: the import and second install(). After: one per install().
     assert _run(code) == "[True, True] False"
 
 

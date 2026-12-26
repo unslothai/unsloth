@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Host paths an approved High call may read or write inside the OS sandbox (tool_start `sandbox_paths`). */
 export type SandboxPaths = { read: string[]; write: string[] };
 
 function strings(value: unknown): string[] {

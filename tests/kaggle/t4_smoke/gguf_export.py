@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save_pretrained_gguf can put the .gguf in a sibling <dir>_gguf, not the directory passed in."""
-
 from __future__ import annotations
 
 import os
 import subprocess
 import time
 
-# unsloth writes to the "_gguf" sibling; search both locations.
+# unsloth may write to the "_gguf" sibling.
 GGUF_SEARCH_SUFFIXES = ("", "_gguf")
 
 PREBUILT_MARKER = "skipping compilation"
@@ -18,7 +16,6 @@ SOURCE_BUILD_MARKERS = ("cmake", "Building llama.cpp", "make -j")
 
 
 def find_ggufs(save_dir: str) -> list:
-    """Every .gguf reachable from `save_dir`, with the directory that held it."""
     found = []
     for suffix in GGUF_SEARCH_SUFFIXES:
         candidate = save_dir + suffix
@@ -47,7 +44,6 @@ def export_gguf(
     *,
     quantization: str = "q8_0",
 ) -> dict:
-    """Export and report. Never raises."""
     record = {"save_dir": save_dir, "requested_quantization": quantization}
 
     started = time.time()
@@ -55,7 +51,6 @@ def export_gguf(
         model.save_pretrained_gguf(save_dir, tokenizer, quantization_method = quantization)
         record["ok"] = True
     except BaseException as exc:  # noqa: BLE001
-        # save.py wraps causes with empty messages, so record the exception type too.
         record["ok"] = False
         record["error"] = f"{type(exc).__name__}: {exc}"[:4000]
     record["seconds"] = round(time.time() - started, 1)
@@ -71,7 +66,7 @@ def run_gguf(
     max_tokens: int = 16,
     timeout: int = 240,
 ) -> dict:
-    """Uses llama-bench and llama-completion, which cannot block on input; llama-cli hung on Kaggle."""
+    """llama-cli hung on Kaggle; these two tools cannot block on input."""
     record = {"gguf": gguf_path}
     for name, argv in (
         ("bench", ["llama-bench", "-m", gguf_path, "-p", "8", "-n", str(max_tokens), "-r", "1"]),
@@ -120,7 +115,7 @@ def run_gguf(
 
 
 def export_failures(record: dict, *, accept_quantizations = None) -> list:
-    """Callers list every quantization they accept, since gpt-oss overrides q8_0 to MXFP4 by design."""
+    """gpt-oss overrides q8_0 to MXFP4 by design."""
     if not record:
         return ["GGUF export was never run"]
 
@@ -130,7 +125,6 @@ def export_failures(record: dict, *, accept_quantizations = None) -> list:
 
     ggufs = record.get("ggufs") or []
     if not ggufs:
-        # An export can "succeed" and leave no GGUF anywhere.
         failures.append(
             f"no .gguf under {record.get('save_dir')!r} or its _gguf sibling, "
             f"even though the export reported ok={record.get('ok')}"
@@ -156,7 +150,6 @@ def export_failures(record: dict, *, accept_quantizations = None) -> list:
 
 
 def run_failures(record: dict) -> list:
-    """Did the exported file actually produce output?"""
     if not record:
         return ["the exported GGUF was never run"]
 
@@ -184,14 +177,13 @@ def run_failures(record: dict) -> list:
 
 
 def llama_cpp_facts(install_output: str, returned) -> dict:
-    """install_llama_cpp returns a tuple of binary paths, not a directory, so the directory is derived."""
     paths = list(returned) if isinstance(returned, (tuple, list)) else [returned]
     paths = [str(p) for p in paths]
     return {
         "returned": paths,
         "all_exist": all(os.path.exists(p) for p in paths) if paths else False,
         "dir": os.path.dirname(paths[0]) if paths else None,
-        # Tri-state: the prebuilt banner prints only on the install that downloads it, so None means unknown.
+        # None means unknown: the prebuilt banner prints only on the downloading install.
         "prebuilt": (
             True
             if PREBUILT_MARKER in (install_output or "")

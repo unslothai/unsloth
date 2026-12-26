@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loads the sitecustomize path-remap shim into a throwaway module and restores patched globals after."""
-
 from __future__ import annotations
 
 import builtins
@@ -24,7 +22,6 @@ _SHIM = (
 
 
 def _save_patch_targets():
-    """Snapshot the globals the shim patches; the pathlib accessor is included only before Python 3.11."""
     accessor = getattr(pathlib, "_NormalAccessor", None)
     return (
         (builtins.open, io.open, os.open, os.makedirs, os.mkdir, pathlib.Path.mkdir),
@@ -34,7 +31,6 @@ def _save_patch_targets():
 
 
 def _restore_patch_targets(saved):
-    """Undo _save_patch_targets so the test process stays clean."""
     globals_tuple, accessor, accessor_open = saved
     (builtins.open, io.open, os.open, os.makedirs, os.mkdir, pathlib.Path.mkdir) = globals_tuple
     if accessor is not None:
@@ -42,7 +38,6 @@ def _restore_patch_targets(saved):
 
 
 def _load_shim():
-    """Import the shim without leaving its open()/mkdir patches installed."""
     saved = _save_patch_targets()
     spec = importlib.util.spec_from_file_location("_sandbox_sitecustomize_under_test", _SHIM)
     mod = importlib.util.module_from_spec(spec)
@@ -65,8 +60,7 @@ def test_always_remap_prefixes_map_into_cwd(monkeypatch, tmp_path):
 
 
 def test_windows_backslash_spelling_of_a_prefix_maps_into_cwd(monkeypatch):
-    """On Windows str(Path("/mnt/data/x")) is "\\mnt\\data\\x"; the forward-slash prefix match alone missed it, so a
-    write fell back to the basename heal and the matching read failed (staging Windows leg, #16210)."""
+    """On Windows str(Path) uses backslashes, which the prefix remap must match (#16210)."""
     import ntpath
     import types
 
@@ -86,7 +80,7 @@ def test_windows_backslash_spelling_of_a_prefix_maps_into_cwd(monkeypatch):
     assert mod._remap("/mnt/data/sub\\out.txt") == ntpath.join(cwd, "sub", "out.txt")
     assert mod._remap("\\mnt\\data") == cwd
     assert mod._remap("\\mnt\\data\\..\\..\\escape.txt") == ntpath.join(cwd, "escape.txt")
-    # A drive-qualified path is a real host location, never a code-interpreter convention.
+    # A drive-qualified path is a real host location.
     assert mod._remap("D:\\mnt\\data\\out.txt") == "D:\\mnt\\data\\out.txt"
     assert mod._remap("\\\\server\\share\\mnt\\data\\x") == "\\\\server\\share\\mnt\\data\\x"
     assert mod._remap("data\\out.txt") == "data\\out.txt"
@@ -97,8 +91,6 @@ def test_windows_backslash_spelling_of_a_prefix_maps_into_cwd(monkeypatch):
     reason = "the host has a real /mnt/data, which the shim never shadows",
 )
 def test_a_pathlib_write_then_read_of_mnt_data_round_trips_in_a_child(tmp_path):
-    """End to end in a real interpreter with the shim on PYTHONPATH, on whatever OS runs the suite. Windows spells the
-    path with backslashes, which the prefix remap must still catch on the read as well as the write."""
     import subprocess
     import sys
 
@@ -123,7 +115,6 @@ def test_a_pathlib_write_then_read_of_mnt_data_round_trips_in_a_child(tmp_path):
 
 
 def test_prefix_remap_contains_parent_traversal_inside_cwd(monkeypatch, tmp_path):
-    # '..' components are dropped so the remap never escapes the per-conversation CWD.
     mod = _load_shim()
     workdir = tmp_path / "session_current" / "work"
     workdir.mkdir(parents = True)
@@ -146,7 +137,7 @@ def test_prefix_remap_contains_parent_traversal_inside_cwd(monkeypatch, tmp_path
 
 
 def test_write_fallback_refuses_dotdot_basename(monkeypatch, tmp_path):
-    # basename '..' would target the CWD's parent, so the fallback must refuse it.
+    # basename '..' would target the CWD's parent.
     mod = _load_shim()
     workdir = tmp_path / "work"
     workdir.mkdir()
@@ -156,7 +147,6 @@ def test_write_fallback_refuses_dotdot_basename(monkeypatch, tmp_path):
 
 
 def test_write_fallback_remaps_hallucinated_absolute_path(monkeypatch, tmp_path):
-    # Write-mode opens on an absolute path with a missing parent go to the CWD basename.
     mod = _load_shim()
     workdir = tmp_path / "workdir"
     workdir.mkdir()
@@ -189,7 +179,6 @@ def test_write_fallback_passes_through_existing_external_dir(monkeypatch, tmp_pa
 
 
 def test_write_fallback_never_clobbers_same_basename(monkeypatch, tmp_path):
-    # A same-named CWD file is unrelated data: refuse on collision so the real open() raises.
     mod = _load_shim()
     monkeypatch.chdir(tmp_path)
 
@@ -209,7 +198,7 @@ def test_write_fallback_never_clobbers_same_basename(monkeypatch, tmp_path):
 
 
 def test_write_fallback_reserves_same_target_on_repeated_writes(monkeypatch, tmp_path):
-    # The fallback must recognise its own prior remap, or every regenerate after the first raises.
+    # The fallback must recognise its own prior remap, or regenerating raises.
     mod = _load_shim()
     monkeypatch.chdir(tmp_path)
     cwd = os.getcwd()
@@ -231,7 +220,7 @@ def test_write_fallback_reserves_same_target_on_repeated_writes(monkeypatch, tmp
 
 
 def test_write_fallback_reserves_healed_target_across_separate_runs(monkeypatch, tmp_path):
-    # Each tool call is a fresh subprocess; the on-disk sidecar carries the remap across runs.
+    # Each tool call is a fresh subprocess, so an on-disk sidecar carries the remap.
     monkeypatch.chdir(tmp_path)
     cwd = os.getcwd()
     invented = "/home/ubuntu/Sandbox/app.html"
@@ -277,7 +266,6 @@ def test_read_update_modes_never_redirected_even_with_missing_parent(monkeypatch
 
 
 def test_existing_convention_prefix_is_not_shadowed(monkeypatch, tmp_path):
-    # A convention prefix is remapped only while absent; a real host dir passes through.
     mod = _load_shim()
     external = tmp_path / "real_prefix"
     external.mkdir()
@@ -378,7 +366,6 @@ def test_prefix_read_heals_only_when_mapped_target_exists(monkeypatch, tmp_path)
 
 
 def test_prefix_boundary_not_matched_by_similar_paths(monkeypatch, tmp_path):
-    # The prefix match is segment-anchored: /mnt/database is not /mnt/data.
     mod = _load_shim()
     monkeypatch.chdir(tmp_path)
     for unrelated in ("/workspace2/file.txt", "/mnt/database/x", "/home/sandboxed/y"):
@@ -389,8 +376,7 @@ def test_prefix_boundary_not_matched_by_similar_paths(monkeypatch, tmp_path):
 def test_tmp_outputs_is_a_conditional_prefix():
     mod = _load_shim()
     assert "/tmp/outputs" in mod._CONDITIONAL_PREFIXES
-    # NOT in the always-remap set: /tmp exists on the host, so an unconditional remap
-    # could shadow a real /tmp/outputs the user code made.
+    # /tmp exists on the host, so an unconditional remap could shadow a real /tmp/outputs.
     assert "/tmp/outputs" not in mod._PREFIXES
 
 
@@ -411,7 +397,7 @@ def test_tmp_outputs_remapped_only_while_absent(monkeypatch, tmp_path):
 
 
 def test_pathlib_mkdir_parents_remaps_convention_path(monkeypatch, tmp_path):
-    # Path.mkdir(parents, exist_ok) goes through os.mkdir and stat, so both are patched.
+    # Path.mkdir goes through os.mkdir and stat, so both are patched.
     saved = _save_patch_targets()
     spec = importlib.util.spec_from_file_location("_sandbox_sitecustomize_mkdir", _SHIM)
     mod = importlib.util.module_from_spec(spec)
@@ -448,7 +434,7 @@ def test_read_of_missing_prefix_path_emits_no_notice(monkeypatch, tmp_path, caps
 
 
 def test_os_open_trunc_without_creat_missing_stays_truthful(monkeypatch, tmp_path):
-    # O_TRUNC / O_APPEND without O_CREAT cannot create, so they are treated as reads.
+    # O_TRUNC / O_APPEND without O_CREAT cannot create.
     saved = _save_patch_targets()
     spec = importlib.util.spec_from_file_location("_sandbox_sitecustomize_trunc", _SHIM)
     mod = importlib.util.module_from_spec(spec)
@@ -497,8 +483,6 @@ def test_os_open_trunc_without_creat_missing_stays_truthful(monkeypatch, tmp_pat
     ],
 )
 def test_host_packages_finder_only_treats_declared_namespaces_as_open(tmp_path, init, namespace):
-    """Only a real extend_path / declare_namespace declaration opens a regular-looking package to
-    the chat folder's portion; text that merely mentions them does not."""
     finder = _load_shim()._HostPackagesFinder
     origin = tmp_path / "__init__.py"
     origin.write_text(init, encoding = "utf-8")
@@ -506,7 +490,6 @@ def test_host_packages_finder_only_treats_declared_namespaces_as_open(tmp_path, 
 
 
 def _run_with_host_packages(tmp_path, folder, code):
-    """Run ``code`` in a fresh interpreter with the shim installed for ``folder``."""
     import subprocess
     import sys
 
@@ -525,7 +508,6 @@ def _run_with_host_packages(tmp_path, folder, code):
 
 
 def test_host_packages_metadata_honours_an_explicit_search_path(tmp_path):
-    """An exact-name lookup scoped to explicit paths never answers from the chat folder."""
     folder = tmp_path / "packages"
     trusted = tmp_path / "trusted"
     trusted.mkdir()
@@ -548,8 +530,6 @@ def test_host_packages_metadata_honours_an_explicit_search_path(tmp_path):
 
 
 def test_host_packages_pep420_portion_joins_the_namespace_path(tmp_path):
-    """A submodule served from the chat folder's PEP 420 portion sees that portion through the
-    namespace's __path__ (importlib.resources, pkgutil.iter_modules); the host portion stays first."""
     folder = tmp_path / "packages"
     host = tmp_path / "host"
     (host / "chatns").mkdir(parents = True)
@@ -615,8 +595,7 @@ def _child(
 
 
 def test_the_shim_imports_neither_json_nor_pathlib_at_startup(tmp_path):
-    """They pull re, enum, functools and more: most of every sandboxed Python launch. Loaded on first use instead.
-    Run with -S and the shim imported directly, so no .pth file (an editable install's finder) preloads them."""
+    """-S stops .pth files (editable install finders) from preloading these modules."""
     code = (
         "import sys\n"
         f"sys.path.insert(0, {str(_SHIM.parent)!r})\n"
@@ -630,7 +609,7 @@ def test_the_shim_imports_neither_json_nor_pathlib_at_startup(tmp_path):
 
 
 def test_the_shim_resolves_the_stdlib_paths_once_at_startup(tmp_path):
-    """realpath of every sys.path entry is slow on Windows (more inside the container): one pass per launch."""
+    """realpath of every sys.path entry is slow on Windows."""
     code = (
         "import os, sys\n"
         f"sys.path.insert(0, {str(_SHIM.parent)!r})\n"
@@ -666,7 +645,7 @@ def test_path_mkdir_is_remapped_when_pathlib_is_imported_after_startup(tmp_path,
 
 @pytest.mark.parametrize("name", ["pathlib", "json"])
 def test_a_find_spec_probe_does_not_use_up_the_lazy_stdlib_import(tmp_path, name):
-    """importlib.util.find_spec only probes: the import after it must still be answered (and pathlib patched)."""
+    """find_spec only probes, so the import after it must still be answered."""
     code = (
         "import importlib.util, sys, sysconfig, os\n"
         f"assert importlib.util.find_spec({name!r}) is not None\n"
@@ -710,14 +689,13 @@ def test_the_lazy_finder_resolves_from_the_stdlib_and_hands_back_the_real_loader
     first, loaders, still_there, helper = _child(code, tmp_path).splitlines()
     assert first == "_StdlibLazyFinder"
     assert "_StdlibLoader" not in loaders
-    # Never removed (importlib walks the live meta_path), and inert after: cwd modules import as usual.
+    # The finder is never removed, since importlib walks the live meta_path.
     assert still_there == "True"
     assert helper == "cwd-module"
 
 
 def test_imports_on_other_threads_never_miss_a_module_while_the_lazy_import_runs(tmp_path):
-    """meta_path is not edited after startup, so a thread importing during the first json/pathlib import still
-    finds every finder (an insert/remove there could make importlib skip one)."""
+    """An insert or remove on meta_path could make a concurrently importing thread skip a finder."""
     for i in range(20):
         (tmp_path / f"cwd_mod_{i}.py").write_text(f"V = {i}\n")
     code = (
@@ -738,6 +716,45 @@ def test_imports_on_other_threads_never_miss_a_module_while_the_lazy_import_runs
         "print(len(errors), '_path_mkdir' in pathlib.Path.mkdir.__qualname__)\n"
     )
     assert _child(code, tmp_path).split() == ["0", "True"]
+
+
+@pytest.mark.parametrize("font", ["", "Malgun Gothic"])
+@pytest.mark.parametrize(
+    "title", ["月度支出", "月別の売上", "월별 매출", "函数 $y=x^2$ 的图像", "Größe in €"]
+)
+def test_a_chart_has_every_character_of_its_title(monkeypatch, tmp_path, title, font):
+    import json
+
+    pytest.importorskip("matplotlib")
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    code = (
+        "import matplotlib.pyplot as plt\n"
+        f"plt.rcParams['font.family'] = {font!r} or plt.rcParams['font.family']\n"
+        f"plt.bar(['a'], [1]); plt.title({title!r}); plt.savefig('chart.png')\n"
+    )
+    result = tools._python_exec(code, session_id = "chart", timeout = 120)
+    assert "missing from font" not in result and "does not have a glyph" not in result
+    files = json.loads(result.split("\n__FILES__:")[1].split("\n__IMAGES__:")[0])
+    assert [file["name"] for file in files] == ["chart.png"]
+
+
+def test_a_math_font_without_a_font_of_its_own_still_draws(monkeypatch, tmp_path):
+    pytest.importorskip("matplotlib")
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    code = (
+        "import matplotlib.pyplot as plt\n"
+        "plt.rcParams['mathtext.fontset'] = 'stix'\n"
+        "plt.title(r'$\\mathbb{中}$'); plt.savefig('chart.png')\n"
+    )
+    result = tools._python_exec(code, session_id = "chart", timeout = 120)
+    assert "Traceback" not in result
+    assert "chart.png" in result
 
 
 def test_the_sidecar_round_trips_in_a_child_without_json_preloaded(tmp_path):
@@ -767,3 +784,133 @@ def test_the_sidecar_is_skipped_when_a_planted_json_is_already_loaded(monkeypatc
     assert mod._load_sidecar(str(tmp_path)) == {}
     mod._record_sidecar(str(tmp_path), "/a/b.txt", str(tmp_path / "b.txt"))
     assert not (tmp_path / ".unsloth_sandbox_remap.json").exists()
+
+
+def _pictures(
+    monkeypatch,
+    tmp_path,
+    code,
+    files = (),
+):
+    import json
+
+    pytest.importorskip("matplotlib")
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    folder = Path(tools._get_workdir("charts"))
+    for name in files:
+        (folder / name).write_text("mine")
+    result = tools._python_exec(
+        "import matplotlib.pyplot as plt\n" + code, session_id = "charts", timeout = 120
+    )
+    text, _, images = result.partition("\n__IMAGES__:")
+    return json.loads(images or "[]"), text, folder
+
+
+@pytest.mark.parametrize(
+    "code, pictures",
+    [
+        ("plt.bar(['a'], [1]); plt.show()", ["chart-1.png"]),
+        ("fig, ax = plt.subplots(); ax.plot([1, 2]); fig.show()", ["chart-1.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.show()", ["chart-1.png"]),
+        ("plt.plot([1]); plt.show(); plt.plot([2]); plt.show()", ["chart-1.png", "chart-2.png"]),
+        (
+            "plt.figure(); plt.plot([1]); plt.figure(); plt.plot([2]); plt.show()",
+            ["chart-1.png", "chart-2.png"],
+        ),
+        ("plt.figtext(.5, .5, 'Cover'); plt.show()", ["chart-1.png"]),
+        ("plt.figure(); plt.show()", []),
+        ("plt.show()", []),
+    ],
+)
+def test_a_shown_chart_reaches_the_chat(monkeypatch, tmp_path, code, pictures):
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert images == pictures
+    assert all(name in text.split("\n__FILES__:")[0] for name in pictures)
+
+
+@pytest.mark.parametrize(
+    "code, pictures",
+    [
+        ("plt.plot([1, 2]); plt.savefig('x.png'); plt.show()", ["x.png"]),
+        ("plt.plot([1, 2]); plt.gcf().savefig('x.png', dpi=300); plt.show()", ["x.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.savefig('x.png')", ["x.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.savefig('chart-1.png')", ["chart-1.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.gcf().savefig('x.png')", ["x.png"]),
+        ("plt.plot([1, 2]); plt.show(); plt.tight_layout(); plt.savefig('x')", ["x.png"]),
+        ("plt.plot([1, 2]); plt.savefig('x.pdf'); plt.show()", ["chart-1.png"]),
+        (
+            "plt.plot([1, 2]); f = plt.gcf(); f.show(); f.savefig('x', format='pdf')",
+            ["chart-1.png"],
+        ),
+        (
+            "plt.plot([1, 2]); f = plt.gcf(); f.show(); f.savefig('x', format='png')",
+            ["chart-1.png"],
+        ),
+        (
+            "plt.rcParams['savefig.format'] = 'pdf'; plt.plot([1, 2]); f = plt.gcf(); f.show(); f.savefig('x')",
+            ["chart-1.png"],
+        ),
+    ],
+)
+def test_a_chart_the_code_saves_and_shows_appears_once(monkeypatch, tmp_path, code, pictures):
+    drawn = "\nfrom PIL import Image; print(Image.open(%r).convert('L').getextrema()[0] < 128)"
+    images, text, _ = _pictures(monkeypatch, tmp_path, code + drawn % pictures[0])
+    assert images == pictures
+    assert "True" in text.splitlines()
+
+
+def test_a_shown_chart_is_saved_with_the_options_asked_for(monkeypatch, tmp_path):
+    code = (
+        "plt.plot([1, 2]); plt.show(); plt.savefig('x.png', transparent=True)\n"
+        "from PIL import Image; print(Image.open('x.png').getchannel('A').resize((1, 1)).getpixel((0, 0)) < 60)"
+    )
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert images == ["x.png"]
+    assert "True" in text.splitlines()
+
+
+def test_a_shown_chart_never_replaces_a_file(monkeypatch, tmp_path):
+    images, _, folder = _pictures(
+        monkeypatch, tmp_path, "plt.plot([1, 2]); plt.show()", files = ["chart-1.png"]
+    )
+    assert images == ["chart-2.png"]
+    assert (folder / "chart-1.png").read_text() == "mine"
+
+
+@pytest.mark.parametrize(
+    "code, own, pictures",
+    [
+        (
+            "plt.plot([1]); plt.show(); f = plt.figure(); f.text(.5, .5, 'Cover')",
+            "own.png",
+            ["chart-1.png", "own.png"],
+        ),
+        ("plt.plot([1]); plt.show(); f = plt.figure()", "own.png", ["chart-1.png", "own.png"]),
+        (
+            "a, ax = plt.subplots(); ax.plot([1]); a.show(); f = plt.figure(); f.add_subplot()",
+            "chart-1.png",
+            ["chart-1.png", "chart-2.png"],
+        ),
+    ],
+)
+def test_a_figure_the_code_saves_itself_keeps_its_picture(
+    monkeypatch, tmp_path, code, own, pictures
+):
+    code += (
+        f"; f.savefig({own!r}); f.savefig('want.data', format='png')"
+        "\nif 'a' in globals(): a.show()"
+        f"\nprint(open({own!r}, 'rb').read() == open('want.data', 'rb').read())"
+    )
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert sorted(images) == pictures
+    assert "True" in text.splitlines()
+
+
+def test_a_chart_that_cannot_be_drawn_leaves_the_code_running(monkeypatch, tmp_path):
+    code = "plt.plot([1]); plt.title(r'$\\frac{1$'); plt.show(); print('went on')"
+    images, text, _ = _pictures(monkeypatch, tmp_path, code)
+    assert images == []
+    assert "could not save the chart" in text and "went on" in text

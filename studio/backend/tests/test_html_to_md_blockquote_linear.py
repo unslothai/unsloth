@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A quote's trailing blanks are removed in linear time: one long run of spaces inside a quoted
-code block used to be scanned again from each of its characters, with the whole server waiting."""
-
 from __future__ import annotations
 
 import sys

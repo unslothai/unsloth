@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-scan memo of repeated per-repo lookups; scoped to one scan, never kept across requests."""
-
 from __future__ import annotations
 
 import functools
@@ -13,11 +11,11 @@ from typing import Any, Callable, Hashable, Iterator, Optional, TypeVar
 
 _T = TypeVar("_T")
 
-# asyncio.to_thread copies the context, so worker threads of one scan share its dict.
+# to_thread copies the context, so a scan's threads share the dict.
 _scope: ContextVar[Optional[dict]] = ContextVar("studio_scan_memo", default = None)
-# Set when the scope ends: a task or thread that copied the context and outlives it stops using it.
+# Marks an ended scope so outliving tasks or threads stop using it.
 _CLOSED = object()
-# Bumped by invalidate_hf_cache_scans: an inventory retry in the same scope must not reuse old roots.
+# Stops a same-scope retry reusing old roots.
 _generation = 0
 
 
@@ -47,7 +45,6 @@ def scan_memo_active() -> bool:
 
 
 def memoized(key: Hashable, compute: Callable[[], _T]) -> _T:
-    """compute() once per scope for key; a raise is not cached."""
     memo = _scope.get()
     if memo is None or _CLOSED in memo:
         return compute()

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Serializes switches: one lock per backend and one cross-backend GPU lock all GPU-taking switches
-queue on; locks are per event loop, since a module-level asyncio.Lock hangs a second loop."""
+"""Locks are per event loop, since a module-level asyncio.Lock hangs a second loop."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ import threading
 import weakref
 from typing import Optional
 
-# not an owner: the key the cross-backend gpu switch lock is stored under
+# Not an owner: key of the cross-backend GPU switch lock.
 _GPU_SWITCH_KEY = "gpu-switch"
 
 _switch_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()

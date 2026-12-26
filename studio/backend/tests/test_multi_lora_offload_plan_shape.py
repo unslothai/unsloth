@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batched LoRA runs build their own optimizer and never call get_peft_model, so Core's trainer re-plan for the
-real optimizer (and the adapters) does not run: the load-time Auto offload plan must already be sized for every
-member's adapter under the batch's optimizer."""
+"""Batched LoRA skips Core's re-plan, so the load-time plan must fit every adapter."""
 
 from __future__ import annotations
 
@@ -13,6 +11,8 @@ import math
 import pytest
 
 from core.training import multi_lora_trainer as mlt
+
+from ._stub_unsloth import stubbed_unsloth
 
 
 def _config(optim = None, members = ()):
@@ -235,6 +235,9 @@ def test_unset_and_bad_values_fall_back_to_defaults():
 def test_a_member_whose_dataset_failed_is_not_reloaded_on_the_retry(monkeypatch):
     import sys
     import types
+
+    with stubbed_unsloth():
+        import core.training.trainer  # noqa: F401 - run_multi_lora_training imports it
 
     config = _batch_config(model_name = "m")
     formatted = []

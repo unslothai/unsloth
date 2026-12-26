@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load-time LoRA bake for the video backend: adapters merge into the dense bf16 denoiser before any
-quantisation, compile or offload, so GGUF / single-file / hosted-quantized loads are refused."""
+"""Load-time LoRA bake for the video backend, before any quantisation, compile or offload."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
 
-# Key prefixes a LoRA file may carry before the denoiser's module path (diffusers save_lora_weights, PEFT, kohya).
+# Prefixes before the denoiser's module path (diffusers save_lora_weights, PEFT, kohya).
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
 _B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
@@ -29,9 +28,9 @@ _DENOISER_COMPONENTS = frozenset({"transformer", "transformer_2", "transformer_r
 _WAN_NATIVE_MODULE = re.compile(
     r"^(blocks\.\d+\.)(self_attn|cross_attn|ffn)\.(q|k|v|o|k_img|v_img|0|2)$"
 )
-# musubi-tuner's default Wan format: lora_unet_blocks_N_self_attn_q.
+# musubi-tuner writes lora_unet_blocks_N_self_attn_q; VideoX-Fun writes lora_unet__blocks_N_...
 _WAN_MUSUBI_MODULE = re.compile(
-    r"^lora_unet_blocks_(\d+)_(self_attn|cross_attn|ffn)_(q|k|v|o|k_img|v_img|0|2)$"
+    r"^lora_unet__?blocks_(\d+)_(self_attn|cross_attn|ffn)_(q|k|v|o|k_img|v_img|0|2)$"
 )
 _WAN_NATIVE_LEAF = {
     ("self_attn", "q"): "attn1.to_q",
@@ -47,10 +46,24 @@ _WAN_NATIVE_LEAF = {
     ("ffn", "0"): "ffn.net.0.proj",
     ("ffn", "2"): "ffn.net.2",
 }
+_WAN_NONBLOCK_RENAMES = {
+    "time_embedding.0": "condition_embedder.time_embedder.linear_1",
+    "time_embedding.2": "condition_embedder.time_embedder.linear_2",
+    "text_embedding.0": "condition_embedder.text_embedder.linear_1",
+    "text_embedding.2": "condition_embedder.text_embedder.linear_2",
+    "time_projection.1": "condition_embedder.time_proj",
+    "head.head": "proj_out",
+    "img_emb.proj.1": "condition_embedder.image_embedder.ff.net.0.proj",
+    "img_emb.proj.3": "condition_embedder.image_embedder.ff.net.2",
+}
+_WAN_NONBLOCK_RENAMES |= {
+    prefix + old.replace(".", "_"): new
+    for old, new in _WAN_NONBLOCK_RENAMES.items()
+    for prefix in ("lora_unet_", "lora_unet__")
+}
 
 
-# MiniMax-H3 LoRAs in the community layout name the original modules: fused attn.qkv_proj, gated mlp.fc1, out_proj,
-# fc2 and adaln_proj.linear. They map onto the diffusers denoiser by the row map its weight loader already uses.
+# MiniMax-H3 community LoRAs name the original modules: fused attn.qkv_proj, gated mlp.fc1.
 _H3_FAMILY = "minimax-h3"
 _H3_COMMUNITY_MODULE = re.compile(
     r"^(?:blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2)|adaln_proj\.linear)"
@@ -64,8 +77,7 @@ _H3_COMMUNITY_RENAMES = (
 )
 
 
-# musubi-tuner's kohya names for the same modules: ``lora_unet_`` and the original path with every dot an underscore.
-# H3's own names hold underscores too (qkv_proj, token_refiner, final_layer), so each layout is matched whole.
+# musubi-tuner's kohya names; H3's own names hold underscores too, so each layout is matched whole.
 _H3_KOHYA_MODULES = tuple(
     (re.compile(pattern), dotted)
     for pattern, dotted in (
@@ -87,7 +99,6 @@ _H3_KOHYA_MODULES = tuple(
 
 
 def h3_kohya_module(module: str) -> Optional[str]:
-    """The original dotted H3 module path a kohya ``lora_unet_`` module name spells, else None."""
     if not module.startswith("lora_unet_"):
         return None
     flat = module[len("lora_unet_") :]
@@ -97,13 +108,11 @@ def h3_kohya_module(module: str) -> Optional[str]:
     return None
 
 
-# Raw H3 DiT reads fused qkv as [heads, 3, head_dim] (DiffSynth minimax_h3_dit.py); single-file repack as [3, heads, head_dim].
+# Fused qkv: raw H3 DiT is [heads, 3, head_dim] (DiffSynth), the single-file repack [3, heads, head_dim].
 _H3_HEAD_DIM = 128
 
 
-# LTX-2 / LTX-2.3 / LTX-2.5 LoRAs in the original ltx-core names (the Lightricks releases, ltx-trainer and most
-# community trainers): the DiT renames of diffusers' LTX-2 LoRA converter, plus the text connector renames of its
-# checkpoint converter (convert_ltx2_to_diffusers.py), which the LoRA converter lacks. Matched on the leading module.
+# Original ltx-core names, per diffusers' LTX-2 LoRA converter and convert_ltx2_to_diffusers.py.
 LTX2_LORA_KEYS_ENV = "UNSLOTH_VIDEO_LTX2_LORA_KEYS"
 _LTX2_FAMILIES = frozenset({"ltx-2", "ltx-2.5"})
 _LTX2_DIT_RENAMES = {
@@ -125,7 +134,7 @@ _LTX2_CONNECTOR_RENAMES = {
     "video_embeddings_connector.transformer_1d_blocks": "video_connector.transformer_blocks",
     "audio_embeddings_connector.transformer_1d_blocks": "audio_connector.transformer_blocks",
 }
-# Module names bound for ``pipe.connectors`` (LTX2TextConnectors) carry this prefix; the rest adapt the denoiser.
+# Modules bound for ``pipe.connectors`` carry this prefix; the rest adapt the denoiser.
 LTX2_CONNECTORS = "connectors."
 
 
@@ -198,8 +207,7 @@ def ltx2_kohya_module(module: str) -> Optional[str]:
 
 
 def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
-    """LTX-2 / LTX-2.5 map the original module names and bake text connector LoRAs into ``pipe.connectors``;
-    ``UNSLOTH_VIDEO_LTX2_LORA_KEYS=0`` keeps the denoiser-only diffusers names."""
+    """``UNSLOTH_VIDEO_LTX2_LORA_KEYS=0`` keeps the denoiser-only diffusers names."""
     import os
     return family in _LTX2_FAMILIES and (
         os.environ.get(LTX2_LORA_KEYS_ENV) or ""
@@ -212,8 +220,7 @@ def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
 
 
 def ltx2_module_name(module: str) -> str:
-    """The diffusers name of an LTX-2 LoRA module: ``connectors.<path>`` for the text connectors, else the denoiser
-    path."""
+    """``connectors.<path>`` for the text connectors, else the denoiser path."""
     module = ltx2_kohya_module(module) or module
     if module.startswith(LTX2_CONNECTORS):
         return module
@@ -225,7 +232,7 @@ def ltx2_module_name(module: str) -> str:
 
 
 def checked_lora_alpha(alpha: float, file: str, module: str) -> float:
-    """Refuse a NaN, inf or non-positive alpha: merged into the dense weights, it would corrupt them silently."""
+    """Merged into the dense weights, a NaN, inf or non-positive alpha would corrupt them silently."""
     if not (math.isfinite(alpha) and alpha > 0):
         raise ValueError(
             f"{file}: {module} has LoRA alpha {alpha}; a LoRA alpha must be a positive number "
@@ -239,9 +246,7 @@ def h3_community_key_map(
     rows: int,
     per_head_qkv: bool = False,
 ) -> list:
-    """``[(diffusers module, B row slices or None)]`` for one community-layout H3 module with ``rows`` output rows:
-    fused qkv splits by thirds into to_q / to_k / to_v, gated fc1 [gate; value] becomes ff.net.0.proj [value; gate].
-    ``per_head_qkv``: qkv rows are per head (DiffSynth-Studio layout), not contiguous thirds."""
+    """qkv splits into to_q / to_k / to_v; gated fc1 [gate; value] becomes ff.net.0.proj [value; gate]."""
     if module.startswith("token_refiner.blocks."):
         name = "token_refiner.refiner_blocks." + module[len("token_refiner.blocks.") :]
     else:
@@ -284,7 +289,7 @@ def _h3_community_targets(
     b: Any,
     per_head_qkv: bool = False,
 ) -> Optional[list]:
-    """``[(diffusers module, B)]`` for a community-layout H3 module, else None; A is shared by every split."""
+    """``[(diffusers module, B)]`` for a community-layout H3 module, else None; every split shares A."""
     if not _H3_COMMUNITY_MODULE.match(module):
         return None
     import torch
@@ -296,7 +301,9 @@ def _h3_community_targets(
 
 
 def _diffusers_module_name(module: str) -> str:
-    """Rename a Wan original (dotted or musubi-flattened) block projection to diffusers; else unchanged."""
+    nonblock = _WAN_NONBLOCK_RENAMES.get(module)
+    if nonblock is not None:
+        return nonblock
     hit = _WAN_NATIVE_MODULE.match(module)
     if hit is None:
         musubi = _WAN_MUSUBI_MODULE.match(module)
@@ -309,7 +316,6 @@ def _diffusers_module_name(module: str) -> str:
 
 
 def normalize_specs(loras: Any) -> list[tuple[str, float]]:
-    """``[(id, weight), ...]`` from LoraSpec models, dicts or pairs; anything unrecognised is dropped."""
     out: list[tuple[str, float]] = []
     for entry in loras or ():
         if isinstance(entry, dict):
@@ -331,7 +337,6 @@ def normalize_specs(loras: Any) -> list[tuple[str, float]]:
 
 
 def active_specs(loras: Any) -> list[tuple[str, float]]:
-    """The specs that change the weights (weight != 0); empty means a plain load."""
     return [(i, w) for (i, w) in normalize_specs(loras) if w != 0]
 
 
@@ -357,7 +362,7 @@ def load_refusal(
     transformer_quant: Optional[str],
     loras: Any = None,
 ) -> Optional[str]:
-    """Refusal reason or None, network-free; two-expert plus loras needs catalog high/low pair."""
+    """Network-free; a two-expert model with LoRAs needs a catalog high/low pair."""
     if fam is None:
         return None
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
@@ -380,8 +385,7 @@ def load_refusal(
         and not (_precision_unset(transformer_quant) or _precision_dense(transformer_quant))
         and precision != "int8"
     ):
-        # The side branch wraps nn.Linear layers only; the hosted fp8 denoiser becomes stored-fp8 native layers on
-        # cards without an fp8 GEMM (Ampere), which it cannot adapt.
+        # The side branch cannot adapt the stored-fp8 native layers used on cards without an fp8 GEMM.
         return (
             f"{label} LoRAs run beside the released bfloat16 or the hosted int8 denoiser, not the hosted "
             f"'{transformer_quant}' one. Load with transformer_quant unset, 'int8' or 'none' to use the LoRA."
@@ -401,8 +405,7 @@ def load_refusal(
 def dense_transformer_quant(
     fam: Any, transformer_quant: Optional[str], loras: Any
 ) -> Optional[str]:
-    """MiniMax-H3: an unset precision takes the hosted quantized denoiser. A baked LoRA pins the released one; the
-    side branch leaves the codes untouched, so it keeps the hosted pick like a plain load."""
+    """Unset H3 precision takes the hosted quantized denoiser; a baked LoRA pins the released one, a side branch not."""
     if (
         has_active(loras)
         and not side_branch_enabled(fam)
@@ -413,17 +416,14 @@ def dense_transformer_quant(
     return transformer_quant
 
 
-# Layers the hosted pruned-modulation (curve form) MiniMax-H3 denoiser rebuilds with other shapes: every block's
-# adaln_proj.linear and norm_out.linear take the 8-wide curve basis instead of the 2688-wide time embedding, and the
-# time embedder / time_proj are replaced (video_minimax_h3_adaln.apply_h3_adaln_curve). Community names included.
+# Layers the hosted curve-form MiniMax-H3 denoiser rebuilds with other shapes (apply_h3_adaln_curve).
 _H3_CURVE_REPLACED = re.compile(
     r"(?:^|\.)(?:adaln_proj|norm_out|time_embedder|time_proj|time_embed)(?:\.|$)"
 )
 
 
 def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
-    """The first module an H3 LoRA in ``files`` adapts that the hosted curve-form denoiser replaces, else None.
-    Reads tensor names from the safetensors header only; an unreadable file is left for the load to report."""
+    """Reads safetensors headers only; an unreadable file is left for the load to report."""
     from .diffusion_lora import lora_file_keys
 
     for path in filter(None, files):
@@ -438,7 +438,6 @@ def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
 
 
 def _adapted_modules(keys: Iterable[str]) -> Iterable[str]:
-    """The module names behind a LoRA file's tensor names, as the file spells them."""
     known = _A_SUFFIXES + _B_SUFFIXES
     for key in keys:
         hit = next((s for s in known if key.endswith(s)), None)
@@ -458,10 +457,10 @@ def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
 
 
 _LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
+_WAN_BLOCK = re.compile(r"blocks\.\d+\.(?:attn[12]|ffn)\.")
 
 
 def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
-    """The first adapted layer that belongs to another model's blocks, else None."""
     for name in _adapted_modules(keys):
         module = ltx2_module_name(name)
         if module.startswith(LTX2_CONNECTORS) or _LTX2_BLOCK.match(module):
@@ -471,7 +470,17 @@ def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
     return None
 
 
-# A plan answers a click in the page, and huggingface_hub lists a repo without a time limit of its own.
+def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
+    for name in _adapted_modules(keys):
+        module = _diffusers_module_name(name)
+        if _WAN_BLOCK.match(module):
+            continue
+        if "blocks." in module or module.startswith("lora_"):
+            return name
+    return None
+
+
+# huggingface_hub lists a repo without a time limit of its own.
 _HUB_PLAN_SECONDS = 15.0
 _HUB_PLAN_READERS = threading.BoundedSemaphore(8)
 
@@ -482,8 +491,7 @@ def _hub_curve_replaced_target(
     hf_token: Optional[str],
     find: Any = _curve_replaced_module,
 ) -> Optional[str]:
-    """``h3_curve_replaced_target`` (``find``) of the files the load will fetch, read from their headers on the Hub (a
-    cached copy may be older). Raises when a header cannot be read, or not in time."""
+    """Reads Hub headers of the files the load will fetch; raises when one cannot be read, or not in time."""
     from .diffusion_lora import lora_file_keys, lora_sources
 
     slots = _HUB_PLAN_READERS
@@ -522,13 +530,18 @@ def _hub_curve_replaced_target(
 
 
 def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
-    """LTX-2.x: a LoRA whose header names another model's layers ends the load before anything is downloaded. A header
-    that cannot be read is left to the load, which checks every layer again."""
+    """An unreadable header is left to the load, which checks every layer again."""
+    from .video_gguf_lora import WAN_FAMILIES
+
     family = getattr(fam, "name", None)
-    if not ltx2_lora_keys_enabled(family):
+    if ltx2_lora_keys_enabled(family):
+        finder = _not_ltx2_module
+    elif family in WAN_FAMILIES:
+        finder = _not_wan_module
+    else:
         return
     try:
-        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, _not_ltx2_module)
+        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, finder)
     except Exception:  # noqa: BLE001
         return
     if layer is not None:
@@ -542,9 +555,7 @@ def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
 def side_branch_transformer_quant(
     fam: Any, transformer_quant: Optional[str], resolved: Iterable[tuple]
 ) -> Optional[str]:
-    """The side branch keeps an unset precision on the hosted int8 denoiser, whose pruned modulation and time embedder
-    do not have the released shapes. A LoRA adapting those layers pins the released bf16 denoiser when the precision
-    is unset, and is refused under an explicit 'int8'; attention / MLP LoRAs keep the hosted pick."""
+    """LoRAs on layers hosted int8 replaces pin released bf16 if precision is unset, and are refused under 'int8'."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
         return transformer_quant
     if not (
@@ -580,12 +591,7 @@ def planned_side_branch_quant(
     local_files_only: Optional[bool] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Optional[str]:
-    """``side_branch_transformer_quant``, made before the denoiser shards are planned.
-
-    ``local_files_only`` None: a download plan, which fetches no adapter and reads the Hub header of each instead. With
-    no answer the cached copies decide; without those the targets are unknown, so an unset precision plans the released
-    denoiser, which every target can ride on. True / False: a load, whose adapters are resolved here. One it cannot
-    have ends it now, not after the denoiser's download."""
+    """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
         return transformer_quant
     if not (
@@ -663,9 +669,7 @@ def resolve(
     local_files_only: bool = False,
     expert_pair: bool = False,
 ) -> tuple[tuple[str, str, float, Optional[str]], ...]:
-    """``(name, path, weight, path_2)`` per active spec, resolved and family-gated like the Images load; a cache-only
-    load resolves Hub adapters from the cache alone. ``expert_pair`` (a two-expert model): every spec must be a
-    catalog pair, whose ``path_2`` adapts ``transformer_2``; elsewhere ``path_2`` is None."""
+    """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
 
     resolved = diffusion_lora.resolve_specs(
@@ -713,15 +717,13 @@ def _pair_mismatch(lora_id: str, expert_pair: bool) -> str:
 
 
 def _is_pair(lora_id: str) -> bool:
-    """A curated two-expert pair (only the in-memory catalog holds pairs; anything else resolves to one file)."""
+    """Only the in-memory catalog holds pairs."""
     from core.inference import diffusion_lora
     return any(e.id == lora_id and e.weight_name_2 for e in diffusion_lora._CURATED)
 
 
 def recommended_scheduler(pipe: Any) -> dict:
-    """Scheduler overrides the baked step-distilled adapter wants (lists kept); {} when none."""
     from core.inference import diffusion_lora
-
     rows = diffusion_lora.recommended_scheduler(
         i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()
     )
@@ -729,7 +731,6 @@ def recommended_scheduler(pipe: Any) -> dict:
 
 
 def recommended_params(pipe: Any) -> Optional[tuple[int, float]]:
-    """``(steps, guidance)`` a baked step-distilled adapter asks for (its catalog preset), else None."""
     from core.inference import diffusion_lora
     return diffusion_lora.recommended_params(
         i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()
@@ -737,9 +738,7 @@ def recommended_params(pipe: Any) -> Optional[tuple[int, float]]:
 
 
 def _unbakeable_feature(path: str) -> Optional[str]:
-    """What a plain ``scale * B @ A`` weight bake cannot reproduce: DoRA's learned per-weight magnitude, a trained
-    lora_B bias (PEFT lora_bias), transposed fan_in_fan_out factors, or full-weight tensors beside the factors. None
-    for a plain adapter."""
+    """What a plain ``scale * B @ A`` weight bake cannot reproduce; None for a plain adapter."""
     meta = _file_metadata(path)
     if meta.get("use_dora"):
         return "DoRA"
@@ -757,7 +756,7 @@ def _unbakeable_feature(path: str) -> Optional[str]:
         return "LoRA-bias"
     if meta.get("fan_in_fan_out"):
         return "fan_in_fan_out"
-    # Anything but A / B / alpha (modules_to_save copies, .diff / .diff_b full deltas) would be skipped by the bake.
+    # The bake would skip anything but A / B / alpha.
     known = _A_SUFFIXES + _B_SUFFIXES + (".alpha",)
     if any(not k.endswith(known) for k in keys):
         return "full-weight (modules_to_save or diff)"
@@ -765,7 +764,7 @@ def _unbakeable_feature(path: str) -> Optional[str]:
 
 
 def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
-    """``(cache_dir, repo_id, revision, file in repo)`` for a file inside a Hugging Face cache snapshot, else None."""
+    """``(cache_dir, repo_id, revision, file in repo)``, or None outside a Hub cache snapshot."""
     parts = Path(str(path)).parts
     for i, part in enumerate(parts):
         if part.startswith("models--") and len(parts) > i + 3 and parts[i + 1] == "snapshots":
@@ -782,8 +781,7 @@ def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
 
 
 def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_only: bool) -> None:
-    """A Hub PEFT adapter may keep lora_alpha / rsLoRA only in adapter_config.json beside the weights; the resolver
-    downloads the weights alone, so fetch the config too (same revision, cache-only when asked). Absent: no-op."""
+    """lora_alpha / rsLoRA may be only in adapter_config.json, and the resolver downloads the weights alone."""
     if Path(str(path)).with_name("adapter_config.json").is_file():
         return
     where = _hub_cache_location(path)
@@ -806,8 +804,6 @@ def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_on
 
 
 def _file_metadata(path: str) -> dict:
-    """The adapter config a file carries (diffusers ``lora_adapter_metadata``, ``transformer.`` stripped), else a
-    PEFT ``adapter_config.json`` beside it, else ``{}``."""
     try:
         from safetensors import safe_open
         with safe_open(str(path), framework = "pt", device = "cpu") as f:
@@ -830,8 +826,7 @@ def _file_metadata(path: str) -> dict:
 
 
 def _studio_sidecar_alpha(path: str) -> Optional[tuple[int, float]]:
-    """``(rank, alpha)`` from the Studio trainer's ``<stem>.json``: LTX-2 adapters are saved without adapter
-    metadata, so this is the only record of an alpha that differs from the rank."""
+    """Studio trainer sidecar: LTX-2 adapters lack metadata, so it alone records an alpha that differs from the rank."""
     try:
         data = json.loads(Path(str(path)).with_suffix(".json").read_text(encoding = "utf-8"))
         rank, alpha = int(data["lora_rank"]), float(data["lora_alpha"])
@@ -855,11 +850,7 @@ def read_deltas(
     as_stored: bool = False,
     keep_zero: bool = False,
 ) -> dict:
-    """``{module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` diffusers / PEFT LoRA files.
-    Scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else from ``.alpha``
-    keys, else from the Studio trainer sidecar, else 1 (alpha = r, as diffusers reads such a file). ``family``
-    ``minimax-h3`` also maps the community layout (fused qkv, gated fc1, and its kohya ``lora_unet_`` spelling) onto the
-    diffusers module names; ``ltx-2`` / ``ltx-2.5`` map the original ltx-core names (``ltx2_module_name``)."""
+    """``{module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` LoRA files."""
     from safetensors.torch import load_file
 
     out: dict = {}
@@ -940,8 +931,6 @@ def _plain_float(tensor: Any) -> bool:
 
 
 def _checked_params(module: Any, deltas: dict, label: str) -> dict:
-    """``module``'s parameters once every delta in ``deltas`` matches a dense float Linear weight of its shape; a
-    missing, quantized or mis-shaped layer raises ValueError."""
     params = dict(module.named_parameters())
     missing = [m for m in deltas if f"{m}.weight" not in params]
     if missing:
@@ -953,7 +942,7 @@ def _checked_params(module: Any, deltas: dict, label: str) -> dict:
             raise ValueError(
                 f"This LoRA adapts layers the {label} does not have ({shown}); it was trained for a different model."
             )
-        # the layers exist but keep quantized codes (e.g. a ModelOpt FP8 runtime) rather than a float weight
+        # The layers exist but hold quantized codes (e.g. a ModelOpt FP8 runtime).
         raise ValueError(
             f"The {label} layers {shown} hold quantized weights, not a dense float weight; LoRAs bake only into "
             "dense bfloat16 weights."
@@ -997,16 +986,12 @@ def bake_into_module_(
     connectors_label: str = "text connectors",
     packed: bool = False,
 ) -> int:
-    """Merges LoRA deltas into dense Linear weights in place and returns the layer count; a missing
-    or non-float layer raises ValueError with nothing merged (no silent partial bake). ``connectors``: the LTX-2
-    ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers).
-    ``packed``: ``module`` holds GGUF weights, so its part stays beside them (``video_gguf_lora``)."""
+    """Merges in place (``packed``: kept beside GGUF weights); a missing or non-float layer: ValueError, none merged."""
     import torch
 
     from .lora_rounding import round_merged
 
-    # 16-bit factors as stored (the merge casts per layer): an fp32 copy of a multi-GB distilled LoRA would
-    # double its host footprint.
+    # 16-bit factors as stored: an fp32 copy of a multi-GB LoRA would double its host footprint.
     deltas = read_deltas(files, family = family, as_stored = True)
     adapted = len(deltas)
     if connectors is None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
@@ -1053,7 +1038,7 @@ def bake_into_module_(
                     param.data.copy_(round_merged(w, param.data, param.dtype, m))
                 del w
             if part:
-                # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.
+                # Cache writers read this: a merged build must never be served as the base.
                 setattr(mod, LORAS_BAKED_ATTR, True)
     return adapted
 
@@ -1066,8 +1051,7 @@ SIDE_BRANCH_SPECS_ATTR = "_unsloth_side_branch_specs"
 
 
 def side_branch_enabled(fam: Any = None) -> bool:
-    """MiniMax-H3 keeps LoRAs as an unmerged low-rank branch rather than a bf16 bake, whose nearest rounding drops most
-    of a LoRA's per-weight update; ``UNSLOTH_VIDEO_LORA_SIDE_BRANCH=0`` restores the bake."""
+    """H3 LoRAs stay an unmerged side branch (a bf16 bake rounds most away); UNSLOTH_VIDEO_LORA_SIDE_BRANCH=0 bakes."""
     import os
 
     if fam is not None and getattr(fam, "name", None) != _H3_FAMILY:
@@ -1080,25 +1064,34 @@ def side_branch_enabled(fam: Any = None) -> bool:
     )
 
 
-def _side_branch_factors(
+def side_branch_bytes(module: Any) -> int:
+    if not getattr(module, SIDE_BRANCH_ATTR, 0):
+        return 0
+    return sum(
+        layer[SIDE_BRANCH_ADAPTER].weight.numel() * layer[SIDE_BRANCH_ADAPTER].weight.element_size()
+        for m in module.modules()
+        for layer in (getattr(m, "lora_A", ()), getattr(m, "lora_B", ()))
+        if SIDE_BRANCH_ADAPTER in layer
+    )
+
+
+def _side_branch_deltas(
     module: Any,
     files: Iterable[tuple[str, float]],
     *,
     label: str,
     family: Optional[str],
-    keep_zero: bool = False,
-) -> tuple[dict, set]:
-    """``({layer: (A, B)}, native int8 layer types)``, validated and stacked along the rank."""
+    **read: Any,
+) -> dict:
     import torch
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
 
     modules = dict(module.named_modules())
     deltas = {}
-    native_types: set = set()
-    for m, terms in read_deltas(files, family = family, keep_zero = keep_zero).items():
+    for m, terms in read_deltas(files, family = family, **read).items():
         layer = modules.get(m)
-        # a small-M int8 layer sits inside a row-padding wrapper (diffusion_quant_pad.PadToMinM): adapt its Linear
+        # A small-M int8 layer sits inside a PadToMinM wrapper: adapt its Linear.
         while (
             layer is not None
             and not isinstance(layer, torch.nn.Linear)
@@ -1112,23 +1105,31 @@ def _side_branch_factors(
             raise ValueError(
                 f"This LoRA adapts a layer the {label} does not have ({m}); it was trained for a different model."
             )
-        # native int8 (hosted W8A8 read on RDNA) adapts like the torchao int8 Linear; native fp8 stays refused
+        # Native int8 adapts like the torchao int8 Linear; native fp8 stays refused.
         native = is_native_linear(layer) and getattr(layer, "scheme", None) == NATIVE_INT8
         if not isinstance(layer, torch.nn.Linear) and not native:
             raise ValueError(f"The {label} layer {m} is a {type(layer).__name__}, not a Linear.")
-        if native:
-            native_types.add(type(layer))
         want = (int(layer.out_features), int(layer.in_features))
         for a, b, _scale in terms:
             got = (int(b.shape[0]), int(a.shape[1]))
             if got != want or b.shape[1] != a.shape[0]:
                 raise ValueError(f"LoRA for {m} is {got}, the {label} layer is {want}")
-    factors = {}
-    for m, terms in deltas.items():
-        a = torch.cat([t[0].float() for t in terms], dim = 0)
-        b = torch.cat([t[1].float() * float(t[2]) for t in terms], dim = 1)
-        factors[m] = (a, b)
-    return factors, native_types
+    return deltas
+
+
+def _stacked_b(terms: Iterable[tuple]) -> Any:
+    import torch
+    return torch.cat([b.float() * float(scale) for _a, b, scale in terms], dim = 1)
+
+
+def _side_branch_factors(
+    module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
+) -> dict:
+    import torch
+    return {
+        m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
+        for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
+    }
 
 
 def attach_side_branch_(
@@ -1139,14 +1140,15 @@ def attach_side_branch_(
     family: Optional[str] = None,
     dtype: Any = None,
 ) -> int:
-    """Attach every LoRA in ``files`` to ``module`` as one unmerged PEFT LoRA layer per adapted Linear: the forward is
-    ``base(x) + (x @ A.T) @ B.T`` with ``A`` the adapters' factors stacked along the rank and ``B`` carrying each
-    file's ``scale * weight``, so the base weights (bf16 or hosted int8 codes) are never rewritten and the update is
-    never rounded into them. Validates every layer first; returns the number of adapted layers."""
+    """Attaches the LoRAs unmerged, as `base(x) + (x @ A.T) @ B.T`; the base weights are never rewritten."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
-    factors, native_types = _side_branch_factors(module, files, label = label, family = family)
+    from .diffusion_int8_gemm import resolve_peft_forward
+    from .diffusion_lora_files import _native_layers_as_linears
+    from .diffusion_native_quant import is_native_linear
+
+    factors = _side_branch_factors(module, files, label = label, family = family)
     if not factors:
         return 0
     ranks = {m: int(a.shape[0]) for m, (a, _b) in factors.items()}
@@ -1160,21 +1162,19 @@ def attach_side_branch_(
         lora_dropout = 0.0,
         bias = "none",
     )
-    # Plain lora.Linear for every target: PEFT would hand a torchao (hosted int8) weight to TorchaoLoraLinear, whose
-    # merge requantizes the codes; the side branch never merges, so the base stays any Linear's own forward.
+    # PEFT would hand a torchao weight to TorchaoLoraLinear, whose merge requantizes the codes.
     from peft.tuners.lora.layer import Linear as LoraLinear
 
-    # Native W8A8 Linears (RDNA hosted int8) are not nn.Linear subclasses: same plain branch over their own forward.
-    config._register_custom_module(
-        {torch.nn.Linear: LoraLinear, **dict.fromkeys(native_types, LoraLinear)}
-    )
-    inject_adapter_in_model(config, module, adapter_name = SIDE_BRANCH_ADAPTER)
+    config._register_custom_module({torch.nn.Linear: LoraLinear})
+    # A native int8 Linear rebuilds its whole weight on every `.weight` read, and PEFT reads it often.
+    with _native_layers_as_linears(module):
+        inject_adapter_in_model(config, module, adapter_name = SIDE_BRANCH_ADAPTER)
     wrapped = dict(module.named_modules())
     with torch.no_grad():
         for m, (a, b) in factors.items():
             layer = wrapped[m]
             base = layer.get_base_layer()
-            weight = getattr(base, "weight", None)
+            weight = None if is_native_linear(base) else getattr(base, "weight", None)
             target = dtype or (
                 weight.dtype
                 if weight is not None and weight.dtype.is_floating_point
@@ -1187,16 +1187,24 @@ def attach_side_branch_(
                 )
             la.weight = torch.nn.Parameter(a.to(target).contiguous(), requires_grad = False)
             lb.weight = torch.nn.Parameter(b.to(target).contiguous(), requires_grad = False)
+    # Must run before any trace, which cannot import PEFT.
+    resolve_peft_forward()
     module.requires_grad_(False)
     setattr(module, SIDE_BRANCH_ATTR, len(factors))
-    # Read by every cache writer keyed on the base's shards: an adapted denoiser must never be served as the base.
+    # Cache writers read this: an adapted denoiser must never be served as the base.
     setattr(module, LORAS_BAKED_ATTR, True)
     return len(factors)
 
 
 STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
+# 0: taking a LoRA out loads the model again.
+OFF_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_OFF_IN_PLACE"
 # (what the load asked for, ((id, path, size, time), ...) in stacking order)
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
+SWITCHABLE_ATTR = "_unsloth_switchable_loras"
+# True: a load without the LoRAs runs another, faster build, so leaving one out loads the model
+FASTER_WITHOUT_ATTR = "_unsloth_faster_without_loras"
+SIDE_BRANCH_DTYPE_ATTR = "_unsloth_side_branch_dtype"
 
 
 def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tuple:
@@ -1207,10 +1215,39 @@ def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tupl
     return (request, tuple(marks))
 
 
-def strength_in_place(pipe: Any) -> bool:
-    """Whether the build can take other strengths without a load (a GGUF's side branch cannot)."""
-    import os
+def record_packed_source(
+    pipe: Any,
+    request: tuple,
+    specs: Any,
+    paths: Iterable[str],
+    *,
+    target: Any = None,
+) -> bool:
+    """Let a placed GGUF build take other strengths in place, except where ``rescale_side_branch_`` does not write."""
+    from .diffusion_int8_attention_dispatch import ltx2_gguf_int8_but_for_a_lora
+    from .diffusion_layer_split_plan import is_layer_split
 
+    denoiser = getattr(pipe, "transformer", None)
+    if (
+        not getattr(denoiser, SIDE_BRANCH_ATTR, 0)
+        # Wan 2.2 A14B: the pair's other half sits on the second expert. A distill LoRA also set the sampler.
+        or getattr(pipe, "transformer_2", None) is not None
+        or recommended_scheduler(pipe)
+        or getattr(getattr(pipe, "connectors", None), LORAS_BAKED_ATTR, False)
+        or getattr(denoiser, "_unsloth_cfg_router", None) is not None
+        or is_layer_split(pipe)
+    ):
+        return False
+    try:
+        setattr(pipe, SIDE_BRANCH_SOURCE_ATTR, side_branch_source(request, specs, paths))
+    except OSError:
+        return False
+    setattr(pipe, FASTER_WITHOUT_ATTR, ltx2_gguf_int8_but_for_a_lora(denoiser, target))
+    return True
+
+
+def strength_in_place(pipe: Any) -> bool:
+    import os
     switch = (os.environ.get(STRENGTH_IN_PLACE_ENV) or "").strip().lower()
     return getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None) is not None and switch not in (
         "0",
@@ -1220,30 +1257,68 @@ def strength_in_place(pipe: Any) -> bool:
     )
 
 
+def lora_off_in_place(pipe: Any = None) -> bool:
+    import os
+
+    if getattr(pipe, FASTER_WITHOUT_ATTR, False):
+        return False
+    switch = (os.environ.get(OFF_IN_PLACE_ENV) or "").strip().lower()
+    return switch not in ("0", "off", "false", "no")
+
+
+def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
+    """Strengths of the held LoRAs, 0 for one that `loras` leaves out; None for another LoRA or order."""
+    if not strength_in_place(pipe):
+        return None
+    held = [mark[0] for mark in getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]]
+    specs = normalize_specs(loras)
+    if held == [i for i, _w in specs]:
+        return [w for _i, w in specs]
+    if not lora_off_in_place(pipe):
+        return None
+    out = []
+    for lora_id in held:
+        out.append(specs.pop(0)[1] if specs and specs[0][0] == lora_id else 0.0)
+    return None if specs else out
+
+
+def switchable_loras(pipe: Any) -> list[str]:
+    if not (strength_in_place(pipe) and lora_off_in_place(pipe)):
+        return []
+    held = getattr(pipe, SWITCHABLE_ATTR, None)
+    if held is None:
+        marks = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
+        pinned = h3_curve_replaced_target(m[1] for m in marks) is not None
+        held = [] if pinned else [m[0] for m in marks]
+        setattr(pipe, SWITCHABLE_ATTR, held)
+    return list(held)
+
+
 def names_side_branch(pipe: Any, loras: Any) -> bool:
-    return strength_in_place(pipe) and [
-        mark[0] for mark in getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
-    ] == [i for i, _w in normalize_specs(loras)]
+    return side_branch_strengths(pipe, loras) is not None
 
 
 def strength_change_files(
     pipe: Any, request: Optional[tuple], loras: Any, baked: tuple
 ) -> Optional[list[tuple[str, float]]]:
-    """``[(path, new strength), ...]`` when only strengths differ from the resident build, else None. ``baked``: the
-    adapters above 0 as this load resolved them."""
+    strengths = side_branch_strengths(pipe, loras)
     specs = normalize_specs(loras)
-    if not names_side_branch(pipe, loras) or specs == getattr(pipe, SIDE_BRANCH_SPECS_ATTR, None):
+    if strengths is None or specs == getattr(pipe, SIDE_BRANCH_SPECS_ATTR, None):
         return None
     source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)
     paths = [mark[1] for mark in source[1]]
-    if [str(e[1]) for e in baked] != [p for p, (_i, w) in zip(paths, specs) if w != 0]:
+    if [str(e[1]) for e in baked] != [p for p, w in zip(paths, strengths) if w != 0]:
+        return None
+    named = {i for i, _w in specs}
+    # Without a LoRA on the modulation, a load takes the hosted INT8 denoiser.
+    if h3_curve_replaced_target(m[1] for m in source[1] if m[0] not in named) is not None:
         return None
     try:
-        if source != side_branch_source(request, [(i, 1.0) for i, _w in specs], paths):
+        if source != side_branch_source(request, [(m[0], 1.0) for m in source[1]], paths):
             return None
     except OSError:
         return None
-    return [(path, w) for path, (_i, w) in zip(paths, specs)]
+    return list(zip(paths, strengths))
 
 
 def rescale_side_branch_(
@@ -1253,25 +1328,33 @@ def rescale_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
 ) -> int:
-    """Rewrite every ``B`` in its own storage, device and host copies alike, as ``attach_side_branch_`` would build it
-    for ``files`` (in the attached order). Not while a render runs. Raises before the first write on a mismatch."""
+    """Rewrites every B in place. Not while a render runs; raises before the first write on a mismatch."""
     import torch
 
-    from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
+    from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
-    factors, _native = _side_branch_factors(
-        module, files, label = label, family = family, keep_zero = True
+    deltas = _side_branch_deltas(
+        module, files, label = label, family = family, keep_zero = True, as_stored = True
     )
-    if not factors or len(factors) != getattr(module, SIDE_BRANCH_ATTR, 0):
+    if not deltas or len(deltas) != getattr(module, SIDE_BRANCH_ATTR, 0):
         raise ValueError(f"the {label}'s LoRA layers are not the ones of this selection")
     modules = dict(module.named_modules())
     writes = []
-    for m, (_a, b) in factors.items():
+    for m, terms in deltas.items():
         weight = modules[m].lora_B[SIDE_BRANCH_ADAPTER].weight
-        if tuple(weight.shape) != tuple(b.shape):
-            raise ValueError(f"{m}: the LoRA has rank {b.shape[1]}, not {weight.shape[1]}")
-        writes.append((weight, b.to(weight.dtype)))
+        rank = sum(int(b.shape[1]) for _a, b, _scale in terms)
+        if weight.shape[1] != rank:
+            raise ValueError(f"{m}: the LoRA has rank {rank}, not {weight.shape[1]}")
+        if weight.is_meta or weight.dtype != getattr(
+            modules[m], SIDE_BRANCH_DTYPE_ATTR, weight.dtype
+        ):
+            raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
+        writes.append((modules[m], weight, terms))
+    kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
+    pinner = kept.get("pinner") and kept["pinner"]()
+    if pinner is not None:
+        pinner.wait(module)
     groups = _offload_groups(module)
     for group in groups:
         # A pin in progress copies the old values: let it finish.
@@ -1281,19 +1364,43 @@ def rescale_side_branch_(
     prefetcher = module_prefetcher(module)
     if prefetcher is not None:
         prefetcher.drop_carried()
-    held = [getattr(group, "cpu_param_dict", None) or {} for group in groups]
+    held = [
+        getattr(group, name, None) or {}
+        for group in groups
+        for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
+    ]
+    # Whole-module offload goes back to these unless it sees the card's copy change, which a write below hides from it.
+    whole = kept.get("host") or {}
+    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
     # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
     with torch.inference_mode():
         if torch.cuda.is_available():
             torch.cuda.synchronize()
-        for weight, b in writes:
+        for layer, weight, terms in writes:
+            if hasattr(type(layer), "idle"):
+                layer.idle = not any(float(scale) for _a, _b, scale in terms)
+            b = _stacked_b(terms).to(weight.dtype)
             copies = [weight.data, swapped.get(id(weight)), *(cpu.get(weight) for cpu in held)]
             for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
                 copy.copy_(b)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
     return len(writes)
+
+
+def skip_side_branch_(module: Any, *, off: bool) -> bool:
+    """Skips or restores the LoRA branch; True if changed. Dynamo guards on the flag: each state compiles once."""
+    changed = False
+    for layer in module.modules():
+        # Its own flag: PadToMinM hands out the attributes of the LoRA layer inside it.
+        if "_disable_adapters" in layer.__dict__ and SIDE_BRANCH_ADAPTER in getattr(
+            layer, "lora_B", ()
+        ):
+            skip = off or getattr(layer, "idle", False)
+            changed |= bool(layer.__dict__["_disable_adapters"]) != skip
+            layer.__dict__["_disable_adapters"] = skip
+    return changed
 
 
 def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
@@ -1315,6 +1422,11 @@ def baked_lora_names(pipe: Any) -> list[str]:
         if name:
             names.append(str(name))
     return names
+
+
+def held_loras(pipe: Any) -> list[str]:
+    source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
+    return [str(m[0]) for m in source[1]] if source else [s["id"] for s in baked_lora_specs(pipe)]
 
 
 def baked_lora_specs(pipe: Any) -> list[dict]:

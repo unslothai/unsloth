@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests reset diffusion_int8_gemm's per-device ``_CUT_*`` state from the module, not from a list of names.
-
-#20201 added five of those dicts. Every test file that cleared a hand-written list missed them, so a load in one
-file left ``_CUT_MIX`` set for the next, and ``_run`` then counted a step call on another file's stand-in
-operands (the TMA tests failed whenever they ran after test_diffusion_int8_cutlass_defer.py on one worker)."""
-
 from __future__ import annotations
 
 import ast

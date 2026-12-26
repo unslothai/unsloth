@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Background tasks: a python or terminal call still running at the chat's time limit keeps running.
-
-The call runs on an owner thread for its whole life, so the parent-death signal (PDEATHSIG and bwrap
---die-with-parent follow the forking thread) and the executor's own cleanup stay bound to a living
-thread. The executor's drain decides at its own timeout (`ToolTask.try_handoff`): accepted, it keeps
-waiting and the caller returns the task id at once; declined, the executor goes on exactly as it
-always did on a timeout, so every other outcome is the executor's own result. Nothing is relaunched,
-so the sandbox, rlimits and approval of the launch carry over unchanged.
-"""
+"""Background tasks: an owner thread lives as long as the call, as PDEATHSIG fires when the forking thread dies."""
 
 from __future__ import annotations
 
@@ -52,7 +44,7 @@ def max_running_total() -> int:
 
 
 def task_ceiling_s() -> Optional[int]:
-    """Total run time after which a task is stopped; 0 means none."""
+    """UNSLOTH_STUDIO_BACKGROUND_TASK_MAX_S=0 means no ceiling."""
     value = _env_int("UNSLOTH_STUDIO_BACKGROUND_TASK_MAX_S", 24 * 3600)
     return value or None
 
@@ -73,7 +65,7 @@ _POLL_S = 0.2
 _KEEP_FINISHED_PER_CHAT = 20
 _KEEP_FINISHED_S = 24 * 3600
 
-# Read cap (chars/s): reading runs on Studio's interpreter, so a flood (`yes`) must wait on the pipe.
+# Reading runs on Studio's interpreter, so a flood (`yes`) must wait on the pipe.
 _BACKGROUND_READ_RATE = 1024 * 1024  # characters per second
 _PACE_EVERY = 64 * 1024
 
@@ -112,10 +104,10 @@ class ToolTask:
     proc_cancel: threading.Event = field(default_factory = threading.Event)
     done: threading.Event = field(default_factory = threading.Event)
     handed_off: threading.Event = field(default_factory = threading.Event)
-    # The turn's Stop; checked under the lock at the handoff, so a Stop just before it always wins.
+    # Checked under the lock at the handoff, so a Stop just before it always wins.
     turn_cancel: Optional[threading.Event] = None
     ceiling_s: Optional[float] = None
-    # Why the drain kept the call in the foreground ("cancelled", "room" or "cap"), if it did.
+    # Why the drain kept the call in the foreground: cancelled, room, cap or exited.
     declined: Optional[str] = None
     lock: threading.Lock = field(default_factory = threading.Lock)
     ring: deque = field(default_factory = deque)
@@ -132,7 +124,6 @@ class ToolTask:
     note: str = ""
 
     def tee(self, text: str) -> None:
-        """Output sink handed to the executor: keeps the latest output and feeds the card while foreground."""
         if not text:
             return
         with self.lock:
@@ -165,9 +156,8 @@ class ToolTask:
         self._pace_mark = now
 
     def tail(self, lines: int, max_chars: int) -> tuple[list[str], int]:
-        """Latest `lines` lines (ANSI and carriage-return progress collapsed) and the total line count."""
         with self.lock:
-            # Only the newest chunks holding `lines` whole lines: the card polls this every 2 s.
+            # Only the newest chunks holding `lines` whole lines: the card polls this often.
             picked: list[str] = []
             newlines = 0
             for chunk in reversed(self.ring):
@@ -212,7 +202,6 @@ class ToolTask:
         return max(0.0, end - self.started_at)
 
     def stop(self, by: str) -> bool:
-        """Ask the process group to end; False when it had already ended."""
         with self.lock:
             if self.done.is_set():
                 return False
@@ -222,11 +211,8 @@ class ToolTask:
         return True
 
     def try_handoff(self, still_running: Callable[[], bool]) -> bool:
-        """Called by the executor's drain when its timeout passes. True: keep waiting, the call is now
-        a background task. False: the drain goes on as it always did, and returns the normal result
-        if the process ended meanwhile. Stop, the notice's room, the caps and the exit are all
-        decided here, under the lock the caller's Stop also takes."""
-        from .tools import _model_text_fits
+        """True: the drain keeps waiting on a background task. False: it times out as usual."""
+        from .tools import _model_text_fits, _request_result_room
 
         with self.lock:
             label = _new_label()
@@ -254,6 +240,8 @@ class ToolTask:
         if self.on_handoff is not None:
             # Before the reply moves on: a next call in this folder would share what changed so far.
             self.on_handoff()
+        # Asked while the reply still waits: the room for the end of the output is that of this call.
+        _request_result_room()
         self.handed_off.set()
         return True
 
@@ -305,7 +293,6 @@ def _account_id() -> str:
 
 
 def _expire_locked() -> None:
-    """Records of ended tasks go after a day in every chat, not only in one that runs another task."""
     now = time.time()
     for uid, task in list(_tasks.items()):
         if task.done.is_set() and (task.discard or now - (task.ended_at or now) > _KEEP_FINISHED_S):
@@ -375,7 +362,6 @@ def _label_key(ref: Any) -> str:
 
 
 def find_task(thread_id: str, ref: Any) -> Optional[ToolTask]:
-    """Lenient: bg-k3f9q2mx, bgk3f9q2mx, k3f9q2mx, "task bg-k3f9q2mx" all name the same task."""
     key = _label_key(ref)
     if not key:
         return None
@@ -402,8 +388,7 @@ def stop_threads(
     by: str = "chat_deleted",
     account_id: Optional[str] = None,
 ) -> int:
-    """Stop and forget this account's tasks of these chats. Thread ids are client-chosen and can
-    repeat across accounts, so the account scopes it, as in active_generations.cancel_thread."""
+    """Thread ids are client-chosen and can repeat across accounts, so the account scopes this."""
     wanted = {str(t) for t in thread_ids or () if t}
     if not wanted:
         return 0
@@ -450,12 +435,7 @@ def run_backgroundable(
     card_callback: Optional[Callable[[str], None]],
     enter: Callable[[], Any],
 ) -> str:
-    """Run `run(task)` on an owner thread; return its result, or the task id once the drain hands off.
-
-    `run` calls the executor with the window as its timeout and the task, so the drain decides at the
-    window. `enter` returns a context manager entered on the owner thread around the call (the
-    session's in-flight hold), so it lasts as long as the process does.
-    """
+    """`enter` returns a context manager held on the owner thread for as long as the process runs."""
     account_id = _account_id()
     task = ToolTask(
         uid = uuid.uuid4().hex,
@@ -583,7 +563,6 @@ def _handoff_statuses(task: ToolTask, label: str) -> list[str]:
 
 
 def handoff_text(task: ToolTask) -> str:
-    """The largest notice that fits, then as much of the newest output as still fits before it."""
     from .tools import _model_text_fits, _tool_result_char_budget
 
     cap = _tool_result_char_budget()
@@ -775,7 +754,6 @@ def _wait_for(
     cancel_event: Optional[threading.Event],
     output_callback: Optional[Callable[[str], None]],
 ) -> float:
-    """Wait for the task to end; streams its new output to the card meanwhile."""
     start = time.monotonic()
     deadline = start + seconds
     with task.lock:
@@ -869,7 +847,6 @@ def offers_background_tasks(tools) -> bool:
 
 
 def with_background_tools(tools: list[dict]) -> list[dict]:
-    """Add `background` to python/terminal and offer background_task; never mutates the input."""
     if background_disabled():
         # Never offered while off: a model would expect a handoff that cannot come.
         return tools

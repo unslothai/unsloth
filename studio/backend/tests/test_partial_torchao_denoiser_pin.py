@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PC with 16 GB of RAM keeps the hosted int8 denoiser: host RAM has to pin only the blocks that stream every step,
-not the ones the card holds. Pricing the whole denoiser sent these PCs to the released bf16 shards (twice the download,
-twice the bytes per step)."""
+"""Host RAM need pin only the int8 denoiser blocks that stream every step."""
 
 import functools
 import inspect
@@ -32,7 +30,7 @@ QWEN = "Qwen/Qwen-Image-2.1-Turbo"
 
 @pytest.fixture
 def host(monkeypatch):
-    """A Linux PC with an NVIDIA card; ``available`` is its free RAM in MiB."""
+    """``available`` is free RAM in MiB."""
     state = {"available": 10_500, "total": RAM_16GB}
     for name in (
         "UNSLOTH_DIFFUSION_PARTIAL_DENOISER_PIN",
@@ -61,7 +59,7 @@ def _planned(
     card_mib,
     speed_mode = None,
 ):
-    """What Auto plans for ``repo`` on a ``card_mib`` card: the real planner, only the card and the Hub are faked."""
+    """The real planner runs; only the card and the Hub are faked."""
     fam = detect_family_for_pick(repo, None, None)
     backend = DiffusionBackend()
     target = DiffusionDeviceTarget(
@@ -162,7 +160,7 @@ def test_only_the_streamed_int8_blocks_get_a_pinned_copy(host, monkeypatch):
     monkeypatch.setenv(dm.LATE_PARTIAL_PIN_ENV, "0")
     assert dm._mark_partial_denoiser_pins(types.SimpleNamespace(), [model], None) is False
     assert dm._mark_partial_denoiser_pins(pipe, [model], None) is True
-    # keeps the copy stream instead of the unstreamed fallback
+    # Keeps the copy stream, not the unstreamed fallback.
     kwargs = {"use_stream": True, "record_stream": True, "low_cpu_mem_usage": True}
     assert dm._torchao_group_offload_kwargs(model, kwargs, [0]) == kwargs
     assert dm._late_denoiser_pin_enabled(model, True)
@@ -200,7 +198,7 @@ class _NoMove(torch.nn.Linear):
 )
 @pytest.mark.parametrize("tier", ["group", "group, encoders on the card", "streaming"])
 def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier, why):
-    """The plan promised a whole pin, then the int8 weights built during the load took that RAM themselves."""
+    """The int8 weights built during the load can take the RAM a planned whole pin needs."""
     pytest.importorskip("diffusers")
     applied, deferred = [], []
     for name, value in {
@@ -243,7 +241,7 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
     kw = next(k for m, k in applied if m is dit)
     streams = why in ("planned", "less RAM than planned")
     if why != "planned" and tier == "group, encoders on the card":
-        # pinned whole: that replaces weights built in RAM one by one and takes no RAM beside them
+        # A whole pin replaces weights built in RAM one by one, taking no RAM beside them.
         assert kw["use_stream"] and not kw.get("low_cpu_mem_usage") and not deferred
         return
     assert kw["use_stream"] is streams
@@ -254,7 +252,6 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
 
 
 def test_the_reserve_holds_through_the_first_picture(host, monkeypatch):
-    """The first pictures took 2.2 GiB beside the loaded model: 3.15 GiB were left of the 4.7 GiB the pins keep free."""
     monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda *_a: None)
     module, pipe = torch.nn.Linear(2, 2), types.SimpleNamespace()
     before = dm._late_image_encoder_pin_cap(pipe, module)()
@@ -304,7 +301,7 @@ def test_the_retry_after_an_oom_starts_without_the_mark(host, monkeypatch):
 def test_an_encoder_pinned_whole_leaves_the_first_picture_its_ram(
     host, monkeypatch, tier, available, whole
 ):
-    """9300 MiB free: 4500 to pin. Blocks (2000) and encoder (2400) fit, not the 2560 for the first picture."""
+    """4500 MiB to pin: blocks (2000) and encoder (2400) fit, but not with the first picture's 2560."""
     pytest.importorskip("diffusers")
     deferred = {}
     dit, te = _int8_blocks(), torch.nn.Sequential(_NoMove(4, 4))

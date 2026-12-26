@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3: the pageable streamed conditioner keeps the share that fits in anonymous host RAM. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -16,7 +14,7 @@ import torch
 import core.inference.diffusion_small_host as sh
 import core.inference.video_minimax_h3_te as te
 
-# Colab L4 high-RAM: 53 GiB host, 20.2 GiB available after load, 23.5 GiB streamed conditioner.
+# Colab L4 high-RAM, in MiB: host total, available after load, streamed conditioner.
 L4_TOTAL = 53 * 1024
 L4_AFTER_LOAD = 20664
 H3_TE_STREAMED = 24064
@@ -123,7 +121,6 @@ class _Leaf(torch.nn.Module):
 
 
 def _fake_encoder(tensors):
-    """text_encoder.model with language and vision leaves, one stream-style offload group per leaf."""
     model = torch.nn.Module()
     model.language_model = torch.nn.ModuleList([_Leaf(tensors["l0"]), _Leaf(tensors["l1"])])
     model.visual = torch.nn.ModuleList([_Leaf(tensors["v0"])])

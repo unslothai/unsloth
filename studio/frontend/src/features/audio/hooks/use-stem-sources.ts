@@ -3,8 +3,8 @@
 
 import { BlobUrlCache } from "@/lib/blob-url-cache";
 import { useEffect, useState } from "react";
-import { fetchAudioBlob } from "../api";
-import { computePeaks } from "../components/waveform-peaks";
+import { fetchAudioBlob, fetchAudioPeaks } from "../api";
+import { decodePeaks } from "../components/waveform-decode";
 
 const PEAKS_CAP = 64;
 const peaksByClip = new Map<string, readonly number[]>();
@@ -25,20 +25,6 @@ function cachedPeaks(clipId: string): readonly number[] | undefined {
   return peaks;
 }
 
-// Peaks only need the shape: decoding at 22.05 kHz halves the float buffer.
-const PEAKS_DECODE_RATE = 22_050;
-
-// From the Blob, not its object URL: the page's CSP (connect-src) refuses fetch() on blob: URLs.
-async function decodePeaks(blob: Blob): Promise<number[]> {
-  const bytes = await blob.arrayBuffer();
-  const context = new OfflineAudioContext(1, 1, PEAKS_DECODE_RATE);
-  const buffer = await context.decodeAudioData(bytes);
-  const channels: Float32Array[] = [];
-  for (let index = 0; index < buffer.numberOfChannels; index += 1)
-    channels.push(buffer.getChannelData(index));
-  return computePeaks(channels);
-}
-
 export interface StemSourceInput {
   clipId: string;
   url: string;
@@ -56,7 +42,7 @@ function groupKey(stems: readonly StemSourceInput[]): string {
   return stems.map((stem) => `${stem.clipId}\u0000${stem.url}`).join("\u0001");
 }
 
-/** Own cache, not the gallery's budgeted LRU, which would evict stems mid-playback. */
+/** Not the gallery's LRU, which would evict stems mid-playback. */
 export function useStemSources(
   stems: readonly StemSourceInput[],
   attempt = 0,
@@ -111,14 +97,15 @@ export function useStemSources(
       const loads = new Map(
         group.map((stem) => [stem.clipId, loadSrc(stem)] as const),
       );
-      for (const { clipId } of group) {
+      for (const { clipId, url } of group) {
         await loads.get(clipId);
         if (cancelled) return;
         const blob = blobs.get(clipId);
         blobs.delete(clipId);
         if (peaksById[clipId] || !blob) continue;
         try {
-          const peaks = await decodePeaks(blob);
+          const { peaks } = await decodePeaks(blob, () => fetchAudioPeaks(url));
+          if (!peaks) continue;
           rememberPeaks(clipId, peaks);
           if (cancelled) return;
           peaksById[clipId] = peaks;

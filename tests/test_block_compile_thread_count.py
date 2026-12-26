@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Dynamo guards on torch.get_num_threads(). A DataLoader with workers changes the count autograd's CUDA thread starts
-with, so the recompute of a checkpointed layer compiled a second graph for every kind of layer."""
 
 import importlib.util
 import os
@@ -18,7 +16,7 @@ _MODELS = os.path.join(
 
 
 def _load():
-    # By file path: importing the unsloth package needs an accelerator.
+    # Importing the unsloth package needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         "_u_block_compile", os.path.join(_MODELS, "_block_compile.py")
     )
@@ -77,7 +75,7 @@ def test_recompute_reuses_the_graphs_of_the_forward(monkeypatch, use_reentrant, 
             wanted = [x, *(p for layer in layers for p in layer.parameters())]
 
             def backward():
-                # Stands for autograd's CUDA thread, which starts at the first backward.
+                # Stands for autograd's CUDA thread.
                 h.sum().backward()
                 return torch.get_num_threads()
 

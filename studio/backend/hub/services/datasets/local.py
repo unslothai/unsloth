@@ -10,7 +10,9 @@ import csv
 import hashlib
 import json
 import threading
+import time
 import uuid
+from collections import OrderedDict
 from contextlib import suppress
 from pathlib import Path
 from fastapi import HTTPException, UploadFile
@@ -25,9 +27,11 @@ from utils.upload_limits import get_upload_limit_mb, upload_limit_bytes, upload_
 from utils.paths.lazy import LazyPath
 from utils.paths.storage_roots import own_entry, within_account
 from utils.paths.path_utils import (
+    STAT_SETTLE_NS,
     any_not_appledouble_metadata,
     drop_appledouble_metadata,
     is_appledouble_metadata,
+    settled_stat_key,
 )
 
 # Archives load as ImageFolder with synthetic columns, so prefer tabular formats.
@@ -353,10 +357,57 @@ def _stream_file_preview_slice(
     return preview, None
 
 
+# Digest of the file versions -> rows; written only after every page of them decoded in this process.
+_DECODED_PARQUET_MAX = 256
+_decoded_parquet: "OrderedDict[bytes, int]" = OrderedDict()
+_decoded_parquet_lock = threading.Lock()
+
+
+def _parquet_files_key(files: list[Path]) -> bytes | None:
+    settled_before_ns = time.time_ns() - STAT_SETTLE_NS
+    digest = hashlib.sha256()
+    try:
+        for path in files:
+            stat_key = settled_stat_key(path, settled_before_ns)
+            if stat_key is None:
+                return None
+            digest.update(repr((str(path), stat_key)).encode())
+    except (OSError, ValueError):
+        return None
+    return digest.digest()
+
+
 def _parquet_preview_slice(files: list[Path], preview_size: int):
-    """Leading ``preview_size`` rows + footer row count, typed as the datasets Parquet builder types them,
-    without the full load's cache write. ``None`` (full load decides) on differing schemas, any error, or a zero-row
-    file (the full load refuses those, so the preview must not pass them)."""
+    """``_read_parquet_preview``, which decodes files already found sound only as far as the preview rows."""
+    key = _parquet_files_key(files)
+    decoded_total = None
+    if key is not None:
+        with _decoded_parquet_lock:
+            decoded_total = _decoded_parquet.get(key)
+            if decoded_total is not None:
+                _decoded_parquet.move_to_end(key)
+    if decoded_total is not None:
+        preview = _read_parquet_preview(files, preview_size, decoded_total)
+        # The key is taken again after each read, so files replaced meanwhile never count as decoded.
+        if preview is not None and _parquet_files_key(files) == key:
+            return preview
+        key = _parquet_files_key(files)
+    preview = _read_parquet_preview(files, preview_size)
+    if preview is not None and key is not None and _parquet_files_key(files) == key:
+        with _decoded_parquet_lock:
+            _decoded_parquet[key] = preview[1]
+            _decoded_parquet.move_to_end(key)
+            while len(_decoded_parquet) > _DECODED_PARQUET_MAX:
+                _decoded_parquet.popitem(last = False)
+    return preview
+
+
+def _read_parquet_preview(
+    files: list[Path],
+    preview_size: int,
+    decoded_total: int | None = None,
+):
+    """None means the full load decides: differing schemas, any error, or a zero-row file."""
     try:
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -375,20 +426,24 @@ def _parquet_preview_slice(files: list[Path], preview_size: int):
                 # The full load casts later files to the first one's features or raises; leave both to it.
                 return None
             total_rows += metadata.num_rows
-        if total_rows <= 0:
+        if total_rows <= 0 or decoded_total not in (None, total_rows):
             return None
 
         features = Features.from_arrow_schema(schema)
         arrow_schema = features.arrow_schema
         wanted = min(preview_size, total_rows)
         tables, decoded_rows = [], 0
-        # Decode every page (damage past the preview rows must still fail), one row group per batch at most.
+        # Decode every page unless decoded_total is given: damage past the preview rows must still fail.
         for path in files:
+            if decoded_total is not None and wanted <= 0:
+                break
             # A file object, so the handle is closed here (Windows would keep the file locked otherwise).
             with open(path, "rb") as handle:
                 parquet_file = pq.ParquetFile(handle, pre_buffer = False, buffer_size = 1 << 20)
                 metadata = parquet_file.metadata
                 for index in range(metadata.num_row_groups):
+                    if decoded_total is not None and wanted <= 0:
+                        break
                     batch_size = max(1, min(8192, metadata.row_group(index).num_rows))
                     for batch in parquet_file.iter_batches(
                         batch_size = batch_size, row_groups = [index], use_threads = False
@@ -398,7 +453,9 @@ def _parquet_preview_slice(files: list[Path], preview_size: int):
                             table = pa.Table.from_batches([batch.slice(0, wanted)])
                             tables.append(table_cast(table, arrow_schema))
                             wanted -= tables[-1].num_rows
-        if decoded_rows != total_rows or wanted > 0:
+                        if decoded_total is not None and wanted <= 0:
+                            break
+        if wanted > 0 or (decoded_total is None and decoded_rows != total_rows):
             return None
         table = pa.concat_tables(tables).combine_chunks()
         # The full load writes its rows under the features' own Arrow schema (list child names included).
@@ -441,8 +498,6 @@ def _load_local_preview_slice(*, dataset_path: Path, train_split: str, preview_s
         dataset_path = files[0]
 
     suffix = dataset_path.suffix.lower()
-    # Parquet/Arrow give a cheap exact total_rows from their metadata; JSON/JSONL/CSV stream the preview,
-    # then a bounded scan of one file counts its rows (None over the size caps or for several files).
     if suffix == ".parquet":
         if train_split == "train":
             preview = _parquet_preview_slice([dataset_path], preview_size)

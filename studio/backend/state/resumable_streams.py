@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio UI chat streams that outlive their connection: the reply keeps generating into memory
-and the tab reattaches by byte offset. Nothing is persisted; only Stop or logout end the reply."""
+"""Chat replies outlive the connection in memory only; only Stop or logout end them."""
 
 from __future__ import annotations
 
@@ -83,7 +82,7 @@ def _sweep() -> None:
 
 
 def reserve(stream_id: object, owner: tuple[str, str]) -> bool:
-    """False for a malformed or taken id or a full table: the caller keeps cancel-on-disconnect."""
+    """On False the caller keeps cancel-on-disconnect."""
     if not valid_id(stream_id):
         return False
     _sweep()
@@ -152,7 +151,6 @@ def wrap(
     response,
     scope = None,
 ):
-    """Drive a reserved stream's body independently of its connection; anything else passes through."""
     if stream_id is None:
         return response
     if not isinstance(response, StreamingResponse):
@@ -175,7 +173,7 @@ def wrap(
 
 
 def resume(stream_id: str, owner: tuple[str, str], offset: int):
-    """A follower from ``offset``, ENDED if read to its end, or None if unknown or no longer kept."""
+    """Returns a follower from offset, ENDED if the stream was read to its end, or None if unknown or not kept."""
     _sweep()
     stream = _STREAMS.get(stream_id)
     if stream is None or stream.owner != owner or not stream.base <= offset <= stream.end:

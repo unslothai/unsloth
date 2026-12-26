@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: optim = "adamw_8bit" is bitsandbytes AdamW8bit with UNSLOTH_CPU_8BIT_OPTIMIZER=1 and torch AdamW
-without it, so toggling the opt-in between save and resume hands one backend's optimizer.pt to the other. The plain
-Trainer loader now converts the moments (it passed bitsandbytes' wrapped state1 / state2 to torch AdamW, and torch's
-exp_avg / exp_avg_sq to bitsandbytes, and the first resumed step raised KeyError), and the Trainer's 32-bit
-embedding override holds for the imported state."""
+"""adamw_8bit is bitsandbytes only with UNSLOTH_CPU_8BIT_OPTIMIZER=1, else torch AdamW."""
 
 from __future__ import annotations
 
@@ -154,10 +150,8 @@ def test_adamw_8bit_resume_across_cpu_8bit_opt_in(tmp_path, writer, resumer):
     assert got["steps"] == 3, got
     assert got["optimizer"] == ("bitsandbytes.AdamW" if resumer == "1" else "torch.AdamW"), got
     if resumer == "0":
-        # bitsandbytes 8-bit / 32-bit moments decode exactly into torch float32 moments
         assert got["exact"] == got["n"], got
     else:
-        # torch moments quantize into 8-bit blocks; the Trainer's 32-bit embedding override is honoured
         assert got["embed"] == "torch.float32", got
         assert got["dtypes"].get("torch.uint8", 0) > 0, got
         assert got["rel"] < 0.05, got

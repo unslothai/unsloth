@@ -1,6 +1,4 @@
-# Pre-seed tauri-bundler's NSIS toolset and WebView2 bootstrapper so `tauri build` does not
-# fetch them unretried. Constants mirror tauri-bundler 2.8.1 (tauri-cli 2.10.1); other CLI
-# versions skip. Re-pin from its source when upgrading.
+# Constants mirror tauri-bundler 2.8.1 (tauri-cli 2.10.1); other CLI versions skip. Re-pin on upgrade.
 
 param(
     # dirs::cache_dir()/tauri, the bundler's default tools directory.

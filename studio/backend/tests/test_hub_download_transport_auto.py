@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transport choice, RAM caps and stall-to-HTTP recovery; the hub download path needs stall detection."""
-
 from __future__ import annotations
 
 import subprocess
@@ -44,7 +42,6 @@ def test_explicit_modes_are_honoured(monkeypatch):
 
 
 def test_explicit_xet_beats_an_unhealthy_verdict(monkeypatch):
-    """An explicit Xet choice beats an unhealthy verdict, keeping the caps and stall fallback."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     monkeypatch.setattr(dl, "resolve_auto_use_xet", lambda **kw: (False, "demoted"))
     assert dl.resolve_requested_use_xet("xet", True)[0] is True
@@ -58,14 +55,12 @@ def test_auto_defers_to_the_health_verdict(monkeypatch):
 
 
 def test_legacy_use_xet_still_works(monkeypatch):
-    """An older frontend, or a scripted API caller, sends no transport_mode at all."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     assert dl.resolve_requested_use_xet(None, True)[0] is True
     assert dl.resolve_requested_use_xet(None, False)[0] is False
 
 
 def test_auto_falls_back_to_xet_when_health_is_unavailable(monkeypatch):
-    """A missing or broken health module means "no opinion", never "downgrade"."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.xet_health = lambda **kw: None
@@ -89,7 +84,6 @@ def test_capabilities_carry_the_partial_resume_verdict(monkeypatch):
 
 
 def test_auto_is_not_a_real_transport():
-    """auto is a preference, not a transport; the .transport marker must name the real writer."""
     assert download_registry.TRANSPORT_AUTO not in download_registry.VALID_TRANSPORTS
     assert download_registry.TRANSPORT_AUTO in download_registry.VALID_TRANSPORT_MODES
 
@@ -141,8 +135,7 @@ def _tuning_available() -> bool:
     reason = "the installed unsloth_zoo predates hf_xet_tuning, so there are no caps to apply",
 )
 def test_xet_worker_is_sized_from_the_machine(monkeypatch):
-    """The budget scales with the host, so pin the invariant rather than a number: what hf_xet can
-    hold (buffer + files * per-file) must fit the limit the same call set."""
+    """The budget scales with the host: buffer + files * per-file must fit the limit."""
     env = _spawn_env(monkeypatch, use_xet = True)
     limit = int(env["HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_LIMIT"])
     worst = int(env["HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_SIZE"]) + int(
@@ -153,8 +146,6 @@ def test_xet_worker_is_sized_from_the_machine(monkeypatch):
 
 
 def test_the_zoo_decides_and_studio_does_not_second_guess_it(monkeypatch):
-    """Unsloth used to force the flag off here. Two copies of one rule drifted, and on a 2TB host the
-    worker ended up with a 24GB laptop's buffer, 3.4x slower than the machine's own setting."""
     seen = {}
 
     def _apply(env, cache_dir = None):
@@ -179,9 +170,7 @@ def test_the_zoo_decides_and_studio_does_not_second_guess_it(monkeypatch):
 
 
 def test_high_performance_is_cleared_even_without_the_tuning_module(monkeypatch):
-    """An unsloth_zoo with no `hf_xet_tuning` is exactly the version that sets
-    HF_XET_HIGH_PERFORMANCE=1 at import, so routing the clear through the (then empty) overrides
-    would hand the worker a 64GB buffer ceiling on the installs Unsloth alone cannot fix."""
+    """A zoo without hf_xet_tuning sets HF_XET_HIGH_PERFORMANCE=1, so the clear can't rely on overrides."""
     monkeypatch.setattr(shim, "apply_xet_env", lambda *a, **k: None)
     env = _spawn_env(monkeypatch, use_xet = True, parent_env = {"HF_XET_HIGH_PERFORMANCE": "1"})
     assert env["HF_XET_HIGH_PERFORMANCE"] == "0"
@@ -189,7 +178,6 @@ def test_high_performance_is_cleared_even_without_the_tuning_module(monkeypatch)
 
 
 def test_the_legacy_opt_in_still_works_without_the_tuning_module(monkeypatch):
-    """Installs whose zoo cannot honour the flag need the legacy opt-in as the escape hatch."""
     monkeypatch.setattr(shim, "apply_xet_env", lambda *a, **k: None)
     monkeypatch.setenv("UNSLOTH_XET_ALLOW_HIGH_PERFORMANCE", "1")
     env = _spawn_env(monkeypatch, use_xet = True, parent_env = {"HF_XET_HIGH_PERFORMANCE": "1"})
@@ -231,7 +219,6 @@ def _registry_stub():
 
 
 def test_stall_watchdog_kills_the_worker(monkeypatch):
-    """The kill converts an invisible hang into an "error" exit, the state the HTTP-retry keys on."""
     proc = _KillablePopen()
     seen: list[str] = []
     started = {}
@@ -265,8 +252,6 @@ def test_stall_watchdog_kills_the_worker(monkeypatch):
 
 
 def test_stall_watchdog_survives_an_already_exited_worker(monkeypatch):
-    """The worker can exit between the stall verdict and the kill; that is a race, not an error."""
-
     class _Gone:
         pid = 1
 
@@ -292,7 +277,6 @@ def test_stall_watchdog_survives_an_already_exited_worker(monkeypatch):
 
 
 def test_missing_watchdog_degrades_quietly(monkeypatch):
-    """An older unsloth_zoo without start_watchdog must not break downloads, only stall detection."""
     fake = _types.ModuleType("utils.hf_xet_fallback")
     monkeypatch.setitem(sys.modules, "utils.hf_xet_fallback", fake)
     assert (
@@ -361,7 +345,7 @@ def test_capabilities_stay_optimistic_when_health_raises(monkeypatch):
 
 
 def test_optional_loader_retries_with_gpu_init_disabled(monkeypatch):
-    """Zoo import raises on CPU-only hosts, so without a GPU-init-disabled retry the caps switch off."""
+    """Zoo import raises on CPU-only hosts unless GPU init is disabled."""
     attempts: list[str | None] = []
     sentinel = _types.ModuleType("fake_zoo_module")
 
@@ -398,7 +382,6 @@ def test_optional_loader_returns_none_when_truly_absent(monkeypatch):
 
 
 def test_capabilities_read_does_not_load_zoo(monkeypatch):
-    """Opening Hub asks for capabilities; that read must not initialize optional GPU consumers."""
     monkeypatch.setattr(shim, "_optional_modules", {})
 
     loaded: list[str] = []
@@ -418,7 +401,6 @@ def test_capabilities_read_does_not_load_zoo(monkeypatch):
 
 
 def test_download_start_probe_loads_health_after_cached_browse(monkeypatch):
-    """Auto's probe resolves the submitted xet/http mode, so it must load fresh health."""
     from hub.utils import download_registry
 
     seen: list[tuple[str, bool]] = []
@@ -454,7 +436,7 @@ def test_download_start_probe_loads_health_after_cached_browse(monkeypatch):
 
 
 def test_gpu_init_override_is_serialized(monkeypatch):
-    """A leaked UNSLOTH_ZOO_DISABLE_GPU_INIT=1 reaches every later worker; save and restore share a lock."""
+    """A leaked UNSLOTH_ZOO_DISABLE_GPU_INIT=1 reaches every later worker."""
     import threading
 
     monkeypatch.delenv("UNSLOTH_ZOO_DISABLE_GPU_INIT", raising = False)
@@ -479,8 +461,6 @@ def test_gpu_init_override_is_serialized(monkeypatch):
 
 
 def test_both_loaders_share_one_env_lock():
-    """The cross-loader guarantee, checked structurally. Two separate locks would each be correct in
-    isolation and still allow the interleave that leaves the override set permanently."""
     import inspect
     for fn in (shim._load_shared, shim._load_optional):
         source = inspect.getsource(fn)
@@ -491,7 +471,7 @@ def test_both_loaders_share_one_env_lock():
 
 
 def test_the_worker_never_gets_the_flag_and_our_caps_together(monkeypatch):
-    """Never pass HF_XET_HIGH_PERFORMANCE and our buffer caps together; xet-core then voids the limit."""
+    """xet-core voids our buffer limit if HF_XET_HIGH_PERFORMANCE is also set."""
     env = _spawn_env(monkeypatch, use_xet = True, parent_env = {"HF_XET_HIGH_PERFORMANCE": "1"})
     flag_on = env.get("HF_XET_HIGH_PERFORMANCE", "0").strip().lower() in ("1", "true", "yes", "on")
     sized = "HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_PERFILE_SIZE" in env
@@ -499,7 +479,7 @@ def test_the_worker_never_gets_the_flag_and_our_caps_together(monkeypatch):
 
 
 def test_auto_picks_http_when_free_ram_is_below_the_xet_floor(monkeypatch):
-    """MIN_XET_RAM_BYTES reads total RAM, blind to a loaded GGUF; free RAM must be checked."""
+    """MIN_XET_RAM_BYTES reads total RAM, so free RAM must be checked too."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.xet_health = lambda **kw: _types.SimpleNamespace(use_xet = True, reason = "Xet")
@@ -512,8 +492,6 @@ def test_auto_picks_http_when_free_ram_is_below_the_xet_floor(monkeypatch):
 
 
 def test_free_ram_gate_leaves_a_machine_with_room_alone(monkeypatch):
-    """The gate is for the pressured case only: with headroom the health verdict still decides, so
-    no download drops to the slower sequential writer for nothing."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.xet_health = lambda **kw: _types.SimpleNamespace(use_xet = True, reason = "Xet")
@@ -524,7 +502,6 @@ def test_free_ram_gate_leaves_a_machine_with_room_alone(monkeypatch):
 
 
 def test_free_ram_gate_never_decides_the_transport_by_failing(monkeypatch):
-    """An unmeasurable machine, or a shim too old to expose the probe, is not evidence of pressure."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
 
     for probe in (
@@ -541,8 +518,6 @@ def test_free_ram_gate_never_decides_the_transport_by_failing(monkeypatch):
 
 
 def test_a_demoted_health_verdict_is_not_second_guessed(monkeypatch):
-    """The gate only demotes. A machine already on HTTP keeps the zoo's reason, so the user reads
-    the real cause instead of a free-RAM number that was never the problem."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.xet_health = lambda **kw: _types.SimpleNamespace(use_xet = False, reason = "Xet stalled twice")
@@ -553,9 +528,7 @@ def test_a_demoted_health_verdict_is_not_second_guessed(monkeypatch):
 
 
 def test_the_auto_probe_carries_the_free_ram_verdict(monkeypatch):
-    """The UI never sends "auto": effectiveTransportMode() resolves it through this probe and submits
-    the answer as an explicit xet/http, which resolve_requested_use_xet honours without consulting
-    resolve_auto_use_xet. So the gate has to live here or the primary flow never sees it."""
+    """The UI resolves "auto" through this probe and submits xet/http, so the RAM gate must be here."""
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.cached_xet_health = lambda **kw: _types.SimpleNamespace(use_xet = True, reason = "Xet")
     fake.xet_health = fake.cached_xet_health
@@ -569,8 +542,6 @@ def test_the_auto_probe_carries_the_free_ram_verdict(monkeypatch):
 
 
 def test_a_browse_poll_never_reads_free_ram(monkeypatch):
-    """probe=False is the read-only poll behind opening Hub. It must stay off the zoo, so the free-RAM
-    reading is probe-only like the health verdict it rides along with."""
     called: list[str] = []
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.cached_xet_health = lambda **kw: _types.SimpleNamespace(use_xet = True, reason = "Xet")
@@ -585,7 +556,6 @@ def test_a_browse_poll_never_reads_free_ram(monkeypatch):
 
 
 def test_the_probe_does_not_override_a_health_demotion(monkeypatch):
-    """Health's demotion stands: the free-RAM reason must not replace it."""
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.cached_xet_health = lambda **kw: _types.SimpleNamespace(
         use_xet = False, reason = "Xet failed 2 times in a row on this machine"
@@ -601,7 +571,6 @@ def test_the_probe_does_not_override_a_health_demotion(monkeypatch):
 
 
 def test_the_probe_survives_a_shim_without_the_free_ram_helper(monkeypatch):
-    """An older shim has no free_ram_pressure_reason; the probe keeps the health verdict."""
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.cached_xet_health = lambda **kw: _types.SimpleNamespace(use_xet = True, reason = "Xet")
     fake.xet_health = fake.cached_xet_health
@@ -614,8 +583,7 @@ def test_the_probe_survives_a_shim_without_the_free_ram_helper(monkeypatch):
 
 
 def test_the_gate_runs_when_health_has_no_verdict(monkeypatch):
-    """Health lives in unsloth_zoo.hf_xet_health, free RAM in unsloth_zoo.hf_xet_tuning. A zoo too
-    old for the first says nothing about the second, so "no opinion" must not skip the RAM read."""
+    """Health and free RAM come from separate zoo modules, so no health verdict must not skip RAM."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.xet_health = lambda **kw: None
@@ -626,7 +594,6 @@ def test_the_gate_runs_when_health_has_no_verdict(monkeypatch):
 
 
 def test_the_gate_runs_when_the_health_probe_raises(monkeypatch):
-    """Same for a health module that blows up: the failure is evidence about health, not about RAM."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
 
     fake = _types.ModuleType("utils.hf_xet_fallback")
@@ -638,7 +605,6 @@ def test_the_gate_runs_when_the_health_probe_raises(monkeypatch):
 
 
 def test_no_health_and_no_pressure_still_reads_as_xet(monkeypatch):
-    """The optimistic default survives when neither probe objects, including its wording."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
 
     for health_fn, expected in (
@@ -653,8 +619,6 @@ def test_no_health_and_no_pressure_still_reads_as_xet(monkeypatch):
 
 
 def test_the_probe_reads_free_ram_even_when_health_raises(monkeypatch):
-    """The RAM read sits outside the health try, so a raising health module cannot block it."""
-
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.cached_xet_health = _boom
     fake.xet_health = _boom
@@ -668,8 +632,7 @@ def test_the_probe_reads_free_ram_even_when_health_raises(monkeypatch):
 
 
 def test_spawn_binds_the_ram_reservation_to_the_worker(monkeypatch):
-    """The sizing reserves RAM for a spawn that has not happened yet. spawn_worker has to hand that
-    reservation the worker's pid, or it ages out and siblings oversubscribe the machine."""
+    """An unbound RAM reservation ages out and siblings oversubscribe the machine."""
     bound = []
     monkeypatch.setattr(shim, "bind_worker_budget", lambda pid: bound.append(pid))
     _spawn_env(monkeypatch, use_xet = True)
@@ -681,7 +644,6 @@ def test_spawn_binds_the_ram_reservation_to_the_worker(monkeypatch):
 
 
 def test_a_failed_spawn_releases_its_reservation(monkeypatch):
-    """Popen raising must drop the reservation rather than pin RAM until it ages out."""
     bound = []
     monkeypatch.setattr(shim, "bind_worker_budget", lambda pid: bound.append(pid))
 
@@ -700,7 +662,6 @@ def test_a_failed_spawn_releases_its_reservation(monkeypatch):
 
 
 def test_the_force_xet_escape_hatch_still_wins_over_the_free_ram_gate(monkeypatch):
-    """UNSLOTH_FORCE_XET=1 is an operator override, so the free-RAM gate must not veto it."""
     monkeypatch.setattr(dl, "resolve_effective_use_xet", lambda requested: requested)
 
     forced = _types.SimpleNamespace(
@@ -727,8 +688,6 @@ def test_the_force_xet_escape_hatch_still_wins_over_the_free_ram_gate(monkeypatc
 
 
 def test_the_capabilities_probe_agrees_about_a_forced_verdict(monkeypatch):
-    """The probe is where the UI's Auto is actually resolved, so it must stand down identically or
-    the picker and the API caller disagree about what UNSLOTH_FORCE_XET means."""
     forced = _types.SimpleNamespace(
         use_xet = True, reason = "Xet forced by environment", source = "forced"
     )
@@ -752,9 +711,6 @@ def test_the_capabilities_probe_agrees_about_a_forced_verdict(monkeypatch):
 
 
 def test_the_ram_gate_can_be_asked_for_without_the_probe(monkeypatch):
-    """The settings row states what the NEXT download will pick, and the download path probes.
-    Without this it read the health cache but skipped the free-RAM half, so it said "Auto is
-    using Xet" on a machine whose next download resolves to HTTP."""
     fake = _types.ModuleType("utils.hf_xet_fallback")
     fake.cached_xet_health = lambda **kw: _types.SimpleNamespace(use_xet = True, reason = "Xet")
     fake.xet_health = fake.cached_xet_health
@@ -773,8 +729,6 @@ def test_the_ram_gate_can_be_asked_for_without_the_probe(monkeypatch):
 
 
 def test_the_ram_gate_loads_health_instead_of_reading_an_empty_cache(monkeypatch):
-    """The settings row must load the same persisted verdict the download uses, not an empty cache,
-    and without the live probe."""
     seen: list[tuple[str, bool]] = []
 
     class _Health:

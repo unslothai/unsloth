@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_MMPROJ_DRAFTER_FLOOR: the vision projector priced at the Auto drafter's context floor."""
-
 from __future__ import annotations
 
 import json
@@ -84,7 +82,6 @@ def test_drafter_kind():
     assert _kind(effective = "dflash") == "DFlash drafter"
     assert _kind(effective = "dspark") == "DSpark drafter"
     assert _kind(draft_file = True) == "MTP drafter"
-    # Embedded heads (Qwen4, NemoChonk, Qwen3.8): a GQA head, a fast MLA head; a slow MLA head is not.
     assert _kind(embedded_mtp = True) == "embedded MTP head"
     assert _kind(embedded_mtp = True, mla = True, fast_mla = True) == "embedded MLA MTP head"
     assert _kind(embedded_mtp = True, mla = True) is None
@@ -94,7 +91,6 @@ def test_drafter_kind():
 
 def test_drafter_kept_uses_the_planner_drop_rules():
     kept = lc._mmproj_drafter_kept
-    # A file drafter pays context down to the 64K floor, not below it.
     assert kept("DFlash drafter", 196608, 196608)
     assert kept("DFlash drafter", 196608, 65536)
     assert not kept("DFlash drafter", 196608, 60000)
@@ -117,7 +113,6 @@ def test_pick_q8_sibling():
     ]
     assert lc._pick_mmproj_q8_sibling(names, "/snap/" + BF16) == Q8
     assert lc._pick_mmproj_q8_sibling(names, "mmproj-Muse-Glimmer-1.5-30B-F16.gguf") == Q8
-    # Already Q8_0, no projector, a non-projector, another model's Q8_0, a nested copy.
     assert lc._pick_mmproj_q8_sibling(names, Q8) is None
     assert lc._pick_mmproj_q8_sibling(names, None) is None
     assert lc._pick_mmproj_q8_sibling(names, "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf") is None
@@ -137,8 +132,6 @@ def test_q8_sibling_on_disk(tmp_path):
     assert lc._mmproj_q8_sibling(None) is None
 
 
-# Launch plans: the default against the kill switch, a folder without the Q8_0 projector and a
-# user --mmproj, on the 24 GB Linux CUDA card where the stock plan drops DFlash (and the cards it does not).
 @pytest.fixture(scope = "module")
 def muse_plans(tmp_path_factory):
     import os
@@ -146,8 +139,7 @@ def muse_plans(tmp_path_factory):
     import _launch_plan_harness as H
 
     def argv(row):
-        # The harness's own normalisation (no port, alias, ...), paths to basenames: the
-        # hidden-sidecar cells run from their own folder.
+        # Normalise like the harness, with basenames: hidden-sidecar cells run from their own folder.
         if not row.get("argv"):
             return None
         return tuple(
@@ -155,7 +147,7 @@ def muse_plans(tmp_path_factory):
         )
 
     out = {}
-    # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
+    # Chain off: its verify rows would move cuda-linux 24 GB onto the cuda-win path.
     _prev_env = os.environ.get("LAUNCH_PLAN_ENV")
     os.environ["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
     try:
@@ -196,7 +188,7 @@ def _plan(plans, group, vram, profile):
 
 
 def test_default_is_smaller_projector_with_dflash_on_24gb_linux(muse_plans):
-    # UNSLOTH_MMPROJ_SMALL_SIBLING (default on) takes the Q4_K_M projector before the Q8_0 one.
+    # UNSLOTH_MMPROJ_SMALL_SIBLING (default on) takes Q4_K_M before Q8_0.
     argv, summ, reason = _plan(muse_plans, "cuda-linux", 24, "auto")
     assert "mmproj=mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf" in summ
     assert "spec=dflash" in summ and reason is None
@@ -236,14 +228,13 @@ def test_cpu_mode_skips_q8(muse_plans):
 
 @pytest.mark.parametrize("profile", ["mmfloor_noq8", "mmfloor_user"])
 def test_no_q8_file_or_user_mmproj_pins_projector_to_cpu(muse_plans, profile):
-    # The drafter is kept: no Q8_0 file (or the user's own projector) means the BF16 projector on the CPU.
     argv, summ, reason = _plan(muse_plans, "cuda-linux", 24, profile)
     assert "mmproj=mmproj-Muse-Glimmer-1.5-30B-BF16.gguf" in summ
     assert "--no-mmproj-offload" in argv and "spec=dflash" in summ and reason is None
     assert argv == _plan(muse_plans, "cuda-linux", 24, "mmfloor")[0]
 
 
-# cuda-win 24 GB: the BF16 projector misses the 8K floor there, see test_mmproj_small_sibling.py.
+# cuda-win 24 GB is left out: the BF16 projector misses the 8K floor there.
 @pytest.mark.parametrize("group, vram", [("cuda-linux", 32), ("cuda-win", 32)])
 @pytest.mark.parametrize(
     "profile", ["auto", "mmfloor", "mmfloor_noq8", "mmfloor_user", "mmfloor_q8"]
@@ -253,7 +244,6 @@ def test_cards_where_bf16_fits_are_untouched(muse_plans, group, vram, profile):
 
 
 def test_non_muse_dspark_keeps_drafter_with_cpu_projector(muse_plans):
-    # Inkling-2-Mini ships no Q8_0 projector: the BF16 one runs on the CPU and DSpark stays.
     cid = "cuda-win|inkling2_mini_q4kxl_dspark|v24|g4|r64|"
     argv, summ, reason = muse_plans[cid + "x4_used512"]
     off_argv, off_summ, off_reason = muse_plans[cid + "x4_used512_mmoff"]
@@ -270,7 +260,6 @@ def test_non_muse_dspark_fits_beside_the_projector_at_two_slots(muse_plans):
 
 
 def test_drafter_kept_by_slot_rescue_leaves_projector_on_gpu(muse_plans):
-    # The stock plan keeps Gemma-4's MTP drafter at one slot with q8_0 KV: nothing moves.
     cid = "cuda-linux|gemma4_26b_a4b_q4kxl|v23|g4|r64|"
     argv, summ, reason = muse_plans[cid + "x4_used512"]
     assert "--no-mmproj-offload" not in argv and "spec=mtp" in summ and reason is None

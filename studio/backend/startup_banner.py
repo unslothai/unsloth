@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Terminal banner for Unsloth startup. Stdlib only -- safe to import without the rest of the backend."""
-
 from __future__ import annotations
 
 import os
@@ -12,7 +10,6 @@ from utils.host_policy import is_wildcard_host, wildcard_loopback_host
 
 
 def _safe_print(text: str) -> None:
-    """Print text without crashing on terminals that cannot encode Unicode."""
     try:
         print(text)
     except UnicodeEncodeError:
@@ -35,17 +32,7 @@ def stdout_supports_color() -> bool:
         return False
 
 
-def print_port_in_use_notice(original_port: int, new_port: int) -> None:
-    """Message when the requested port is taken and another is chosen."""
-    msg = f"Port {original_port} is in use, using port {new_port} instead."
-    if stdout_supports_color():
-        _safe_print(f"\033[38;5;245m{msg}\033[0m")
-    else:
-        _safe_print(msg)
-
-
 def print_studio_stop_hint() -> None:
-    """Print the stop hint and closing divider apart from the banner so callers can interleave content."""
     use_color = stdout_supports_color()
     dim = "\033[38;5;245m"
     stop_hint_style = "\033[38;5;215;1m"
@@ -81,7 +68,7 @@ def print_studio_access_banner(
     scheme: str = "http",
     remote_access_starting: bool = False,
 ) -> None:
-    """Prints server URLs once listening; display_host may be a public WAN IP, so pass network_host for LAN; include_stop_hint=False omits the stop block."""
+    """display_host may be a public WAN IP, so pass network_host for the LAN URL."""
     use_color = stdout_supports_color()
     dim = "\033[38;5;245m"
     title = "\033[38;5;150m"
@@ -112,11 +99,9 @@ def print_studio_access_banner(
         network_url = f"{scheme}://[{resolved_network_host}]:{port}"
     else:
         network_url = f"{scheme}://{resolved_network_host}:{port}"
-    # The exact aliases the canned loopback_url is valid for; any other bind (e.g. a specific LAN IP)
-    # must show its real address, not http://127.0.0.1.
+    # A bind to a specific LAN IP must show its real address, not http://127.0.0.1.
     loopback_bind = bind_host in ("127.0.0.1", "localhost", "::1")
 
-    # Use the loopback URL only when reachable on loopback; otherwise show the actual bound address.
     primary_url = loopback_url if listen_all or loopback_bind else external_url
     api_base = primary_url
 

@@ -1,4 +1,4 @@
-"""E2E sandbox tests for PR #4624: lazy torch imports, CPU fallback, install.sh parsing, NO_TORCH filtering, live server."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -24,20 +24,24 @@ INSTALL_PY = STUDIO_DIR / "install_python_stack.py"
 
 DATA_COLLATORS = DATASETS_DIR / "data_collators.py"
 CHAT_TEMPLATES = DATASETS_DIR / "chat_templates.py"
-FORMAT_DETECTION = DATASETS_DIR / "format_detection.py"
-MODEL_MAPPINGS = DATASETS_DIR / "model_mappings.py"
-VLM_PROCESSING = DATASETS_DIR / "vlm_processing.py"
-ITERABLE = DATASETS_DIR / "iterable.py"
-CELLS = DATASETS_DIR / "cells.py"
 HARDWARE_PY = HARDWARE_DIR / "hardware.py"
 
 STUDIO_VENV = Path.home() / ".unsloth" / "studio" / "unsloth_studio"
 
 sys.path.insert(0, str(STUDIO_DIR))
 
+# Relative imports resolve under a fake 'shipped' package; stubs in sys.modules shadow the real files.
+_AS_PACKAGE = f"""
+__package__ = "shipped"
+sys.modules["shipped"] = types.ModuleType("shipped")
+sys.modules["shipped"].__path__ = [{str(CHAT_TEMPLATES.parent)!r}]
+for _name in ("format_detection", "model_mappings", "iterable"):
+    if _name in sys.modules:
+        sys.modules["shipped." + _name] = sys.modules[_name]
+"""
+
 
 def _venv_python(venv_dir: Path) -> Path:
-    """Return a venv's Python executable path, cross-platform."""
     if sys.platform == "win32":
         return venv_dir / "Scripts" / "python.exe"
     return venv_dir / "bin" / "python"
@@ -48,7 +52,6 @@ def _has_uv() -> bool:
 
 
 def _create_no_torch_venv(venv_dir: Path, python_version: str = "3.12") -> Path | None:
-    """Create a uv venv with no torch. Returns python path or None."""
     result = subprocess.run(
         ["uv", "venv", str(venv_dir), "--python", python_version],
         capture_output = True,
@@ -70,7 +73,6 @@ def _run_in_sandbox(
     timeout: int = 60,
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run Python code in a sandboxed interpreter."""
     return subprocess.run(
         [str(py), "-c", code],
         capture_output = True,
@@ -80,7 +82,6 @@ def _run_in_sandbox(
 
 
 def _run_sh(script: str, timeout: int = 30) -> subprocess.CompletedProcess:
-    """Run a bash snippet and return the result."""
     return subprocess.run(
         ["bash", "-c", script],
         capture_output = True,
@@ -89,7 +90,6 @@ def _run_sh(script: str, timeout: int = 30) -> subprocess.CompletedProcess:
 
 
 def _write_loggers_stub(sandbox: Path) -> None:
-    """Create a minimal loggers package stub (replaces the structlog-backed real one)."""
     loggers_dir = sandbox / "loggers"
     loggers_dir.mkdir(exist_ok = True)
     (loggers_dir / "__init__.py").write_text(
@@ -112,7 +112,6 @@ def _write_loggers_stub(sandbox: Path) -> None:
 
 
 def _write_structlog_stub(sandbox: Path) -> None:
-    """Create a minimal structlog stub."""
     structlog_dir = sandbox / "structlog"
     structlog_dir.mkdir(exist_ok = True)
     (structlog_dir / "__init__.py").write_text(
@@ -131,7 +130,6 @@ def _write_structlog_stub(sandbox: Path) -> None:
 
 
 def _write_hardware_stub(sandbox: Path) -> None:
-    """Create utils/hardware stub with dataset_map_num_proc."""
     hw_dir = sandbox / "utils" / "hardware"
     hw_dir.mkdir(parents = True, exist_ok = True)
     (sandbox / "utils" / "__init__.py").write_text("", encoding = "utf-8")
@@ -148,13 +146,12 @@ def repo_root():
 
 @pytest.fixture
 def sandbox_dir(tmp_path):
-    """Per-test temporary sandbox directory."""
     return tmp_path
 
 
 @pytest.fixture(params = ["3.12", "3.13"], scope = "module")
 def no_torch_venv(request, tmp_path_factory):
-    """Temporary uv venv with no torch; 3.12 = Intel Mac default, 3.13 = Apple Silicon/Linux."""
+    """3.12 is the Intel Mac default, 3.13 the Apple Silicon and Linux default."""
     if not _has_uv():
         pytest.skip("uv not available")
 
@@ -167,10 +164,7 @@ def no_torch_venv(request, tmp_path_factory):
 
 
 class TestBeforeAfterImportChain:
-    """BEFORE (synthetic top-level torch import) crashes; AFTER (lazy imports) works."""
-
     def test_before_chat_templates_crashes(self, no_torch_venv, sandbox_dir):
-        """BEFORE: chat_templates.py with top-level IterableDataset import crashes without torch."""
         source = CHAT_TEMPLATES.read_text(encoding = "utf-8")
         before_source = "from torch.utils.data import IterableDataset\n" + source
 
@@ -189,16 +183,13 @@ class TestBeforeAfterImportChain:
             mm.MODEL_TO_TEMPLATE_MAPPER = {{}}
             sys.modules['model_mappings'] = mm
             source = open({str(before_file)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
             exec(source)
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE chat_templates.py should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_before_data_collators_crashes(self, no_torch_venv, sandbox_dir):
-        """BEFORE: data_collators.py with top-level 'import torch' crashes."""
         source = DATA_COLLATORS.read_text(encoding = "utf-8")
         before_source = "import torch\n" + source
 
@@ -214,19 +205,17 @@ class TestBeforeAfterImportChain:
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE data_collators.py should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_before_full_import_chain_crashes(self, no_torch_venv, sandbox_dir):
-        """BEFORE: full utils/datasets/ package with top-level torch imports crashes."""
         _write_loggers_stub(sandbox_dir)
         _write_hardware_stub(sandbox_dir)
 
         pkg_dir = sandbox_dir / "utils" / "datasets"
         pkg_dir.mkdir(parents = True, exist_ok = True)
 
-        shutil.copy2(FORMAT_DETECTION, pkg_dir / "format_detection.py")
-        shutil.copy2(MODEL_MAPPINGS, pkg_dir / "model_mappings.py")
-        shutil.copy2(VLM_PROCESSING, pkg_dir / "vlm_processing.py")
+        for src in DATASETS_DIR.glob("*.py"):
+            shutil.copy2(src, pkg_dir / src.name)
 
         dc_source = DATA_COLLATORS.read_text(encoding = "utf-8")
         (pkg_dir / "data_collators.py").write_text(
@@ -256,10 +245,9 @@ class TestBeforeAfterImportChain:
         """)
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode != 0, "BEFORE full import chain should crash without torch"
-        assert b"ModuleNotFoundError" in result.stderr or b"ImportError" in result.stderr
+        assert b"No module named 'torch'" in result.stderr
 
     def test_after_chat_templates_imports(self, no_torch_venv):
-        """AFTER: PR branch chat_templates.py imports fine without torch."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
@@ -275,13 +263,7 @@ class TestBeforeAfterImportChain:
             it.is_streaming_dataset = lambda *a, **k: False
             sys.modules['iterable'] = it
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            # cells.py is stdlib-only, so the exec sites import the real module
-            # rather than another stub: the suite checks what actually ships.
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
             exec(source)
             print("OK")
         """)
@@ -292,7 +274,6 @@ class TestBeforeAfterImportChain:
         assert b"OK" in result.stdout
 
     def test_after_data_collators_imports(self, no_torch_venv):
-        """AFTER: PR branch data_collators.py imports fine without torch."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
@@ -308,24 +289,14 @@ class TestBeforeAfterImportChain:
         assert b"OK" in result.stdout
 
     def test_after_full_import_chain_imports(self, no_torch_venv, sandbox_dir):
-        """AFTER: full utils/datasets/ package imports fine without torch."""
         _write_loggers_stub(sandbox_dir)
         _write_hardware_stub(sandbox_dir)
 
         pkg_dir = sandbox_dir / "utils" / "datasets"
         pkg_dir.mkdir(parents = True, exist_ok = True)
 
-        for src in [
-            FORMAT_DETECTION,
-            MODEL_MAPPINGS,
-            VLM_PROCESSING,
-            DATA_COLLATORS,
-            CHAT_TEMPLATES,
-            ITERABLE,
-            CELLS,
-        ]:
-            if src.exists():
-                shutil.copy2(src, pkg_dir / src.name)
+        for src in DATASETS_DIR.glob("*.py"):
+            shutil.copy2(src, pkg_dir / src.name)
 
         (pkg_dir / "__init__.py").write_text(
             textwrap.dedent("""\
@@ -335,7 +306,6 @@ class TestBeforeAfterImportChain:
                 from .data_collators import (
                     DataCollatorSpeechSeq2SeqWithPadding,
                     DeepSeekOCRDataCollator,
-                    VLMDataCollator,
                 )
                 from .vlm_processing import generate_smart_vlm_instruction
             """),
@@ -350,7 +320,6 @@ class TestBeforeAfterImportChain:
                 DEFAULT_ALPACA_TEMPLATE,
                 DataCollatorSpeechSeq2SeqWithPadding,
                 DeepSeekOCRDataCollator,
-                VLMDataCollator,
                 generate_smart_vlm_instruction,
             )
             assert 'Instruction' in DEFAULT_ALPACA_TEMPLATE
@@ -364,10 +333,7 @@ class TestBeforeAfterImportChain:
 
 
 class TestDataclassInstantiation:
-    """Dataclass collators instantiate and constants are accessible without torch."""
-
     def test_speech_collator_instantiate(self, no_torch_venv):
-        """DataCollatorSpeechSeq2SeqWithPadding(processor=None) succeeds."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
@@ -396,25 +362,7 @@ class TestDataclassInstantiation:
         result = _run_in_sandbox(no_torch_venv, code)
         assert result.returncode == 0, f"Failed:\n{result.stderr.decode()}"
 
-    def test_vlm_collator_instantiate(self, no_torch_venv):
-        """VLMDataCollator has correct default field values."""
-        code = textwrap.dedent(f"""\
-            import sys, types
-            loggers = types.ModuleType('loggers')
-            loggers.get_logger = lambda n: None
-            sys.modules['loggers'] = loggers
-            exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = VLMDataCollator(processor=None)
-            assert obj.processor is None
-            assert obj.max_length == 2048
-            assert obj.mask_input_tokens is True
-            print("OK")
-        """)
-        result = _run_in_sandbox(no_torch_venv, code)
-        assert result.returncode == 0, f"Failed:\n{result.stderr.decode()}"
-
     def test_alpaca_template_accessible(self, no_torch_venv):
-        """DEFAULT_ALPACA_TEMPLATE constant is accessible and contains 'Instruction'."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
@@ -431,11 +379,8 @@ class TestDataclassInstantiation:
             sys.modules['iterable'] = it
             ns = {{}}
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
+            ns['__package__'] = __package__
             exec(source, ns)
             assert 'Instruction' in ns['DEFAULT_ALPACA_TEMPLATE']
             print("OK")
@@ -445,10 +390,7 @@ class TestDataclassInstantiation:
 
 
 class TestEdgeCasesBrokenTorch:
-    """Behavior with fake or broken torch modules on sys.path."""
-
     def test_fake_broken_torch_module(self, no_torch_venv, sandbox_dir):
-        """Fake torch raising RuntimeError on import: data_collators.py (no top-level torch) still loads."""
         torch_dir = sandbox_dir / "torch"
         torch_dir.mkdir()
         (torch_dir / "__init__.py").write_text(
@@ -470,7 +412,6 @@ class TestEdgeCasesBrokenTorch:
         assert b"OK:" in result.stdout
 
     def test_torch_import_error_hardware_fallback(self, no_torch_venv, sandbox_dir):
-        """Fake torch raising ImportError: detect_hardware() falls back to CPU."""
         torch_dir = sandbox_dir / "torch"
         torch_dir.mkdir()
         (torch_dir / "__init__.py").write_text(
@@ -497,7 +438,6 @@ class TestEdgeCasesBrokenTorch:
         assert b"OK: detect_hardware returned CPU" in result.stdout
 
     def test_fake_torch_no_cuda(self, no_torch_venv, sandbox_dir):
-        """Fake torch imports OK but cuda.is_available() is False: detect_hardware() falls back to CPU."""
         torch_dir = sandbox_dir / "torch"
         torch_dir.mkdir()
         (torch_dir / "__init__.py").write_text(
@@ -530,7 +470,6 @@ class TestEdgeCasesBrokenTorch:
         assert b"OK:" in result.stdout
 
     def test_lazy_torch_fails_at_call_time_not_import_time(self, no_torch_venv, sandbox_dir):
-        """apply_chat_template_to_dataset imports without torch; the lazy import fails at call time, not import time."""
         _write_loggers_stub(sandbox_dir)
 
         code = textwrap.dedent(f"""\
@@ -548,11 +487,8 @@ class TestEdgeCasesBrokenTorch:
 
             ns = {{}}
             source = open({str(CHAT_TEMPLATES)!r}, encoding = "utf-8").read()
-            source = source.replace('from .format_detection import', 'from format_detection import')
-            source = source.replace('from .model_mappings import', 'from model_mappings import')
-            source = source.replace('from .iterable import', 'from iterable import')
-            sys.path.insert(0, {str(CHAT_TEMPLATES.parent)!r})
-            source = source.replace('from .cells import', 'from cells import')
+            exec({_AS_PACKAGE!r})
+            ns['__package__'] = __package__
             exec(source, ns)
 
             # Import succeeds -- this is the fix
@@ -581,10 +517,7 @@ class TestEdgeCasesBrokenTorch:
 
 
 class TestHardwareDetectionNoTorch:
-    """Hardware module works without torch, falling back to CPU."""
-
     def test_detect_hardware_no_torch(self, no_torch_venv, sandbox_dir):
-        """detect_hardware() returns CPU when torch is not installed."""
         _write_loggers_stub(sandbox_dir)
         _write_structlog_stub(sandbox_dir)
 
@@ -604,7 +537,6 @@ class TestHardwareDetectionNoTorch:
         assert b"OK:" in result.stdout
 
     def test_get_package_versions_no_torch(self, no_torch_venv, sandbox_dir):
-        """get_package_versions() returns torch=None, cuda=None without torch."""
         _write_loggers_stub(sandbox_dir)
         _write_structlog_stub(sandbox_dir)
 
@@ -624,7 +556,6 @@ class TestHardwareDetectionNoTorch:
         assert b"OK:" in result.stdout
 
     def test_hardware_module_import_no_torch(self, no_torch_venv, sandbox_dir):
-        """Hardware module imports and detect_hardware is callable without torch."""
         _write_loggers_stub(sandbox_dir)
         _write_structlog_stub(sandbox_dir)
         _write_hardware_stub(sandbox_dir)
@@ -651,15 +582,12 @@ class TestHardwareDetectionNoTorch:
 
 
 class TestInstallShLogic:
-    """install.sh flag parsing, platform detection, and guard logic."""
-
     @pytest.fixture(autouse = True)
     def _check_install_sh(self):
         if not INSTALL_SH.is_file():
             pytest.skip("install.sh not found")
 
     def test_python_flag_parsing(self):
-        """--python flag correctly sets _USER_PYTHON."""
         script = textwrap.dedent("""\
             _USER_PYTHON=""
             _next_is_python=false
@@ -698,7 +626,6 @@ class TestInstallShLogic:
         assert r.stdout.strip() == b""
 
     def test_python_flag_missing_arg_errors(self):
-        """--python without a version argument triggers an error."""
         script = textwrap.dedent("""\
             set -e
             _USER_PYTHON=""
@@ -728,7 +655,6 @@ class TestInstallShLogic:
         assert b"ERROR" in r.stderr
 
     def test_python_version_resolution(self):
-        """The Python version defaults to 3.12 on Intel Mac and 3.13 elsewhere; --python overrides both."""
         script = textwrap.dedent("""\
             MAC_INTEL="$1"
             _USER_PYTHON="$2"
@@ -764,7 +690,6 @@ class TestInstallShLogic:
         assert r.stdout.strip() == b"3.11"
 
     def test_mac_intel_detection_snippet(self):
-        """Architecture detection sets MAC_INTEL correctly for different platforms."""
         script = textwrap.dedent("""\
             OS="$1"
             _ARCH="$2"
@@ -792,7 +717,6 @@ class TestInstallShLogic:
             )
 
     def test_stale_venv_guard_respects_override(self):
-        """When _USER_PYTHON is set, the stale venv recreation guard is skipped."""
         script = textwrap.dedent("""\
             MAC_INTEL=true
             _USER_PYTHON="$1"
@@ -820,15 +744,12 @@ class TestInstallShLogic:
 
 
 class TestInstallPythonStackFiltering:
-    """NO_TORCH filtering logic in install_python_stack.py."""
-
     @pytest.fixture(autouse = True)
     def _check_install_py(self):
         if not INSTALL_PY.is_file():
             pytest.skip("install_python_stack.py not found")
 
     def test_filter_requirements_removes_torch_deps(self):
-        """_filter_requirements removes all NO_TORCH_SKIP_PACKAGES from a real extras file."""
         import install_python_stack as ips
 
         extras = STUDIO_DIR / "backend" / "requirements" / "extras.txt"
@@ -848,7 +769,6 @@ class TestInstallPythonStackFiltering:
             ), f"{pkg} should be removed from extras.txt"
 
     def test_filter_requirements_preserves_non_torch(self):
-        """Non-torch packages survive NO_TORCH filtering."""
         import install_python_stack as ips
 
         extras = STUDIO_DIR / "backend" / "requirements" / "extras.txt"
@@ -859,14 +779,13 @@ class TestInstallPythonStackFiltering:
         filtered_text = result_path.read_text(encoding = "utf-8").lower()
         result_path.unlink()
 
-        must_survive = ["scikit-learn", "loguru", "tiktoken", "einops"]
+        must_survive = ["loguru", "tiktoken", "einops"]
         original_text = extras.read_text(encoding = "utf-8").lower()
         for pkg in must_survive:
             if pkg in original_text:
                 assert pkg in filtered_text, f"{pkg} should survive NO_TORCH filtering"
 
     def test_infer_no_torch_env_var_overrides_platform(self):
-        """UNSLOTH_NO_TORCH=true on Linux -> True; =false on Intel Mac -> False."""
         import install_python_stack as ips
 
         with (
@@ -891,7 +810,6 @@ class TestInstallPythonStackFiltering:
             assert ips._infer_no_torch() is True
 
     def test_no_torch_skips_overrides_and_triton(self):
-        """When NO_TORCH=True, overrides.txt and triton are skipped (source guard check)."""
         import install_python_stack as ips
 
         source = Path(ips.__file__).read_text(encoding = "utf-8")
@@ -904,7 +822,6 @@ class TestInstallPythonStackFiltering:
 
 
 def _studio_venv_python() -> Path | None:
-    """Return the studio venv Python path, or None if not found."""
     py = _venv_python(STUDIO_VENV)
     if py.exists():
         return py
@@ -912,7 +829,6 @@ def _studio_venv_python() -> Path | None:
 
 
 def _server_port() -> int:
-    """Find an available port for the test server."""
     import socket
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("", 0))
@@ -956,8 +872,6 @@ _HIDE_TORCH_SITECUSTOMIZE = textwrap.dedent(
 
 @server
 class TestLiveServerStartup:
-    """Live server startup against the existing Unsloth venv with torch made unimportable (pytest -m server)."""
-
     @pytest.fixture(autouse = True)
     def _check_studio_venv(self):
         py = _studio_venv_python()
@@ -966,7 +880,6 @@ class TestLiveServerStartup:
 
     @pytest.fixture(scope = "class")
     def server_process(self, tmp_path_factory):
-        """Start the studio backend server without torch, yield (proc, port), then stop."""
         py = _studio_venv_python()
         if py is None:
             pytest.skip("Unsloth venv not found")
@@ -1034,7 +947,6 @@ class TestLiveServerStartup:
             proc.wait(timeout = 5)
 
     def test_server_starts_without_torch(self, server_process):
-        """Server responds to /api/health with chat_only: true."""
         import json
         import urllib.request
 
@@ -1045,7 +957,6 @@ class TestLiveServerStartup:
         assert data["chat_only"] is True
 
     def test_all_routes_registered(self, server_process):
-        """OpenAPI spec shows >= 20 paths (server started fully)."""
         import json
         import urllib.request
 
@@ -1057,7 +968,6 @@ class TestLiveServerStartup:
         ), f"Expected >= 20 routes, got {len(spec.get('paths', {}))}"
 
     def test_hardware_endpoint_no_torch(self, server_process):
-        """GET /api/system/hardware returns torch=null, gpu_name=null."""
         import json
         import urllib.request
 
@@ -1072,7 +982,6 @@ class TestLiveServerStartup:
         assert versions.get("cuda") is None
 
     def test_server_survives_multiple_requests(self, server_process):
-        """Hit 5 different endpoints. Server PID should still be alive after."""
         import urllib.request
         import urllib.error
 

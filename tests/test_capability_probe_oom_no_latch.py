@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A capability probe that runs out of memory (a nearly full card at the first forward) records no verdict: the
-call takes the safe path and the next call probes again, instead of latching "unsupported" for the process."""
+"""A probe that runs out of memory must not latch "unsupported" for the process."""
 
 import sys
 import types
@@ -63,7 +62,7 @@ def test_rowwise_gemm_probe_gives_no_verdict_on_oom():
 def test_rowwise_backend_reprobes_after_oom(monkeypatch, fresh_fp8_caches):
     calls = []
     monkeypatch.setattr(torch, "_scaled_mm", _scaled_mm_failing_first(calls))
-    # First probe out of memory: dequant for this call only, not the slower tensorwise route and nothing cached.
+    # An OOM probe gives dequant for this call only, not tensorwise, and caches nothing.
     assert F8._probe_fp8_rowwise_backend(CPU) == "dequant"
     assert calls == [torch.bfloat16]
     assert F8._probe_fp8_rowwise_backend(CPU) == "scaled_mm"

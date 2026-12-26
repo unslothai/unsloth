@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two simultaneous runs must not both take one output directory; the lock needs one fixed name."""
-
 from __future__ import annotations
 
 import multiprocessing as mp
@@ -14,13 +12,11 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 
-# Sized by measurement: spawn collides less than fork, and 40 trials reliably catch the defect.
-# spawn, not fork: pytest has threads running and forking them can deadlock.
+# Use spawn: forking a threaded pytest can deadlock.
 TRIALS = 40
 
 
 def _contend(repo_root: str, outdir: str, index: int, start, hold, q) -> None:
-    """Take the directory, report, and keep holding until every contender has tried."""
     sys.path.insert(0, repo_root)
     from tests.studio.studiobench.runtime.types import Recorder, new_session_id
 
@@ -34,7 +30,7 @@ def _contend(repo_root: str, outdir: str, index: int, start, hold, q) -> None:
     except Exception as exc:  # noqa: BLE001 - reported rather than lost
         q.put((False, f"UNEXPECTED {type(exc).__name__}: {exc}"))
     finally:
-        # Nobody releases until all have attempted, so an admission is genuine overlap.
+        # Hold until all have attempted, so an admission is real overlap.
         try:
             hold.wait(timeout = 60)
         except Exception:  # noqa: BLE001
@@ -87,7 +83,6 @@ def _admissions(
 
 
 def test_two_simultaneous_runs_cannot_both_take_one_output_directory(tmp_path):
-    """Exactly one of two simultaneous runs may take an output directory; the racy guard let both in."""
     counts = _admissions(tmp_path, 2)
     assert set(counts) == {1}, (
         f"admitted-per-trial counts were {counts}; every trial must admit exactly one. Two runs "
@@ -98,13 +93,11 @@ def test_two_simultaneous_runs_cannot_both_take_one_output_directory(tmp_path):
 
 
 def test_four_simultaneous_runs_admit_exactly_one(tmp_path):
-    """More contenders widen the window, so this is the same property under a harder push."""
     counts = _admissions(tmp_path, 4)
     assert set(counts) == {1}, f"admitted-per-trial counts were {counts}"
 
 
 def test_the_refusal_names_the_run_that_holds_the_directory(tmp_path):
-    """A refusal that does not say who holds it sends the reader looking for a phantom."""
     got = _trial(tmp_path, 2, 0)
     refused = [why for ok, why in got if not ok]
     assert len(refused) == 1
@@ -112,7 +105,6 @@ def test_the_refusal_names_the_run_that_holds_the_directory(tmp_path):
 
 
 def test_the_directory_is_free_again_once_the_holder_exits(tmp_path):
-    """The refusal must not outlive the run that caused it, or one race locks the dir forever."""
     got = _trial(tmp_path, 2, 0)
     assert sum(1 for ok, _ in got if ok) == 1
     sys.path.insert(0, str(REPO_ROOT))
@@ -123,7 +115,6 @@ def test_the_directory_is_free_again_once_the_holder_exits(tmp_path):
 
 
 def test_a_crashed_run_does_not_let_two_launchers_in_at_once(tmp_path):
-    """A stale marker reclaimed by unlinking raced; a kernel-released lock leaves nothing to reclaim."""
     counts = _admissions(tmp_path, 2, stale = True)
     assert set(counts) == {1}, (
         f"admitted-per-trial counts were {counts} against a crashed run's marker. Two launchers "
@@ -137,7 +128,6 @@ def test_four_launchers_against_a_crashed_run_still_admit_one(tmp_path):
 
 
 def test_a_crashed_run_does_not_lock_the_directory_forever(tmp_path):
-    """The other direction: the refusal must not outlive the process that earned it."""
     out = tmp_path / "solo"
     out.mkdir()
     (out / ".running.lock").write_text(f"{_dead_pid()} crashedsession\n", encoding = "utf-8")
@@ -148,15 +138,12 @@ def test_a_crashed_run_does_not_lock_the_directory_forever(tmp_path):
     rec.close()
 
 
-# The marker is never unlinked, so a reused directory holds the previous run's line; not a holder.
-
-
 def _stalled_holder(
     marker: Path,
     write_after_s: float,
     session: str = "realsession",
 ):
-    """Lock first, then write the marker: writing first lets a loser publish as holder."""
+    """Lock before writing: writing first lets a loser publish as holder."""
     code = (
         "import os,fcntl,time,sys\n"
         "fd=os.open(sys.argv[1],os.O_CREAT|os.O_RDWR,0o644)\n"
@@ -187,7 +174,7 @@ def _refusal(out: Path) -> str:
 
 
 def test_a_clean_close_leaves_no_identity_behind(tmp_path):
-    """close() blanks the marker record but keeps the file; unlinking it reopens the reclaim race."""
+    """close() blanks the marker; unlinking it reopens the reclaim race."""
     sys.path.insert(0, str(REPO_ROOT))
     from tests.studio.studiobench.runtime.types import Recorder
 
@@ -202,7 +189,6 @@ def test_a_clean_close_leaves_no_identity_behind(tmp_path):
 
 
 def test_a_retained_record_is_not_named_as_the_current_holder(tmp_path):
-    """A record left by a dead run must not be named as the current holder of the directory."""
     out = tmp_path / "out0"
     out.mkdir()
     marker = out / ".running.lock"
@@ -221,7 +207,6 @@ def test_a_retained_record_is_not_named_as_the_current_holder(tmp_path):
 
 
 def test_the_refusal_stays_generic_when_no_live_holder_can_be_named(tmp_path):
-    """When no live holder can be named within the bound, the refusal stays generic rather than wrong."""
     out = tmp_path / "out0"
     out.mkdir()
     marker = out / ".running.lock"

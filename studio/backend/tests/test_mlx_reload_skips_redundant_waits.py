@@ -25,6 +25,7 @@ def _settle_calls(
     device,
     expected = None,
     settled = True,
+    **load,
 ):
     calls = []
     monkeypatch.setattr(orchestrator, "get_device", lambda: SimpleNamespace(value = device))
@@ -55,8 +56,18 @@ def _settle_calls(
             SimpleNamespace(identifier = "org/m", gguf_variant = None),
             on_prior_worker_released = released,
             post_handoff_expected_free_gb = expected,
+            **load,
         )
     return calls
+
+
+@pytest.mark.parametrize("retuned, left, saved", [(1, None, 0), (0, None, 1), (0, "new", 0)])
+def test_the_prior_cache_is_saved_only_before_a_teardown(monkeypatch, retuned, left, saved):
+    saves = []
+    retune = lambda self, *_: setattr(self, "_worker_load_settings", left) or retuned
+    monkeypatch.setattr(orchestrator.InferenceOrchestrator, "_retune_in_place", retune)
+    _settle_calls(monkeypatch, "mlx", before_prior_teardown = lambda _: saves.append(1))
+    assert len(saves) == saved
 
 
 @pytest.mark.parametrize(

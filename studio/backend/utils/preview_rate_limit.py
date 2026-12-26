@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-IP sliding-window rate limit for the public /p preview chat; in-process, single-worker only."""
+"""Per-IP limit for the /p preview chat; in-process, so single-worker only."""
 
 from __future__ import annotations
 
@@ -9,10 +9,8 @@ import threading
 import time
 from collections import deque
 
-# Window / ceiling for preview chat-completions per client IP.
 _WINDOW_SECONDS = 60.0
 _MAX_REQUESTS = 20
-# Bound memory on a public surface (many distinct IPs).
 _MAX_BUCKETS = 4096
 
 _buckets: dict[str, deque] = {}
@@ -25,7 +23,6 @@ def _prune(bucket: deque, now: float) -> None:
 
 
 def _evict_aged(now: float) -> None:
-    """Drops only aged-out buckets; evicting an active one lets a flood of keys reset limits."""
     for key in list(_buckets.keys()):
         _prune(_buckets[key], now)
         if not _buckets[key]:
@@ -33,7 +30,6 @@ def _evict_aged(now: float) -> None:
 
 
 def check_rate_limit(key: str) -> int:
-    """Record a hit for ``key``; return seconds-to-wait if over the limit, else 0."""
     now = time.monotonic()
     with _lock:
         bucket = _buckets.get(key)
@@ -41,7 +37,7 @@ def check_rate_limit(key: str) -> int:
             if len(_buckets) >= _MAX_BUCKETS:
                 _evict_aged(now)
             if len(_buckets) >= _MAX_BUCKETS:
-                # Table full of live clients: fail closed rather than evict (an eviction resets the limit).
+                # Fail closed: evicting a live client resets its limit.
                 return max(1, int(_WINDOW_SECONDS))
             bucket = _buckets[key] = deque()
         _prune(bucket, now)
@@ -52,6 +48,5 @@ def check_rate_limit(key: str) -> int:
 
 
 def reset() -> None:
-    """Clear all buckets (test isolation)."""
     with _lock:
         _buckets.clear()

@@ -25,6 +25,8 @@ on:
       - 'studio/backend/tests/test_launch_plan_guard.py'
       - 'studio/backend/tests/fixtures/launch_plan/**'
       - '.github/workflows/studio-launch-plan-guard.yml'
+  schedule:
+    - cron: '41 8 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -38,6 +40,7 @@ permissions:
 jobs:
   launch-plan:
     name: launch plan matrix
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -61,3 +64,38 @@ jobs:
       - name: Launch plan guard
         working-directory: studio/backend
         run: python -m pytest tests/test_launch_plan_guard.py -v --tb=short -p no:cacheprovider
+
+  # Red: the newest release starts models differently from golden.txt. Renew both with make_release.py and _launch_plan_harness.py --regen.
+  newest-release:
+    name: launch plans with the newest llama.cpp release
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Studio backend dependencies (CPU only)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r studio/backend/requirements/studio.txt
+          python -m pip install psutil pyyaml jinja2 requests 'numpy<3' 'pytest<9.2' pytest-timeout
+          # Same CPU torch range as Backend CI.
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.15'
+
+      - name: Read the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python studio/backend/tests/fixtures/launch_plan/make_release.py
+          git diff --stat -- studio/backend/tests/fixtures/launch_plan/release.json
+
+      - name: Golden launch table
+        working-directory: studio/backend
+        run: python -m pytest tests/test_launch_plan_guard.py -k golden_launch_table -v --tb=short -p no:cacheprovider

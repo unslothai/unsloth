@@ -27,8 +27,6 @@ _MINUTE_MS = 60_000
 
 
 class _Capture:
-    """Fake structlog logger; the sweeper only ever warns."""
-
     def __init__(self):
         self.events = []
 
@@ -49,8 +47,6 @@ class _Capture:
 
 
 class _Clock:
-    """Fake wall clock for the lease, which is stamped in milliseconds."""
-
     def __init__(self, start = 1_700_000_000_000):
         self.now = int(start)
 
@@ -129,7 +125,6 @@ def _stream(
 
 
 def _write_partial_text(message_id, text):
-    """Stand in for the client checkpoint that persists partial assistant output."""
     conn = runs_db._connect()
     try:
         conn.execute(
@@ -176,7 +171,7 @@ def test_lease_timestamp_never_moves_backwards(clock):
     _stream("run-1", token, count = 1)
     ahead, _tokens = runs_db.get_progress("run-1")
 
-    # Backwards clock (NTP step, suspend) must not regress the lease or a live run is swept.
+    # A backwards clock must not regress the lease, or a live run is swept.
     clock.advance_ms(-9 * _MINUTE_MS)
     _stream("run-1", token, count = 1)
     assert runs_db.get_progress("run-1") == (ahead, 2)
@@ -207,7 +202,6 @@ async def test_sweep_reaps_a_run_that_stopped_producing(clock, capture):
     message = studio_db.get_chat_message("thread-1", "assistant-run-1")
     assert message["metadata"]["generationStatus"] == "failed"
     assert message["metadata"]["incomplete"] == {"reason": "interrupted"}
-    # Partial output survives the reap, which exists to release the UI, not discard output.
     assert message["content"] == [{"type": "text", "text": "partial answer"}]
     assert [event["type"] for event in runs_db.list_events("run-1")].count("chunk") == 2
     assert capture.names() == ["chat_generation_run_lease_expired"]
@@ -216,7 +210,6 @@ async def test_sweep_reaps_a_run_that_stopped_producing(clock, capture):
 
 @pytest.mark.asyncio
 async def test_sweep_spares_a_slow_but_progressing_run(clock):
-    """5-6 tok/s on a spilled model is normal; it must never be reaped."""
     token = _running_run()
     sweeper = _sweeper(timeout_s = 600.0)
     for _tick in range(30):
@@ -303,7 +296,7 @@ def test_lease_settings_come_from_the_environment(monkeypatch):
 
 @pytest.mark.parametrize("raw", ["inf", "-inf", "nan", "Infinity", "NaN"])
 def test_a_non_finite_timeout_falls_back_to_the_default(monkeypatch, raw):
-    """Non-finite timeouts must fall back to default: inf breaks the sweep, nan disables it quietly."""
+    """An inf timeout breaks the sweep and nan quietly disables it."""
     monkeypatch.setenv("UNSLOTH_STUDIO_CHAT_RUN_LEASE_TIMEOUT_S", raw)
     sweeper = ChatGenerationLeaseSweeper(SimpleNamespace(state = SimpleNamespace()))
     assert sweeper._timeout == runs_mod._LEASE_TIMEOUT_SECONDS
@@ -312,7 +305,7 @@ def test_a_non_finite_timeout_falls_back_to_the_default(monkeypatch, raw):
 
 @pytest.mark.asyncio
 async def test_an_infinite_timeout_still_reaps_a_stuck_run(monkeypatch, clock):
-    """The end state the parser protects: int(inf * 1000) would raise on every sweep."""
+    """int(inf * 1000) would raise on every sweep."""
     _running_run()
     clock.advance_ms(600 * _MINUTE_MS)
     monkeypatch.setenv("UNSLOTH_STUDIO_CHAT_RUN_LEASE_TIMEOUT_S", "inf")
@@ -333,7 +326,7 @@ async def test_a_nan_timeout_does_not_silently_disable_reaping(monkeypatch, cloc
 
 @pytest.mark.parametrize("raw", ["1e308", "1e306", "1.5e308"])
 def test_an_oversized_but_finite_timeout_is_clamped(monkeypatch, raw):
-    """Finite is not the same as usable: the multiply to milliseconds overflows first."""
+    """A finite timeout can still overflow in the multiply to milliseconds."""
     monkeypatch.setenv("UNSLOTH_STUDIO_CHAT_RUN_LEASE_TIMEOUT_S", raw)
     sweeper = ChatGenerationLeaseSweeper(SimpleNamespace(state = SimpleNamespace()))
     assert sweeper._timeout == runs_mod._MAX_ENV_SECONDS
@@ -342,7 +335,6 @@ def test_an_oversized_but_finite_timeout_is_clamped(monkeypatch, raw):
 
 @pytest.mark.asyncio
 async def test_an_oversized_timeout_leaves_a_fresh_run_alone_without_raising(monkeypatch, clock):
-    """The end state: the sweep completes instead of raising OverflowError every pass."""
     _running_run()
     monkeypatch.setenv("UNSLOTH_STUDIO_CHAT_RUN_LEASE_TIMEOUT_S", "1e308")
     sweeper = ChatGenerationLeaseSweeper(SimpleNamespace(state = SimpleNamespace()))
@@ -351,14 +343,13 @@ async def test_an_oversized_timeout_leaves_a_fresh_run_alone_without_raising(mon
 
 
 def test_a_non_finite_interval_falls_back_to_the_default(monkeypatch):
-    """An inf interval would park the sweep loop until shutdown; nan sleeps forever too."""
+    """An inf interval would park the sweep loop until shutdown."""
     monkeypatch.setenv("UNSLOTH_STUDIO_CHAT_RUN_LEASE_SWEEP_INTERVAL_S", "inf")
     sweeper = ChatGenerationLeaseSweeper(SimpleNamespace(state = SimpleNamespace()))
     assert sweeper._interval == runs_mod._LEASE_SWEEP_INTERVAL_SECONDS
 
 
 def test_boot_reconcile_still_settles_a_freshly_progressing_run(clock):
-    """Unbounded at boot on purpose: every active row is orphaned by the restart."""
     token = _running_run()
     _stream("run-1", token, count = 5)
     assert runs_db.reconcile_orphaned_runs() == 1
@@ -388,7 +379,6 @@ async def test_sweeper_runs_on_its_interval_and_stops_promptly(clock):
 
 @pytest.mark.asyncio
 async def test_stop_returns_when_a_sweep_will_not_finish(capture, monkeypatch):
-    """Same contract as ChatGenerationSupervisor.stop(): bounded, then named."""
     monkeypatch.setattr(runs_mod, "_SHUTDOWN_GRACE_SECONDS", 0.05)
     monkeypatch.setattr(runs_mod, "_SHUTDOWN_CANCEL_SECONDS", 0.05)
     sweeper = _sweeper(interval_s = 1.0, timeout_s = 600.0)
@@ -462,7 +452,7 @@ asyncio.run(main())
 
 
 def test_an_abandoned_sweep_cannot_hold_the_process_open():
-    """Assert process exit, not stop() returning: a parked sweep thread keeps the interpreter alive."""
+    """A parked sweep thread keeps the interpreter alive, so assert process exit."""
     import subprocess
 
     program = _ABANDONED_SWEEP_PROGRAM.format(backend = str(Path(__file__).resolve().parent.parent))
@@ -479,8 +469,7 @@ def test_an_abandoned_sweep_cannot_hold_the_process_open():
 
 @pytest.mark.asyncio
 async def test_stopping_the_sweeper_does_not_spend_the_desktop_exit_budget(monkeypatch):
-    """Desktop force-kills after five seconds, so the sweeper's own budget must be small; letting a
-    parked sweep finish buys nothing since the boot reconcile settles every active run anyway."""
+    """Desktop force-kills after five seconds, so the sweeper's stop budget must be small."""
     import time as _time
 
     parked = threading.Event()

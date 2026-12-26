@@ -1,29 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Records what of this repository each pytest file runs and reads, in every process it starts.
-
-distributed-cpu-ci.yml and core-repo-tests-ci.yml copy this module into site-packages with a .pth that calls start(), so ranks, their zygote
-and other child processes record too, whatever environment they get; ``-p ran_record`` tells it which test file runs.
-Every function reports once per test file (sys.monitoring), so a run takes as long as without it.
-``python -S ran_record.py pack DIR LEG PART OUT.json.gz`` makes one record per test file of the raw files, which
-.github/scripts/distributed_ci_plan.py reads."""
+"""CI's .pth calls start() everywhere; -p ran_record names the test file."""
 
 from __future__ import annotations
 
 import os
 import sys
 
-OUT = None  # the folder of the raw files, once start() ran
-ROOT = None  # the checkout, with a final /
+OUT = None
+ROOT = None
 TOOL = 3
-_out = None  # (pid, fd)
-_key = None  # the test file the last written line belongs to
+_out = None
+_key = None
 _collecting = None
 _parent = None
-_outer = None  # a pytest run started by a test: that test's file
-_import = None  # the functions that ran, while `import unsloth` runs
-_imported = None  # the file that lists what the import ran
+_outer = None  # for a test's own pytest run: that test's file
+_import = None  # run by import unsloth
+_imported = None
 _paths = {}
 _noted = set()
 _busy = False
@@ -32,7 +26,7 @@ _TRACER = "InstructionTranslatorBase.__init__"
 
 
 def _who() -> str:
-    """The test file this process works for; "-" (every test file) when nothing tells."""
+    """ "-" means every test file."""
     if _outer:
         return _outer
     # Not os.environ[...]: rank_zygote.py records those reads.
@@ -43,7 +37,6 @@ def _who() -> str:
 
 
 def _parents_test():
-    """For a child started without PYTEST_CURRENT_TEST: what the pytest process above it is running."""
     global _parent
     if _parent is None:
         _parent, pid = "", os.getppid()
@@ -65,14 +58,12 @@ def _write(text: str) -> None:
     if _out is None or _out[0] != os.getpid():
         path = os.path.join(OUT, f"{os.getpid()}-{os.urandom(3).hex()}.tsv")
         _out = (os.getpid(), os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644))
-    os.write(_out[1], text.encode("utf-8", "replace"))  # at once: a killed rank keeps what it wrote
+    os.write(_out[1], text.encode("utf-8", "replace"))  # a killed rank keeps what it wrote
 
 
 def _rel(path: str):
-    """The path inside the checkout, or None."""
     found = _paths.get(path, 0)
     if found == 0:
-        # A test that loads a module by path names it tests/../unsloth/x.py.
         whole = path if path.startswith("<") else os.path.abspath(path)
         found = whole[len(ROOT) :] if whole.startswith(ROOT) else None
         if found is not None and (found.startswith(_SKIP) or "__pycache__" in found):
@@ -90,7 +81,6 @@ def _switch() -> None:
 
 
 def _loading() -> str:
-    """The module of unsloth/ whose top level is running up the stack, or ''."""
     frame = sys._getframe(2)
     while frame is not None:
         code = frame.f_code
@@ -115,7 +105,7 @@ def _on_start(code, offset):
         return None if traced else M.DISABLE
     try:
         if _import is not None and "unsloth" not in sys.modules:
-            _import_ended()  # it raised, so it never returned
+            _import_ended()
         name = code.co_qualname
         if name == "<module>":
             if rel == "unsloth/__init__.py" and _import is None:
@@ -143,7 +133,7 @@ def _on_end(code, *_):
 
 
 def _import_ended() -> None:
-    """Keeps what `import unsloth` ran, once per distinct set, then reports every function afresh."""
+    """Keeps what import unsloth ran."""
     global _import, _imported
     if _import is None:
         return
@@ -201,7 +191,6 @@ _PLUMBING = (
 
 
 def _reader() -> bool:
-    """Whether the code that opens a file is code under test, not an import, a traceback or pytest itself."""
     frame = sys._getframe(2)
     while frame is not None:
         name = frame.f_code.co_filename
@@ -248,14 +237,11 @@ def _on_audit(event, args):
         _busy = False
 
 
-# They only describe the machine, and imports start them before any test.
 _SYSTEM = ("uname", "ldconfig")
-# They read what their arguments name and nothing else.
 _COMPILERS = ("g++", "gcc", "c++", "cc", "clang", "ptxas", "openssl", "readelf")
 
 
 def _on_program(executable, args, cwd) -> None:
-    """A program other than Python that starts in the checkout or is given a path of it: what it reads is unknown."""
     words = [args] if isinstance(args, (str, bytes)) else list(args or ())
     words = [os.fsdecode(w) if isinstance(w, (str, bytes, os.PathLike)) else str(w) for w in words]
     program = os.path.basename((words or [os.fsdecode(executable or "")])[0].split(" ")[0])
@@ -273,7 +259,6 @@ def _on_program(executable, args, cwd) -> None:
 
 
 def _watch_getsource() -> None:
-    """inspect.getsource of one function: that function, not the whole file it is in."""
     import inspect
 
     real = inspect.findsource
@@ -304,7 +289,6 @@ def _watch_getsource() -> None:
 
 
 def start(out: str, root: str) -> None:
-    """Called by the .pth in every Python process."""
     global OUT, ROOT, M
     if sys.version_info < (3, 12) or OUT:
         return
@@ -320,9 +304,6 @@ def start(out: str, root: str) -> None:
         sys.addaudithook(_on_audit)
     except Exception as e:  # noqa: BLE001
         _failed(e)
-
-
-# pytest plugin: which test file runs, and whether all of it ran and passed.
 
 
 def pytest_configure(config):
@@ -342,18 +323,18 @@ def pytest_collectstart(collector):
 
 def pytest_collectreport(report):
     if OUT and not _outer and report.skipped and report.nodeid.endswith(".py"):
-        _write(f"C\t{report.nodeid}\n")  # the whole file is skipped here: nothing of it to run
+        _write(f"C\t{report.nodeid}\n")
 
 
 def pytest_collection_modifyitems(items):
-    # Before shard_split.py keeps one part: a file counts as recorded once every part of it is.
+    # Before shard_split.py drops parts: a file is recorded once all its parts are.
     if OUT and not _outer:
         _write(
             "".join(f"C\t{path}\n" for path in sorted({_file_of(item.nodeid) for item in items}))
         )
 
 
-# pytest.hookimpl(tryfirst = True) without importing pytest, which every rank would then pay.
+# tryfirst without importing pytest in every rank.
 pytest_collection_modifyitems.pytest_impl = {"tryfirst": True}
 
 
@@ -380,14 +361,14 @@ def pytest_runtest_logstart(nodeid, location):
         _running = _file_of(nodeid)
         with open(os.path.join(OUT, f"now-{os.getpid()}"), "w", encoding = "utf-8") as f:
             f.write(_running)
-        M.restart_events()  # what the last file ran counts again for this one
+        M.restart_events()
 
 
 _failed_tests = set()
 
 
 def pytest_runtest_logreport(report):
-    # The xdist controller gets every report again; only the process that ran the test writes it.
+    # The xdist controller gets reports again; it must not write them.
     if not OUT or _outer or getattr(report, "node", None) is not None:
         return
     if report.failed:
@@ -399,7 +380,6 @@ def pytest_runtest_logreport(report):
 
 
 def pack(raw: str, leg: str, part: str) -> dict:
-    """The raw files of one pytest run as one record per test file; "-" is what ran before the first test."""
     kinds = {
         "F": "ran",
         "M": "modules",

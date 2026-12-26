@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DCP optimizer save + resume under FSDP2 x TP (4 gloo ranks, dp = 2 x tp = 2): parameters span the dp
-and dp x tp meshes, so a group taken from the first mesh saves half the shards."""
-
 import multiprocessing
 import os
 
@@ -122,7 +119,7 @@ def test_fsdp2_x_tp_sharded_optimizer_save_and_resume():
             for r in range(world)
         ]
     print("FSDP2_TP_DCP", results)
-    assert len(results[0]["meshes"]) == 2, results[0]  # dp-only and dp x tp parameters both present
+    assert len(results[0]["meshes"]) == 2, results[0]
     for r in results:
         assert r["error"] is None, r
         assert r["group_usable"] and r["same_keys"], r

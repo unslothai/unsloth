@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A context Studio picked that still runs out of GPU memory is halved; a typed one is not."""
-
 from __future__ import annotations
 
 import pytest
@@ -66,7 +64,6 @@ def test_a_studio_context_that_does_not_fit_is_halved_and_keeps_the_drafter(tmp_
     assert cmds.loaded is True
     last = cmds[-1]
     assert _ctx(last) <= FITS
-    # Halving only: every relaunch is at most half the one before it.
     sizes = [_ctx(c) for c in cmds]
     assert any(b <= a // 2 for a, b in zip(sizes, sizes[1:]))
     assert draft in last and "--spec-default" not in last
@@ -87,13 +84,11 @@ def test_the_helper_needs_a_context_memory_failure_and_stays_above_the_floor():
     assert lc._halved_ctx_after_oom(["-c", str(lc._CTX_HALVE_FLOOR)], oom, is_oom) is None
     assert lc._halved_ctx_after_oom(["-ngl", "99"], oom, is_oom) is None
     assert lc._halved_ctx_after_oom(["-c", "1048576"], "Segmentation fault", is_oom) is None
-    # A memory error that is not the context (no context-creation line) is left alone.
     assert lc._halved_ctx_after_oom(["-c", "1048576"], TARGET_OOM[0], is_oom) is None
 
 
 def test_the_context_limits_follow_the_launch_that_came_up(tmp_path):
-    """A drafter whose context never fits: the halvings fail, the no-drafter fallback comes up at
-    its own -c, and the advertised limits are that launch's, not the last halving's."""
+    """Advertised limits follow the launch that came up, not the last halving."""
     backend, gguf = h.cuda_backend(tmp_path, memory = [(0, 400_000, 400_000)])
     backend._estimate_mtp_overhead_bytes = lambda n_ctx, **kw: h.GIB
     backend._can_estimate_kv = lambda: True

@@ -29,7 +29,6 @@ from studio_mcp.media import (
 from studio_mcp.outputs import ImageItem, ImageResult
 from studio_mcp.tools import WRITES, integer, number, opt_text, present, route_json
 
-# The route takes 128 MiB of base64 across every image in one request.
 MAX_REQUEST_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 
 
@@ -112,7 +111,6 @@ async def _image_fields(
     workflow: Optional[str] = None,
     upscale: Optional[float] = None,
 ) -> dict[str, Any]:
-    # Before any resolve_image: a gallery_id input calls a route.
     if init_image is None and (workflow == "reference" or reference_images):
         raise ToolError(
             "Reference needs init_image: pass the hero as init_image plus reference_images."

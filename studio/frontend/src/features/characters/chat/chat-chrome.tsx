@@ -22,7 +22,6 @@ import { type ChatAvatarStyle, useCharacterPreferences } from "../preferences-st
 import type { ChatView } from "../types";
 import { useThreadScene } from "./use-thread-scene";
 
-/** The chat's characters beside its title: portraits only, since the title already names them. Toggles their panel. */
 export function CastChip({
   threadId,
   expanded,
@@ -50,7 +49,7 @@ export function CastChip({
           data-testid="cast-chip"
           className="flex h-[var(--studio-chat-control-height,34px)] shrink-0 cursor-pointer items-center rounded-full px-1 transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {/* The portraits are decorative, so the names name the button. */}
+          {/* Portraits are decorative, so the names label the button. */}
           <span className="sr-only">{names}</span>
           <span className="flex -space-x-2" aria-hidden={true}>
             {shown.map((character) => (
@@ -77,7 +76,7 @@ const VIEWS: { value: ChatView; label: TranslationKey; hint: TranslationKey | nu
   { value: "novel", label: "characters.chat.viewNovel", hint: "characters.chat.viewNovelHint", icon: ImageCompositionIcon },
 ];
 
-// The same choice as Settings > Characters > Avatars, so it applies to every character chat.
+// This is the global Settings avatar choice, not per chat.
 const AVATARS: [ChatAvatarStyle, TranslationKey][] = [
   ["portrait", "settings.characters.avatarPortrait"],
   ["square", "settings.characters.avatarSquare"],
@@ -115,7 +114,7 @@ export function ChatViewMenu({ threadId }: { threadId: string | null | undefined
           {t("characters.chat.view")}
         </TooltipContent>
       </Tooltip>
-      {/* Focus would return to the button and reopen its tooltip after every choice. */}
+      {/* Focus returning to the button would reopen its tooltip. */}
       <DropdownMenuContent align="end" className="w-72" onCloseAutoFocus={(event) => event.preventDefault()}>
         <DropdownMenuRadioGroup value={view} onValueChange={(next) => setChatView(threadId, next as ChatView)}>
           {VIEWS.map((option) => (

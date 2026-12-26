@@ -64,11 +64,10 @@ class _V4Args:
 
 
 @dataclasses.dataclass
-class _V5Args:  # transformers 5.2+ dropped warmup_ratio
+class _V5Args:  # v5.2+ args
     warmup_steps: float = 0
 
 
-# (warmup_steps, warmup_ratio) -> expected warmup_steps, and the ratio under whichever key the layout takes
 CASES = [
     (None, 0.1, None, 0.1),
     (10, 0.1, 10, None),
@@ -85,6 +84,7 @@ CASES = [
 def test_audio_warmup(
     trainer, tmp_path, monkeypatch, args_cls, steps, ratio, want_steps, want_ratio
 ):
+    import transformers.training_args  # noqa: F401 - its first load replaces sys.modules["transformers"]
     import transformers
 
     monkeypatch.setattr(transformers, "TrainingArguments", args_cls)

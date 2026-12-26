@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1-Turbo on an R9700: the first load keeps the int8 text encoder resident. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -14,7 +12,7 @@ torch = pytest.importorskip("torch")
 import core.inference.diffusion_layer_split_plan as lsp  # noqa: E402
 import core.inference.diffusion_memory as dm  # noqa: E402
 
-# Logged R9700 load sizes (MiB); the VAE is the companion share outside the encoder (10680 - 9345).
+# MiB from an R9700 load; VAE = companion share outside the encoder (10680 - 9345).
 R9700_LOADED = {
     "transformer": (6949, "dit"),
     "text_encoder": (8917, "text_encoder"),
@@ -43,7 +41,7 @@ def store(tmp_path, monkeypatch):
     mp._cache.update(path = None, mtime = None, data = None)
     monkeypatch.setattr(mp, "current_device_name", lambda: "AMD Radeon AI PRO R9700", raising = False)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda pipe: dict(R9700_LOADED))
-    # Native int8 W8A8 build: int8 codes in buffers, so the packed and torchao checks read it as dense bf16.
+    # Native int8 keeps codes in buffers, so packed and torchao checks read it as dense bf16.
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: False)
     monkeypatch.setattr(dm, "_denoiser_compute_bytes", lambda pipe: None)
     monkeypatch.setattr(dm, "denoiser_quant_label", lambda pipe: "dense:bfloat16")
@@ -166,7 +164,6 @@ def test_the_request_guard_reads_the_seed_from_the_reserve(store):
         fresh.estimates.get("measured_small_host_dense", False),
         fresh.estimates.get("measured_rocm_native_int8", False),
     )
-    # A same-size request needs no extra MiB; 2048^2 is priced from the seed, below the flat estimate.
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == 0
     big = dm.measured_request_extra_mib(pipe, width = 2048, height = 2048)
     assert 0 < big < dm.estimate_image_runtime_mib(width = 2048, height = 2048, family = "qwen-image-2.1")

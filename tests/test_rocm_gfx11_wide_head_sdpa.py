@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Linux ROCm on gfx11 (#25195): newer wheels take heads wider than 256 in fused kernels that compute them wrong, so
-those calls run on math. Other cards, and a torch that refuses such heads itself, keep their stock dispatch.
-Stand-ins for the platform, the wheel, the KFD topology and the card's architecture: no GPU needed."""
+"""Linux ROCm gfx11 (#25195): newer wheels compute fused heads wider than 256 wrong."""
 
 import sys
 import types
@@ -22,8 +20,6 @@ GFX1100, GFX1151, GFX1201, GFX942, GFX1030 = 110000, 110501, 120001, 90402, 1003
 
 
 class _CudaTensor(torch.Tensor):
-    """A CPU tensor that says it sits on a cuda card."""
-
     index = 0
 
     @property
@@ -38,7 +34,6 @@ def _on_card(index = 0, head_dim = 512):
 
 @pytest.fixture
 def linux_rocm(monkeypatch, tmp_path):
-    """host(targets, archs, takes): sysfs nodes, what torch reports per card, whether torch takes head 512."""
     stock = F.scaled_dot_product_attention
     while getattr(stock, FLAG, False) and getattr(stock, "__wrapped__", None) is not None:
         stock = stock.__wrapped__
@@ -85,7 +80,6 @@ def linux_rocm(monkeypatch, tmp_path):
 
 @pytest.fixture
 def sdpa_log(monkeypatch):
-    """Replaces stock SDPA; logs the backends each call may use."""
     seen = []
 
     def stock(q, k, v, *args, **kwargs):
@@ -120,18 +114,18 @@ def test_gfx11_heads_up_to_256_keep_their_kernels(linux_rocm, sdpa_log):
 
 
 def test_a_torch_that_refuses_the_head_is_left_alone(linux_rocm, sdpa_log):
-    """Not even the process-wide flags move, so an overlapping narrow call keeps its kernel as well."""
+    """Not even process-wide flags move, so an overlapping narrow call keeps its kernel."""
     queries = linux_rocm([GFX1151], ["gfx1151"], takes = False)
     fixes.fix_rocm_wide_head_sdpa()
     q = _on_card()
     for _ in range(3):
         F.scaled_dot_product_attention(q, q, q)
     assert len(sdpa_log) == 3 and MATH_ONLY not in sdpa_log
-    assert len(queries) == 1  # asked once per card
+    assert len(queries) == 1
 
 
 def test_a_refusal_seen_while_the_fused_kernels_are_off_is_not_kept(linux_rocm, sdpa_log):
-    """can_use_* also says no when the caller turned a backend off: that says nothing about the head."""
+    """can_use_* also says no when the caller turned a backend off."""
     linux_rocm([GFX1151], ["gfx1151"], takes = False)
     fixes.fix_rocm_wide_head_sdpa()
     q = _on_card()

@@ -274,6 +274,41 @@ def test_a_stop_ends_the_h3_load_before_its_next_part(monkeypatch, h3_runtime, s
     assert backend._state is None
 
 
+@pytest.mark.parametrize("stopped_at", [1, 2])
+@pytest.mark.parametrize("raises", [True, False])
+def test_a_stop_while_room_is_made_lets_go_of_the_h3_pipeline(
+    monkeypatch,
+    h3_runtime,  # noqa: F811
+    stopped_at,
+    raises,
+):
+    """Before the weights and after their upload; also when the step ends early without raising."""
+    from core.inference import video_teardown
+
+    backend = VideoBackend()
+    backend._load_token = 7
+    calls, placed, released = [], [], []
+
+    def _room(*_args, check, **_kwargs):
+        calls.append(len(placed))
+        if len(calls) == stopped_at:
+            backend._load_token = 8
+            if raises:
+                check()
+
+    monkeypatch.setattr(video_mod, "make_room_for_load", _room)
+    monkeypatch.setattr(video_mod, "_h3_free_device_bytes", lambda _device: 1 << 40)
+    monkeypatch.setattr(video_mod, "_h3_dense_denoiser_fits", lambda *_a: True)
+    monkeypatch.setattr(video_mod, "_h3_dense_denoiser_resident_bytes", lambda *_a, **_k: (1, 1))
+    monkeypatch.setattr(video_mod, "_h3_place_whole_set", lambda pipe, *_a: placed.append(pipe))
+    monkeypatch.setattr(video_teardown, "release_pipe_references", released.append)
+    with pytest.raises(video_mod.VideoLoadStopped):
+        _load_h3(backend, device = "cuda")
+    assert calls == [0, 1][:stopped_at]
+    assert len(released) == 1 and (not placed or released == placed)
+    assert backend._state is None
+
+
 def test_the_h3_load_runs_every_part_when_nothing_stops_it(h3_runtime):  # noqa: F811
     backend = VideoBackend()
     backend._load_token = 7

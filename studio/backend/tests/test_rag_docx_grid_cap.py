@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A few bytes of declared Word table grid (gridSpan / gridBefore / gridAfter) must not expand into a giant grid."""
-
 from __future__ import annotations
 
 import pytest
@@ -48,7 +46,7 @@ def test_normal_grid_unchanged(tmp_path):
 
 
 def test_nested_table_rows_keep_their_own_spans():
-    # Each nested row spends its own budget: 21 rows spanning 50 columns must not starve one another.
+    # Each nested row spends its own span budget, so rows must not starve one another.
     pytest.importorskip("docx")
     import docx
     from docx.oxml.ns import qn

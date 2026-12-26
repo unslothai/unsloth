@@ -69,6 +69,31 @@ def test_flat_rows_of_an_moe_layer_take_our_kernel(route):
     assert out.shape == (3, OUT) and (out == 3).all()
 
 
+def test_a_layer_without_lora_takes_the_one_launch_kernel_up_to_its_rows(route, monkeypatch):
+    def one_launch(x, weight, quant_state, A, B, scale, bias):
+        route.append(("one launch", x.shape[0]))
+        return x.new_full((x.shape[0], 1, OUT), 5.0) if x.shape[0] != 7 else None
+
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", one_launch)
+    monkeypatch.setattr(
+        D.K, "_nf4_lora_takes", lambda rows, index, lora = True: not lora and rows <= 8
+    )
+    for rows in (1, 8):
+        out = _call(torch.zeros(rows, 1, IN, dtype = torch.bfloat16), *_module(bias = True))
+        assert out.shape == (rows, 1, OUT) and (out == 5).all()
+    assert _call(torch.zeros(7, 1, IN, dtype = torch.bfloat16), *_module()) is None
+    assert _call(torch.zeros(9, 1, IN, dtype = torch.bfloat16), *_module()) is None
+    assert route == [("one launch", 1), ("one launch", 8), ("one launch", 7)]
+    monkeypatch.setattr(D, "_on_cuda", lambda x: True)
+    with torch.no_grad():
+        mlp = _MLP(_Child("nf4"))
+        assert [D._compiled_forward_steps_aside((mlp, _rows(n)), {}) for n in (1, 8, 9)] == [
+            True,
+            True,
+            False,
+        ]
+
+
 @pytest.mark.parametrize(
     "shape,state",
     [
@@ -134,6 +159,7 @@ def test_output_matches_the_dequantized_weight(rows, bias, monkeypatch):
     x = torch.randn(rows, 1, 512, dtype = dtype, device = "cuda")
     weight = bnb.functional.dequantize_4bit(layer.weight.data, layer.weight.quant_state).float()
     want = x.float() @ weight.t() + (layer.bias.float() if bias else 0)
+    layer.weight.quant_state.dtype = dtype  # as on a loaded model; fresh layers keep float32
     before = D.GENERIC_NF4_DECODE_STATS["own"]
     with torch.inference_mode():
         out = layer(x)
@@ -171,6 +197,7 @@ class _MLP(torch.nn.Module):
 @pytest.fixture
 def aside(route, monkeypatch):
     monkeypatch.setattr(D, "_on_cuda", lambda x: True)
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", None)
     return D._compiled_forward_steps_aside
 
 
@@ -241,6 +268,7 @@ def test_install_gives_unsloth_zoo_the_hook(monkeypatch):
 
     if not hasattr(zoo_utils, "EAGER_FORWARD_HOOK"):
         pytest.skip(reason = "older unsloth_zoo without EAGER_FORWARD_HOOK")
+    monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch_: False)
     monkeypatch.setattr(D.K, "_USE_NF4_KERNELS", True)
     monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda self, x, state: None)
     monkeypatch.setattr(zoo_utils, "EAGER_FORWARD_HOOK", [None])

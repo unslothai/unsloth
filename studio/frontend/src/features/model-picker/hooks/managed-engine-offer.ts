@@ -6,7 +6,7 @@ import { type ManagedEngineId, isManagedEngineId } from "../../../lib/managed-en
 
 export type ManagedEngine = ManagedEngineId;
 
-/** /validate's managed_engine_offer: the Default engine cannot run this quantization (#11728). */
+/** The Default engine cannot run this quantization (#11728). */
 export interface ManagedEngineOffer {
   quantization: string;
   engines: ManagedEngine[];
@@ -73,7 +73,6 @@ export function offeredEngines(
   return (offer?.engines ?? []).filter(isManagedEngineId);
 }
 
-/** Pause a Default-engine load on the offer dialog; resolves the engine to load with, or null. */
 export async function confirmManagedEngineIfNeeded(
   modelName: string,
   offer: ManagedEngineOffer | null | undefined,

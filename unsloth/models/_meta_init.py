@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Build a model on meta without allocating its large tables. Copy of unsloth_zoo.meta_init, for older unsloth_zoo."""
+"""Copy of unsloth_zoo.meta_init, for older unsloth_zoo."""
 
 import contextlib
 
@@ -14,8 +14,6 @@ _META_EMPTY_MIN_BYTES = 256 << 20
 
 
 class _LargeEmptyOnMeta(TorchFunctionMode):
-    """`torch.empty` without a device builds large tensors on meta (this thread only)."""
-
     def __torch_function__(
         self,
         func,
@@ -33,8 +31,7 @@ class _LargeEmptyOnMeta(TorchFunctionMode):
 
 @contextlib.contextmanager
 def init_empty_weights_no_alloc():
-    """accelerate's `init_empty_weights(include_buffers = False)`, which allocates each parameter in RAM first, except
-    that large parameters skip the RAM. Buffers and small tensors stay real."""
+    """accelerate allocates each parameter in RAM first; here large ones skip it."""
     from accelerate import init_empty_weights
     with init_empty_weights(include_buffers = False), _LargeEmptyOnMeta():
         yield

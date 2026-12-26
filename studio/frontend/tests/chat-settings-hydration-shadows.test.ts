@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // speculativeType and gpuMemoryMode hydrate only when no loaded* shadow holds the running value.
-// The store imports a .tsx barrel, so its wiring is pinned against source.
 
 import assert from "node:assert/strict";
 import test from "node:test";

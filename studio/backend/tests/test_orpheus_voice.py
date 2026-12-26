@@ -16,6 +16,8 @@ from core.inference.chat_template_helpers import (
     tts_voice_options,
 )
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 def test_only_orpheus_offers_voices():
     (option,) = tts_voice_options("snac")
@@ -50,7 +52,8 @@ def test_an_unknown_voice_is_a_client_error():
 
 def test_transformers_orpheus_prompt_carries_the_voice(monkeypatch):
     pytest.importorskip("peft")
-    from core.inference.inference import InferenceBackend
+    with stubbed_unsloth():
+        from core.inference.inference import InferenceBackend
 
     backend = InferenceBackend.__new__(InferenceBackend)
     import threading

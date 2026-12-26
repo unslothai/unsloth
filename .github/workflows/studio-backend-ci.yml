@@ -72,6 +72,7 @@ on:
       - 'studio/frontend/src/hooks/use-tauri-update.ts'
       - 'studio/frontend/src/lib/translation-models.ts'
       - 'studio/frontend/tests/fixtures/audio-edit-requests.json'
+      - 'studio/frontend/tests/fixtures/character-prompts.json'
       - 'studio/scripts/unsloth_freeze_report.py'
       - 'studio/src-tauri/src/commands.rs'
       - 'studio/src-tauri/src/desktop_auth.rs'
@@ -116,7 +117,7 @@ on:
   push:
     branches: [main]
     paths:
-      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the lists agree.
+      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the filters match.
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -151,42 +152,37 @@ permissions:
   contents: read
 
 env:
-  # Oldest supported interpreter; checked by scripts/lint_backend_python_floor.py.
-  # 3.10 rather than pyproject's 3.9 because the code already needs 3.10.
+  # 3.10, not pyproject's 3.9, because the code needs it; scripts/lint_backend_python_floor.py checks it.
   PYTHON_FLOOR: '3.10'
 
 jobs:
   pytest:
     name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # Hang backstop, not a performance budget; the per-test --timeout names hangs.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch; shards
-        # differ only in ignores (--ignore=FILE does not filter explicit arguments); rest catches
-        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1800 s backstop;
-        # test_diffusion* split out.
+        # --ignore=FILE does not filter explicit arguments, so shards differ only in their ignores.
         include:
           - python: '3.13'
             scope: full
-            shard: a-g
+            shard: a-d
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!a-g]*.py
+              --ignore-glob=tests/test_[!a-d]*.py
               --ignore-glob=tests/test_diffusion*.py
           - python: '3.13'
             scope: full
-            shard: diffusion+t
-            # fnmatch cannot negate a word: one letter at a time, so test_diffusers* stays in a-g.
+            shard: diffusion+e-g
+            # fnmatch cannot negate a word: one letter at a time, so test_diffusers* stays in a-d.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!dt]*.py
+              --ignore-glob=tests/test_[!de-g]*.py
               --ignore-glob=tests/test_d[!i]*.py
               --ignore-glob=tests/test_di[!f]*.py
               --ignore-glob=tests/test_dif[!f]*.py
@@ -197,26 +193,34 @@ jobs:
               --ignore-glob=tests/test_diffusio[!n]*.py
           - python: '3.13'
             scope: full
-            shard: h-l+r
+            shard: h-k+r
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!h-lr]*.py
+              --ignore-glob=tests/test_[!h-kr]*.py
           - python: '3.13'
             scope: full
-            shard: m-q
+            shard: l+n-q
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!m-q]*.py
+              --ignore-glob=tests/test_[!ln-q]*.py
+          - python: '3.13'
+            scope: full
+            shard: m+u-z
+            selection: >-
+              tests/
+              --ignore-glob=tests/*/*
+              --ignore-glob=tests/*_test.py
+              --ignore-glob=tests/test_[!mu-z]*.py
           - python: '3.13'
             scope: full
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-rt]*.py
+              --ignore-glob=tests/test_[a-ru-z]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
@@ -239,8 +243,7 @@ jobs:
           python-version: '${{ matrix.python }}'
 
       - name: Install bubblewrap, so the sandbox tests run instead of skipping
-        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case; apt overlaps pip
-        # and is collected before the first bwrap-dependent pytest step.
+        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case.
         id: bubblewrap
         background: true
         timeout-minutes: 25
@@ -270,10 +273,7 @@ jobs:
       - name: Install backend test dependencies (CPU only)
         if: steps.plan.outputs.skip != 'true'
         env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
+          # unsafe-best-match picks across both indexes like pip's --extra-index-url (checked by comparing pip freeze).
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
@@ -291,14 +291,12 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without
-          # soundfile and librosa the no-torchcodec decode test silently skips.
+          # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile and librosa.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'
           # Tracks pyproject.toml's cap.
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
-          # peft is needed or importorskips of core/inference silently skip (a stub breaks find_spec).
-          # Install after CPU torch; version from extras-no-deps.txt.
+          # Without peft, importorskips of core/inference silently skip; install it after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
           # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
           "$UV" pip install --system torchao
@@ -323,7 +321,7 @@ jobs:
         #
         # -n 4 verified order-independent (same failure set as serial).
         #
-        # test_streaming_stripper is ignored here and run serially below, for the reason
+        # test_streaming_stripper is ignored here and run serially below.
         # Wall-clock-bound files run isolated; the isolation guard catches new tight bounds.
         #
         # Outer `timeout` catches a wedged xdist controller that per-test --timeout cannot; SIGINT dumps the stuck frame.
@@ -408,7 +406,7 @@ jobs:
           fi
 
       - name: Backend tests that cannot share a worker
-        if: matrix.scope == 'full' && matrix.shard == 'a-g' && !steps.plan.outputs.narrow
+        if: matrix.scope == 'full' && matrix.shard == 'a-d' && !steps.plan.outputs.narrow
         working-directory: studio/backend
         # Relative timing tests run serially in one process.
         run: |
@@ -432,9 +430,7 @@ jobs:
             tests/test_diffusion_int8_cutlass_priced_race.py
 
       - name: Studio Hub tests
-        # studio/backend/hub/tests is a separate root with its own conftest, so no shard selection
-        # above (all rooted at tests/) collects it. Own process: its conftest falls back to stubs
-        # only for packages that cannot be imported, and must not share a session with tests/.
+        # Own process: the hub conftest may install stubs and must not share a session with tests/.
         if: matrix.scope == 'full' && matrix.shard == 'rest' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |
@@ -450,6 +446,5 @@ jobs:
             tests/test_hf_cache_settings.py
 
       - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age

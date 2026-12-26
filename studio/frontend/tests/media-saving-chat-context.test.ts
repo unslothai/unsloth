@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// While a media load POST is pending the backend may save the chat context first, and the toast
-// says so. Every other phase then describes the PREVIOUS model, so only the save is rendered.
+// The backend may save chat context during a media load; other phases describe the previous model.
 
 import assert from "node:assert/strict";
 import test from "node:test";

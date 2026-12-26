@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU-resident native FSDP2 / tensor parallel shards (UNSLOTH_FSDP2_CPU_OFFLOAD, a CPU mesh) step torch's
-fused CPU AdamW: optim = 'adamw_torch' would otherwise take the single-tensor loop (foreach only covers
-accelerator tensors), and the bitsandbytes switch used to drop to it on CPU too."""
+"""optim = 'adamw_torch' on CPU-resident shards would take the single-tensor loop."""
 
 import multiprocessing
 import os
@@ -38,11 +36,9 @@ def test_fsdp2_cpu_shards_switch_adamw_torch_to_fused(monkeypatch):
     args = _args("adamw_torch")
     assert native._swap_bnb_optimizer(args, cpu_shards = True) is True
     assert _name(args) == "adamw_torch_fused"
-    # GPU shards keep the user's choice (torch picks foreach there).
     args = _args("adamw_torch")
     assert native._swap_bnb_optimizer(args, cpu_shards = False) is False
     assert _name(args) == "adamw_torch"
-    # optim_args (FlashAdamW's marker) and the kill switch keep adamw_torch.
     args = _args("adamw_torch", optim_args = "unsloth_flash_adamw=1")
     assert native._swap_bnb_optimizer(args, cpu_shards = True) is False
     assert _name(args) == "adamw_torch"
@@ -53,14 +49,12 @@ def test_fsdp2_cpu_shards_switch_adamw_torch_to_fused(monkeypatch):
 
 
 def test_fsdp2_bnb_switch_keeps_fused_on_cpu_only_hosts(monkeypatch):
-    # No CUDA (CPU mesh): adamw_8bit used to become the single-tensor adamw_torch.
     monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
     native = _load_native()
     monkeypatch.setattr(native.torch.cuda, "is_available", lambda: False)
     args = _args("adamw_8bit")
     assert native._swap_bnb_optimizer(args, cpu_shards = True) is True
     assert _name(args) == "adamw_torch_fused"
-    # A non-CUDA accelerator mesh (shards not on the CPU) keeps the old adamw_torch target.
     args = _args("adamw_8bit")
     native._swap_bnb_optimizer(args, cpu_shards = False)
     assert _name(args) == "adamw_torch"
@@ -77,7 +71,7 @@ def test_tp_cpu_mesh_steps_fused_adamw(monkeypatch):
     args = _args("adamw_8bit")
     assert tpn._tp_bnb_optim(args, cpu_shards = True) is True
     assert _name(args) == "adamw_torch_fused"
-    tpn._refuse_tp_trainer_args(args, cpu_shards = True)  # the TP Trainer accepts the fused name
+    tpn._refuse_tp_trainer_args(args, cpu_shards = True)
     args = _args("adamw_torch")
     assert tpn._tp_bnb_optim(args, cpu_shards = False) is False
     assert _name(args) == "adamw_torch"

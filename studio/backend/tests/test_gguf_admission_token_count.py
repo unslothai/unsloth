@@ -779,8 +779,7 @@ def _screenshot_history(calls: int) -> list[dict]:
 
 
 def test_a_compacting_chat_prices_and_replays_every_tool_picture():
-    """#18231: a compacting GGUF chat keeps every tool picture, so admission must charge them all
-    and the replay must restore them all; a non-compacting one keeps the cap."""
+    """#18231: compacting GGUF chats keep every tool picture."""
     history = _screenshot_history(12)
     compacting = SimpleNamespace(context_overflow = "truncate_oldest")
     strict = SimpleNamespace(context_overflow = "error")

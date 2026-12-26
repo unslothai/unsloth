@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Expert parallel (UNSLOTH_EP_SIZE) in the registry: its refusals, family eligibility and cells. CPU, meta models."""
-
 import sys
 import types
 
@@ -93,12 +91,18 @@ def test_ep_with_its_expert_parallel_vllm_engine_passes():
 
 @pytest.mark.parametrize(
     "axis",
-    [dict(tp = 2), dict(pp = 2), dict(fsdp2 = True), dict(cp = 2, cp_backend = "ulysses", fsdp2 = True)],
-    ids = ["tp", "pp", "fsdp2", "cp_fsdp2"],
+    [
+        dict(tp = 2, fsdp2 = True),
+        dict(pp = 2),
+        dict(cp = 2, cp_backend = "ulysses", fsdp2 = True),
+    ],
+    ids = ["tp_fsdp2", "pp", "cp_fsdp2"],
 )
-def test_ep_with_another_model_axis_or_fsdp2_is_refused(axis):
+def test_ep_with_another_model_axis_is_refused(axis):
     message = _refusal(_ep_query(**axis))
-    assert message.startswith("Unsloth: ep x tp / pp / fsdp2: "), message
+    names = {"tp": "ep x tp x cp / fsdp2", "pp": "ep x pp", "cp": "ep x cp x fsdp2"}
+    axis_name = names[next(iter(axis))]
+    assert message.startswith(f"Unsloth: {axis_name}: "), message
     assert "ep 2" in message, message
 
 
@@ -138,9 +142,7 @@ def test_a_model_ep_shards_is_not_refused_and_no_ep_asks_nothing():
 
 
 def test_swapped_expert_lora_factors_shard_under_ep_and_stay_replicated_under_tp(monkeypatch):
-    # zoo flags Llama4TextExperts (is_transposed) and Qwen3VLMoeTextExperts (transformers 5.x) as training expert
-    # LoRA factors swapped against vanilla PEFT's: expert parallel cuts and saves them (gloo parity in
-    # test_ep_moe_families_gloo.py), tensor parallel keeps such experts whole.
+    # zoo flags these experts' LoRA factors as swapped: ep shards them, tp keeps them whole.
     from unsloth.models import tp_native
 
     for family in ("llama4", "qwen3_vl_moe"):
@@ -360,7 +362,6 @@ def test_ep_vllm_unproven_families_name_the_reason(family, reason):
 
 
 def _hunyuan_meta():
-    """Hunyuan-A13B's layout shrunk: 64 experts, a top-k per layer, a shared expert."""
     from transformers import AutoConfig, AutoModelForCausalLM
 
     config = AutoConfig.for_model(
@@ -382,12 +383,11 @@ def _hunyuan_meta():
 
 
 def test_hunyuan_v1_moe_is_not_blocked_by_its_default_config():
-    """The family table once held hunyuan_v1_moe because its default config has num_experts = 1; a real
-    (64-expert) model shards, so only the loaded model's own num_experts decides."""
+    """The default config has num_experts = 1, so only the loaded model's count decides."""
     assert caps._ep_blocker("hunyuan_v1_moe", 2) == ""
     assert "hunyuan_v1_moe" not in caps._EP_BLOCKED_FAMILIES
     model = _hunyuan_meta()
-    # transformers 4.x keeps per-expert modules: they shard as a per-expert list (models/ep_expert_lists.py).
+    # transformers 4.x keeps per-expert modules, which shard as a per-expert list.
     assert caps._ep_blocker(model, 2) == ""
     caps.check_layout(_ep_layout(), None, model, types.SimpleNamespace(packing = False))
     assert "refused" not in caps._moe_note("hunyuan_v1_moe", "lora", False, "ep")
@@ -396,7 +396,7 @@ def test_hunyuan_v1_moe_is_not_blocked_by_its_default_config():
 
 
 def test_gpt_oss_4bit_is_planned_when_the_experts_split_evenly():
-    """load_in_4bit gpt-oss is refused only for an ep not dividing the released expert counts (32, 128)."""
+    """load_in_4bit gpt-oss is refused only if ep does not divide the expert counts (32, 128)."""
     assert caps._ep_blocker("gpt_oss", 2) == ""
     assert caps._ep_blocker("gpt_oss", 2, load_in_4bit = False) == ""
     for ep in (2, 4, 8):
@@ -410,7 +410,7 @@ def test_gpt_oss_4bit_is_planned_when_the_experts_split_evenly():
     assert (
         message.startswith("Unsloth: ep x model: ") and "per-expert Linear lists" in message
     ), message
-    # The checkpoint's own expert count when the caller read its config (Studio's model facts).
+    # The expert count the caller read from the checkpoint config.
     assert "30 experts over 4" in caps._ep_blocker("gpt_oss", 4, load_in_4bit = True, experts = 30)
     assert caps._ep_blocker("gpt_oss", 3, load_in_4bit = True, experts = 6) == ""
     status, cell = caps.cell_status(_ep_query(family = "gpt_oss", mode = "qlora", attention = "eager"))
@@ -421,8 +421,7 @@ def test_gpt_oss_4bit_is_planned_when_the_experts_split_evenly():
 
 
 def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
-    """zoo's GptOssExpertsBnb4bit (what every load_in_4bit gpt-oss load installs), built unquantized on meta: its
-    per-expert Linear lists now shard (models/ep_expert_lists.py), so the loaded model is not refused."""
+    """zoo's GptOssExpertsBnb4bit has per-expert Linear lists, which ep shards."""
     zoo_gpt_oss = pytest.importorskip("unsloth_zoo.temporary_patches.gpt_oss")
     bnb_experts = getattr(zoo_gpt_oss, "GptOssExpertsBnb4bit", None)
     if bnb_experts is None:
@@ -455,7 +454,7 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
     assert caps._ep_blocker(model, 2) == ""
     caps.check_layout(_ep_layout(), None, model, types.SimpleNamespace(packing = False))
     ep_native.ep_refuse_per_expert_lists(model)
-    # 4 experts over 3 ranks do not split evenly: still refused, with the reason.
+    # 4 experts over 3 ranks do not split evenly.
     assert "per-expert Linear lists" in caps._ep_blocker(model, 3)
     with torch.device("meta"):
         plain = AutoModelForCausalLM.from_config(config)
@@ -486,14 +485,14 @@ def test_ep_keeps_adamw_and_muon_without_trainable_experts():
         "adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth", "muon", "muon_8bit", "adafactor",
     ):  # fmt: skip
         caps.check(_ep_query(optim = optim, expert_lora = True, mode = "lora"), cells = False)
-    # Expert stacks frozen (LoRA on attention / shared layers only): every trained parameter is whole on each rank.
+    # With frozen expert stacks, every trained parameter is whole on each rank.
     caps.check(_ep_query(optim = "muon", expert_lora = False, mode = "lora"), cells = False)
     caps.check(_ep_query(optim = "adafactor", expert_lora = False, mode = "lora"), cells = False)
     caps.check(_ep_query(optim = "muon", ep = 1, expert_lora = True, mode = "lora"), cells = False)
 
 
 def test_ep_refuses_a_prebuilt_muon_on_expert_slices(monkeypatch):
-    """Trainer(optimizers = (opt, ...)): check_layout reads only args.optim, so the instance is checked too."""
+    """check_layout reads only args.optim, so the optimizer instance is checked too."""
     model = _meta("qwen3_moe")
     monkeypatch.setattr(caps, "_expert_lora", lambda m: True)
     monkeypatch.setattr(caps, "_mode", lambda m: "lora")
@@ -608,7 +607,7 @@ def test_ep_optimizer_class_overrides_optim(clean_env, positional):
 
 @pytest.mark.parametrize("name", ["AsyncGRPO", "AsyncDistillation"])
 def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
-    # TRL's async trainers always sync a vLLM server but have no use_vllm, so the vLLM rules missed them.
+    # TRL's async trainers sync a vLLM server but have no use_vllm.
     trainer = type(f"{name}Trainer", (), {})
     config = type(f"{name}Config", (), {"packing": False})
     for cls, args in ((trainer, types.SimpleNamespace(packing = False)), (None, config())):
@@ -625,3 +624,28 @@ def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
         _ep_layout(), None, _meta("qwen3_moe"), types.SimpleNamespace(packing = False)
     )
     assert not plain.vllm
+
+
+def test_ep_with_fsdp2_has_a_supported_cell():
+    query = _ep_query(fsdp2 = True, expert_lora = True, mode = "lora")
+    status, cell = caps.cell_status(query)
+    assert status == "supported" and "ep_fsdp2" in cell.name, (status, cell)
+    caps.check(query)
+
+
+def test_offload_layers_needs_ep_or_fsdp2_alone():
+    message = _refusal(_ep_query(fsdp2 = True, block_swap = True))
+    assert message.startswith("Unsloth: ep x fsdp2 x memory: "), message
+    caps.check(_ep_query(fsdp2 = True, expert_lora = True, mode = "lora"))
+
+
+def test_shard_model_refuses_offload_layers_under_ep(monkeypatch):
+    import torch.nn as nn
+
+    from unsloth.models import fsdp2_native, layout_offload
+
+    model = nn.Linear(2, 2)
+    model.__dict__["_unsloth_ep"] = object()
+    monkeypatch.setattr(layout_offload, "asked", lambda model: (1, None))
+    with pytest.raises(RuntimeError, match = "offload_layers"):
+        fsdp2_native.shard_model(model, fsdp2_native.FSDP2Config())

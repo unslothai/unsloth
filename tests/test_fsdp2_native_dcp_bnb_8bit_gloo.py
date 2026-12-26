@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The sharded optimizer checkpoint (optimizer_dcp/, UNSLOTH_FSDP2_DCP_OPTIM=1) with the local-shard
-bitsandbytes AdamW8bit under native FSDP2 (gloo CPU world, bitsandbytes' CPU kernels):
-
-* save + resume at the same world size restores the 8-bit state (uint8 codes, absmax, qmap) bitwise
-  and the next steps equal the uninterrupted run, bitwise; optimizer.pt does the same;
-* a Trainer with optim = 'adamw_8bit' writes optimizer_dcp/ and resumes to the uninterrupted weights;
-* a torch AdamW optimizer_dcp/ resumed into AdamW8bit (exp_avg -> state1) equals the optimizer.pt
-  path of the same checkpoint, bitwise;
-* save at one world size, resume at another: the restored (dequantized) state matches the saver's
-  within the 8-bit quantization error, and steps."""
-
 import os
 import sys
 
@@ -61,12 +50,27 @@ def _new(native, seed, make):
 
 
 def _raw(model, opt):
-    """This rank's raw optimizer state per parameter (uint8 codes, absmax, qmap, step)."""
     out = {}
     for name, p in model.named_parameters():
         state = opt.state.get(p, {})
         out[name] = {k: v.detach().clone() if torch.is_tensor(v) else v for k, v in state.items()}
     return out
+
+
+def _decoded(state, key):
+    codes, absmax = state[key].reshape(-1).long(), state[f"absmax{key[-1]}"].reshape(-1)
+    return state[f"qmap{key[-1]}"][codes] * absmax.repeat_interleave(256)[: codes.numel()]
+
+
+def _same_values(a, b, key):
+    """Unsloth's stand-in for bitsandbytes writes another code than it reads back for a block of zeros. Any code times
+    the block's scale of 0 is 0, so there the values have to be equal, bit for bit."""
+    import bitsandbytes as bnb
+    return (
+        getattr(bnb, "__unsloth_shim__", False)
+        and a[key].dtype == b[key].dtype == torch.uint8
+        and torch.equal(_decoded(a, key), _decoded(b, key))
+    )
 
 
 def _diff_raw(a, b):
@@ -84,7 +88,7 @@ def _diff_raw(a, b):
                 if torch.is_tensor(v)
                 else v == w
             )
-            if not same:
+            if not same and not (k in ("state1", "state2") and _same_values(a[n], b[n], k)):
                 out.append((n, k))
     return out
 
@@ -93,8 +97,6 @@ _PAIRS = (("state1", "exp_avg"), ("state2", "exp_avg_sq"))
 
 
 def _max_rel(a, b):
-    """Largest relative difference of the Adam moments of two full (FQN-keyed) optimizer states,
-    either optimizer's key names."""
     rel = 0.0
     for fqn, entry in a.items():
         other = b[fqn]
@@ -152,8 +154,6 @@ def _case_same_world(native, dist, rank, tmp):
 
 
 def _case_cross(native, dist, rank, tmp, saver, loader):
-    """One optimizer saved, the other resumed (torch AdamW <-> AdamW8bit): the sharded directory gives
-    what optimizer.pt gives, bitwise."""
     model, opt = _new(native, 1, saver)
     for step in (1, 2):
         _step(model, opt, step, rank)
@@ -190,8 +190,7 @@ def _case_cross(native, dist, rank, tmp, saver, loader):
 
 
 def _case_reshard(native, dist, rank, tmp, phase):
-    """AdamW8bit optimizer_dcp/ saved at one world size and resumed at another. The 8-bit blocks follow
-    each rank's shard, so the restored state is re-quantized on other blocks: compared dequantized."""
+    """The 8-bit blocks follow each rank's shard, so resharded state is compared dequantized."""
     ckpt = os.path.join(tmp, "ckpt")
     ref = os.path.join(tmp, "ref.pt")
     if phase == "save":
@@ -223,7 +222,7 @@ def _case_reshard(native, dist, rank, tmp, phase):
             for fqn, entry in want["optim"]["state"].items()
         }
     )
-    res["loss"] = _step(model, opt, 3, rank).item()  # the restored state steps
+    res["loss"] = _step(model, opt, 3, rank).item()
     return res
 
 
@@ -374,8 +373,7 @@ def test_sharded_bnb_8bit_resume_is_bitwise(tmp_path):
 def test_sharded_checkpoint_resumes_across_torch_adamw_and_bnb_8bit(case, tmp_path):
     _skip_without_cpu_8bit()
     for rank, r in _run(case, str(tmp_path)).items():
-        # Each optimizer's own hyperparameter keys (amsgrad / foreach vs alpha / t_alpha) used to
-        # make both loaders refuse the other optimizer's checkpoint.
+        # Each optimizer's own hyperparameter keys must not make a loader refuse the other's checkpoint.
         assert "pt_error" not in r and "dcp_error" not in r, r
         assert r["group_keys"][0] == r["group_keys"][1], r
         if case == "torch_to_bnb":

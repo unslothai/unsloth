@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A test that stubs the training route's model preflight returns the route's own _ModelPreflightResult.
-
-start_training reads every field of that result (gguf_file since GGUF LoRA training); a SimpleNamespace listing
-only the fields known when the test was written turns each new field into an AttributeError, swallowed into a
-500 far from the stub that caused it."""
+"""A SimpleNamespace stub breaks on new _ModelPreflightResult fields."""
 
 import ast
 from pathlib import Path
@@ -15,7 +11,6 @@ STUB = "_reject_untrainable_model_request"
 
 
 def _namespace_results(tree):
-    """SimpleNamespace(...) calls inside any call that also names the preflight stub."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue

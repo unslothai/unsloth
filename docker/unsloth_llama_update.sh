@@ -91,7 +91,6 @@ echo "[llama-update] installed:   $CUR"
 if [ "$CHECK_ONLY" = "1" ]; then
     LATEST="$(resolve_latest)"
     echo "[llama-update] latest:      ${LATEST:-unknown}"
-    # resolve_latest swallows every failure into "", so an empty value means the
     # lookup never happened; "up to date" would report a state it could not observe
     if [ -z "$LATEST" ]; then
         echo "[llama-update] could not reach the release feed; update status UNKNOWN" >&2
@@ -106,7 +105,6 @@ if [ "$CHECK_ONLY" = "1" ]; then
     exit 0
 fi
 
-# --if-newer installs exactly the release it compared against
 if [ "$IF_NEWER" = "1" ]; then
     LATEST="$(resolve_latest)"
     if [ -z "$LATEST" ]; then
@@ -120,13 +118,10 @@ if [ "$IF_NEWER" = "1" ]; then
     TAG="$LATEST"
 fi
 
-# a sibling temp dir is on the same filesystem, so the swap is an atomic rename
 parent="$(dirname "$INSTALL_DIR")"
 
-# -L too: a dangling symlink still occupies the path
 present() { [ -e "$1" ] || [ -L "$1" ]; }
 
-# a SIGKILL between the two renames of the swap runs no trap and leaves only the backup
 if ! present "$INSTALL_DIR"; then
     stranded="$(ls -1dt -- "$INSTALL_DIR".old.* 2>/dev/null | head -n 1 || true)"
     if [ -n "$stranded" ]; then
@@ -137,19 +132,16 @@ if ! present "$INSTALL_DIR"; then
     fi
 fi
 
-# A named volume mounted AT the install dir cannot be renamed (EBUSY), so swap its
-# CONTENTS instead. UNSLOTH_LLAMA_UPDATE_IN_PLACE=1/0 overrides autodetection.
 IN_PLACE="${UNSLOTH_LLAMA_UPDATE_IN_PLACE:-}"
 if [ -z "$IN_PLACE" ]; then
     IN_PLACE=0
     if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$INSTALL_DIR" 2>/dev/null; then
         IN_PLACE=1
     elif present "$INSTALL_DIR" && [ "$(stat -c %d "$INSTALL_DIR" 2>/dev/null)" != "$(stat -c %d "$parent" 2>/dev/null)" ]; then
-        IN_PLACE=1   # filesystem boundary = a volume, on hosts without mountpoint(1)
+        IN_PLACE=1
     fi
 fi
 if [ "$IN_PLACE" = "1" ]; then
-    # work + backup live UNDER the install dir, so every swap step is a same-fs rename
     work="$(mktemp -d "$INSTALL_DIR/.llamaupd.XXXXXX")"
     backup="$INSTALL_DIR/.old.$$"
 else
@@ -158,17 +150,11 @@ else
 fi
 swap_done=0
 drained=0
-# The exit handler must never delete $backup while it is the ONLY copy: restore
-# first, remove only once the new tree is active.
 cleanup() {
     if [ "$swap_done" -ne 1 ]; then
         if [ "$IN_PLACE" = "1" ]; then
-            # every old entry lives in exactly one of $backup / $INSTALL_DIR, so a
-            # same-named entry in the install dir is a half-moved NEW one
             if [ -d "$backup" ]; then
                 _restore_fail=0
-                # The loop below only sees the OLD tree's names and ggml dlopens every
-                # libggml-*.so, so remove new-only files too (only once drained).
                 if [ "$drained" = "1" ]; then
                     find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 \
                          ! -path "$work" ! -path "$backup" \
@@ -208,7 +194,6 @@ new="$work/llama.cpp"
 echo "[llama-update] fetching llama.cpp '$TAG' ($ARCH portable) ..."
 "$PY" "$FETCHER" "$TAG" "$ARCH" "$new"
 
-# preserve the Studio ownership marker so setup.sh keeps recognising the dir
 [ -e "$INSTALL_DIR/.unsloth-studio-owned" ] && touch "$new/.unsloth-studio-owned"
 
 echo "[llama-update] swapping into place ..."
@@ -216,8 +201,6 @@ if [ "$IN_PLACE" = "1" ]; then
     mkdir "$backup"
     find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 \
          ! -path "$work" ! -path "$backup" -exec mv -t "$backup" {} +
-    # every old entry is now in $backup, so from here the trap may clear the install
-    # dir before restoring; set -e means a failed drain never reaches this
     drained=1
     if find "$new" -mindepth 1 -maxdepth 1 -exec mv -t "$INSTALL_DIR" {} +; then
         swap_done=1

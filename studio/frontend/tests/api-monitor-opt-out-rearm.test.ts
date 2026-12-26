@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// The overlay .tsx cannot be imported here; these replay its effects' exact call order.
+// Replays the overlay effects' exact call order.
 import {
   type ApiMonitorWatch,
   type WatchedEntry,
@@ -15,7 +15,7 @@ import {
   startWatching,
 } from "../src/features/api-monitor/new-traffic.ts";
 
-// Entry timestamps are the server's time.time(), never a browser instant.
+// Timestamps are server time.time().
 const SERVER_NOW = 1_000_000;
 const WATCH_AT = 1_000;
 const OPT_OUT_MS = 3_600_000;
@@ -38,7 +38,6 @@ function snapshot(
   return { entries, server_time: serverTime };
 }
 
-/** The overlay's effects: standDown/standUp are the poll effect; observe re-runs on any store change. */
 function overlay(): {
   watch: ApiMonitorWatch;
   standDown: () => void;

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""run.sh must not pass --gpus without an NVIDIA GPU; the Studio image defaults UNSLOTH_ALLOW_CPU on."""
 
 import os
 import re
@@ -19,7 +18,7 @@ _BASE_DF = os.path.join(_DOCKER, "Dockerfile")
 _ENTRYPOINT = os.path.join(_DOCKER, "entrypoint.sh")
 
 
-# Git Bash breaks on path translation and the exec bit; upstream runs this on ubuntu only.
+# Git Bash breaks on path translation and the exec bit.
 _posix_shell = pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None,
     reason = "POSIX shell required",
@@ -41,7 +40,6 @@ def _invoke_run_sh(
     image = None,
     extra_env = None,
 ):
-    """Returns the argv docker/run.sh passes to docker run, via a recording docker stub."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     argv_log = tmp_path / "argv"
@@ -129,29 +127,24 @@ class TestRunShDegradesWithoutNvidia:
         )
 
     def test_the_untagged_published_name_is_recognised(self, tmp_path):
-        """`unsloth/unsloth` is :latest to Docker, so the AMD notice has to treat it as a
-        published image rather than as somebody else's."""
         _, stderr = _invoke_run_sh(tmp_path, nvidia = False, amd = True, image = "unsloth/unsloth")
         assert "runs on the CPU" in stderr, stderr
         assert "up to that image" not in stderr, stderr
 
     def test_the_cpu_only_claim_is_scoped_to_the_published_images(self, tmp_path):
-        """A custom image may carry a HIP or Vulkan build; run.sh cannot know, so it
-        must not claim the container runs on the CPU."""
+        """A custom image may carry a HIP or Vulkan build, so run.sh must not claim it runs on the CPU."""
         argv, stderr = _invoke_run_sh(tmp_path, nvidia = False, amd = True, image = "myorg/custom:rocm")
         assert "/dev/kfd" in argv
         assert "runs on the CPU" not in stderr, stderr
         assert "myorg/custom:rocm" in stderr and "unsloth/unsloth" in stderr, stderr
 
     def test_the_group_lookup_is_guarded_on_getent_existing(self):
-        """On a host without getent (busybox, slim images), the lookup is skipped, not failed."""
         body = open(_RUN_SH, encoding = "utf-8").read()
         idx = body.index("getent group")
         assert "command -v getent" in body[:idx]
 
     @pytest.mark.parametrize("groups", ["none", "video_only"])
     def test_a_missing_group_record_does_not_abort_the_run(self, tmp_path, groups):
-        """Under pipefail a getent miss must not abort run.sh; only existing gids are used."""
         argv, _ = _invoke_run_sh(tmp_path, nvidia = False, amd = True, groups = groups)
         assert "/dev/kfd" in argv and "/dev/dri" in argv
         assert "--gpus" not in argv
@@ -161,7 +154,6 @@ class TestRunShDegradesWithoutNvidia:
         assert len(gids) == expected, f"expected {expected} gids, got {gids}"
 
     def test_an_nvidia_host_is_untouched(self, tmp_path):
-        """The degrade path must not fire where --gpus actually works."""
         argv, _ = _invoke_run_sh(tmp_path, nvidia = True, amd = False)
         assert "--gpus" in argv
         assert "all" in argv
@@ -178,9 +170,6 @@ def _studio_mounts(argv):
 
 @_posix_shell
 class TestRunShMountsTheStudioVolume:
-    """Studio data lives in /opt/unsloth-studio, which the image relinks on each start, so run.sh
-    must mount a named volume there to keep data across docker rm, as DOCKERHUB.md does."""
-
     def test_the_default_is_a_named_volume(self, tmp_path):
         argv, _ = _invoke_run_sh(tmp_path, nvidia = True, amd = False)
         assert _studio_mounts(argv) == ["unsloth-studio:/opt/unsloth-studio"], argv
@@ -191,15 +180,13 @@ class TestRunShMountsTheStudioVolume:
         assert _studio_mounts(argv) == ["unsloth-studio:/opt/unsloth-studio"], argv
 
     def test_an_empty_value_disables_the_mount(self, tmp_path):
-        """`${VAR-default}`, not `${VAR:-default}`: an explicitly empty value is an
-        opt-out, for example on :core or for a throwaway run."""
+        """`${VAR-default}`, not `:-`: an explicitly empty value is an opt-out."""
         argv, _ = _invoke_run_sh(
             tmp_path, nvidia = True, amd = False, extra_env = {"UNSLOTH_STUDIO_VOLUME": ""}
         )
         assert _studio_mounts(argv) == [], argv
 
     def test_a_custom_name_or_host_path_is_one_argv(self, tmp_path):
-        """A bind mount path with a space must not be word-split."""
         host = str(tmp_path / "studio home")
         argv, _ = _invoke_run_sh(
             tmp_path, nvidia = True, amd = False, extra_env = {"UNSLOTH_STUDIO_VOLUME": host}
@@ -243,7 +230,6 @@ class TestRunShKeepsTheWorkspace:
 
 class TestStudioImageAllowsCpu:
     def test_studio_image_opts_in_through_its_own_variable(self):
-        """:latest is the Studio image: without an opt-in every CPU-only, AMD and Docker-Desktop user gets an exit 1."""
         body = open(_STUDIO_DF, encoding = "utf-8").read()
         env_lines = [
             ln.strip()
@@ -253,7 +239,7 @@ class TestStudioImageAllowsCpu:
         assert env_lines, "Dockerfile.studio does not default UNSLOTH_IMAGE_ALLOW_CPU=1"
 
     def test_studio_image_env_never_carries_allow_cpu(self):
-        """An image ENV reaches every process, so UNSLOTH_ALLOW_CPU=1 there broke training on GPU hosts. Only install.sh may see it, inline."""
+        """An image ENV reaches every process; UNSLOTH_ALLOW_CPU=1 there broke training on GPU hosts."""
         body = open(_STUDIO_DF, encoding = "utf-8").read()
         env_block = body[body.index("ENV UNSLOTH_STUDIO_HOME") :]
         env_block = env_block[: env_block.index("\n\n")]
@@ -266,7 +252,7 @@ class TestStudioImageAllowsCpu:
         assert inline == ["UNSLOTH_ALLOW_CPU=1 \\"], inline
 
     def test_the_studio_image_bundles_the_entrypoint_that_reads_its_opt_in(self):
-        """The published :core entrypoint predates UNSLOTH_IMAGE_ALLOW_CPU, so without its own copy a standalone build opts in and still exits 1."""
+        """The published :core entrypoint predates UNSLOTH_IMAGE_ALLOW_CPU, so this image bundles its own."""
         body = open(_STUDIO_DF, encoding = "utf-8").read()
         assert re.search(
             r"^COPY\s+entrypoint\.sh\s+/usr/local/bin/unsloth-entrypoint\s*$",
@@ -275,15 +261,11 @@ class TestStudioImageAllowsCpu:
         ), "Dockerfile.studio does not bundle its own entrypoint"
 
     def test_the_studio_image_keeps_the_base_entrypoint_directive(self):
-        """The bundled file replaces the base's copy at the SAME path and the base's
-        ENTRYPOINT directive stays: a second ENTRYPOINT or a different destination
-        would let the two images drift apart again."""
         studio = open(_STUDIO_DF, encoding = "utf-8").read()
         base = open(_BASE_DF, encoding = "utf-8").read()
         dest = re.findall(r"^COPY\s+entrypoint\.sh\s+(\S+)\s*$", base, re.M)
         assert dest == ["/usr/local/bin/unsloth-entrypoint"], dest
         assert re.findall(r"^COPY\s+entrypoint\.sh\s+(\S+)\s*$", studio, re.M) == dest
-        # The base must still run the copied entrypoint or UNSLOTH_IMAGE_ALLOW_CPU is lost.
         assert re.findall(r"^\s*ENTRYPOINT\s+(.+?)\s*$", base, re.M) == [
             '["/usr/local/bin/unsloth-entrypoint"]'
         ], "base Dockerfile no longer runs the bundled entrypoint"
@@ -292,7 +274,6 @@ class TestStudioImageAllowsCpu:
         ), "Dockerfile.studio must inherit the base ENTRYPOINT, not declare its own"
 
     def test_the_base_training_image_keeps_the_strict_check(self):
-        """FastLanguageModel genuinely needs a GPU, so :core must NOT default it."""
         body = open(_BASE_DF, encoding = "utf-8").read()
         offenders = [
             ln.strip()
@@ -303,7 +284,6 @@ class TestStudioImageAllowsCpu:
 
 
 def _studio_image_env():
-    """Read the image ENV from the Dockerfile: a test that spells the name itself would pass against an entrypoint that never heard of it."""
     body = open(_STUDIO_DF, encoding = "utf-8").read()
     env = {}
     for block in re.findall(r"^ENV\s+((?:.*\\\n)*.*)$", body, re.M):
@@ -352,7 +332,6 @@ def _run_entrypoint(tmp_path, *, gpu, env_extra):
 @_posix_shell
 class TestEntrypointAllowCpu:
     def test_studio_image_on_a_cpu_host_starts_and_exports_allow_cpu(self, tmp_path):
-        """Studio's own processes need UNSLOTH_ALLOW_CPU=1 to import unsloth without a GPU."""
         rc, child, stderr = _run_entrypoint(
             tmp_path, gpu = False, env_extra = {"UNSLOTH_IMAGE_ALLOW_CPU": "1"}
         )
@@ -361,7 +340,6 @@ class TestEntrypointAllowCpu:
         assert "continuing on CPU" in stderr
 
     def test_studio_image_on_a_gpu_host_hides_allow_cpu(self, tmp_path):
-        """The regression: children that see it train on stock TRL. Env comes from the Dockerfile, so image and entrypoint are exercised as a PAIR."""
         image_env = _studio_image_env()
         assert image_env, "Dockerfile.studio bakes no *ALLOW_CPU image ENV"
         rc, child, stderr = _run_entrypoint(tmp_path, gpu = True, env_extra = image_env)
@@ -369,7 +347,6 @@ class TestEntrypointAllowCpu:
         assert "UNSLOTH_ALLOW_CPU" not in child
 
     def test_an_explicit_allow_cpu_on_a_gpu_host_is_dropped_with_a_warning(self, tmp_path):
-        """run.sh forwards a host-shell UNSLOTH_ALLOW_CPU and the docs tell CPU users to pass it, so a GPU host can receive it too."""
         rc, child, stderr = _run_entrypoint(
             tmp_path, gpu = True, env_extra = {"UNSLOTH_ALLOW_CPU": "1"}
         )
@@ -412,7 +389,6 @@ class TestEntrypointAllowCpu:
             assert child.get("UNSLOTH_ALLOW_CPU") == "1"
 
     def test_skipping_the_gpu_check_does_not_invent_an_opt_in(self, tmp_path):
-        """The only way to reach exec on a CPU host with no opt-in, so the only place an unconditional export would hide and disable the TRL patches."""
         rc, child, stderr = _run_entrypoint(
             tmp_path, gpu = False, env_extra = {"UNSLOTH_SKIP_GPU_CHECK": "1"}
         )
@@ -421,7 +397,7 @@ class TestEntrypointAllowCpu:
 
     @pytest.mark.parametrize("mask", ["", "-1"])
     def test_cuda_masked_to_nothing_counts_as_no_gpu(self, tmp_path, mask):
-        """nvidia-smi -L ignores CUDA_VISIBLE_DEVICES but torch honours it, so the GPU path would strip the opt-in from a process with no device."""
+        """nvidia-smi -L ignores CUDA_VISIBLE_DEVICES but torch honours it, so a fully masked GPU counts as none."""
         rc, child, stderr = _run_entrypoint(
             tmp_path,
             gpu = True,
@@ -441,7 +417,6 @@ class TestEntrypointAllowCpu:
         assert "UNSLOTH_ALLOW_CPU" not in child
 
     def test_an_explicit_empty_value_is_not_an_opt_in(self, tmp_path):
-        """`-e UNSLOTH_ALLOW_CPU=` means off; it must not fall through to the image opt-in, which `:-` would do."""
         rc, _, stderr = _run_entrypoint(
             tmp_path,
             gpu = False,

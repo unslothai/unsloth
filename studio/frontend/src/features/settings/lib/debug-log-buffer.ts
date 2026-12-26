@@ -58,7 +58,7 @@ export function parseRefreshMode(value: unknown): RefreshMode {
     : DEFAULT_REFRESH_MODE;
 }
 
-/** Race refreshSession (no abort signal); link signals for Safari 16.4 without AbortSignal.any. */
+/** Manual signal linking: Safari 16.4 lacks AbortSignal.any. */
 export async function withRequestTimeout<T>(
   task: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
@@ -70,11 +70,10 @@ export async function withRequestTimeout<T>(
   signal?.addEventListener("abort", relay);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const running = task(local.signal);
-  // Observe late rejections after the timeout wins.
   running.catch(() => {});
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      // Reject before aborting, or the synchronous AbortError would win the race and be dropped.
+      // Reject before abort, or AbortError wins the race.
       reject(new DebugLogTimeoutError(timeoutMs));
       local.abort();
     }, timeoutMs);
@@ -82,7 +81,7 @@ export async function withRequestTimeout<T>(
   try {
     return await Promise.race([running, deadline]);
   } catch (error) {
-    // The caller's own abort wins the tie; it is silent by design.
+    // The caller's own abort wins the tie.
     if (signal?.aborted && isRequestTimeout(error)) throw abortError();
     throw error;
   } finally {
@@ -91,7 +90,7 @@ export async function withRequestTimeout<T>(
   }
 }
 
-/** The source-change counter rejects old A responses after A -> B -> A, including manual polls. */
+/** The source counter rejects stale A responses after A -> B -> A. */
 export function isPageStale(page: {
   requestSelection: number;
   currentSelection: number;

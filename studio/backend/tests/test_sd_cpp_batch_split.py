@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One request for several pictures on two cards of the native (sd.cpp) engine, CPU only with fake sd-servers: the same
-pictures, seeds and order as one server, a cold second server, Stop, failures, progress and other users in between."""
+"""Splitting a native sd.cpp batch across two cards, tested on CPU with fake sd-servers."""
 
 from __future__ import annotations
 
@@ -54,12 +53,10 @@ def _step(
     n,
     total = 4,
 ):
-    """What sd-server prints for sampling step ``n``."""
     b._on_log(f"  |====>     | {n}/{total} - 1.00it/s")
 
 
 def _warm(monkeypatch, tmp_path, **kwargs):
-    """A load whose second server already runs."""
     b, rig = _auto_load(monkeypatch, tmp_path, **kwargs)
     first = _start(b, "warm0")
     rig.wait(lambda: len(rig.entered) == 1)
@@ -128,7 +125,7 @@ def _early(
     tmp_path,
     fail = None,
 ):
-    """Four pictures on two cards; picture 8 takes longest. -> (error, [(index, seed)] in saving order)"""
+    """Picture 8 takes longest; returns (error, [(index, seed)] in saving order)."""
     from core.inference import finished_images as fi
 
     b, _rig = _warm(monkeypatch, tmp_path)
@@ -215,7 +212,6 @@ def test_a_cold_batch_starts_the_second_server_at_the_first_step(monkeypatch, tm
     assert len(rig.servers) == 1  # nothing has been sampled: the request may still be refused
     _step(b, 1)
     rig.wait(lambda: len(rig.servers) == 2)
-    # The primary does not wait for the second server.
     rig.gate.release(1)
     rig.wait(lambda: len(rig.servers[0].payloads) == 1 and len(rig.entered) >= 2)
     rig.gate.release(3)
@@ -234,7 +230,7 @@ def test_a_second_server_that_cannot_start_costs_nothing(monkeypatch, tmp_path):
     rig.gate.release(2)
     before = len(_payloads(rig))
     assert len(b.generate(**BATCH, batch_size = 2)["images"]) == 2
-    assert len(_payloads(rig)) == before + 1  # later requests take the one-server path
+    assert len(_payloads(rig)) == before + 1
 
 
 def test_a_host_too_small_for_two_servers_keeps_one_request(monkeypatch, tmp_path):

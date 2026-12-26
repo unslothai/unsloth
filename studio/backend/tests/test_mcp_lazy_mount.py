@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The /mcp and /mcp/decisions apps are built on first use, not at import: same routes, same
-answers, one build under concurrent first requests, and the MCP lifespan still runs."""
-
 import json
 import os
 import subprocess

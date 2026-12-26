@@ -13,7 +13,7 @@ export function clampSplitListWidth(px: number, totalPx: number): number {
   return Math.min(Math.max(px, SPLIT_LIST_MIN_PX), splitListMax(totalPx));
 }
 
-// Steps from the RENDERED width: a stored width past the max renders clamped.
+// Step from the clamped drawn width.
 export function keyboardSplitWidth(
   renderedPx: number,
   key: string,

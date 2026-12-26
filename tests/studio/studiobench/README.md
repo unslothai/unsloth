@@ -139,7 +139,7 @@ mode is reserved purely as a cadence-fidelity ablation.
   to `goto` timeouts, because the browser opens the SPA's own requests while a stream is in flight
   and one blocked handler stalls all of them.
 - **The exact chunk shapes the app parses.** `delta.reasoning_content` carries `content: ""`
-  alongside, which is what the backend's own `_gguf_chat_delta_line` emits. The terminal chunk
+  alongside, which is what the backend's own `_chat_reasoning_chunk` emits. The terminal chunk
   carries `finish_reason: "stop"` **and** is followed by `data: [DONE]`: `streamChatCompletions`
   throws `StreamInterruptedError` at EOF unless it saw one of them, so a harness that omits both
   measures the error path. A usage chunk follows, because the app always sends

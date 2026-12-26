@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
+import { backgroundTaskLabel } from "../background-task-text.ts";
 import { formatMcpToolName } from "../utils/mcp-tool-name.ts";
 import { lineCounts } from "./chat-edits.ts";
 import { TASK_LIST_TOOL } from "./task-list.ts";
 
-export type ActivityState = "running" | "done" | "failed" | "stopped";
+export type ActivityState =
+  | "running"
+  | "done"
+  | "failed"
+  | "denied"
+  | "stopped";
 
 export type ActivityKind =
   | "search"
@@ -41,6 +48,7 @@ export type ToolActivity = {
   action?: string;
   files?: string[];
   delta?: [number, number];
+  task?: string;
   state: ActivityState;
 };
 
@@ -152,6 +160,11 @@ function madeFiles(result: unknown): string[] | undefined {
   return names.length ? names : undefined;
 }
 
+function movedToTask(result: unknown): { task?: string } {
+  const task = backgroundTaskLabel(resultText(result));
+  return task ? { task } : {};
+}
+
 const CHART_CODE =
   /\b(matplotlib|pyplot|seaborn|plotly|altair|bokeh)\b|\bplt\.|\.plot\(/;
 
@@ -217,12 +230,14 @@ export function describeCall(
         subject: "",
         action: CHART_CODE.test(str(args, "code")) ? "chart" : undefined,
         files: madeFiles(result),
+        ...movedToTask(result),
       };
     case "terminal":
       return {
         kind: "terminal",
         subject: clip(str(args, "command"), 60),
         files: madeFiles(result),
+        ...movedToTask(result),
       };
     case "generate_image":
       return { kind: "image", subject: clip(str(args, "prompt"), 60) };
@@ -295,7 +310,13 @@ function messageActivity(message: MessageLike, live: boolean): ToolActivity[] {
       part: index,
       tool: part.toolName,
       ...describeCall(part.toolName, part.args, part.result),
-      state: pending ? waiting : failed(part) ? "failed" : "done",
+      state: approvalOutcomeOf(part)
+        ? "denied"
+        : pending
+          ? waiting
+          : failed(part)
+            ? "failed"
+            : "done",
     };
     known.set(part, item);
     items.push(item);
@@ -331,6 +352,38 @@ export function arrangeActivity<T extends { id: string; state: ActivityState }>(
     finished,
     failed: finished.filter((item) => item.state === "failed").length,
   };
+}
+
+type TaskLike = {
+  label: string;
+  kind: string;
+  command: string;
+  state: "running" | "finished" | "stopped";
+  exitCode: number | null;
+  note: string;
+};
+
+export function taskActivityState(task: TaskLike): ActivityState {
+  if (task.state === "running") return "running";
+  if (task.state === "stopped") return "stopped";
+  return task.exitCode || task.note ? "failed" : "done";
+}
+
+export function tasksWithoutCall<T extends TaskLike>(
+  tasks: readonly T[],
+  calls: readonly Pick<ToolActivity, "task">[],
+): T[] {
+  const listed = new Set(calls.map((call) => call.task));
+  return tasks.filter((task) => task.state === "running" && !listed.has(task.label));
+}
+
+export function formatElapsed(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) return `${total}s`;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m ${pad(total % 60)}s`;
+  return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
 }
 
 export type ActivityTranslate = (
@@ -399,6 +452,12 @@ function failure(item: Line, tr: ActivityTranslate): string {
 function sentence(item: Line, tr: ActivityTranslate): string {
   const { kind, subject, action, state } = item;
   if (state === "failed") return failure(item, tr);
+  if (state === "denied")
+    return tr("denied", {
+      subject:
+        subject ||
+        (kind === "python" ? "Python" : humanToolName(item.tool ?? kind)),
+    });
   if (!subject && item.tool && NEEDS_SUBJECT.has(kind))
     return tr(state === "running" ? "tool.running" : "tool.done", {
       subject: humanToolName(item.tool),

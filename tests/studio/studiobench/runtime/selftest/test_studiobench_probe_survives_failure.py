@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Attribution has no window row, so it must reach the cell row even when the cell dies later."""
+"""Attribution has no window row, so it must reach the cell row even if the cell dies."""
 
 from __future__ import annotations
 
@@ -22,8 +22,6 @@ CENSUS = {"messages": 4, "elements": 31_637, "highlight_spans": 1_485}
 
 
 class _Page:
-    """Stub page whose fill raises TimeoutError, as Playwright does past the default action timeout."""
-
     def __init__(self, fail_on: str = "fill") -> None:
         self.fail_on = fail_on
 
@@ -100,7 +98,7 @@ class _Seeder:
     auth = None
 
     def seed(self, plan):
-        # No messages, and both markers present as None: _wait_for_thread reads last_marker unconditionally.
+        # Both markers must exist as None: _wait_for_thread reads last_marker unconditionally.
         return types.SimpleNamespace(
             thread_id = "t-1",
             seconds = 0.0,
@@ -175,8 +173,6 @@ def _cell_rows(paths) -> list[dict]:
 
 
 def test_a_cell_that_dies_after_the_probe_still_reports_the_attribution(tmp_path):
-    """REGRESSION. The probe ran, the send did not, and the numbers must not go with it."""
-
     runner, paths, recorder = _runner(tmp_path, click_probe = True)
     row = runner.run(_cell(), _plan())
     recorder.close()
@@ -192,8 +188,6 @@ def test_a_cell_that_dies_after_the_probe_still_reports_the_attribution(tmp_path
 
 
 def test_the_attribution_of_one_cell_never_lands_on_the_next(tmp_path):
-    """A cell dying before its probe must not inherit the previous cell's attribution; clear it per cell."""
-
     runner, paths, recorder = _runner(tmp_path, click_probe = True)
     runner.run(_cell(), _plan())
 
@@ -208,8 +202,6 @@ def test_the_attribution_of_one_cell_never_lands_on_the_next(tmp_path):
 
 
 def test_a_cell_that_never_asked_for_the_probe_reports_none(tmp_path):
-    """Without --click-probe a failed cell has no attribution to preserve, so it carries none."""
-
     runner, paths, recorder = _runner(tmp_path, click_probe = False)
     runner.run(_cell(), _plan())
     recorder.close()

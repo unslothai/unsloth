@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""What a GGUF export needs again of the tokenizer in the GGUF a model was loaded from: sentencepiece scores, the
-pre-tokenizer name and the file itself."""
 
 import json
 import os
@@ -89,7 +76,7 @@ def _save_sentencepiece(
 
 @pytest.mark.parametrize("unknown_kind", [2, 3])  # Phi-3 and Gemma GGUFs list <unk> as control
 def test_a_sentencepiece_gguf_keeps_its_scores_for_the_export(tmp_path, unknown_kind):
-    # tokenizer.json holds no scores, and llama.cpp's converter then gives every token -1000.
+    # tokenizer.json holds no scores, so llama.cpp's converter gives every token -1000.
     spm = pytest.importorskip("sentencepiece")
     files, out = _save_sentencepiece(tmp_path, unknown_kind)
     assert str(out) in files
@@ -121,7 +108,7 @@ def test_an_older_unsloth_zoo_cannot_carry_the_missing_space(
 
 @pytest.mark.parametrize("arch, written", [("gemma2", True), ("gemma3", False)])
 def test_gemma_3_converts_from_tokenizer_json(tmp_path, monkeypatch, arch, written):
-    # A merged folder converted later: Gemma 2 needs tokenizer.model, Gemma 3 would only get worse by it.
+    # Gemma 2 needs tokenizer.model, but it would make Gemma 3 worse.
     from unsloth_zoo import llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_patch_source_tokenizer", lambda *a: a, raising = False)
@@ -139,7 +126,7 @@ def test_gemma_3_converts_from_tokenizer_json(tmp_path, monkeypatch, arch, writt
 
 
 def test_the_pre_tokenizer_name_is_saved(tmp_path):
-    # The converter cannot tell MiniMax-M2 from its tokenizer once a BOS is in front, and stopped.
+    # The converter cannot tell MiniMax-M2 from its tokenizer once a BOS is in front.
     alphabet = _alphabet() + ["~~"]
     kv = {
         "general.architecture": "llama",
@@ -164,7 +151,7 @@ def test_the_pre_tokenizer_name_is_saved(tmp_path):
 
 
 def test_an_unknown_token_the_gguf_cannot_spell_adds_no_token(tmp_path):
-    # Phi-4 and Phi-4-mini: "\ufffd" became a new token behind the vocabulary, so the embedding was resized.
+    # Phi-4's "\ufffd" once became a new token, resizing the embedding.
     alphabet = _alphabet()
     replacement = "\u00ef\u00bf\u00bd"  # U+FFFD, byte by byte
     kv = {
@@ -222,7 +209,7 @@ def test_a_reloaded_adapter_names_the_gguf_of_its_base(tmp_path, old_adapter):
     _, saved = _save_sentencepiece(tmp_path)
     adapter = str(saved.parent)
     if old_adapter:
-        saved.unlink()  # saved before tokenizer.model was written
+        saved.unlink()
     config = {"base_model_name_or_path": str(tmp_path), "peft_type": "LORA"}
     (saved.parent / "adapter_config.json").write_text(json.dumps(config))
     model, tokenizer = types.SimpleNamespace(), AutoTokenizer.from_pretrained(adapter)
@@ -240,7 +227,7 @@ def test_the_original_tokenizer_model_wins_over_a_rebuilt_one(tmp_path):
 
 
 def test_a_temporary_adapter_folder_falls_back_to_the_gguf(tmp_path):
-    # Unsloth Studio loads an adapter whose GGUF moved through a temporary folder.
+    # Unsloth Studio loads a moved-GGUF adapter through a temporary folder.
     import shutil
 
     from transformers import AutoTokenizer
@@ -302,7 +289,7 @@ def test_two_ggufs_of_one_folder_keep_their_own_scores(tmp_path):
         for score, name in ((-9.0, "tok.gguf"), (-5.0, "other.gguf"))
     }
     for score, tokenizer in loaded.items():
-        out = tmp_path / "saved"  # the second save replaces the file of the first
+        out = tmp_path / "saved"
         tokenizer.save_pretrained(str(out))
         model = spm.SentencePieceProcessor(model_file = str(out / "tokenizer.model"))
         assert model.GetScore(3) == score
@@ -310,7 +297,6 @@ def test_two_ggufs_of_one_folder_keep_their_own_scores(tmp_path):
 
 @pytest.mark.parametrize("original", [False, True])
 def test_a_save_without_tokenizer_model_removes_only_a_rebuilt_one(tmp_path, original):
-    # The converter would read the vocabulary of the model that was saved into this folder before.
     from tokenizers import Tokenizer, models
     from transformers import PreTrainedTokenizerFast
 

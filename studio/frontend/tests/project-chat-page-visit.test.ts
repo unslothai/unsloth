@@ -224,3 +224,10 @@ test("moving the open chat still updates the page and its address", async () => 
     search: { project: "b", thread: "t" },
   });
 });
+
+test("a project lists its chats without reading what is in them", () => {
+  const from = page.indexOf("function ProjectLanding({");
+  const landing = page.slice(from, page.indexOf("\nfunction ", from + 1));
+  assert.match(landing, /\{formatProjectChatDate\(item\.createdAt\)\}/);
+  assert.doesNotMatch(landing, /ChatMessages/);
+});

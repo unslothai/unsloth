@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fingerprints taken before and after training answer whether the optimizer ran, unlike grad_norm."""
-
 from __future__ import annotations
 
-# Matched lowercased so a capitalisation change cannot silently empty the set.
 LORA_MARKER = "lora_"
 LORA_B_MARKER = "lora_b"
 
@@ -19,7 +16,7 @@ def _is_finite(value) -> bool:
 
 
 def adapter_fingerprint(model) -> dict:
-    """Non-finite sums are flagged, because NaN compares as changed and would read as a strong pass."""
+    """Non-finite sums are flagged: NaN compares as changed and would pass."""
     try:
         total = 0.0
         b_total = 0.0
@@ -54,7 +51,7 @@ def adapter_fingerprint(model) -> dict:
 
 
 def adapter_update(before, after) -> dict:
-    """Two sums make exact comparison safe: B starts at 0.0 and both sums would need to cancel bitwise."""
+    """Exact comparison is safe: lora_B starts at 0.0."""
     before = before if isinstance(before, dict) else {}
     after = after if isinstance(after, dict) else {}
     if not (before.get("ok") and after.get("ok")):
@@ -65,7 +62,6 @@ def adapter_update(before, after) -> dict:
             or after.get("error")
             or "the adapter was not fingerprinted",
         }
-    # Rechecked here: `!=` on NaN always reports a change.
     unusable = [
         f"{side}.{key}={reading[key]}"
         for side, reading in (("before", before), ("after", after))
@@ -100,7 +96,7 @@ def adapter_update(before, after) -> dict:
 
 
 def update_verdict(metrics, adapter = None) -> dict:
-    """The adapter reading wins over grad_norm; non_finite is decided first and beats a healthy norm."""
+    """The adapter reading wins over grad_norm; non_finite beats a healthy norm."""
     rows = metrics or []
     norms = [row.get("grad_norm") for row in rows if row.get("grad_norm") is not None]
     usable = [g for g in norms if _is_finite(g) and float(g) != 0.0]

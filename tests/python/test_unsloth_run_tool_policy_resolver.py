@@ -1,6 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2025-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Truth table for `resolve_tool_policy`: no flag sets no override, so a request's enable_tools wins."""
+"""No flag sets no override, so a request's enable_tools wins."""
 
 import pytest
 
@@ -82,8 +83,6 @@ class TestIsExternalHost:
 
 
 class TestSpecificNetworkIP:
-    """Binding to a specific LAN IP follows the same rules as 0.0.0.0."""
-
     @pytest.mark.parametrize(
         "host, flag, expected",
         [

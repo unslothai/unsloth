@@ -24,6 +24,8 @@ import {
   clearAudioGallery,
   deleteAudioClip,
   deleteAudioGroup,
+  fetchAudioBlobWithin,
+  fetchAudioPeaks,
   fetchClipBlob,
   fetchGalleryAudioSignedUrl,
   listAudioGallery,
@@ -37,12 +39,11 @@ import {
   PAGE_SIZE,
 } from "../audio-workspace-constants";
 import { clipFileName } from "../components/stem-zip";
-import { decodePeaks } from "../components/waveform-decode";
+import { DECODE_MAX_BYTES, decodePeaks } from "../components/waveform-decode";
 import { saveAudio } from "../save-audio";
 import { clipWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
 
-// module scope preserves instant gallery rendering across tab switches.
 export const galleryCache: {
   clips: AudioGalleryClip[];
   hasMore: boolean;
@@ -64,7 +65,6 @@ export function useAudioGallery({
 }: Pick<AudioHostState, "active">) {
   const [fallbackClip, setFallbackClip] = useState<{
     url: string;
-    /** bytes for desktop saves when `url` is a blob URL. */
     blob?: Blob;
     prompt: string;
     model: string;
@@ -75,7 +75,7 @@ export function useAudioGallery({
   fallbackClipRef.current = fallbackClip;
   const loadingMoreRef = useRef(false);
   const galleryRefreshGeneration = useRef(0);
-  // overlapping refreshes read stale order, so defer and rerun them after order writes finish.
+  // Overlapping refreshes read stale order; rerun them after order writes.
   const orderWrites = useRef({ inFlight: 0, epoch: 0, deferred: false });
   const [clips, setClips] = useState<AudioGalleryClip[]>(galleryCache.clips);
   const [hasMore, setHasMore] = useState(galleryCache.hasMore);
@@ -97,9 +97,9 @@ export function useAudioGallery({
     if (pending) return pending;
     const load = (async () => {
       try {
-        const blob = await fetchClipBlob(clip.url);
+        const blob = await fetchAudioBlobWithin(clip.url, DECODE_MAX_BYTES);
         if (!galleryCache.clips.some((candidate) => candidate.id === clip.id)) return;
-        const { peaks } = await decodePeaks(blob);
+        const { peaks } = await decodePeaks(blob, () => fetchAudioPeaks(clip.url));
         if (!galleryCache.clips.some((candidate) => candidate.id === clip.id)) return;
         galleryCache.peaksById.set(clip.id, peaks);
         setPeaksById(new Map(galleryCache.peaksById));
@@ -165,7 +165,7 @@ export function useAudioGallery({
       const writeEpoch = orderWrites.current.epoch;
       const wanted = Math.max(PAGE_SIZE, windowSize);
       try {
-        // Capped pages: refetching only the first page shrank a topped-up history.
+        // Refetching only the first page would shrink a topped-up history.
         const page = await fetchGalleryWindow(
           (limit, cursor) => listAudioGallery(0, limit, cursor),
           audioGalleryCursor,
@@ -173,7 +173,7 @@ export function useAudioGallery({
           MAX_PAGE_SIZE,
           () => generation !== galleryRefreshGeneration.current,
         );
-        // The caller's own fetch: a generation whose clip persisted must not be told otherwise.
+        // Return the caller's fetch: a persisted generation must not be told otherwise.
         if (generation !== galleryRefreshGeneration.current) return page.audio;
         if (orderWrites.current.inFlight > 0 || orderWrites.current.epoch !== writeEpoch) {
           orderWrites.current.deferred = true;
@@ -228,7 +228,6 @@ export function useAudioGallery({
   );
 
   const loadMore = useCallback(async () => {
-    // Dedupe: repeated near-bottom scrolls would append the same page twice.
     if (loadingMoreRef.current) return;
     loadingMoreRef.current = true;
     const refreshGeneration = galleryRefreshGeneration.current;
@@ -277,7 +276,7 @@ export function useAudioGallery({
 
   const selectClip = useCallback(
     (id: string, keepFallback = false) => {
-      // Only a new selection renews a near-expiry link: refreshes never swap a playing source.
+      // Renew near-expiry links only on new selection, never swapping a playing source.
       if (galleryCache.selectedId !== id && !galleryCache.srcById.isFresh(id)) {
         galleryCache.srcById.delete(id);
         setSrcById(galleryCache.srcById.toRecord());
@@ -285,7 +284,7 @@ export function useAudioGallery({
       galleryCache.selectedId = id;
       setSelectedId(id);
       const clip = galleryCache.clips.find((candidate) => candidate.id === id);
-      // A clip picked on the other page leaves this page's unsaved clip alone: it may be the only copy.
+      // Keep another page's unsaved clip: it may be the only copy.
       const otherPage =
         clip !== undefined &&
         fallbackClipRef.current !== null &&
@@ -301,7 +300,7 @@ export function useAudioGallery({
     galleryCache.peaksById.delete(id);
     setSrcById(galleryCache.srcById.toRecord());
     setPeaksById(new Map(galleryCache.peaksById));
-    // Drop the row now: a failed gallery refresh must not leave the deleted clip visible.
+    // A failed gallery refresh must not leave the deleted clip visible.
     galleryCache.clips = galleryCache.clips.filter((clip) => clip.id !== id);
     setClips(galleryCache.clips);
     if (galleryCache.selectedId === id) {
@@ -335,7 +334,6 @@ export function useAudioGallery({
           error instanceof Error ? error.message : "Could not delete the stems.",
         );
       }
-      // Either way, so a run the server only partly removed shows what is left.
       await refreshGallery();
     },
     [dropClip, refreshGallery],
@@ -370,7 +368,7 @@ export function useAudioGallery({
     [dropClip, refreshGallery],
   );
 
-  // The pin state each id was last clicked or dragged into, so a stale response cannot undo a later one.
+  // Last pin state per id, so a stale response cannot undo a later one.
   const pinAttempt = useRef(new Map<string, number>());
   const pinSeq = useRef(0);
 
@@ -396,9 +394,9 @@ export function useAudioGallery({
     setClips(galleryCache.clips);
     beginOrderWrite();
     try {
-      // One queue for pins and moves: the server stamps pins in the order it runs them.
+      // One queue for pins and moves: the server stamps pins in run order.
       await serializeById("audio-pin", () => setAudioClipFlags(id, { pinned }));
-      // An unpinned clip can belong below the loaded window, so resync it once writes settle.
+      // An unpinned clip can belong below the loaded window, so resync.
       if (!pinned && galleryCache.hasMore) orderWrites.current.deferred = true;
     } catch (error) {
       toast.error(
@@ -430,7 +428,7 @@ export function useAudioGallery({
       const next = moveGalleryItem(galleryCache.clips, id, afterId);
       if (next === galleryCache.clips) return;
       const guessedPinned = Boolean(next.find((c) => c.id === id)?.pinned);
-      // Takes a pin token too: a pin clicked after this drop must not be undone by its response.
+      // Takes a pin token so this response cannot undo a later pin click.
       const attempt = (pinSeq.current += 1);
       pinAttempt.current.set(id, attempt);
       galleryCache.clips = next;
@@ -469,7 +467,6 @@ export function useAudioGallery({
     { axis: "y" },
   );
 
-  // Stays mounted, so refresh the whole loaded window after a Settings archive restore.
   useEffect(
     () =>
       subscribeGalleryChanged("audio", () => {
@@ -507,7 +504,7 @@ export function useAudioGallery({
       galleryCache.srcById.clear();
       galleryCache.peaksById.clear();
       galleryCache.selectedId = null;
-      // Drop the cached list and state first: refreshGallery merges into the cache and swallows a failed GET.
+      // Clear first: refreshGallery merges into the cache and swallows a failed GET.
       galleryCache.clips = [];
       setClips([]);
       setSrcById({});
@@ -523,7 +520,6 @@ export function useAudioGallery({
 
   const handleDownloadClip = useCallback(
     (clip: AudioGalleryClip) => {
-      // Saving must keep working after a playback link expires.
       void saveAudio(clipFileName(clip), null, () => fetchClipBlob(clip.url));
     },
     [],
@@ -616,7 +612,6 @@ export function useWorkflowHistory({
 >) {
   const visibleClips = useMemo(
     () =>
-      // An edit's original is kept for its A/B compare, not listed.
       clips.filter((clip) => clipWorkflow(clip) === workflow && clip.role !== "source"),
     [clips, workflow],
   );
@@ -629,7 +624,6 @@ export function useWorkflowHistory({
   useEffect(() => {
     if (!enabled || selectedClip || pageFallbackClip) return;
     const first = visibleClips[0];
-    // Keep another page's unsaved clip: it is the only copy.
     if (first) selectClip(first.id, fallbackClip !== null);
   }, [enabled, selectedClip, pageFallbackClip, fallbackClip, visibleClips, selectClip]);
 
@@ -644,14 +638,13 @@ export function useWorkflowHistory({
     void loadMore();
   }, [enabled, visibleClips, hasMore, loadMore, loadingMoreRef]);
 
-  // Load until this page gains a row: an all-other-page batch adds no height, so no scroll fires again.
+  // A batch of only other-page clips adds no height, so no scroll fires again.
   const visibleLoad = useRef(false);
   const current = useRef({ workflow, enabled });
   current.current = { workflow, enabled };
   const loadMoreVisible = useCallback(async () => {
     if (visibleLoad.current) return;
     visibleLoad.current = true;
-    // Counted like visibleClips: hidden edit originals add no row.
     const countVisible = () =>
       galleryCache.clips.filter(
         (clip) => clipWorkflow(clip) === workflow && clip.role !== "source",

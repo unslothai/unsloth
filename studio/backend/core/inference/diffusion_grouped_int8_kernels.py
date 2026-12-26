@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton kernel behind ``diffusion_grouped_int8_triton``; helpers are module level because Triton resolves them via
-globals. Imported only once Triton is known to import."""
+"""Helpers are module level because Triton resolves them via globals."""
 
 import triton
 import triton.language as tl
@@ -10,7 +9,7 @@ import triton.language as tl
 
 @triton.jit
 def _e4m3(s):
-    # s: int32 byte of a float8_e4m3fn -> its exact float32 (NaN for 0x7f / 0xff), sign as a bit
+    # float8_e4m3fn byte to float32.
     e = (s >> 3) & 15
     m = s & 7
     normal = ((e + 120) << 23) | (m << 20)
@@ -22,8 +21,7 @@ def _e4m3(s):
 
 @triton.jit
 def _rint_clamp(x):
-    # round half to even, then clamp to [-127, 127]; clamping to +-128 first changes no result and keeps
-    # the truncating int conversion in range
+    # Round half to even; clamping to +-128 first keeps the truncating int conversion in range.
     x = tl.minimum(tl.maximum(x, -128.0), 128.0)
     t = x.to(tl.int32)
     frac = x - t.to(tl.float32)

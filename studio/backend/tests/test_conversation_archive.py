@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The archive behind rolling-context compaction: what it keeps, and what it must not touch."""
-
 import copy
 import json
 import os
@@ -25,7 +23,6 @@ def _assistant_call(
     id = "c1",
     content = "",
 ):
-    """An assistant turn whose only content is one function tool call."""
     return {
         "role": "assistant",
         "content": content,
@@ -46,7 +43,7 @@ def _save_thread(
     *,
     append = False,
 ):
-    """Persist a transcript by appending; replacing the rows would leave only the newest turn saved."""
+    """Appends: replacing the rows would keep only the newest turn saved."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -73,7 +70,7 @@ def _save_thread(
         for row in rows:
             studio_db.upsert_chat_message(row)
         return
-    # A rewind via prune_missing sync: deleting would tombstone the id, and recreating it raises.
+    # Deleting would tombstone the ids, and recreating them raises; prune instead.
     studio_db.sync_chat_messages(thread_id, rows, prune_missing = True)
 
 
@@ -83,7 +80,6 @@ def _archive(
     *,
     persist = True,
 ):
-    """Archiving needs the thread persisted in studio.db; persist=False exercises the refusal path."""
     if persist:
         _save_thread(thread_id, messages, append = True)
     return conversation_archive.archive_turns(thread_id, messages)
@@ -95,7 +91,6 @@ def conn(rag_home, rag_conn, stub_embeddings):
 
 
 def _fail_embedder(monkeypatch):
-    """Archiving then falls back to keyword-only copies, as with a llama.cpp that cannot load the embedder."""
     from core.rag import embeddings
 
     def no_embedder(*_args, **_kwargs):
@@ -113,7 +108,6 @@ def _tool_part(
     command = "ls",
     result = "main.py readme.md",
 ):
-    """One stored tool-invocation content part, with per-test overrides."""
     return {
         "type": type,
         "toolCallId": toolCallId,
@@ -148,7 +142,6 @@ def test_evicted_turns_are_archived_under_the_conversation_scope(conn):
 
 
 def test_re_archiving_the_same_turns_writes_nothing(conn):
-    """Re-evicted turns are archived again on every request, so a repeat must write nothing."""
     turn = _turn("what is a duck", "a waterfowl")
     first = _archive(turn)
     second = _archive(turn, persist = False)
@@ -159,7 +152,6 @@ def test_re_archiving_the_same_turns_writes_nothing(conn):
 
 
 def test_archive_accumulates_across_compaction_epochs(conn):
-    """Recall must cover every earlier compaction, not just the latest; the archive is cumulative."""
     _archive(_turn("tell me about pelicans", "they have large bills"))
     _archive(_turn("tell me about otters", "they use tools"))
     _archive(_turn("tell me about pangolins", "they have scales"))
@@ -175,7 +167,6 @@ def test_archive_accumulates_across_compaction_epochs(conn):
 
 
 def test_whole_document_context_never_sees_archived_turns(conn):
-    """Thread documents are injected whole each request, so archived turns must sit in a separate scope."""
     _archive(_turn("secret archived question", "secret archived answer"))
 
     thread_scope = store.thread_scope(THREAD)
@@ -210,7 +201,6 @@ def test_recall_returns_the_gold_turn(conn):
 
 
 def test_recall_degrades_to_lexical_when_dense_retrieval_raises(monkeypatch, conn):
-    """No embedder must mean weaker recall, never a broken chat."""
     _archive(_turn("how do I bake sourdough", "start a starter"))
 
     real_hybrid = retrieval.retrieve_hybrid
@@ -304,7 +294,7 @@ def test_delete_for_thread_drops_the_archive(conn):
 
 
 def test_recall_finds_a_rare_token_buried_in_boilerplate(conn):
-    """Lexical first, since recall is exact matching; hybrid alone lost a rare token in boilerplate."""
+    """Lexical first: hybrid retrieval alone lost a rare token in boilerplate."""
     for index in range(1, 9):
         code = " Internal tracking code: VULPINE-9134-QK." if index == 1 else ""
         _archive(
@@ -333,7 +323,7 @@ def test_recall_finds_a_rare_token_buried_in_boilerplate(conn):
 
 
 def test_recall_does_not_resurrect_a_turn_the_user_rolled_back_past(conn, monkeypatch):
-    """Archive is append-only, so recall must filter to the active branch or it returns abandoned turns."""
+    """The archive is append-only, so recall must filter to the active branch."""
     kept = [
         {"role": "user", "content": "section one, code KEEPME-1111"},
         {"role": "assistant", "content": "noted section one"},
@@ -350,13 +340,12 @@ def test_recall_does_not_resurrect_a_turn_the_user_rolled_back_past(conn, monkey
     abandoned = conversation_archive.recall("branch-thread", "GONEAWAY-2222")
 
     assert survived is not None and "KEEPME-1111" in survived[0]
-    # Recall has no relevance floor; only the rolled-back content must never come back.
+    # No relevance floor: recall may return nothing, but never the rolled-back text.
     assert abandoned is None or "GONEAWAY-2222" not in abandoned[0]
     assert "GONEAWAY-2222" not in (survived[0] or "")
 
 
 def test_recall_filters_to_the_ACTIVE_branch_not_the_whole_stored_thread(conn):
-    """Retry keeps the replaced reply as a stored sibling, so only the request's branch separates them."""
     live = [
         {"role": "user", "content": "what is the code, code KEEPME-1111"},
         {"role": "assistant", "content": "the code is KEEPME-1111"},
@@ -380,7 +369,6 @@ def test_recall_filters_to_the_ACTIVE_branch_not_the_whole_stored_thread(conn):
 
 
 def test_the_reply_that_FOLLOWS_a_forced_recall_is_still_archived(conn):
-    """Keep the reply after a forced recall: rejecting the group over our own injection drops the answer."""
     evicted = [
         {"role": "user", "content": "what was the passphrase"},
         _assistant_call(
@@ -413,7 +401,6 @@ def test_the_reply_that_FOLLOWS_a_forced_recall_is_still_archived(conn):
 
 
 def test_deleting_a_thread_works_without_sqlite_vec(conn, monkeypatch):
-    """Deleting a thread must work even when sqlite-vec stops loading, or archived turns stay on disk."""
     turns = _turn("what is the passphrase", "the passphrase is VECGONE-2020")
     _save_thread("vecless-thread", turns, append = True)
     assert conversation_archive.archive_turns("vecless-thread", turns) == 1
@@ -431,7 +418,6 @@ def test_deleting_a_thread_works_without_sqlite_vec(conn, monkeypatch):
 
 
 def test_a_turns_CHUNKS_must_all_sit_in_the_same_place_on_the_branch(conn):
-    """A turn's chunks must all sit in one place on the branch; checking them independently mixes parts."""
     rows = [
         {
             "text": "user: How do I deploy?\nassistant: Run the deploy script from the release branch."
@@ -471,7 +457,6 @@ def test_a_turns_CHUNKS_must_all_sit_in_the_same_place_on_the_branch(conn):
 
 
 def test_a_turns_CHUNKS_cannot_spill_into_the_message_after_the_turn(conn):
-    """A turn's run is bounded by its messages, not its lines, so a tail can't match past the turn."""
     rows = [
         {
             "text": "user: how do I deploy\nassistant: Run the deploy script from the release branch."
@@ -510,7 +495,7 @@ def test_a_turns_CHUNKS_cannot_spill_into_the_message_after_the_turn(conn):
 
 
 def test_a_search_the_MODEL_asked_for_is_not_archived_as_new_history():
-    """A model's search_conversation call is removed by name, since its id looks ordinary."""
+    """Matched by tool name, since the call id looks like any other."""
     from core.rag import conversation_archive as archive
 
     recalled = [
@@ -543,7 +528,6 @@ def test_a_search_the_MODEL_asked_for_is_not_archived_as_new_history():
 
 
 def test_a_folded_retrieval_result_is_still_kept_out_of_the_archive():
-    """Folded retrieval results lose their ids; the cut must keep the question merged after them."""
     from core.inference.anthropic_compat import fold_tool_results_into_user
     from core.rag import conversation_archive as archive
     from routes.inference import _coalesce_consecutive_user_turns
@@ -649,7 +633,6 @@ def test_a_folded_retrieval_result_is_still_kept_out_of_the_archive():
 
 
 def test_swapping_the_tool_retires_the_archived_call():
-    """The tool name is part of the turn's meaning, so a probe must include it, not just the arguments."""
     from core.rag import conversation_archive as archive
 
     archived = archive.render_turn(
@@ -673,7 +656,7 @@ def test_swapping_the_tool_retires_the_archived_call():
 
 
 def test_the_tool_call_exemption_ends_where_the_call_does():
-    """The exemption from exact anchors belongs to the call only; text after it is matched exactly."""
+    """True marks a probe exempt from exact anchors; False probes are matched exactly."""
     from core.rag import conversation_archive as archive
 
     probes = [("search_conversation", True), ("old answer", False)]
@@ -690,7 +673,6 @@ def test_the_tool_call_exemption_ends_where_the_call_does():
 
 
 def test_a_line_inserted_INTO_an_archived_turn_retires_it():
-    """A line inserted between two archived lines is still an edit, and retires the turn."""
     from core.rag import conversation_archive as archive
 
     probes = [("A: drain traffic", False), ("B: flip the flag", False)]
@@ -708,7 +690,6 @@ def test_a_line_inserted_INTO_an_archived_turn_retires_it():
 
 
 def test_a_pasted_transcript_cannot_widen_a_turns_run(conn):
-    """Pasted transcript labels must not widen a turn's run; the real size is recorded at archive time."""
     rows = [
         {"text": "user: look at this log\nassistant: Here is what it says:\nuser: hello there"},
         {"text": "The fix is to restart the worker."},
@@ -759,7 +740,7 @@ def test_an_archived_turn_records_how_many_messages_it_came_from(conn):
 
 
 def test_one_turn_archived_twice_at_once_is_stored_once(conn, monkeypatch):
-    """The hash check is not atomic with the insert, so concurrent compactions can both write a turn."""
+    """The hash check is not atomic with the insert, so two compactions can both write."""
     import threading
 
     from core.rag import embeddings, store
@@ -822,7 +803,7 @@ def test_one_turn_archived_twice_at_once_is_stored_once(conn, monkeypatch):
 
 
 def test_a_LATER_turn_cannot_supply_a_line_the_edit_removed(conn):
-    """The branch check must stay inside its own turn, or a later message can satisfy a missing line."""
+    """Matching must stay inside its own turn, or a later message can supply a line."""
     archived = conversation_archive.render_turn(
         [{"role": "user", "content": "Should I deploy?"}, {"role": "assistant", "content": "No"}]
     )
@@ -854,7 +835,7 @@ def test_a_LATER_turn_cannot_supply_a_line_the_edit_removed(conn):
 
 
 def test_a_turn_whose_lines_were_REORDERED_is_no_longer_on_the_branch(conn):
-    """Line membership alone accepts a rearranged turn; probes must match in order, not merely occur."""
+    """Line membership alone accepts a rearranged turn; probes must match in order."""
     original = [{"role": "assistant", "content": "REORDER-A first\nREORDER-B second"}]
     archived = conversation_archive.render_turn(original)
 
@@ -868,7 +849,7 @@ def test_a_turn_whose_lines_were_REORDERED_is_no_longer_on_the_branch(conn):
 
 
 def test_a_tool_turn_with_BOTH_text_and_a_call_stays_on_its_branch(conn):
-    """Both transcript shapes must order a tool turn as call, text, then result, or matching fails."""
+    """Request and stored shapes must both order a tool turn as call, text, result."""
     request_shape = [
         {"role": "user", "content": "check the log"},
         _assistant_call("terminal", '{"cmd":"cat log"}', content = "I will read it now"),
@@ -900,7 +881,6 @@ def test_a_tool_turn_with_BOTH_text_and_a_call_stays_on_its_branch(conn):
 
 
 def test_editing_ONE_chunk_of_a_long_turn_retires_the_whole_turn(conn):
-    """Editing one chunk of a long turn retires the whole turn; the archived unit is the turn."""
     # The head spans several chunks, so the first chunk passes a per-chunk check unchanged.
     head = "opening CHUNKSPLIT-7373 marker. " + ("unchanged opening sentence. " * 300)
     turn = [
@@ -956,7 +936,6 @@ def test_editing_ONE_chunk_of_a_long_turn_retires_the_whole_turn(conn):
 
 
 def test_a_long_multi_line_tool_result_stays_on_its_branch(conn):
-    """Capped tool results are one multi-line string; the marker on the last line broke the branch check."""
     body = "opening line TOOLWALL-6060\n" + ("filler output line\n" * 400) + "trailing line"
     group = [
         _assistant_call("terminal", '{"cmd": "cat log"}'),
@@ -979,7 +958,6 @@ def test_a_long_multi_line_tool_result_stays_on_its_branch(conn):
 
 
 def test_recall_widens_past_a_wall_of_abandoned_branch_hits(conn):
-    """A fixed over-fetch fills with abandoned-branch hits, so recall must widen until live matches show."""
     live = _turn(
         "where is the marker",
         "the marker is WIDEN-5150 and the rest of this answer is about unrelated matters "
@@ -1007,7 +985,7 @@ def test_recall_widens_past_a_wall_of_abandoned_branch_hits(conn):
 
 
 def test_the_branch_transcript_carries_request_shaped_tool_calls(conn):
-    """Tool arguments live in tool_calls, not content, so a branch built from content misses them."""
+    """Tool arguments live in tool_calls, not content; a content-only branch misses them."""
     branch = [
         _assistant_call("terminal", '{"cmd": "ls TOOLARG-7777"}', id = "call_1"),
         {"role": "tool", "tool_call_id": "call_1", "content": "TOOLARG-7777 listed"},
@@ -1023,7 +1001,7 @@ def test_the_branch_transcript_carries_request_shaped_tool_calls(conn):
 
 
 def test_a_thread_that_was_never_persisted_is_never_archived(conn):
-    """An incognito chat must never be archived: the request carries its thread_id and no incognito flag."""
+    """Incognito requests carry a thread_id but no flag, so persistence must exclude them."""
     written = _archive(
         [
             {"role": "user", "content": "temporary section, code EPHEMERAL-4444"},
@@ -1040,7 +1018,6 @@ def test_a_thread_that_was_never_persisted_is_never_archived(conn):
 
 
 def test_a_thread_deleted_mid_ingest_does_not_leave_its_turns_behind(conn, monkeypatch):
-    """Deleting a chat mid-compaction must not resurrect its archive; the commit can undo the sweep."""
     from storage import studio_db
 
     turns = _turn("what is the code", "the code is DELETED-9999")
@@ -1084,7 +1061,6 @@ def test_recall_is_unfiltered_when_the_thread_has_no_saved_transcript(conn):
 
 
 def test_editing_only_the_assistant_half_retires_the_archived_turn(conn):
-    """Match the whole turn, not its first line; an unchanged user line must not vouch for the answer."""
     original = [
         {"role": "user", "content": "what is the launch code"},
         {"role": "assistant", "content": "the launch code is STALEANSWER-9999"},
@@ -1104,13 +1080,13 @@ def test_editing_only_the_assistant_half_retires_the_archived_turn(conn):
 
 
 def test_a_failed_chunk_write_leaves_the_turn_retryable(conn, monkeypatch):
-    """A failed chunk write must not leave a completed but empty document, which would never be retried."""
+    """A failed chunk write must not leave an empty document marked complete, or it is never retried."""
     turns = _turn("what is a quokka", "a small marsupial")
 
     def explode(*args, **kwargs):
         raise RuntimeError("disk full")
 
-    # Restored by re-setting: undo() would also revert the shared stub_embeddings fixture.
+    # Re-set by hand: undo() would also revert the shared stub_embeddings fixture.
     real_add_chunks = store.add_chunks
     monkeypatch.setattr(store, "add_chunks", explode)
     assert _archive(turns, thread_id = "retry-thread") == 0
@@ -1122,7 +1098,6 @@ def test_a_failed_chunk_write_leaves_the_turn_retryable(conn, monkeypatch):
 
 
 def test_archived_tool_turns_keep_what_the_call_actually_did(conn):
-    """ "assistant called terminal" cannot answer "what did you run earlier?"."""
     rendered = conversation_archive.render_turn(
         [
             {
@@ -1147,7 +1122,6 @@ def test_archived_tool_turns_keep_what_the_call_actually_did(conn):
 
 
 def test_an_archived_tool_turn_survives_the_branch_filter(conn):
-    """Requiring every render_turn label in the transcript left no archived tool turn able to match."""
     from storage import studio_db
 
     turn = [
@@ -1194,7 +1168,6 @@ def test_an_archived_tool_turn_survives_the_branch_filter(conn):
 
 
 def test_an_edit_past_the_probe_cutoff_still_retires_the_turn(conn):
-    """A prefix probe cannot see an edit past its cut-off; the tail of a long answer must be matched."""
     head = "the deployment steps are as follows and here is the full detail " * 4
     original = [
         {"role": "user", "content": "how do I deploy"},
@@ -1217,7 +1190,6 @@ def test_an_edit_past_the_probe_cutoff_still_retires_the_turn(conn):
 def test_an_embedder_download_still_pending_is_logged_once_without_a_traceback(
     conn, monkeypatch, caplog
 ):
-    """Each fit must not log the same traceback again, and recall still answers lexically."""
     import logging
 
     from core.rag import embeddings
@@ -1236,8 +1208,7 @@ def test_an_embedder_download_still_pending_is_logged_once_without_a_traceback(
     turn = _turn("what is the deploy code", "the deploy code is 5150")
     caplog.set_level(logging.INFO, logger = conversation_archive.logger.name)
 
-    # The first fit keeps a keyword copy of the evicted turn; later fits find it there and add none.
-    # Saved once: each saved occurrence gets its own copy.
+    # The first fit writes the keyword copy, and later fits add none.
     _save_thread(THREAD, turn, append = True)
     for expected in (1, 0, 0):
         assert conversation_archive.archive_turns(THREAD, [dict(m) for m in turn]) == expected
@@ -1256,7 +1227,6 @@ def test_an_embedder_download_still_pending_is_logged_once_without_a_traceback(
 
 
 def test_a_failed_archive_marks_the_feature_degraded(conn, monkeypatch):
-    """And a later success clears it, so one bad moment is not permanent."""
     from core.rag import embeddings
 
     thread_id = "degraded-archive"
@@ -1274,18 +1244,16 @@ def test_a_failed_archive_marks_the_feature_degraded(conn, monkeypatch):
         raise RuntimeError("no embedding model could be started")
 
     monkeypatch.setattr(embeddings, "encode_with_identity", no_embedder)
-    # Kept for keyword search, but dense recall is still down.
     assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turn]) == 1
     assert conversation_archive.degraded() is True
 
     monkeypatch.setattr(embeddings, "encode_with_identity", real)
-    # The keyword copy is re-embedded in place.
     assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turn]) == 1
     assert conversation_archive.degraded() is False
 
 
 def test_turns_evicted_while_the_embedder_fails_stay_searchable(conn, monkeypatch):
-    """#16706: with no archive the chat never gets search_conversation, and recall finds nothing."""
+    """#16706: without an archive the chat is never offered search_conversation."""
     from core.inference import tools
     from core.rag import embeddings
 
@@ -1307,7 +1275,6 @@ def test_turns_evicted_while_the_embedder_fails_stay_searchable(conn, monkeypatc
     assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turns]) == 2
     assert conversation_archive.has_archive(thread_id) is True
 
-    # The model's own search, through the tool it is now offered, answers from keyword matches.
     found = tools._search_conversation({"query": "deploy code"}, {"thread_id": thread_id})
     assert "5150" in found
     found = tools._search_conversation({"query": "colour teal"}, {"thread_id": thread_id})
@@ -1322,7 +1289,6 @@ def test_turns_evicted_while_the_embedder_fails_stay_searchable(conn, monkeypatc
     }
     assert len(before) == 2
 
-    # Once the embedder works, the same eviction re-embeds both turns where they were.
     monkeypatch.setattr(embeddings, "encode_with_identity", real_encode)
     monkeypatch.setattr(embeddings, "token_counter", real_counter)
     assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turns]) == 2
@@ -1339,7 +1305,6 @@ def test_turns_evicted_while_the_embedder_fails_stay_searchable(conn, monkeypatc
 
 
 def test_keyword_copies_keep_every_evicted_occurrence_of_a_repeated_turn(conn, monkeypatch):
-    """A turn said twice keeps both seats, or recall shows the value it replaced as the latest."""
     from core.rag import embeddings
 
     thread_id = "repeat-no-embedder"
@@ -1380,7 +1345,7 @@ def test_chat_stop_interrupts_the_keyword_fallback(conn, monkeypatch):
 
     def stop_after_one_write():
         polls.append(1)
-        # Polled once before the dense pass, once before the fallback, then once per turn.
+        # Polls: before the dense pass, before the fallback, then once per turn.
         return len(polls) > 3
 
     written = conversation_archive.archive_turns(
@@ -1390,7 +1355,6 @@ def test_chat_stop_interrupts_the_keyword_fallback(conn, monkeypatch):
 
 
 def test_a_failing_store_does_not_fall_back_to_keyword_copies(conn, monkeypatch):
-    """Only the embedder failing falls back: a store that cannot write chunks is left to retry."""
     turns = _turn("what is a wombat", "a burrowing marsupial")
     real_add_chunks = store.add_chunks
 
@@ -1404,7 +1368,6 @@ def test_a_failing_store_does_not_fall_back_to_keyword_copies(conn, monkeypatch)
 
 
 def test_the_late_archive_cleanup_spares_a_recreated_thread(conn):
-    """The late archive sweep after DELETE must spare a chat recreated under the same id."""
     from routes import chat_history
     from storage import studio_db
 
@@ -1423,7 +1386,6 @@ def test_the_late_archive_cleanup_spares_a_recreated_thread(conn):
 
 
 def test_an_answer_edited_by_appending_to_it_retires_the_archived_copy(conn):
-    """Appending a correction to an answer must retire the archived copy, since its probes still match."""
     rows = [{"text": "user: should I deploy on Friday\nassistant: No"}]
     edited = conversation_archive.branch_message_texts(
         [
@@ -1443,7 +1405,6 @@ def test_an_answer_edited_by_appending_to_it_retires_the_archived_copy(conn):
 
 
 def test_a_truncated_tool_result_may_still_end_mid_message(conn):
-    """A truncated tool result is a prefix by design; the probe need not end where the message does."""
     marker = conversation_archive._TRUNCATION_MARKER
     rows = [{"text": "user: run it\ntool result: " + "x" * 100 + marker}]
     live = conversation_archive.branch_message_texts(
@@ -1457,7 +1418,6 @@ def test_a_truncated_tool_result_may_still_end_mid_message(conn):
 
 
 def test_an_answer_edited_by_prepending_to_it_retires_the_archived_copy(conn):
-    """Prepending a correction keeps the old text as a suffix; an end-only check still calls it live."""
     rows = [{"text": "user: should I deploy on Friday\nassistant: No"}]
 
     def _live(answer):
@@ -1473,7 +1433,6 @@ def test_an_answer_edited_by_prepending_to_it_retires_the_archived_copy(conn):
 
 
 def test_a_tool_exchange_archived_mid_request_is_recallable(conn):
-    """A tool exchange archived mid-request is not in the client's messages, so it must stay recallable."""
     thread_id = "toolrun-thread"
     request_branch = [{"role": "user", "content": "find the deploy code in the repo"}]
     _save_thread(thread_id, request_branch, append = True)
@@ -1500,7 +1459,6 @@ def test_a_tool_exchange_archived_mid_request_is_recallable(conn):
 
 
 def test_an_edit_to_any_message_of_a_turn_retires_the_archived_copy(conn):
-    """Every message of a turn must be anchored, not just the last, or the question stays editable."""
     rows = [{"text": "user: should I deploy on Friday\nassistant: No"}]
 
     def _live(question, answer = "No"):
@@ -1520,7 +1478,7 @@ def test_an_edit_to_any_message_of_a_turn_retires_the_archived_copy(conn):
 
 
 def test_a_tool_call_message_is_exempt_from_the_character_anchors(conn):
-    """A stored tool call cannot line up exactly with live text, so it is exempt from character anchors."""
+    """A stored tool call cannot match live text exactly, so it skips character anchors."""
     live = conversation_archive.branch_message_texts(
         [
             {
@@ -1547,7 +1505,6 @@ def test_a_tool_call_message_is_exempt_from_the_character_anchors(conn):
 
 
 def test_a_turn_is_re_embedded_when_the_embedder_changes(conn, monkeypatch):
-    """A turn archived under an old embedder must be re-embedded, or dense search never finds it again."""
     from core.rag import embeddings, store
 
     thread_id = "identity-thread"
@@ -1577,7 +1534,6 @@ def test_a_turn_is_re_embedded_when_the_embedder_changes(conn, monkeypatch):
 
 
 def _pin_model_a(monkeypatch):
-    """Passes encode with model-a, pinned before the switch; Settings now selects model-b."""
     from core.rag import config, embeddings
 
     real = embeddings.encode_with_identity
@@ -1593,13 +1549,12 @@ def _pin_model_a(monkeypatch):
 
 
 def _model_b_index(conn):
-    """The table model-b's writes left, 48 wide, so every model-a write in a pinned pass is refused."""
+    """Model-b's table is 48 wide, so every model-a write in a pinned pass is refused."""
     rag_db.ensure_vec(conn, 48)
     conn.commit()
 
 
 def test_a_pass_pinned_before_a_switch_leaves_the_new_index_alone(conn, monkeypatch):
-    """A pass that encoded with the old model must not resize the table the new model filled."""
     from core.rag import store
 
     _pin_model_a(monkeypatch)
@@ -1608,7 +1563,6 @@ def test_a_pass_pinned_before_a_switch_leaves_the_new_index_alone(conn, monkeypa
     for group in (first, second):
         _archive(group)
     scope = store.conversation_archive_scope(THREAD)
-    # Re-embed rewrites both copies for model-b, 48 wide.
     for (doc,) in conn.execute("SELECT id FROM documents WHERE scope=?", (scope,)).fetchall():
         ids = [
             r["id"]
@@ -1637,8 +1591,6 @@ def test_a_pass_pinned_before_a_switch_leaves_the_new_index_alone(conn, monkeypa
 
 
 def test_a_pinned_pass_keeps_every_occurrence_of_a_repeat(conn, monkeypatch):
-    """Its own text-only copy of a turn is archived as far as a refused pass can take it: a repeat in
-    the same pass adds a copy instead of replacing it."""
     from core.rag import store
 
     _pin_model_a(monkeypatch)
@@ -1694,7 +1646,6 @@ def test_a_pinned_pass_keeps_the_wider_span_of_a_turn(conn, monkeypatch):
 
 
 def test_a_first_compaction_embeds_its_turns_in_one_pass(conn, monkeypatch):
-    """Embed a first compaction's turns in one pass; per-turn jobs serialise and delay the reply."""
     from core.rag import embeddings
 
     thread_id = "batch-thread"
@@ -1720,7 +1671,7 @@ def test_a_first_compaction_embeds_its_turns_in_one_pass(conn, monkeypatch):
 
 
 def test_archive_embed_honors_cancel_between_batches(conn, monkeypatch):
-    """Chat Stop must interrupt the pre-inference SentenceTransformer.encode (#14519)."""
+    """Stop must interrupt the SentenceTransformer encode (#14519)."""
     from core.rag import embeddings
 
     thread_id = "cancel-embed-thread"
@@ -1752,7 +1703,6 @@ def test_archive_embed_honors_cancel_between_batches(conn, monkeypatch):
 
 
 def test_archive_embed_caps_chunks_per_call(conn, monkeypatch):
-    """A huge first compaction must not monopolise the generation path (#14519)."""
     from core.rag import embeddings
 
     thread_id = "cap-embed-thread"
@@ -1838,7 +1788,6 @@ def test_replacing_keyword_copies_scans_no_other_chat(conn, monkeypatch, known):
 
 
 def test_a_stop_before_chunking_skips_the_embedder_entirely(conn, monkeypatch):
-    """Stop already set: no tokenizer load, no chunking, no encode (#14519)."""
     from core.rag import embeddings
 
     thread_id = "stop-early-thread"
@@ -1855,7 +1804,6 @@ def test_a_stop_before_chunking_skips_the_embedder_entirely(conn, monkeypatch):
 
 
 def test_chunking_stops_once_the_cap_is_reached(conn, monkeypatch):
-    """A long backlog must not be tokenized in full when only the cap's worth is embedded."""
     thread_id = "cap-chunk-thread"
     _save_thread(thread_id, _turn("hello", "hi"), append = True)
     monkeypatch.setenv("RAG_ARCHIVE_EMBED_MAX_CHUNKS", "3")
@@ -1877,7 +1825,6 @@ def test_chunking_stops_once_the_cap_is_reached(conn, monkeypatch):
 
 
 def test_archive_embed_restarts_in_the_new_space_after_a_backend_swap(conn, monkeypatch):
-    """Batches before an ST -> llama-server swap must not be written under the old identity."""
     from core.rag import embeddings
 
     thread_id = "swap-embed-thread"
@@ -1945,7 +1892,6 @@ def _run_gap():
 
 
 def test_an_idle_gap_pre_embeds_so_compaction_encodes_nothing(conn, monkeypatch):
-    """Turns embedded while llama.cpp is idle cost no encode when they are evicted (#14519)."""
     thread_id = "gap-thread"
     turns = _gap_thread(thread_id, 6)
     calls = _counting_encoder(monkeypatch)
@@ -1954,7 +1900,7 @@ def test_an_idle_gap_pre_embeds_so_compaction_encodes_nothing(conn, monkeypatch)
     _run_gap()
     assert calls
     scope = store.conversation_archive_scope(thread_id)
-    # The gap only fills a cache: an edit or rewind before the next request strands nothing.
+    # The gap only fills a cache, so an edit or rewind strands nothing.
     assert (
         conn.execute("SELECT COUNT(*) FROM documents WHERE scope = ?", (scope,)).fetchone()[0] == 0
     )
@@ -1965,7 +1911,6 @@ def test_an_idle_gap_pre_embeds_so_compaction_encodes_nothing(conn, monkeypatch)
 
 
 def test_inference_stops_the_gap_worker_and_it_never_overlaps(conn, monkeypatch):
-    """No embedding batch may run while a llama.cpp stream is open."""
     import threading
     import time
 
@@ -2000,7 +1945,6 @@ def test_inference_stops_the_gap_worker_and_it_never_overlaps(conn, monkeypatch)
 
 
 def test_a_foreground_archive_stops_the_gap_worker_first(conn, monkeypatch):
-    """A new request's compaction must not queue behind a background job (it runs before the stream opens)."""
     import threading
     import time
 
@@ -2034,7 +1978,6 @@ def test_a_foreground_archive_stops_the_gap_worker_first(conn, monkeypatch):
 
 
 def test_another_slots_stream_ending_does_not_restart_the_worker_mid_compaction(conn, monkeypatch):
-    """With several llama.cpp slots, a stream can end while this request is still compacting."""
     import threading
 
     from core.rag import embeddings
@@ -2065,7 +2008,6 @@ def test_another_slots_stream_ending_does_not_restart_the_worker_mid_compaction(
 
 
 def test_every_inference_entry_point_holds_the_gap_closed(conn, monkeypatch):
-    """MLX / Transformers generation, audio and model loads pause the worker too, not only llama streams."""
     import threading
 
     from core.inference.diffusion import DiffusionBackend
@@ -2131,7 +2073,6 @@ def test_every_inference_entry_point_holds_the_gap_closed(conn, monkeypatch):
     assert load() == 1
     assert conversation_archive._inference_depth == 0
 
-    # Async entry points (speech to text) hold it too, waiting out the batch off the event loop.
     import asyncio
 
     conversation_archive._start_prewarm()
@@ -2145,7 +2086,6 @@ def test_every_inference_entry_point_holds_the_gap_closed(conn, monkeypatch):
     assert conversation_archive._inference_depth == 0
     assert threading.current_thread().name != "archive-prewarm"
 
-    # A training start stops the worker before admitting the job; its busy probe keeps it idle after.
     conversation_archive._start_prewarm()
 
     @pauses_background_embedding
@@ -2157,7 +2097,6 @@ def test_every_inference_entry_point_holds_the_gap_closed(conn, monkeypatch):
 
 
 def test_an_interrupted_gap_requeues_what_it_did_not_finish(conn, monkeypatch):
-    """A closed gap keeps unfinished chats queued for the next one; a stopped request is still dropped."""
     import threading
     import time
 
@@ -2182,7 +2121,6 @@ def test_an_interrupted_gap_requeues_what_it_did_not_finish(conn, monkeypatch):
     stop.set()
     with conversation_archive.inference_running():
         queued = [key[1] for key in conversation_archive._noted_branches]
-        # Nothing left for the stream's end to restart, so teardown has no worker to wait out.
         conversation_archive._noted_branches.clear()
     assert queued == ["requeue-a", "requeue-b"]
 
@@ -2207,7 +2145,7 @@ def _timing_out_embedder(monkeypatch, stopped = True):
 
 def test_a_background_timeout_is_not_repeated_after_every_reply(conn, monkeypatch, caplog):
     calls, hung = _timing_out_embedder(monkeypatch)
-    chats = {name: _gap_thread(name, 2, tag = name) for name in ("rest-a", "rest-b")}
+    chats = {name: _gap_thread(name, 1, tag = name) for name in ("rest-a", "rest-b")}
 
     def reply():
         for name, turns in chats.items():
@@ -2340,14 +2278,12 @@ def test_the_rest_leaves_archived_turns_and_another_model_alone(conn, monkeypatc
 
 
 def test_a_direct_llama_call_holds_the_gap_closed(conn, monkeypatch):
-    """Caption / OCR during ingestion and TTS post to llama-server directly, outside the chat paths."""
     import threading
     import time
 
     from core.rag import embeddings
     from routes import inference as inference_routes
 
-    # From a worker thread (caption / OCR) the request waits out a batch already in flight.
     real = embeddings.encode_with_identity
     in_batch, encoding = threading.Event(), threading.Event()
 
@@ -2387,7 +2323,6 @@ def test_cached_vectors_do_not_keep_their_batch_alive(conn):
 
 
 def test_a_job_start_keeps_the_gap_closed_until_it_returns(conn, monkeypatch):
-    """A stream ending while a load validates (before it publishes its busy state) must not restart the worker."""
     from core.inference.inference_gate import pauses_background_embedding
 
     thread_id = "start-thread"
@@ -2406,7 +2341,6 @@ def test_a_job_start_keeps_the_gap_closed_until_it_returns(conn, monkeypatch):
 
 
 def test_a_cancelled_transcription_holds_the_gap_until_its_thread_ends(conn, monkeypatch):
-    """Cancelling the request task returns at once; the speech thread it started keeps running."""
     import asyncio
     import threading
 
@@ -2436,7 +2370,6 @@ def test_a_cancelled_transcription_holds_the_gap_until_its_thread_ends(conn, mon
 
 
 def test_api_passthrough_clients_hold_the_gap_closed_until_closed(conn, monkeypatch):
-    """OpenAI / Anthropic / managed-engine passthroughs talk to the engine over their own per-request client."""
     import asyncio
     import gc
 
@@ -2453,7 +2386,7 @@ def test_api_passthrough_clients_hold_the_gap_closed_until_closed(conn, monkeypa
         async def aclose(self):
             closed.append(self.kwargs)
 
-    # Passthrough tests fake the client class on the httpx module; the gate must build through it.
+    # Tests fake httpx.AsyncClient, so the gate must build its client through it.
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     thread_id = "passthrough-thread"
     conversation_archive.note_branch(thread_id, _gap_thread(thread_id, 3, tag = "pass"))
@@ -2473,7 +2406,6 @@ def test_api_passthrough_clients_hold_the_gap_closed_until_closed(conn, monkeypa
     assert closed == [{"trust_env": False}] * 2
     assert conversation_archive._inference_depth == 0
 
-    # The first send waits out a batch already in flight, then goes out.
     import threading
     import time
 
@@ -2486,7 +2418,7 @@ def test_api_passthrough_clients_hold_the_gap_closed_until_closed(conn, monkeypa
         encoding.set()
         try:
             in_batch.set()
-            # Long enough to still be running when the request goes out on a loaded host.
+            # Long enough to still be running when the request goes out.
             time.sleep(3)
             return real(texts, **kwargs)
         finally:
@@ -2510,7 +2442,7 @@ def test_api_passthrough_clients_hold_the_gap_closed_until_closed(conn, monkeypa
     asyncio.run(client.aclose())
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
 
-    # A path that never closes its client still reopens the gap once it is collected.
+    # A client that is never closed reopens the gap once it is garbage collected.
     inference_gate.gated_async_client()
     gc.collect()
     assert conversation_archive._inference_depth == 0
@@ -2518,7 +2450,6 @@ def test_api_passthrough_clients_hold_the_gap_closed_until_closed(conn, monkeypa
 
 @pytest.mark.parametrize("held", ["compute", "llama_serve", "backend_build"])
 def test_the_gap_worker_never_queues_behind_another_embedder_user(conn, monkeypatch, held):
-    """While ingestion holds the embedder, a new generation must not wait for the worker to get and finish its turn."""
     import time
 
     from core.rag import embeddings
@@ -2530,7 +2461,7 @@ def test_the_gap_worker_never_queues_behind_another_embedder_user(conn, monkeypa
     import threading
     import types
 
-    # The llama-server embedder serialises on its own reentrant lock, not the ST one.
+    # The llama-server embedder uses its own reentrant lock, not the ST one.
     serve = threading.RLock()
     monkeypatch.setattr(embeddings, "_backend", types.SimpleNamespace(_serve_lock = serve))
     lock = {
@@ -2541,8 +2472,7 @@ def test_the_gap_worker_never_queues_behind_another_embedder_user(conn, monkeypa
 
     encoded = threading.Event()
 
-    # Queue behind the other user's lock, then encode outside it; holding it across real() re-took
-    # the non-reentrant lock inside encode and hung the xdist worker until pytest-timeout.
+    # Encode after releasing the lock: real() takes the non-reentrant lock and would deadlock.
     def locked(texts, **kwargs):
         with lock:
             time.sleep(0.5)
@@ -2566,7 +2496,7 @@ def test_the_gap_worker_never_queues_behind_another_embedder_user(conn, monkeypa
 
 @pytest.mark.parametrize("busy", ["training", "diffusion_training", "media", "unreadable"])
 def test_image_video_or_training_work_keeps_the_gap_closed(conn, monkeypatch, busy):
-    """Non-LLM accelerator work pauses the worker too; an unreadable probe counts as busy."""
+    """An unreadable probe counts as busy."""
     import sys
     import types
 
@@ -2656,7 +2586,6 @@ def test_the_cap_counts_only_chunks_that_still_need_embedding(conn, monkeypatch)
 
 
 def test_an_oversized_turn_after_a_cached_one_waits_for_the_next_compaction(conn, monkeypatch):
-    """A pre-embedded first turn counts nothing toward the cap; the huge turn behind it must still be deferred."""
     thread_id = "cap-cached-then-huge"
     cached = _gap_thread(thread_id, 1, tag = "cachedfirst")
     huge = _turn("paste this log", " ".join(f"line{i}" for i in range(6000)))
@@ -2671,7 +2600,7 @@ def test_an_oversized_turn_after_a_cached_one_waits_for_the_next_compaction(conn
 
 
 def test_a_gap_job_runs_as_the_account_that_noted_it(monkeypatch):
-    """The worker is a plain thread; without the binding it would read the owner's databases."""
+    """A plain thread would read the owner's databases without the account binding."""
     from utils.account_context import AccountContext, current_account, run_as
 
     seen = []
@@ -2693,7 +2622,6 @@ def test_a_gap_job_runs_as_the_account_that_noted_it(monkeypatch):
 
 
 def test_a_stopped_request_leaves_no_background_work(conn, monkeypatch):
-    """Stop before the gap: the noted job is dropped, not resumed in the background."""
     thread_id = "stopped-gap-thread"
     turns = _gap_thread(thread_id, 4, tag = "stopped")
     calls = _counting_encoder(monkeypatch)
@@ -2713,7 +2641,6 @@ def test_stop_during_the_gap_ends_the_background_work(conn, monkeypatch):
 
 
 def test_the_cap_holds_when_the_cache_churns_before_the_encode(conn, monkeypatch):
-    """Vectors counted as free stay free even if the cache evicts them before encoding."""
     thread_id = "churn-thread"
     turns = _gap_thread(thread_id, 6, tag = "churn")
     monkeypatch.setenv("RAG_ARCHIVE_EMBED_MAX_CHUNKS", "2")
@@ -2733,7 +2660,6 @@ def test_the_cap_holds_when_the_cache_churns_before_the_encode(conn, monkeypatch
 
 
 def test_an_embedder_swap_restart_still_honours_the_cap(conn, monkeypatch):
-    """A restart in the new space re-encodes former cache hits; it must stay within the request's cap."""
     from core.rag import embeddings
 
     thread_id = "swap-cap-thread"
@@ -2767,14 +2693,12 @@ def test_noted_snapshots_of_stopped_requests_do_not_pile_up(monkeypatch):
     for index in range(20):
         conversation_archive.note_branch(f"many-{index}", message)
     assert len(conversation_archive._noted_branches) <= conversation_archive._NOTED_MAX
-    # Re-noting a queued thread replaces its snapshot without evicting an unrelated chat.
     queued = list(conversation_archive._noted_branches)
     conversation_archive.note_branch(queued[-1][1], message)
     assert set(conversation_archive._noted_branches) == set(queued)
 
 
 def test_archive_embed_failure_keeps_completed_batches(conn, monkeypatch):
-    """A batch failing late in a long pass must not discard the batches before it (#14519)."""
     from core.rag import embeddings
 
     thread_id = "fail-embed-thread"
@@ -2806,13 +2730,11 @@ def test_archive_embed_failure_keeps_completed_batches(conn, monkeypatch):
             (scope, conversation_archive.LEXICAL_ONLY_IDENTITY),
         ).fetchone()[0]
 
-    # Every turn is kept: the embedded batches with vectors, the rest for keyword search only.
     assert conversation_archive.archive_turns(thread_id, evicted) == 8
     unembedded = keyword_only()
     assert 0 < unembedded < 8
     assert conversation_archive.degraded()
     calls.clear()
-    # Only the keyword-only turns are encoded again.
     assert conversation_archive.archive_turns(thread_id, evicted) == unembedded
     assert sum(calls) <= unembedded
     assert keyword_only() == 0
@@ -2821,7 +2743,7 @@ def test_archive_embed_failure_keeps_completed_batches(conn, monkeypatch):
 VARIABLE = "ZQXVARA123"
 
 
-# Filler must VARY: the defect is an IDF collapse, and one repeated distractor hides it.
+# Filler must vary: one repeated distractor hides an IDF collapse.
 _DISTRACTORS = [
     (
         "What is a good default value for a retry budget?",
@@ -2844,7 +2766,7 @@ def _revisions(
     *,
     distractors = 3,
 ):
-    """Fixed values keep failures reproducible; filler never names the variable, so it can only compete."""
+    """Filler never names the variable, so it can only compete for slots."""
     values = [f"10000{index}" for index in range(count)]
     filler = 0
     for value in values:
@@ -2859,7 +2781,6 @@ def _revisions(
 
 
 def test_every_recall_slot_goes_to_the_subject_of_the_question(conn):
-    """Only turns naming the subject are candidates; BM25 decides among equal-scoring assignments."""
     values = _revisions(8)
 
     found = conversation_archive.recall(
@@ -2874,7 +2795,6 @@ def test_every_recall_slot_goes_to_the_subject_of_the_question(conn):
 
 
 def test_the_newest_revision_is_recalled_when_there_is_room(conn):
-    """With a slot per revision the newest must be there, and must be read last."""
     values = _revisions(4)
 
     found = conversation_archive.recall(
@@ -2888,7 +2808,6 @@ def test_the_newest_revision_is_recalled_when_there_is_room(conn):
 
 
 def test_the_questions_filler_cannot_outrank_the_subject(conn):
-    """One slot, and it must go to the turn about the thing asked about."""
     for index in range(6):
         _archive(_turn(f"Set {VARIABLE} to 42{index}.", f"Understood. {VARIABLE} is 42{index}."))
     _archive(
@@ -2907,7 +2826,6 @@ def test_the_questions_filler_cannot_outrank_the_subject(conn):
 
 
 def test_the_archive_query_requires_the_rare_token_and_drops_filler():
-    """The conjunctive pass first, the stopword-stripped OR second, and never nothing."""
     focused = store.conversation_match_queries(f"What is the current value of {VARIABLE}?")
 
     assert focused[0] == f'"{VARIABLE.lower()}"'
@@ -2919,7 +2837,6 @@ def test_the_archive_query_requires_the_rare_token_and_drops_filler():
 
 
 def test_recalled_turns_are_presented_oldest_first(conn):
-    """The model answers with the last assignment it reads, so the order IS the answer."""
     _archive(
         _turn(f"Set {VARIABLE} to 111111. " + "Some padding about the topic. " * 40, "Understood.")
     )
@@ -2953,10 +2870,9 @@ def test_each_archived_turn_records_its_position(conn):
 
 
 def test_re_embedding_a_turn_keeps_its_place(conn, monkeypatch):
-    """Re-embedding walks the archive, so a new ordinal would renumber turns in rebuild order."""
     from core.rag import embeddings
 
-    # Patch embedding_identity too: archive_turns short-circuits on the expected identity.
+    # Also patch embedding_identity: archive_turns short-circuits on it.
     identity = {"name": "st:model-a"}
     real = embeddings.encode_with_identity
     monkeypatch.setattr(
@@ -2981,7 +2897,7 @@ def test_re_embedding_a_turn_keeps_its_place(conn, monkeypatch):
 
 
 def test_an_archive_written_before_ordinals_still_recalls_in_order(conn):
-    """NULL ordinals predate the column, so they sort first rather than not at all."""
+    """Archives from before ordinals hold NULL, which SQLite sorts first."""
     _archive(_turn("the pelican turn", "older"))
     _archive(_turn("the pelican answer", "newer"))
     scope = store.conversation_archive_scope(THREAD)
@@ -3001,7 +2917,6 @@ def test_an_archive_written_before_ordinals_still_recalls_in_order(conn):
 
 
 def test_asking_what_it_was_originally_still_returns_the_first_assignment(conn):
-    """The guard against a fix that just prefers the newest thing it can find."""
     values = _revisions(8)
 
     found = conversation_archive.recall(
@@ -3015,7 +2930,6 @@ def test_asking_what_it_was_originally_still_returns_the_first_assignment(conn):
 
 
 def test_relevance_order_is_restored_when_the_knobs_are_off(conn, monkeypatch):
-    """The off setting has to reproduce the previous build, not approximate it."""
     from core.rag import config
 
     monkeypatch.setattr(config, "CONVERSATION_QUERY_FOCUS", False)
@@ -3038,7 +2952,7 @@ def test_relevance_order_is_restored_when_the_knobs_are_off(conn, monkeypatch):
 
 
 def test_a_ubiquitous_identifier_cannot_crowd_out_the_newest_revision(conn):
-    """A conjunctive filter must not also rank or fill fetch: FTS5 floors IDF for ubiquitous terms."""
+    """A conjunctive filter must not rank or fill fetch: FTS5 floors IDF for ubiquitous terms."""
     for index in range(19):
         _archive(
             _turn(
@@ -3056,7 +2970,6 @@ def test_a_ubiquitous_identifier_cannot_crowd_out_the_newest_revision(conn):
 
 
 def test_a_question_about_two_variables_recalls_both_current_values(conn):
-    """Two identifiers must not both be required: the current-value turn names only one of them."""
     other = "ZQXVARB456"
     for index in range(6):
         _archive(
@@ -3112,7 +3025,6 @@ _CONTENT_WORD_TURNS = [
 
 
 def test_the_ranking_pass_is_widened_until_it_has_eligible_chunks_to_order(conn):
-    """The content-word pass ranks only eligible chunks, so its window must reach them rather than fetch."""
     for index in range(20):
         _archive(
             _turn(
@@ -3141,7 +3053,6 @@ def test_the_ranking_pass_is_widened_until_it_has_eligible_chunks_to_order(conn)
 
 
 def test_the_archive_query_keeps_the_negation_that_carries_the_question(conn):
-    """ "What did I say NOT to delete" is only that question while `not` survives."""
     assert '"not"' in store.conversation_match_queries("What did I say not to delete?")[0]
 
     _archive(_turn("Please do not delete the staging bucket, ever.", "Understood."))
@@ -3164,8 +3075,7 @@ def test_the_archive_query_keeps_the_negation_that_carries_the_question(conn):
 
 
 def test_re_embedding_a_turn_archived_before_ordinals_leaves_it_unnumbered(conn, monkeypatch):
-    """A NULL ordinal predates the column; allocating one on re-embed would move the oldest turn
-    behind every numbered one, so the renderer reads it as the later, superseding statement."""
+    """Re-embed must leave a NULL ordinal as is; numbering it would sort the oldest turn last."""
     from core.rag import embeddings
 
     identity = {"name": "st:model-a"}
@@ -3200,7 +3110,6 @@ def test_re_embedding_a_turn_archived_before_ordinals_leaves_it_unnumbered(conn,
 
 
 def test_a_re_embed_that_stops_partway_does_not_reorder_a_legacy_archive(conn, monkeypatch):
-    """A re-embed that stops partway must not re-stamp legacy rows, or the oldest turns are quoted last."""
     from core.rag import embeddings
 
     identity = {"name": "st:model-a"}
@@ -3248,7 +3157,6 @@ def test_a_re_embed_that_stops_partway_does_not_reorder_a_legacy_archive(conn, m
 
 
 def test_a_legacy_archive_written_in_one_clock_tick_is_still_ordered(conn, monkeypatch):
-    """A clock tie with no ordinal makes a stable sort quote turns in relevance order, not oldest first."""
     from core.rag import embeddings
 
     monkeypatch.setattr(store, "_now", lambda: "2026-01-01T00:00:00+00:00")
@@ -3365,7 +3273,6 @@ def test_the_sql_candidate_order_agrees_with_the_python_recall_order(conn):
 
     scope = store.conversation_archive_scope(THREAD)
     plan = [
-        # Legacy rows tie on created_at, then one separates by clock, then two numbered rows tie
         (None, "2026-01-01T00:00:00+00:00", 3),
         (None, "2026-01-01T00:00:00+00:00", 2),
         (None, "2026-01-02T00:00:00+00:00", 1),
@@ -3475,8 +3382,7 @@ def test_a_rewritten_turn_keeps_the_insertion_order_it_was_archived_in(conn, mon
 
 
 def test_merging_two_recall_queries_still_lists_legacy_turns_first(conn):
-    """The merge key has to agree with `_conversation_order`, or the merged block
-    contradicts its own "oldest first" header on an upgraded archive."""
+    """The merge key must match _conversation_order, or the merged block breaks its oldest-first header."""
     _archive(_turn("the pelican turn", "OLDLEGACY statement about pelicans"))
     _archive(_turn("more pelican talk", "NEWNUMBERED statement about pelicans"))
     scope = store.conversation_archive_scope(THREAD)
@@ -3494,7 +3400,6 @@ def test_merging_two_recall_queries_still_lists_legacy_turns_first(conn):
 
 
 def test_merging_two_recall_queries_keeps_one_turns_chunks_in_order(conn, monkeypatch):
-    """Both queries hit the same turn, so a stable sort would quote its chunks tail first."""
     monkeypatch.setattr(config, "CHUNK_TOKENS", 30)
     monkeypatch.setattr(config, "CHUNK_OVERLAP", 0)
     body = (
@@ -3515,7 +3420,6 @@ def test_merging_two_recall_queries_keeps_one_turns_chunks_in_order(conn, monkey
 def test_merging_two_recall_queries_keeps_legacy_turns_in_the_order_they_were_said(
     tmp_path, monkeypatch
 ):
-    """Merged recall must tie-break legacy rows by created_at, as _conversation_order does."""
     from core.rag import conversation_archive
 
     merged = [
@@ -3536,8 +3440,7 @@ def test_merging_two_recall_queries_keeps_legacy_turns_in_the_order_they_were_sa
 
 
 def test_both_recall_paths_order_by_the_same_key():
-    """The single-query path reads snake_case columns and the merge reads camelCase keys; they match
-    only while both call `_order_key`."""
+    """Both recall paths must call _order_key, since they read differently named keys."""
     from core.rag import conversation_archive
     for ordinal in (None, 0, 4):
         for created in ("", "2026-01-01T00:00:00Z"):
@@ -3566,7 +3469,7 @@ def test_both_recall_paths_order_by_the_same_key():
 
 
 def test_recall_sources_carry_the_fields_the_merge_orders_by():
-    """Recall sources must carry the sort keys (createdAt, documentRowid), since nothing renders them."""
+    """Recall sources must keep the sort keys (createdAt, documentRowid); nothing renders them."""
     from types import SimpleNamespace
 
     from core.rag import tool
@@ -3616,7 +3519,6 @@ def test_the_forced_floor_filters_candidates_rather_than_deleting_results(conn, 
 
 
 def test_a_floor_nothing_clears_still_returns_nothing(conn, monkeypatch):
-    """The filter must not turn into "return the weak ones anyway"."""
     from core.rag import config
 
     for index in range(8):
@@ -3637,7 +3539,6 @@ def test_a_floor_nothing_clears_still_returns_nothing(conn, monkeypatch):
 
 
 def test_the_newest_revision_survives_a_tied_run_LONGER_than_the_cap(conn):
-    """A tied run past the candidate cap keeps the oldest rows, so the newest turn is unreachable."""
     count = conversation_archive._BRANCH_FILTER_MAX_CANDIDATES + 40
     for index in range(count - 1):
         _archive(_turn(f"note {index:03d} about ZQXVARA123", "noted"))
@@ -3734,7 +3635,6 @@ def test_a_shouted_question_filters_as_well_as_a_typed_one(conn):
 
 
 def test_a_numeric_subject_is_still_an_identifier_when_the_question_is_shouted(conn):
-    """Shape is 'contains a digit', so numeric subjects keep filtering in a shouted question."""
     for index in range(6):
         _archive(_turn(f"Set 9134 to 42{index}.", f"Understood. 9134 is 42{index}."))
     _archive(
@@ -3754,7 +3654,6 @@ def test_a_numeric_subject_is_still_an_identifier_when_the_question_is_shouted(c
 
 
 def test_turning_the_query_focus_off_restores_the_old_order_on_a_tied_archive(conn, monkeypatch):
-    """The tie-break reorders candidates, so it must sit behind the rollback knob too."""
     from core.rag import config
 
     monkeypatch.setattr(config, "CONVERSATION_QUERY_FOCUS", False)
@@ -3769,7 +3668,6 @@ def test_turning_the_query_focus_off_restores_the_old_order_on_a_tied_archive(co
 
 
 def test_a_turn_repeated_later_is_archived_again_at_its_own_position(conn):
-    """A repeated turn said later is archived again at its own position, not treated as a duplicate."""
     written = [
         _archive(_turn("set ZQXVARA123 to 1", "ok")),
         _archive(_turn("set ZQXVARA123 to 2", "ok")),
@@ -3787,7 +3685,6 @@ def test_a_turn_repeated_later_is_archived_again_at_its_own_position(conn):
 
 
 def test_a_repeat_still_in_the_prompt_is_not_archived_early(conn):
-    """A repeat still in the prompt is not archived early; written when its own turn is evicted."""
     repeat = _turn("set ZQXVARA123 to 1", "ok")
     middle = _turn("tell me about ZQXVARA123 pelicans", "sure")
     tail = _turn("and now something else about ZQXVARA123", "fine")
@@ -3818,7 +3715,6 @@ def test_a_repeat_still_in_the_prompt_is_not_archived_early(conn):
 
 
 def test_a_re_embed_does_not_swallow_a_repeat_evicted_later(conn, monkeypatch):
-    """A re-embed replaces one copy's vectors and must not swallow a repeat that is evicted later."""
     from core.rag import embeddings
 
     identity = {"name": "st:model-a"}
@@ -3858,8 +3754,7 @@ def test_a_re_embed_does_not_swallow_a_repeat_evicted_later(conn, monkeypatch):
 
 
 def test_two_evicted_copies_of_a_thrice_said_turn_are_both_archived(conn):
-    """A set of live texts cannot count: three identical turns, two evicted and one still in the
-    prompt, looked live, so only one copy was archived and a turn went missing."""
+    """Live texts must be counted, not held in a set, or a repeated evicted turn goes missing."""
     repeat = _turn("set ZQXVARA123 to 1", "ok")
     mid = _turn("set ZQXVARA123 to 2", "ok")
     other = _turn("something else about ZQXVARA123", "fine")
@@ -3881,7 +3776,6 @@ def test_two_evicted_copies_of_a_thrice_said_turn_are_both_archived(conn):
 
 
 def test_a_rewound_repeat_moves_the_survivor_to_the_seat_it_still_has(conn, monkeypatch):
-    """A rewound repeat must restamp the survivor onto a seat it still has, or the header misleads."""
     from core.rag import embeddings
 
     identity = {"name": "st:model-a"}
@@ -3909,8 +3803,7 @@ def test_a_rewound_repeat_moves_the_survivor_to_the_seat_it_still_has(conn, monk
 
 
 def test_the_write_budget_is_every_seat_when_the_caller_says_nothing(conn):
-    """`live` is optional, and without it the budget is the old count. Direct callers
-    (every other test here, and any caller outside the fit) must not change behaviour."""
+    """Without live the write budget is the old count, so direct callers are unchanged."""
     from core.rag import conversation_archive as archive
 
     group = [{"role": "user", "content": "a"}]
@@ -3962,6 +3855,9 @@ _REPORT_NOTE = (
     "[report.pdf: its text is below, so answer from it. For calculations, the python tool has the "
     'file at path = ".unsloth_attachments/0123456789ab/report.pdf"; fitz.open(path)]'
 )
+_REPORT_LINE = (
+    "<attachment_lines name=report.txt>\nLine 1:\nThe service listens\n</attachment_lines>"
+)
 _BOOK_PLACEHOLDER = "[book.epub: only the python tool can read this file]"
 _BOOK_NOTE = (
     "[book.epub is saved at .unsloth_attachments/0123456789ab/book.epub in the python tool's "
@@ -3970,7 +3866,6 @@ _BOOK_NOTE = (
 
 
 def _document(name, text):
-    """An attached file as the frontend stores it: apart from the typed words."""
     return {
         "id": f"att-{name}",
         "type": "document",
@@ -3983,7 +3878,6 @@ def _document(name, text):
 
 
 def _save_rows(thread_id, rows):
-    """Persist (role, typed text, attachments) rows in the shape the frontend stores them."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -4024,7 +3918,6 @@ def _ordinals_by_text(conn, thread_id = THREAD):
 
 
 def _report_then_correction(sent_report):
-    """A turn sent with a document, a later correction, then a newer turn. Returns the wire messages."""
     _save_rows(
         THREAD,
         [
@@ -4046,12 +3939,18 @@ def _report_then_correction(sent_report):
 
 @pytest.mark.parametrize(
     "sent_report",
-    [_REPORT, f"{_REPORT_NOTE}\n{_REPORT}"],
-    ids = ["python-off", "python-on"],
+    [
+        _REPORT,
+        f"{_REPORT_NOTE}\n{_REPORT}",
+        f"{_REPORT}\n{_REPORT_LINE}",
+        f"{_REPORT_NOTE}\n{_REPORT}\n{_REPORT_LINE}",
+        _REPORT_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "ops")
+        + f'; to change the file, edit "ops/report.pdf" in the project]\n{_REPORT}',
+    ],
+    ids = ["python-off", "python-on", "named-line", "python-on-named-line", "from-a-project"],
 )
 def test_a_turn_sent_with_an_attachment_keeps_its_place(conn, sent_report):
-    """Stored rows keep the document under attachments but requests inline it after the python path
-    note; without that text the turn got a fallback ordinal and superseded the correction."""
+    """Sent requests add a python path note; without it the turn gets a fallback ordinal."""
     wire = _report_then_correction(sent_report)
 
     assert conversation_archive.archive_turns(THREAD, wire[:4], live = wire[4:]) == 2
@@ -4068,8 +3967,33 @@ def test_a_turn_sent_with_an_attachment_keeps_its_place(conn, sent_report):
     assert text.index("port 8080") < text.index("port 9090")
 
 
+@pytest.mark.parametrize("require_unique", [False, True])
+def test_named_lines_do_not_send_an_older_branch_to_its_newer_sibling(require_unique):
+    def row(identifier, parent, role, text):
+        content = [{"type": "text", "text": text}]
+        return {"id": identifier, "parentId": parent, "role": role, "content": content}
+
+    stored = [
+        row("root", None, "user", "Here is a file."),
+        row("read", "root", "assistant", "Read it."),
+        row("old-q", "read", "user", "Explain line 1"),
+        row("old-a", "old-q", "assistant", "OK"),
+        row("new-q", "read", "user", "Explain line 2"),
+        row("new-a", "new-q", "assistant", "OK"),
+    ]
+    wire = [
+        {"role": "user", "content": "Here is a file."},
+        {"role": "assistant", "content": "Read it."},
+        {"role": "user", "content": f"Explain line 1\n{_REPORT_LINE}"},
+        {"role": "assistant", "content": "OK"},
+    ]
+
+    chain = conversation_archive._active_chain(stored, wire, require_unique = require_unique)
+
+    assert [message["id"] for message in chain] == ["root", "read", "old-q", "old-a"]
+
+
 def test_a_tool_only_attachment_keeps_its_place_with_the_python_tool_on(conn):
-    """The other note form: a file the python tool alone can read is sent as its path note and placeholder."""
     _save_rows(
         THREAD,
         [
@@ -4110,8 +4034,7 @@ def test_an_attachment_turn_numbered_past_the_end_converges_on_the_next_compacti
 
 
 def test_recall_without_a_request_branch_keeps_an_attachment_turn(conn):
-    """Without attachment text, the branch filter's fallback marks the turn rolled back, so no query
-    finds it; Studio passes its branch, so only other callers without python notes hit it."""
+    """Without the python note the branch filter hides this turn; Studio passes its branch."""
     wire = _report_then_correction(_REPORT)
     conversation_archive.archive_turns(THREAD, wire[:4], live = wire[4:])
 
@@ -4168,7 +4091,6 @@ def test_seat_text_drops_only_the_python_tool_path_notes():
 
 
 def test_two_turns_that_start_the_same_do_not_take_each_others_places(conn):
-    """Turns sharing a first message must match on the whole turn, or each takes the other's seat."""
     first = _turn("continue ZQXVARA123", "the first continuation, about ducks")
     second = _turn("continue ZQXVARA123", "the second continuation, about geese")
 
@@ -4189,7 +4111,7 @@ def test_two_turns_that_start_the_same_do_not_take_each_others_places(conn):
 
 
 def test_an_archive_numbered_by_the_old_allocator_converges_on_the_next_compaction(conn):
-    """The re-stamp migration must run on the cheap pre-check path too, not only the locked branch."""
+    """The re-stamp migration must run on the cheap pre-check path too, not only when locked."""
     conversation = _turn("alpha about pelicans", "first") + _turn("beta about pelicans", "second")
     _save_thread(THREAD, conversation)
     conversation_archive.archive_turns(THREAD, conversation)
@@ -4224,7 +4146,6 @@ def test_an_archive_numbered_by_the_old_allocator_converges_on_the_next_compacti
 
 
 def _persist_agent_thread():
-    """A thread whose newest turn is a tool exchange, stored the way the UI stores one."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -4260,7 +4181,7 @@ def _persist_agent_thread():
 
 
 def test_an_archived_tool_exchange_is_still_reachable_by_a_query(conn):
-    """A stored tool call's row order differs from the wire order, so probes must follow the wire."""
+    """Stored tool-call rows are out of wire order, so probes must follow the wire."""
     tool_turn = _persist_agent_thread()
     conversation_archive.archive_turns(THREAD, tool_turn)
 
@@ -4271,7 +4192,7 @@ def test_an_archived_tool_exchange_is_still_reachable_by_a_query(conn):
 
 
 def test_a_tool_exchange_is_numbered_where_the_conversation_put_it(conn):
-    """Stored rows never carry tool_calls, so group_turns must still give a tool exchange its own group."""
+    """Stored rows never carry tool_calls, so group_turns must still group tool exchanges."""
     tool_turn = _persist_agent_thread()
     conversation_archive.archive_turns(
         THREAD,
@@ -4304,7 +4225,7 @@ def test_a_tool_exchange_is_numbered_where_the_conversation_put_it(conn):
 
 
 def test_an_anchor_query_cannot_cost_the_newest_revision_its_slot(conn):
-    """The refill must keep retrieval rank, not chronological order, so the newest revision survives."""
+    """The refill must keep retrieval rank, not chronological order."""
     values = _revisions(8, distractors = 0)
 
     alone = conversation_archive.recall(THREAD, f"{VARIABLE}", top_k = 4)
@@ -4316,7 +4237,7 @@ def test_an_anchor_query_cannot_cost_the_newest_revision_its_slot(conn):
 
 
 def test_an_orphan_user_row_does_not_lend_its_seat_to_a_later_turn(conn):
-    """A turn missing its reply must not prefix-match anywhere, since zip stops at the shorter side."""
+    """An orphan user row must not prefix-match, since zip stops at the shorter side."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -4438,7 +4359,6 @@ def test_a_rewind_retires_the_copy_the_conversation_no_longer_holds(
 
 
 def test_an_incidental_number_does_not_take_over_the_filter(conn):
-    """A bare number must not become an identifier: 'answer in 2 sentences' must not filter on '2'."""
     assert store.conversation_match_queries("answer in 2 sentences") == [
         '"answer" OR "2" OR "sentences"'
     ]
@@ -4451,7 +4371,6 @@ def test_an_incidental_number_does_not_take_over_the_filter(conn):
 
 
 def test_a_re_embed_after_a_rewind_retires_the_surplus_copy_too(conn, monkeypatch):
-    """A re-embed after a rewind replaces one copy and returns, so the surplus copy is never retired."""
     from core.rag import embeddings
 
     identity = {"name": "st:model-a"}
@@ -4488,7 +4407,6 @@ def test_a_re_embed_after_a_rewind_retires_the_surplus_copy_too(conn, monkeypatc
 
 
 def test_text_said_before_a_tool_call_rides_on_the_call_message():
-    """Text before the first tool call rides on the call message; text after the calls stays last."""
     call = _tool_part(type = "tool-call")
     before = conversation_archive._as_wire(
         [{"role": "assistant", "content": [{"type": "text", "text": "Let me check."}, call]}]
@@ -4508,7 +4426,6 @@ def test_text_said_before_a_tool_call_rides_on_the_call_message():
 
 
 def test_turns_differing_only_in_case_do_not_share_a_seat(conn):
-    """Matching is case-sensitive, so 'Set key Foo' and 'Set key FOO' each keep their own seat."""
     lower = _turn("set key Foo", "done")
     upper = _turn("set key FOO", "done")
     _save_thread(THREAD, lower + upper)
@@ -4519,7 +4436,7 @@ def test_turns_differing_only_in_case_do_not_share_a_seat(conn):
 
 
 def test_the_deleted_conversation_goes_even_when_its_id_comes_back(conn):
-    """The scope is keyed by thread id, so a delete must cut turns at the moment it is accepted."""
+    """The scope is keyed by thread id, so a delete must cut turns on acceptance."""
     from datetime import datetime, timezone
 
     from routes import chat_history
@@ -4550,7 +4467,6 @@ def test_the_deleted_conversation_goes_even_when_its_id_comes_back(conn):
 
 
 def _branch_switch_thread():
-    """Branch A, a later sibling branch B, and the user back on A. Returns A's messages."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -4588,7 +4504,6 @@ def _branch_switch_thread():
 
 
 def test_positions_follow_the_request_branch_not_the_newest_stored_row(conn):
-    """Seed the walk from the request's branch, not the newest stored row, which may be abandoned."""
     live = _branch_switch_thread()
 
     positions, _ = conversation_archive._transcript_positions(THREAD, branch = live)
@@ -4599,7 +4514,6 @@ def test_positions_follow_the_request_branch_not_the_newest_stored_row(conn):
 
 
 def test_the_branch_seed_falls_back_when_nothing_matches(conn):
-    """No branch, or one matching nothing, must fall back to the newest row, not empty every seat."""
     _branch_switch_thread()
 
     seeded, _ = conversation_archive._transcript_positions(THREAD)
@@ -4612,8 +4526,6 @@ def test_the_branch_seed_falls_back_when_nothing_matches(conn):
 
 
 def test_two_sequential_tool_rounds_replay_as_two_exchanges():
-    """A row can hold several tool rounds; replay each as its own exchange, not one merged group."""
-
     def _call(index, command, result):
         return _tool_part(toolCallId = f"c{index}", command = command, result = result)
 
@@ -4650,7 +4562,6 @@ def test_two_sequential_tool_rounds_replay_as_two_exchanges():
 
 
 def test_an_in_flight_tool_group_does_not_take_the_live_user_turn_s_number(conn):
-    """Seats count transcript positions, so an in-flight tool group cannot take the user turn's number."""
     user_turn = _turn("run the deploy", "deploying now")
     _save_thread(THREAD, user_turn, append = True)
 
@@ -4674,7 +4585,6 @@ def test_an_in_flight_tool_group_does_not_take_the_live_user_turn_s_number(conn)
 
 
 def test_an_answer_corrected_only_in_case_retires_the_archived_copy(conn):
-    """Comparison must be case-sensitive, so a case-only correction still retires the archived copy."""
     rows = [{"text": "user: set the key\nassistant: Foo"}]
     corrected = conversation_archive.branch_message_texts(
         [{"role": "user", "content": "set the key"}, {"role": "assistant", "content": "foo"}]
@@ -4761,7 +4671,6 @@ def test_an_empty_tool_result_still_produces_a_tool_message():
 
 
 def test_a_bare_identifier_query_also_reaches_past_the_cap(conn):
-    """A query that is only an identifier shapes to one expression, so it must still reach past the cap."""
     count = conversation_archive._BRANCH_FILTER_MAX_CANDIDATES + 40
     for index in range(count - 1):
         _archive(_turn(f"note {index:03d} about ZQXVARA123", "noted"))
@@ -4776,7 +4685,6 @@ def test_a_bare_identifier_query_also_reaches_past_the_cap(conn):
 
 
 def test_a_persisted_tool_call_followed_by_its_answer_stays_on_its_branch(conn):
-    """A tool call, its result, then the answer: bucketing the answer in the middle broke the match."""
     stored = [
         {
             "role": "assistant",
@@ -4809,7 +4717,6 @@ def test_a_persisted_tool_call_followed_by_its_answer_stays_on_its_branch(conn):
 
 
 def test_a_provider_side_builtin_is_replayed_the_way_the_frontend_replays_it():
-    """A builtin card is omitted without a native part, else replayed as a call with no tool message."""
     marked = [
         {
             "role": "assistant",
@@ -4864,8 +4771,6 @@ def test_a_provider_side_builtin_is_replayed_the_way_the_frontend_replays_it():
 
 
 def test_a_sandbox_result_is_replayed_as_the_text_the_model_saw():
-    """Python and terminal results are replayed as their result.text alone, not the whole wrapper."""
-
     def _row(tool_name, result):
         return [
             {
@@ -4948,7 +4853,6 @@ def _wire_tool_content(rows):
 
 
 def test_a_web_search_result_is_replayed_without_its_image_tokens():
-    """A {text, webImages} search result is replayed as its text, without image tokens."""
     result = {"text": _SEARCH_TEXT, "webImages": [_IMAGE_ENTRY]}
 
     assert _wire_tool_content(_image_search_row(result)) == [_SEARCH_TEXT_REPLAYED]
@@ -5007,7 +4911,6 @@ def test_an_envelope_that_is_not_the_search_shape_is_still_serialised_whole():
 
 
 def test_a_result_that_is_two_wrappers_at_once_is_still_stripped():
-    """Being a wrapper and losing the tokens are two questions in the serializer."""
     both = {
         "text": _SEARCH_TEXT,
         "images": [{"data": "AAAA", "mimeType": "image/png"}],
@@ -5031,7 +4934,6 @@ def test_a_result_that_is_two_wrappers_at_once_is_still_stripped():
 
 
 def _persist_image_search_turn(answer = _ANSWER):
-    """The stored rows for one web_search turn, in the shape assistant-ui saves."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -5064,7 +4966,7 @@ _IMAGE_SEARCH_WIRE = [
 
 
 def test_a_turn_that_returned_pictures_still_finds_its_transcript_seat(conn):
-    """Transcript seats are matched on stored rows, so the image envelope must be unwrapped there too."""
+    """Transcript seats match stored rows, so the image envelope must unwrap there too."""
     _persist_image_search_turn()
 
     positions, _ = conversation_archive._transcript_positions(THREAD)
@@ -5074,7 +4976,6 @@ def test_a_turn_that_returned_pictures_still_finds_its_transcript_seat(conn):
 
 
 def test_a_recalled_turn_that_returned_pictures_survives_the_branch_filter(conn):
-    """Recall without a branch falls back to stored rows, which must unwrap pictures the same way."""
     _persist_image_search_turn()
     conversation_archive.archive_turns(THREAD, _IMAGE_SEARCH_WIRE)
 
@@ -5089,7 +4990,6 @@ def test_a_recalled_turn_that_returned_pictures_survives_the_branch_filter(conn)
 
 
 def test_a_reply_that_shows_the_picture_still_finds_its_transcript_seat(conn):
-    """Replay strips the image token from a reply that shows a picture; the seat must still match."""
     answer = "%s\n\n[[img:%s]]" % (_ANSWER, _IMAGE_ID)
     _persist_image_search_turn(answer = answer)
 
@@ -5099,7 +4999,6 @@ def test_a_reply_that_shows_the_picture_still_finds_its_transcript_seat(conn):
 
 
 def test_an_audio_reply_is_replayed_as_the_sentinel_the_request_carried():
-    """Inline audio is replayed as the sentinel the request carried, not the whole wav."""
     row = [
         {
             "role": "assistant",
@@ -5125,7 +5024,6 @@ def test_an_audio_reply_is_replayed_as_the_sentinel_the_request_carried():
 
 
 def test_the_branch_seed_scores_an_in_order_run_not_a_set(conn):
-    """The branch seed must score an in-order run, not a set, so same-text siblings cannot win."""
     from storage import studio_db
 
     studio_db.upsert_chat_thread(
@@ -5241,9 +5139,9 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
             (scope,),
         )
     ]
-    # A restated turn is archived whole by the reset itself, so there is no partial copy to keep.
+    # A restated turn is archived whole by the reset, leaving no partial copy.
     assert sum("Deployment log." in text for text in texts) == 1 + (retry_sibling and not restated)
-    # Restated copies map back to the archived turn instead of a second, shorter pair.
+    # Restated copies map back to the archived turn, not to a second shorter pair.
     assert sum("ZQX-9915" in text for text in texts) == 1
     assert not any("Output compacted" in text for text in texts)
     assert (
@@ -5290,7 +5188,6 @@ def test_a_batch_mixing_a_search_with_an_ordinary_tool_keeps_its_transcript_span
 
 
 def test_a_system_prompt_does_not_stall_the_branch_seed(conn):
-    """A system prompt not in the stored chain must not stall the branch seed; skip it."""
     live = _branch_switch_thread()
     with_system = [{"role": "system", "content": "You are a helpful assistant."}] + live
 
@@ -5302,7 +5199,7 @@ def test_a_system_prompt_does_not_stall_the_branch_seed(conn):
 
 
 def test_the_branch_seed_reaches_a_leaf_older_than_the_retry_pile(conn):
-    """The branch seed must reach a leaf older than many retries, so its candidate cap cannot be small."""
+    """The branch seed's candidate cap must be large enough to reach leaves behind many retries."""
     from storage import studio_db
 
     live = _branch_switch_thread()
@@ -5325,7 +5222,6 @@ def test_the_branch_seed_reaches_a_leaf_older_than_the_retry_pile(conn):
 
 
 def test_an_unfinished_local_tool_call_is_not_replayed_at_all():
-    """A cancelled local tool call is dropped entirely, not replayed as a call with its result missing."""
     row = {
         "role": "assistant",
         "content": [
@@ -5349,7 +5245,6 @@ def test_an_unfinished_local_tool_call_is_not_replayed_at_all():
 
 
 def test_two_completed_local_tool_calls_replay_as_two_rounds():
-    """Each completed local tool pair is its own group, or the request's exchanges merge into one."""
     row = {
         "role": "assistant",
         "content": [
@@ -5385,8 +5280,6 @@ def test_two_completed_local_tool_calls_replay_as_two_rounds():
 
 
 def test_a_new_local_tool_round_starts_a_new_group():
-    """`startsNewCodexToolRound`: same round batches, a different round flushes."""
-
     def _call(identifier, round_id):
         return {
             "type": "tool-call",
@@ -5412,7 +5305,7 @@ def test_a_new_local_tool_round_starts_a_new_group():
 
 
 def test_a_topped_up_copy_keeps_the_transcript_span(conn):
-    """The top-up re-embed must record the transcript span, not the group length, or recall drops it."""
+    """The top-up re-embed must record the transcript span, not the group length."""
     group = [
         {
             "role": "assistant",
@@ -5464,7 +5357,6 @@ def test_a_topped_up_copy_keeps_the_transcript_span(conn):
 
 
 def test_a_tool_turn_with_a_preamble_still_gets_its_seat():
-    """A tool turn with preamble text must still get its seat; the second JSON spelling breaks the match."""
     user = {"role": "user", "content": "what files are here"}
     row = {
         "role": "assistant",
@@ -5492,7 +5384,7 @@ def test_a_tool_turn_with_a_preamble_still_gets_its_seat():
 def test_the_same_text_over_a_longer_span_widens_the_stored_window(
     conn, monkeypatch, embedder_fails
 ):
-    """Same text over a longer span must widen the stored window, or the turn is filtered out of recall."""
+    """Same text over a longer span must widen the stored window, or recall drops the turn."""
     if embedder_fails:
         _fail_embedder(monkeypatch)
     short = [
@@ -5533,7 +5425,6 @@ def test_the_same_text_over_a_longer_span_widens_the_stored_window(
 
 
 def test_a_reasoning_turn_is_reconstructed_without_its_thinking():
-    """Reasoning is not content: replay leaves thinking out, as the wire carries only the answer."""
     row = {
         "role": "assistant",
         "content": [
@@ -5556,7 +5447,6 @@ def test_a_reasoning_turn_is_reconstructed_without_its_thinking():
 
 
 def test_a_unicode_tool_result_is_serialised_the_way_javascript_serialises_it():
-    """Tool JSON serialises like JSON.stringify: non-ASCII stays as-is, where json.dumps escapes it."""
     assert (
         conversation_archive._tool_result_content({"ville": "Montréal"}, "terminal")
         == '{"ville":"Montréal"}'
@@ -5607,7 +5497,6 @@ def test_a_long_tool_exchange_stays_on_branch_across_a_chunk_boundary():
 
 
 def test_one_pass_holding_both_spans_widens_the_window_too(conn):
-    """The locked duplicate check must widen the stored window, or the longer turn is unsearchable."""
     short = [
         _assistant_call("terminal", '{"command":"ls"}', id = "c2"),
         {"role": "tool", "tool_call_id": "c2", "content": "main.py readme.md"},
@@ -5641,7 +5530,6 @@ def test_one_pass_holding_both_spans_widens_the_window_too(conn):
 
 
 def test_a_repeat_that_came_back_into_the_prompt_keeps_one_copy(conn):
-    """A repeat returning to the prompt must keep one copy, not one per seat, or recall repeats itself."""
     import hashlib
 
     repeat = _turn("set ZQXVARA123 to 1", "ok")
@@ -5966,3 +5854,32 @@ def test_only_the_names_beside_a_tools_pictures_go():
     assert without_image_names(
         "user: Image file a.png:\n\n\nImage file b.png:\n\nImages returned by the tool call above: (2 of 3)\nHi"
     ) == ("user: Images returned by the tool call above: (2 of 3)\nHi")
+
+
+def test_a_turn_found_only_by_its_meaning_comes_before_matches_on_common_words(conn, monkeypatch):
+    fact = "Dentist checkup moved, now Thursday."
+    talk = [
+        m for n in range(9) for m in _turn(f"What do I have to do for the {n} of it", "That is it.")
+    ]
+    _archive(_turn(fact, "Noted.") + talk)
+    (gold,) = [r["id"] for r in conn.execute("SELECT id FROM chunks WHERE text LIKE '%dentist%'")]
+    rest = [r["id"] for r in conn.execute("SELECT id FROM chunks WHERE id != ?", (gold,))]
+    near = [retrieval.Hit(i, 1.0 - n / 100) for n, i in enumerate([gold, *rest])]
+    monkeypatch.setattr(retrieval, "retrieve_dense", lambda *_args, **_kwargs: near)
+    scope = store.conversation_archive_scope(THREAD)
+
+    def order(query):
+        return [
+            h.chunk_id
+            for h in conversation_archive._candidates(conn, scope, query, None, 8, THREAD)
+        ]
+
+    query = "When do I have to go for the appointment with my teeth"
+    assert order(query)[0] == gold
+    assert order("Is it the 7 of it")[0] != gold
+
+    def no_model(*_args, **_kwargs):
+        raise retrieval.embeddings.EmbeddingModelDownloadRequiredError("not downloaded")
+
+    monkeypatch.setattr(retrieval, "retrieve_dense", no_model)
+    assert order(query)

@@ -11,9 +11,9 @@ const ExportPage = lazyRouteComponent(
 );
 
 export type ExportSearch = {
-  // Run's output-dir basename, which equals the checkpoint scan's model name.
+  // The run's output folder name, which equals the checkpoint scan's model name.
   run?: string;
-  // Preselect an image LoRA (its loras/diffusion file name) in the image LoRA card, from Images > Train.
+  // Image LoRA to preselect, by its loras/diffusion file name.
   imageLora?: string;
 };
 

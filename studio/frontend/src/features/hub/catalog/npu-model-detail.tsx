@@ -6,6 +6,7 @@ import {
   type NpuModel,
   npuCapabilities,
   npuContextLabel,
+  npuDisplayName,
   npuEngineLabel,
   npuReadmeNote,
   npuResumeLabel,
@@ -54,7 +55,8 @@ export function NpuModelDetail({
     enabled: true,
     online,
   });
-  const [owner, repoName] = repo ? repo.split("/") : ["FastFlowLM", model.id];
+  const name = npuDisplayName(model);
+  const [owner, repoName] = repo ? repo.split("/") : ["FastFlowLM", name];
   const sizeLabel = npuSizeLabel(model.size_gb);
   const contextLabel = npuContextLabel(model.max_context_length);
   const readmeNote = npuReadmeNote(model);
@@ -73,7 +75,7 @@ export function NpuModelDetail({
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
               <h2 className="truncate text-ui-25 font-semibold leading-ui-31 tracking-normal text-foreground">
-                {model.id}
+                {name}
               </h2>
               {repo && (
                 <div className="flex shrink-0 items-center gap-0.5">

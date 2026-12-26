@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-Edit multi-image editing on the diffusers engine: the source plus up to two more images reach
-QwenImageEditPlusPipeline as one ordered list, a single-image edit is unchanged, and Kontext keeps one image."""
-
 from __future__ import annotations
 
 import base64
@@ -44,7 +41,7 @@ def test_qwen_edit_takes_three_images_and_kontext_and_layered_one():
     assert qwen.max_condition_images == 3 and cond.edit_takes_extra_images(qwen)
     assert kontext.max_condition_images == 1 and not cond.edit_takes_extra_images(kontext)
     assert layered.max_condition_images == 1 and not cond.edit_takes_extra_images(layered)
-    # Reference / unified-edit families are not edit-only: they keep their own paths.
+    # Reference / unified-edit families are not edit-only and keep their own paths.
     assert not cond.edit_takes_extra_images(detect_family("unsloth/FLUX.2-klein-4B-GGUF"))
 
 

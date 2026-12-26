@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject
-from core import project_files, project_git
+from core import project_files, project_git, project_pulls
 from loggers import get_logger
 from utils.account_context import is_owner_context, via_api_key_context
 
@@ -80,6 +80,14 @@ class WorktreeRequest(_Body):
     branch: Name
 
 
+class CreatePullRequest(_Body):
+    title: Annotated[str, Field(min_length = 1, max_length = 256)]
+    body: Annotated[str, Field(max_length = 65536)] = ""
+    draft: bool = False
+    branch: Name
+    head: Sha
+
+
 class DraftRequest(_Body):
     paths: Paths
 
@@ -141,9 +149,41 @@ def get_state(project_id: str):
     if not _may_write():
         return {"writable": False}
     try:
-        return {"writable": True, "replying": _replying(project_id), **project_git.state(root)}
+        return {
+            "writable": True,
+            "replying": _replying(project_id),
+            "inUse": _tool_running(os.path.realpath(root)),
+            **project_git.state(root),
+        }
     except project_git.GitRefused as exc:
         return {"writable": False, "code": exc.code, "message": exc.detail}
+
+
+@router.get("/pulls")
+def get_pull_requests(project_id: str):
+    root = _root(project_id)
+    if not _may_write():
+        return {"pulls": None}
+    try:
+        return {"pulls": project_pulls.pull_requests(root)}
+    except project_git.GitRefused:
+        return {"pulls": None}
+
+
+@router.get("/pulls/target")
+def get_pull_target(project_id: str):
+    _owner_only()
+    root = _root(project_id)
+    with _refusals():
+        return project_pulls.target(root)
+
+
+@router.post("/pulls")
+def create_pull_request(project_id: str, body: CreatePullRequest):
+    _owner_only()
+    root = _root(project_id)
+    with _refusals():
+        return project_pulls.create(root, body.title, body.body, body.draft, body.branch, body.head)
 
 
 @router.post("/commit")
@@ -251,8 +291,10 @@ def draft(project_id: str, body: DraftRequest):
 
 @router.post("/worktrees")
 def open_worktree(project_id: str, body: WorktreeRequest):
+    from core import chat_memory
     from routes.chat_history import _checked_project_folder, _project_out
     from storage import studio_db
+
     with _writing(project_id, files = False) as repo:
         source = studio_db.get_chat_project(project_id)
         made = project_git.add_worktree(repo, body.branch)
@@ -271,12 +313,14 @@ def open_worktree(project_id: str, body: WorktreeRequest):
                     "name": f"{source['name']} ({body.branch})"[:200],
                     "instructions": source.get("instructions") or "",
                     "mcpServerIds": source.get("mcpServerIds"),
+                    "skillChoices": source.get("skillChoices"),
                     "memoryMode": source.get("memoryMode") or "default",
                     "createdAt": now,
                     "updatedAt": now,
                 },
                 working_folder = folder,
             )
+            chat_memory.copy_project(source["id"], project["id"])
             if source.get("sandboxWorkingFolder"):
                 project = studio_db.update_chat_project(
                     project["id"], {"sandboxWorkingFolder": True}
@@ -292,10 +336,16 @@ def open_worktree(project_id: str, body: WorktreeRequest):
 
 @router.delete("/worktree")
 def remove_worktree(project_id: str):
+    from core.inference import moved_chats
     from routes.chat_history import _project_out
     from storage import studio_db
+
     with _writing(project_id) as repo:
         if not studio_db.available_project_working_folder(studio_db.get_chat_project(project_id)):
             raise project_git.GitRefused("unsupported")
+        if project_git._status(repo).files:
+            raise project_git.GitRefused("worktree_dirty")
+        saved = moved_chats.edits_outlive(repo.root, project_id)
         project_git.remove_worktree(repo)
-        return _project_out(studio_db.set_chat_project_working_folder(project_id, None))
+        project = studio_db.set_chat_project_working_folder(project_id, None)
+        return _project_out({**project, "savedEdits": saved})

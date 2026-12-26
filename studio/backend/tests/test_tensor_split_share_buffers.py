@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--split-mode tensor launches pin LLAMA_SHARE_COMPUTE_BUFFERS=0; a user value or UNSLOTH_TENSOR_SHARE_BUFFERS=1 wins."""
-
 from __future__ import annotations
 
 import sys

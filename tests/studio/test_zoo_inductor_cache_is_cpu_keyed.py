@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Core zoo's Inductor cache must only be restored on the CPU target that built it.
-
-Inductor compiles its CPU kernels with -march=native and its own cache key does not name the
-CPU. When the Core zoo cache was keyed on the compiler stack alone, a cache saved by a main push
-on one runner model was restored by PRs on another, and the compiled kernels crashed pytest
-workers (free(): invalid pointer, buffer overflow detected) in every leg.
-"""
+"""Inductor's -march=native CPU kernels crash on another CPU; its cache key omits the CPU."""
 
 from __future__ import annotations
 
@@ -58,7 +52,7 @@ def test_restore_and_save_keys_carry_the_stack_hash():
     assert STACK_OUTPUT in restore["restore-keys"]
     assert save["key"] == restore["key"]
     assert restore["key"].startswith(restore["restore-keys"].strip())
-    # v1 entries were built before the CPU joined the key; none of them may be restored.
+    # v1 cache keys omit the CPU.
     assert "zoo-inductor-v1-" not in WORKFLOW.read_text(encoding = "utf-8")
 
 
@@ -77,7 +71,7 @@ def _run_stack_step(tmp_path: Path, march: str | None) -> subprocess.CompletedPr
             encoding = "utf-8",
         )
     gcc.chmod(0o755)
-    # Fixed compiler stack versions, so only the CPU target can move the hash.
+    # Fixed stack versions, so only the CPU target can move the hash.
     python = bin_dir / "python"
     python.write_text("#!/bin/sh\necho 2.10.0 3.6.0 4.57.6\n", encoding = "utf-8")
     python.chmod(0o755)

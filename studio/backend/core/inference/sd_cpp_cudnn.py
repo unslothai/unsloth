@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA 12 cuDNN for sd.cpp, named via GGML_CUDA_CUDNN_LIB, installed with --target outside the
-venv; never loaded into this process"""
+"""cuDNN for CUDA 12 sd.cpp builds, installed outside the venv; never loaded into this process."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -21,6 +19,7 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 from utils import binary_scan
+from utils.staging_dir import make_staging_dir
 
 logger = get_logger(__name__)
 
@@ -32,8 +31,7 @@ CUDNN_MIN_CC = (8, 0)
 
 _CUDNN_BUILD_MARKER = b"GGML_CUDA_CUDNN_LIB"
 _CUDART_MARKERS = {12: b"libcudart.so.12\x00", 13: b"libcudart.so.13\x00"}
-# sd.cpp executables and the shared library beside them: every marker any caller asks of one joins
-# the same cached read (binary_scan matches these names), so a load maps each file at most once.
+# sd.cpp files whose markers share one cached read; binary_scan matches these names.
 SD_CPP_FILE_GLOBS = (
     "sd",
     "sd.exe",
@@ -53,7 +51,7 @@ binary_scan.register(_SCAN_FAMILY, *_SCAN_NEEDLES)
 
 @dataclass(frozen = True)
 class CudnnRuntime:
-    """Exact pins, never a floor: another cuDNN release can pick other SDPA engines, and only this one was measured."""
+    """Exact pins, never a floor: another cuDNN release can pick other SDPA engines."""
 
     cuda_major: int
     cudnn_package: str
@@ -77,7 +75,7 @@ class CudnnRuntime:
         ]
 
 
-# cuDNN's runtime-compiled engines find NVRTC via RUNPATH ($ORIGIN/../../cuda_nvrtc/lib); cuBLAS is the prebuilt's own.
+# cuDNN's runtime-compiled engines find NVRTC via RUNPATH ($ORIGIN/../../cuda_nvrtc/lib).
 CUDNN_RUNTIMES: dict[int, CudnnRuntime] = {
     12: CudnnRuntime(12, "nvidia-cudnn-cu12", "9.27.0.42", "nvidia-cuda-nvrtc-cu12", "12.8.93"),
 }
@@ -93,7 +91,7 @@ _PYPI_PROBE_URL = "https://pypi.org/simple/nvidia-cudnn-cu12/"
 _CANCELLED = "cancelled"
 
 _INSTALL_LOCK = threading.Lock()
-# Never retry a 0.85 GB download that just failed in this process.
+# Never retry a download that just failed in this process.
 _FAILED: dict[int, str] = {}
 
 StatusCb = Optional[Callable[[str], None]]
@@ -127,7 +125,7 @@ def _scan_file(path: Path) -> tuple[bool, Optional[int]]:
 
 
 def _elf_needed(path: Path) -> Optional[list[str]]:
-    """DT_NEEDED names of a 64-bit little-endian ELF (None if not one, or unreadable), parsed once per file version. Never raises."""
+    """DT_NEEDED names of a 64-bit little-endian ELF; None if not one, or unreadable."""
     names = binary_scan.derived(
         path, "elf_needed", _parse_elf_needed, keep = lambda v: v is not _UNREADABLE
     )
@@ -181,7 +179,7 @@ def _parse_elf_needed(path) -> Optional[tuple[str, ...]]:
 
 
 def _linked_cudart_major(path: Path) -> Optional[int]:
-    """The CUDA major ``path`` actually links (its DT_NEEDED libcudart), not one a fallback string merely names."""
+    """The CUDA major from the DT_NEEDED libcudart, not one a fallback string merely names."""
     needed = _elf_needed(path) or []
     for major, marker in _CUDART_MARKERS.items():
         if marker.rstrip(b"\x00").decode() in needed:
@@ -190,10 +188,7 @@ def _linked_cudart_major(path: Path) -> Optional[int]:
 
 
 def binary_cudnn_build(binary: Optional[str]) -> tuple[bool, Optional[int]]:
-    """(built with cuDNN attention, linked CUDA major); ggml may be static or a ``libggml*.so`` beside the binary.
-
-    The major comes from DT_NEEDED first: a CUDA 13 ``libggml-cuda`` also carries "libcudart.so.12" in a dlopen
-    fallback list, and the string scan alone read it as a CUDA 12 build (then paired it with the cu12 cuDNN)."""
+    """(built with cuDNN attention, CUDA major); DT_NEEDED wins, as a string scan can read CUDA 13 as 12."""
     if not binary:
         return False, None
     path = Path(binary)
@@ -237,10 +232,6 @@ def _verified_library(directory: Path, runtime: CudnnRuntime) -> Optional[str]:
     if not lib.is_file() or not (directory / _NVRTC_RELPATH).is_file():
         return None
     return str(lib)
-
-
-def installed_library(runtime: CudnnRuntime, root: Optional[Path] = None) -> Optional[str]:
-    return _verified_library((root or managed_root()) / runtime.dirname, runtime)
 
 
 def _uv_executable() -> Optional[str]:
@@ -494,7 +485,7 @@ def _install_locked(
     config = _installer_config(uv)
     if not (config.get("mirror") or config.get("unprobed")) and not _reachable(_PYPI_PROBE_URL):
         return _Refused("pypi.org is not reachable")
-    staging = Path(tempfile.mkdtemp(prefix = ".staging-", dir = str(root)))
+    staging = make_staging_dir(root, ".staging-")
     try:
         before = _venv_snapshot()
         msg = f"Installing {', '.join(runtime.requirements())} for sd.cpp cuDNN attention"
@@ -629,7 +620,7 @@ def plan_cudnn_attention(
     root: Optional[Path] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> CudnnAttention:
-    """Inert (state None, no env) unless Linux, a cuDNN-attention build, a known cc >= 8.0 and a tested CUDA major."""
+    """Inert unless Linux, a cuDNN-attention build, a known cc >= 8.0 and a tested CUDA major."""
     platform = sys.platform if platform is None else platform
     environ = os.environ if environ is None else environ
     if not platform.startswith("linux") or not binary or cuda_cc is None:

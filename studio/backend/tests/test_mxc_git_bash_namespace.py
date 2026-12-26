@@ -93,14 +93,14 @@ def test_other_failures_keep_the_generic_reason(
         monkeypatch, tmp_path, executable, kind, output, DLL_INIT_FAILED, cleanup
     )
     assert available is False
-    assert reason == "the live MXC probe did not complete cleanly"
+    assert reason.startswith("the live MXC probe did not complete cleanly (exit code 0x")
 
 
 @pytest.mark.parametrize("cleanup", ["uncertain", "pending", None])
 def test_unknown_cleanup_is_rejected_even_after_a_successful_exit(monkeypatch, tmp_path, cleanup):
     available, reason = _run_probe(monkeypatch, tmp_path, "python.exe", "python", "", 0, cleanup)
     assert available is False
-    assert reason == "the live MXC probe did not complete cleanly"
+    assert reason.startswith("the live MXC probe did not complete cleanly (exit code 0x")
 
 
 # wxc-exec's last line with the fallback off on Windows Server 2025 (windows-latest), which has no BaseContainer.

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The fake backend's CORS preflight must admit the headers the frontend sends, not a fixed list."""
-
 from __future__ import annotations
 
 import re
@@ -20,14 +18,12 @@ BACKEND_MAIN = REPO / "studio" / "backend" / "main.py"
 
 
 def frontend_request_headers() -> list[str]:
-    """Every X-Unsloth-* header the auth layer attaches to an authed request."""
     names = re.findall(r'"(X-Unsloth-[A-Za-z0-9-]+)"', AUTH_API.read_text(encoding = "utf-8"))
     assert names, f"no X-Unsloth-* header constants found in {AUTH_API}; did they move?"
     return sorted(set(names))
 
 
 def _preflight(allow_headers_for) -> str:
-    """Run one real OPTIONS through http.server and return its Allow-Headers."""
     sent = ",".join(frontend_request_headers() + ["Authorization"])
 
     class Handler(BaseHTTPRequestHandler):
@@ -60,7 +56,6 @@ def _preflight(allow_headers_for) -> str:
 
 
 def blocked_headers(allowed: str) -> list[str]:
-    """What a browser would refuse to send, given this Allow-Headers."""
     permitted = {h.strip() for h in allowed.split(",") if h.strip()}
     if "*" in permitted:
         return []
@@ -73,7 +68,7 @@ def test_echoing_the_requested_headers_admits_everything_the_frontend_sends():
 
 
 def test_the_list_that_broke_it_is_still_detected_as_broken():
-    """The bug reproduced, so this file fails if the check stops being able to see it."""
+    """Reproduces the bug, so this fails if the check can no longer detect it."""
     allowed = _preflight(lambda _requested: "Authorization, Content-Type, X-HF-Token")
     assert blocked_headers(allowed) == [
         "X-Unsloth-Timezone",
@@ -82,7 +77,6 @@ def test_the_list_that_broke_it_is_still_detected_as_broken():
 
 
 def test_the_fixture_echoes_rather_than_naming_headers():
-    """A fixed list cannot track `allow_headers = ["*"]`, so the fixture must not carry one."""
     source = FIXTURE.read_text(encoding = "utf-8")
     options = source.split("def do_OPTIONS", 1)
     assert len(options) == 2, "the fixture no longer answers preflights"
@@ -91,7 +85,7 @@ def test_the_fixture_echoes_rather_than_naming_headers():
         "the fixture's preflight no longer echoes the requested headers, so it has gone "
         "back to a hand-written list that will drift from the backend again"
     )
-    # Comments stripped first: the block names both headers when explaining the drift.
+    # Comments are stripped first because they name the headers.
     code = "\n".join(line.split("#", 1)[0] for line in body.splitlines())
     for name in frontend_request_headers():
         assert name not in code, (
@@ -101,7 +95,6 @@ def test_the_fixture_echoes_rather_than_naming_headers():
 
 
 def test_the_real_backend_still_allows_any_header():
-    """The premise. If the product ever narrows this, echoing stops being faithful."""
     source = BACKEND_MAIN.read_text(encoding = "utf-8")
     assert re.search(r"allow_headers\s*=\s*\[\s*\"\*\"\s*\]", source), (
         "studio/backend/main.py no longer allows every request header, so the fixture "
@@ -111,6 +104,5 @@ def test_the_real_backend_still_allows_any_header():
 
 @pytest.mark.parametrize("name", frontend_request_headers())
 def test_each_frontend_header_is_lowercase_safe(name):
-    """CORS matching is case-insensitive; the echo path must not depend on casing."""
     allowed = _preflight(lambda requested: (requested or "").upper())
     assert name.lower() in allowed.lower() or "*" in allowed, (name, allowed)

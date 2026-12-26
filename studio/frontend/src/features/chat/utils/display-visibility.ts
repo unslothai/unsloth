@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// collapsed: never opens; auto: open while streaming; expanded: always open.
-// A manual toggle wins for the rest of the round.
 export const DISPLAY_VISIBILITIES = ["collapsed", "auto", "expanded"] as const;
 
 export type DisplayVisibility = (typeof DISPLAY_VISIBILITIES)[number];
@@ -21,7 +19,7 @@ export function normaliseDisplayVisibility(
   return isDisplayVisibility(value) ? value : fallback;
 }
 
-/** Older builds stored a boolean: `true` meant collapsed, `false` meant auto. */
+/** Legacy boolean: `true` meant collapsed, `false` meant auto. */
 export function migrateVisibility(
   stored: unknown,
   legacyCollapseByDefault: unknown,
@@ -58,7 +56,6 @@ export function resolveOpen(
   return override ?? defaultOpenFor(visibility, active);
 }
 
-/** Always expanded wins over folding; the fold preference stays stored. */
 export function foldIsActive(
   foldToolsIntoThinking: boolean,
   toolVisibility: DisplayVisibility,

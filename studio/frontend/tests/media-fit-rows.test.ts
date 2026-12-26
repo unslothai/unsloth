@@ -25,6 +25,7 @@ const EXTRA = normalizeReportedOffloadFitTiers({
   "minimaxai/minimax-h3-image": [row(11.5, 28), row(15.5, 24)],
   "qwen/qwen-image-2.1-turbo": [row(11.5, 10)],
   "lightricks/ltx-2.5-diffusers": [row(22, 50, true)],
+  "minimaxai/minimax-h3": [{ gpu_gb: 22, system_ram_gb: 26, requires_quantised_streaming: true }],
 });
 // GiB as nvidia-smi's MiB total becomes them.
 const budget = (mib: number, systemRamGb: number, more = {}) => ({
@@ -107,4 +108,26 @@ test("a card a hair under its nominal size meets that size", () => {
   assert.equal(curatedPickerFit("MiniMaxAI/MiniMax-Music3", AUDIO_CATALOG, budget(23034, 32))?.fits, false);
   assert.equal(curatedPickerFit(LTX, VIDEO_CATALOG, budget(24564, 80, none))?.fits, true);
   assert.equal(curatedPickerFit(LTX, VIDEO_CATALOG, budget(49140, 50, none))?.fits, true);
+});
+
+test("no row is called too large before the backend has looked at the card", () => {
+  const H3 = "MiniMaxAI/MiniMax-H3";
+  const waiting = { denseQuantSchemes: [], quantisedStreaming: false, mediaCapabilitiesPending: true };
+  for (const [id, catalog] of [
+    [H3, VIDEO_CATALOG],
+    [LTX, VIDEO_CATALOG],
+    [H3_IMAGE, IMAGE_CATALOG],
+  ] as const) {
+    const rtx4090 = curatedPickerFit(id, catalog, budget(24564, 250, waiting));
+    assert.equal(rtx4090?.status, null, id);
+    assert.equal(rtx4090?.fits, true, id);
+    assert.equal(curatedPickerFit(id, catalog, budget(24564, 250))?.status, "offload", id);
+    const no = { ...waiting, mediaCapabilitiesPending: false };
+    assert.equal(curatedPickerFit(id, catalog, budget(24564, 250, no))?.status, "exceeds", id);
+    assert.equal(curatedPickerFit(id, catalog, budget(6144, 250, waiting))?.status, "exceeds", id);
+    assert.equal(curatedPickerFit(id, catalog, budget(24564, 12, waiting))?.status, "exceeds", id);
+  }
+  const klein = "black-forest-labs/flux-3-image-klein";
+  assert.equal(curatedPickerFit(klein, IMAGE_CATALOG, budget(24564, 4, waiting))?.status, null);
+  assert.equal(curatedPickerFit("Lightricks/LTX-2.3", VIDEO_CATALOG, budget(24564, 250, waiting))?.status, "offload");
 });

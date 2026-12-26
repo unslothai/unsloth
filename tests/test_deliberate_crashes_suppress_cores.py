@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests crashing on purpose must prctl(PR_SET_DUMPABLE, 0) first, or each fault dumps a core."""
-
 from __future__ import annotations
 
 import ast
@@ -21,41 +19,37 @@ _MAX_COLLECT_DEPTH = 25
 
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "temp", "build", "dist"}
 
-# Calls that can only be a deliberate fatal fault, keyed by the trailing attribute.
-# `abort` needs the receiver check: Playwright's `route.abort()` crashes nothing.
+# `abort` needs an owner check: Playwright's `route.abort()` crashes nothing.
 _CRASH_CALLS = {
-    "string_at": {"arg0": 0},  # ctypes.string_at(0) -> strlen(NULL) -> SIGSEGV
-    "abort": {"owners": ("os", "ctypes", "libc", "CDLL")},  # -> SIGABRT
-    "_sigsegv": {},  # faulthandler._sigsegv()
+    "string_at": {"arg0": 0},
+    "abort": {"owners": ("os", "ctypes", "libc", "CDLL")},
+    "_sigsegv": {},
 }
 
 _CRASH_MARKERS = ("string_at(0)", "os.abort()", "_sigsegv(")
 
-# Re-raising SIGINT via `raise_signal` is the normal terminal-prompt idiom and is not flagged.
+# Re-raising SIGINT with `raise_signal` is a normal idiom and is not flagged.
 _SIGNAL_DIRECTED = ("raise_signal(", "os.kill(", ".kill(")
 _DIRECTED_NAMES = {"raise_signal", "kill"}
-# Only the signal argument: `os.kill(11, signal.SIGKILL)` has a PID of 11, not SIGSEGV.
+# Only the signal argument: the first argument of os.kill is a PID.
 _SIGNAL_ARG_INDEX = {"raise_signal": 0, "kill": 1}
 
-# A signal aimed at self dumps core only for these; SIGKILL, SIGTERM and SIGINT do not.
+# SIGKILL, SIGTERM and SIGINT dump no core.
 _FATAL_SIGNALS = ("SIGSEGV", "SIGABRT", "SIGBUS", "SIGILL", "SIGFPE", "SIGTRAP", "SIGQUIT")
-# Linux dump-core defaults: 3 QUIT, 4 ILL, 5 TRAP, 6 ABRT, 7 BUS, 8 FPE, 11 SEGV.
+# Linux signal numbers that dump core by default.
 _FATAL_SIGNAL_NUMBERS = {3, 4, 5, 6, 7, 8, 11}
 
-# Whole names only: a variable merely spelled `SIGQUIT_HANDLER` names no signal.
 _FATAL_SIGNAL_RE = re.compile(r"\b(?:" + "|".join(_FATAL_SIGNALS) + r")\b")
 
 _PR_SET_DUMPABLE = 4
 
-# Raw-text prefilter deciding only what to parse; it must over-match and leave precision to the AST.
+# This prefilter only picks what to parse, so it must over-match; the AST decides.
 _PREFILTER = ("string_at(", "abort(", "_sigsegv(") + _SIGNAL_DIRECTED
-# An aliased import (`from os import abort as die`) has no "abort(", so match the import too.
+# An aliased import has no "abort(", so match the import too.
 _PREFILTER += ("import abort", "import string_at", "import raise_signal", "import kill")
 
 
 def _test_roots():
-    """Every directory named `tests`, found rather than listed, so a suite added later
-    is guarded without anyone remembering to update a list here."""
     roots = []
     for path in REPO_ROOT.rglob("tests"):
         if not path.is_dir():
@@ -67,7 +61,7 @@ def _test_roots():
 
 
 def _iter_test_files():
-    """Every .py under a test root, not just test_*.py: conftest and shim files can spawn children too."""
+    """Not just test_*.py: conftest and shim files can spawn children too."""
     seen = set()
     for root in _test_roots():
         for path in sorted(root.rglob("*.py")):
@@ -81,7 +75,6 @@ def _iter_test_files():
 
 
 def _called_name(node):
-    """Reads the trailing name directly; ast.unparse on every Call was too slow."""
     if not isinstance(node, ast.Call):
         return None
     func = node.func
@@ -92,7 +85,6 @@ def _called_name(node):
     return None
 
 
-# Matched after stripping underscores and case, so `_libc`, `LibC` and `libc` are one name.
 _LIBC_NAMES = ("cdll", "ctypes", "libc")
 
 
@@ -101,7 +93,6 @@ def _names_libc(name) -> bool:
 
 
 def _libc_aliases(tree):
-    """Names bound to a real libc handle, e.g. `lib = ctypes.CDLL(None)`."""
     out = set()
     for node in ast.walk(tree):
         pair = _assigned_pair(node)
@@ -114,7 +105,6 @@ def _libc_aliases(tree):
 
 
 def _is_libc_handle(node, aliases = ()) -> bool:
-    """Whether this expression is a real libc handle, not a stand-in named like one."""
     for inner in ast.walk(node):
         if isinstance(inner, ast.Name) and (_names_libc(inner.id) or inner.id in aliases):
             return True
@@ -124,10 +114,10 @@ def _is_libc_handle(node, aliases = ()) -> bool:
 
 
 def _prctl_dumpable_value(node, libc = ()):
-    """prctl(4, 1) re-enables core dumps, so the value matters, not just the PR_SET_DUMPABLE call."""
+    """prctl(4, 1) re-enables core dumps, so the value matters."""
     if _called_name(node) != "prctl" or len(node.args) < 2:
         return None
-    # The receiver matters: a mock's `fake.prctl(4, 1)` touches no kernel state.
+    # A mock's `fake.prctl(4, 1)` touches no kernel state.
     if not isinstance(node.func, ast.Attribute) or not _is_libc_handle(node.func.value, libc):
         return None
     cmd, value = node.args[0], node.args[1]
@@ -140,7 +130,6 @@ def _prctl_dumpable_value(node, libc = ()):
 
 
 def _fold(node, env):
-    """Folds a string expression, so concatenated scripts are judged as the script they become."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value, {id(node)}
     if isinstance(node, ast.Name):
@@ -154,7 +143,6 @@ def _fold(node, env):
 
 
 def _assigned_pair(node):
-    """`(target, value)` for a single-name assignment, else None."""
     if isinstance(node, ast.Assign) and len(node.targets) == 1:
         target, value = node.targets[0], node.value
     elif isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -165,7 +153,7 @@ def _assigned_pair(node):
 
 
 def _string_env(tree):
-    """Per-scope name map: a flat one let a local SCRIPT overwrite a module-level one that crashes."""
+    """Per scope, so a local SCRIPT cannot overwrite a module-level one that crashes."""
     owner = _enclosing_scopes(tree)
     module_env, scoped = {}, {}
     for module_pass in (True, False):
@@ -184,7 +172,7 @@ def _string_env(tree):
 
 
 def _iter_executable(scope, enter_classes = True):
-    """Skips nested def bodies, which run only when called; walking them blessed uncovered crashes."""
+    """Nested def bodies run only when called; walking them would bless uncovered crashes."""
     for child in ast.iter_child_nodes(scope):
         # Not a class body: it runs the moment the class is defined.
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -196,9 +184,8 @@ def _iter_executable(scope, enter_classes = True):
 
 
 def _rebound_names(scope):
-    """Names this scope binds itself, which therefore no longer mean the import."""
     out = set()
-    # Class bodies excluded: `class C: abort = ...` binds C.abort, not abort.
+    # `class C: abort = ...` binds C.abort, not abort.
     for node in _iter_executable(scope, enter_classes = False):
         pair = _assigned_pair(node)
         if pair is not None:
@@ -210,7 +197,7 @@ def _rebound_names(scope):
 
 
 def _sequence_env(tree, owner):
-    """Flat by name on purpose: a collision only adds a candidate to read, cheaper than a missed script."""
+    """Flat by name on purpose: a collision only adds a candidate script to read."""
     out = {}
     for node in ast.walk(tree):
         pair = _assigned_pair(node)
@@ -223,7 +210,6 @@ def _sequence_env(tree, owner):
 
 
 def _snippets(tree):
-    """Only strings passed as call arguments reach a child; a literal elsewhere is never executed."""
     owner, module_env, scoped = _string_env(tree)
     sequences = _sequence_env(tree, owner)
     out = []
@@ -233,13 +219,11 @@ def _snippets(tree):
         env,
         depth = 0,
     ):
-        # Deep recursion into a nested literal raised RecursionError.
         if depth > _MAX_COLLECT_DEPTH:
             return
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             out.append(node.value)
         elif isinstance(node, ast.JoinedStr):
-            # Keep an f-string's literal parts: the interpolations cannot be known here.
             out.append(
                 "".join(
                     part.value
@@ -274,7 +258,6 @@ def _snippets(tree):
 
 
 def _crash_aliases(tree):
-    """Imported crash names (from os import abort): a bare abort() crashes, route.abort() does not."""
     out = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom) or node.module is None:
@@ -288,7 +271,6 @@ def _crash_aliases(tree):
 
 
 def _is_crash_call(node, aliases = None) -> bool:
-    """A call that deliberately takes a core-dumping signal, written as code."""
     aliases = aliases or {}
     if not isinstance(node, ast.Call):
         return False
@@ -316,20 +298,17 @@ def _is_crash_call(node, aliases = None) -> bool:
     if len(node.args) <= index:
         return False
     signal_argument = node.args[index]
-    # `raise_signal("SIGQUIT")` is a TypeError and delivers nothing.
     if isinstance(signal_argument, ast.Constant) and isinstance(signal_argument.value, str):
         return False
     rendered = ast.unparse(signal_argument)
     if _FATAL_SIGNAL_RE.search(rendered):
         return True
-    # Numeric signals dump exactly the same core as the named forms.
     return (
         isinstance(signal_argument, ast.Constant) and signal_argument.value in _FATAL_SIGNAL_NUMBERS
     )
 
 
 def _enclosing_scopes(tree):
-    """Map each node id to the nearest enclosing function, else the module."""
     owner = {}
 
     def walk(scope, node):
@@ -340,7 +319,7 @@ def _enclosing_scopes(tree):
             walk(next_scope, child)
             if not is_scope:
                 continue
-            # Defaults and annotations run where the def sits, so they belong to the enclosing scope.
+            # Defaults and annotations run in the enclosing scope.
             for part in _definition_time(child):
                 for inner in ast.walk(part):
                     if owner.get(id(inner)) is child:
@@ -359,8 +338,7 @@ def _functions_by_name(tree):
 
 
 def _position(node):
-    """Source order of a node. Line alone ties on a one-line `-c` script, where
-    `prctl(4, 0, ...); ctypes.string_at(0)` really does suppress the crash after it."""
+    """The column matters because a one-line `-c` script ties on line alone."""
     return (node.lineno, node.col_offset)
 
 
@@ -385,18 +363,17 @@ _BRANCHING = (
 
 
 def _child_paths(scope, certain):
-    """`(child, certain)`. A branch's body may not run, but its `finally` always does."""
     branching = isinstance(scope, _BRANCHING)
     if isinstance(scope, ast.Try):
-        always = scope.finalbody  # a finally runs whatever the try did
+        always = scope.finalbody
     elif isinstance(scope, ast.BoolOp):
-        always = scope.values[:1]  # only the first operand of a short circuit
+        always = scope.values[:1]
     elif isinstance(scope, (ast.If, ast.IfExp, ast.While)):
-        always = (scope.test,)  # the condition is evaluated before either branch
+        always = (scope.test,)
     elif isinstance(scope, (ast.For, ast.AsyncFor, ast.comprehension)):
-        always = (scope.iter,)  # the iterable is evaluated before the first pass
+        always = (scope.iter,)
     elif isinstance(scope, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-        always = scope.generators[:1]  # the outermost clause runs; its body may not
+        always = scope.generators[:1]
     else:
         always = ()
     for child in ast.iter_child_nodes(scope):
@@ -404,9 +381,7 @@ def _child_paths(scope, certain):
 
 
 def _definition_time(node):
-    """Parts of a def that run where it sits: defaults and decorators, not the body."""
     defaults = list(node.args.defaults) + [d for d in node.args.kw_defaults if d is not None]
-    # Annotations run here too, unless `from __future__ import annotations` is on.
     annotations = [
         argument.annotation
         for argument in ast.walk(node.args)
@@ -423,8 +398,6 @@ def _dumpable_writes(
     shadowed = (),
     libc = (),
 ):
-    """(position, value, certain) per prctl dumpability write, counting local helper calls too."""
-
     def written(node):
         value = _prctl_dumpable_value(node, libc)
         if value is None and functions is not None:
@@ -452,8 +425,7 @@ def _helper_leaves_dumpable(
     shadowed = (),
     libc = (),
 ):
-    """What a bare call to a local helper leaves dumpability at, else None."""
-    # Bare calls only: `obj.restore()` shares its name with a local `def restore` but need not be it.
+    # Bare calls only: `obj.restore()` need not be the local `def restore`.
     if not isinstance(call.func, ast.Name):
         return None
     target = functions.get(call.func.id)
@@ -461,10 +433,9 @@ def _helper_leaves_dumpable(
         return None
     if call.func.id in shadowed:
         return None
-    # Calling an `async def` builds a coroutine and runs none of its body.
+    # Calling an `async def` without awaiting it runs none of its body.
     if isinstance(target, ast.AsyncFunctionDef) and not _is_awaited(call, scope):
         return None
-    # Body only: the helper's defaults and decorators already ran at definition time.
     writes = [
         w
         for statement in target.body
@@ -481,14 +452,13 @@ def _clears_dumpable_before(
     functions = None,
     libc = (),
 ) -> bool:
-    """Suppression must precede the fault: a prctl(4, 0) after the crash leaves the child dumping."""
     shadowed = _rebound_names(scope) if hasattr(scope, "body") else ()
     writes = sorted(
         w
         for w in _dumpable_writes(scope, functions = functions, shadowed = shadowed, libc = libc)
         if w[0] < position
     )
-    # Only a write that certainly runs decides; a conditional clear still counts (platform-guarded prctl).
+    # A conditional clear still counts (platform-guarded prctl).
     decisive = [w for w in writes if w[2] or w[1] == 0]
     if decisive:
         return decisive[-1][1] == 0
@@ -502,20 +472,17 @@ def _suppressed(
     inherited = False,
     libc = (),
 ) -> bool:
-    """Whether this crash call is covered, directly or by a helper it calls first."""
     position = _position(node)
     if _clears_dumpable_before(scope, position, inherited, functions, libc):
         return True
     for called in _iter_executable(scope):
         if not isinstance(called, ast.Call) or _position(called) >= position:
             continue
-        # Bare calls only: `obj.suppress_core()` may not be the local helper and may clear nothing.
         if not isinstance(called.func, ast.Name):
             continue
         target = functions.get(called.func.id)
         if target is None:
             continue
-        # Only an awaited `async def` actually runs the prctl.
         if isinstance(target, ast.AsyncFunctionDef) and not _is_awaited(called, scope):
             continue
         if _clears_dumpable_before(target, _AFTER_EVERYTHING, libc = libc):
@@ -524,7 +491,6 @@ def _suppressed(
 
 
 def _is_awaited(call, scope) -> bool:
-    """Whether `call` is the operand of an `await`."""
     for node in ast.walk(scope):
         if isinstance(node, ast.Await) and node.value is call:
             return True
@@ -532,7 +498,6 @@ def _is_awaited(call, scope) -> bool:
 
 
 def _live_aliases(aliases, scope, rebound):
-    """A local rebind of an imported crash name, e.g. abort = mock, is no longer a crash."""
     if not aliases or scope is None:
         return aliases
     if id(scope) not in rebound:
@@ -542,7 +507,6 @@ def _live_aliases(aliases, scope, rebound):
 
 
 def _unsuppressed_crashes(tree, inherited = False):
-    """Crash calls in this tree whose core dump is not suppressed first."""
     owner = _enclosing_scopes(tree)
     functions = None
     libc = _libc_aliases(tree)
@@ -588,12 +552,12 @@ _MAX_SNIPPET_DEPTH = 5
 
 
 def _bindings_before(tree, scope, position):
-    """maybe keeps old values a rebind under a branch may not have replaced; dropping them lost a crash."""
+    """`maybe` keeps old values that a rebind under a branch may not have replaced."""
     env, maybe = {}, {}
-    # A name assigned anywhere in a function is local throughout, so the global is never read.
+    # A name assigned anywhere in a function is local, so the global is never read.
     shadowed = _rebound_names(scope) if scope is not tree else ()
     for owner_scope in (tree, scope) if scope is not tree else (tree,):
-        # A nested scope runs after the module body, so a global assigned below the `def` is bound.
+        # A nested scope runs after the module body, so later globals are bound.
         limit = _AFTER_EVERYTHING if owner_scope is tree and scope is not tree else position
         for node, certain in _assignments_before(owner_scope, limit):
             pair = _assigned_pair(node)
@@ -616,7 +580,6 @@ def _assignments_before(
     position,
     certain = True,
 ):
-    """`(assignment, certain)` in source order, before `position`."""
     for child, child_certain in _child_paths(scope, certain):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
@@ -626,7 +589,6 @@ def _assignments_before(
 
 
 def _nested_scripts(tree, inherited = False):
-    """Finds source a snippet hands to exec/eval or another interpreter, so nested crashes get checked."""
     owner = _enclosing_scopes(tree)
     functions = _functions_by_name(tree)
     for node in ast.walk(tree):
@@ -661,7 +623,6 @@ def _nested_scripts(tree, inherited = False):
 
 
 def _snippets_of_call(node):
-    """Script strings passed to a nested subprocess call, e.g. a `-c` argument."""
     for argument in list(node.args) + [kw.value for kw in node.keywords]:
         if isinstance(argument, (ast.List, ast.Tuple)):
             for element in argument.elts:
@@ -674,10 +635,9 @@ def _snippet_state(
     depth: int = 0,
     inherited: bool = False,
 ):
-    """Parses the child and reuses the call detector: text matching missed aliased forms like abort()."""
+    """Parse the snippet, because text matching missed aliased forms like abort()."""
     try:
         with warnings.catch_warnings():
-            # Snippets are other people's source; their escape-sequence warnings are noise here.
             warnings.simplefilter("ignore")
             tree = ast.parse(snippet)
     except (SyntaxError, ValueError):
@@ -697,7 +657,6 @@ def _snippet_state(
 
 @lru_cache(maxsize = None)
 def _analyze(path):
-    """One cached pass per file: both tests ask about every file, and parsing twice is wasted work."""
     source = path.read_text(encoding = "utf-8", errors = "replace")
     if not any(marker in source for marker in _PREFILTER):
         return False, ()
@@ -722,12 +681,10 @@ def _analyze(path):
 
 
 def _violations(path):
-    """Deliberate crashes in this file whose core dump is not suppressed."""
     return _analyze(path)[1]
 
 
 def _crashes(path) -> bool:
-    """Whether this file crashes on purpose at all, suppressed or not."""
     return _analyze(path)[0]
 
 
@@ -748,7 +705,6 @@ If you only need the child to vanish rather than to take a specific signal, use
 SIGKILL instead. SIGKILL never produces a core."""
 
 
-# Each fixture is a way the detector was fooled before; `want_violations` says if it is reported.
 _FIXTURES = {
     "crash_written_as_real_code": (
         "import ctypes\ndef child():\n    ctypes.string_at(0)\n",
@@ -1037,7 +993,7 @@ _FIXTURES = {
         "    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\n"
         "    ctypes.CDLL(None).prctl(4, 2, 0, 0, 0)\n"
         "    ctypes.string_at(0)\n",
-        False,  # PR_SET_DUMPABLE takes 0 or 1; 2 is EINVAL and changes nothing
+        False,  # PR_SET_DUMPABLE = 2 is EINVAL and changes nothing.
     ),
     "restore_inside_an_unmatched_case": (
         "import ctypes\n"
@@ -1230,7 +1186,7 @@ _FIXTURES = {
         "def child():\n"
         "    tools._libc.prctl(4, 0, 0, 0, 0)\n"
         "    ctypes.string_at(0)\n",
-        False,  # tools._libc.prctl is the convention in test_bypass_permissions.py
+        False,
     ),
 }
 
@@ -1249,7 +1205,6 @@ def test_the_detector_is_not_fooled(tmp_path, name):
 
 
 def test_the_scan_finds_the_files_it_is_meant_to_guard():
-    """A silent empty scan would pass forever; this module excludes itself, so the match must be real."""
     crashing = [p.relative_to(REPO_ROOT) for p in _iter_test_files() if _crashes(p)]
     assert crashing, (
         "no deliberate-crash files matched, so this check is guarding an empty set. "

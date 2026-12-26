@@ -4,7 +4,6 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/** Reset beside a page or section title; absent until something differs from the defaults. */
 export function SettingsResetButton({
   pristine,
   onReset,
@@ -15,7 +14,7 @@ export function SettingsResetButton({
   pristine: boolean;
   onReset: () => void;
   label: string;
-  /** "sm" beside a section heading; the default beside a page title. */
+  /** For section headings. */
   size?: "sm";
   className?: string;
 }) {

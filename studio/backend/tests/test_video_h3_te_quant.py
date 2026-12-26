@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted int8 conditioner route for H3's Diffusers path; the 27 GB artifact is GPU-tested only."""
-
 from __future__ import annotations
 
 import types
@@ -120,7 +118,7 @@ def test_the_convrot_hadamard_is_symmetric_and_its_own_inverse():
 
 
 def test_rotating_the_activation_undoes_the_rotation_baked_into_the_weight():
-    """The ConvRot identity x_rot @ W_rot.T == x @ W.T must hold, or the INT8 conditioner is noise."""
+    """The ConvRot identity x_rot @ W_rot.T == x @ W.T must hold."""
     from core.inference.video_minimax_h3_te import (
         _int8_convrot_linear_class,
         build_convrot_hadamard,
@@ -154,7 +152,6 @@ def test_rotating_the_activation_undoes_the_rotation_baked_into_the_weight():
 
 
 def test_the_int8_module_keeps_its_weight_quantized():
-    """The resident footprint IS the point, so a cached dense view would defeat the whole path."""
     from core.inference.video_minimax_h3_te import _int8_convrot_linear_class
 
     group = H3_TE_CONVROT_GROUP
@@ -174,8 +171,7 @@ def test_the_int8_module_keeps_its_weight_quantized():
 
 
 def test_the_read_layer_matches_the_diffusers_pipeline():
-    """MiniMax-H3 conditions on hidden_states[50]. If diffusers ever moves it, the 50-layer
-    artifact stops being lossless and this must fail rather than ship a silent approximation."""
+    """The 50-layer artifact is lossless only while diffusers reads hidden_states[50]."""
     pytest.importorskip("diffusers", reason = "reads the installed pipeline's own constant")
     from diffusers.modular_pipelines.minimax_h3.modular_pipeline import MiniMaxH3ModularPipeline
 
@@ -183,7 +179,6 @@ def test_the_read_layer_matches_the_diffusers_pipeline():
 
 
 def test_the_default_floor_is_unchanged():
-    """Backwards compatibility: nothing that does not pass a size sees a different number."""
     assert h3_diffusers_vram_base_gb() == pytest.approx(H3_DIFFUSERS_VRAM_BASE_GB, abs = 0.001)
     assert estimate_h3_diffusers_vram_gb(960, 544, 124) == pytest.approx(73.68, abs = 0.02)
     assert estimate_h3_diffusers_vram_gb(1344, 768, 345) == pytest.approx(96.98, abs = 0.02)
@@ -195,8 +190,7 @@ def test_an_unpinned_floor_is_the_largest_component_not_the_sum():
 
 
 def test_a_pinned_denoiser_makes_the_floor_additive():
-    """A pinned pre-quantized denoiser stays resident beside everything else, so the floor is
-    additive; a max would understate it by the whole denoiser and let a doomed run start."""
+    """A pinned denoiser stays resident, so the floor is additive, not a max."""
     pinned = h3_diffusers_vram_base_gb(transformer_gb = 20.3, transformer_pinned = True)
     assert pinned == pytest.approx(20.3 + 66.7 + 2.6, abs = 0.001)
     assert pinned > h3_diffusers_vram_base_gb(transformer_gb = 20.3)
@@ -206,8 +200,7 @@ def test_a_pinned_denoiser_makes_the_floor_additive():
 
 
 def test_the_floor_matches_the_two_measured_runs():
-    """Calibration, against torch.cuda.max_memory_allocated over a real 960x544x124 generation with
-    the int8 denoiser pinned. Both must be covered, and neither by an absurd margin."""
+    """Calibrated on max_memory_allocated at 960x544x124 with the int8 denoiser pinned."""
     for text_encoder_gb, measured in ((H3_TEXT_ENCODER_BF16_GB, 94.62), (27.2, 55.20)):
         predicted = estimate_h3_diffusers_vram_gb(
             960,
@@ -246,22 +239,17 @@ def test_only_a_modular_family_drops_its_dense_encoder():
 
 
 def test_an_unset_request_takes_the_hosted_conditioner():
-    """Unset is what the video page sends, so this is the whole point: it must resolve to the
-    hosted 27.1 GB / 50-layer conditioner, not to the released 66.7 GB / 64-layer one."""
     assert VideoBackend._h3_te_quant_scheme(_fam(), None, H3_BASE, _cuda_target()) == "int8"
     assert VideoBackend._h3_te_quant_scheme(_fam(), "auto", H3_BASE, _cuda_target()) == "int8"
     assert VideoBackend._h3_te_quant_scheme(_fam(), "", H3_BASE, _cuda_target()) == "int8"
 
 
 def test_none_still_pins_the_released_encoder():
-    """The escape hatch has to exist and has to be distinguishable from unset, or a bit-exact
-    comparison against the released components becomes unexpressible."""
     for pinned in ("none", "None", "off", " OFF "):
         assert VideoBackend._h3_te_quant_scheme(_fam(), pinned, H3_BASE, _cuda_target()) is None
 
 
 def test_the_auto_default_is_cuda_only():
-    """Auto ConvRot is CUDA-only: MPS and CPU are unmeasured; explicit requests are unaffected."""
     for target in (_cpu_target(), _mps_target()):
         assert VideoBackend._h3_te_quant_scheme(_fam(), None, H3_BASE, target) is None
         assert VideoBackend._h3_te_quant_scheme(_fam(), "int8", H3_BASE, target) == "int8"
@@ -270,8 +258,6 @@ def test_the_auto_default_is_cuda_only():
 
 
 def test_an_unset_request_on_a_derivative_still_keeps_its_own_encoder():
-    """The auto default must not loosen the base gate: substituting someone else's conditioner is
-    exactly as wrong when the backend chose it as when the user asked for it."""
     assert (
         VideoBackend._h3_te_quant_scheme(_fam(), None, "someone/MiniMax-H3-anime", _cuda_target())
         is None
@@ -280,7 +266,7 @@ def test_an_unset_request_on_a_derivative_still_keeps_its_own_encoder():
 
 
 def test_only_the_base_the_artifact_was_cut_from_gets_the_hosted_conditioner():
-    """A derivative can change the conditioner unseen by a strict load, so gate on the base_model_id."""
+    """A derivative can change the conditioner unseen by a strict load."""
     assert VideoBackend._h3_te_quant_scheme(_fam(), "int8", "/models/MiniMax-H3") == "int8"
     for other in ("someone/MiniMax-H3-anime", "someone/MiniMax-H3-v2", "MiniMaxAI/MiniMax-H2"):
         assert VideoBackend._h3_te_quant_scheme(_fam(), "int8", other) is None
@@ -300,8 +286,6 @@ def test_the_real_family_resolves_the_hosted_conditioner():
 
 
 def test_an_unresolvable_artifact_keeps_the_dense_shards():
-    """Only an artifact that really exists on the Hub earns the right to drop 62 GB of encoder."""
-
     class _Boom:
         def model_info(self, *_args, **_kwargs):
             raise RuntimeError("hub down")
@@ -335,8 +319,6 @@ def test_a_resolvable_artifact_is_staged_in_place_of_the_dense_shards():
 
 
 def test_the_conditioner_never_comes_from_the_comfy_repack(monkeypatch):
-    """Even with the Comfy-Org repack holding the artifact in cache, the entry, its size and its bytes all come from
-    unsloth/MiniMax-H3-FP8: a video load never reads from a Comfy repo."""
     from core.inference import diffusion_families
 
     wanted = h3_te_quant_filename("int8")
@@ -358,7 +340,7 @@ def test_the_conditioner_never_comes_from_the_comfy_repack(monkeypatch):
 
 
 def test_the_conditioner_repo_is_protected_while_the_load_is_in_flight(monkeypatch):
-    """The artifact's repo must be in asset_repos, or the delete-cached guard can free it mid-load."""
+    """The repo must be in asset_repos, or the delete-cached guard can free it mid-load."""
     from core.inference import video as video_mod
 
     backend = VideoBackend()
@@ -404,7 +386,7 @@ def test_the_conditioner_repo_is_not_claimed_by_a_load_that_does_not_want_it(mon
 
 
 def test_the_encoder_config_is_read_from_the_pinned_cache_not_the_default_one(monkeypatch):
-    """AutoConfig must read the pinned cache root, since the hub default re-downloads and fails offline."""
+    """AutoConfig must read the pinned cache root, since the hub default fails offline."""
     import sys
 
     import core.inference.video_minimax_h3_te as te_mod
@@ -452,8 +434,7 @@ def test_the_encoder_config_is_read_from_the_pinned_cache_not_the_default_one(mo
 
 
 def test_the_dense_encoder_is_dropped_from_the_base_pull_but_its_config_is_kept():
-    """The loader meta-inits from <base>/text_encoder/config.json, so dropping that would break
-    the very load that made the skip safe."""
+    """The loader meta-inits from <base>/text_encoder/config.json."""
     from core.inference.diffusion_te_prequant import is_prequant_covered_weight
 
     covered = ("text_encoder",)
@@ -467,7 +448,6 @@ def test_the_dense_encoder_is_dropped_from_the_base_pull_but_its_config_is_kept(
 
 
 def test_a_declined_request_reads_as_a_fallback_not_as_never_asked():
-    """Keep the requested precision; None makes a refused fp8 request look like no request."""
     from core.inference.diffusion_auto_policy import build_resolved_record
 
     record = build_resolved_record(
@@ -487,8 +467,6 @@ def test_a_declined_request_reads_as_a_fallback_not_as_never_asked():
 
 
 def test_the_index_names_the_conditioner_a_pipeline_would_have_loaded():
-    """Repo ids cannot tell a derivative from the real one; the modular index records each source."""
-
     def _pipe(source):
         spec = types.SimpleNamespace(pretrained_model_name_or_path = source)
         return types.SimpleNamespace(get_component_spec = lambda name: spec)
@@ -510,8 +488,6 @@ def test_the_index_names_the_conditioner_a_pipeline_would_have_loaded():
 
 
 def test_the_real_index_records_where_the_conditioner_comes_from():
-    """Pinned against the shape MiniMaxAI/MiniMax-H3 actually ships, so a schema change is caught
-    here rather than by silently declining every quantized conditioner."""
     entry = [
         "transformers",
         "Qwen3VLForConditionalGeneration",
@@ -531,8 +507,7 @@ def test_the_real_index_records_where_the_conditioner_comes_from():
 
 
 def test_the_index_compare_has_no_tail_name_tolerance():
-    """te_base_equivalent still accepts a local path by its final segment; this gate must not:
-    /models/MiniMax-H3 (and someone/MiniMax-H3) may hold different weights."""
+    """te_base_equivalent accepts a same-named local path; this gate must not."""
     from core.inference.diffusion_te_prequant import te_base_equivalent
     from core.inference.video import _h3_te_canonical
 
@@ -549,17 +524,14 @@ def test_the_index_compare_has_no_tail_name_tolerance():
 
 
 def test_a_known_mirror_is_still_the_same_conditioner():
-    """canonical_base folds a mirror onto the id it copies, so tightening the compare must not
-    refuse one. Skipped when no mirror is registered rather than asserting a table entry."""
     from core.inference.diffusion_families import _MIRROR_UPSTREAM
     from core.inference.video import _h3_te_canonical
-
     for mirror, upstream in _MIRROR_UPSTREAM.items():
         assert _h3_te_canonical(mirror) == _h3_te_canonical(upstream)
 
 
 def test_a_hosted_conditioner_is_not_judged_by_the_generic_precision_gate(monkeypatch):
-    """The generic gate wants fp8 cores that this int8 H3 loader never uses, so a CPU load must not 409."""
+    """The generic gate wants fp8 cores that this int8 H3 loader never uses."""
     from core.inference.video import assert_video_precision_available
 
     fam = detect_video_family(H3_BASE)
@@ -575,9 +547,6 @@ def test_a_hosted_conditioner_is_not_judged_by_the_generic_precision_gate(monkey
 
 
 def test_an_explicit_encoder_request_that_engages_nothing_is_refused(monkeypatch):
-    """The conventional path already raises here: a render that succeeds at an unrequested
-    precision quietly invalidates whatever it was measuring. The modular path has to match, with
-    the same documented escape hatch."""
     import core.inference.video as video_mod
 
     seen: dict = {}
@@ -622,7 +591,7 @@ def test_an_explicit_encoder_request_that_engages_nothing_is_refused(monkeypatch
 
 
 def test_the_staging_skip_reads_the_same_index_the_seed_will(tmp_path):
-    """Repo names miss a derivative's dense encoder, so the staging skip reads the base's own index."""
+    """Repo names miss a derivative's dense encoder, so read the base's own index."""
     import json
 
     backend = VideoBackend()
@@ -650,7 +619,6 @@ def test_the_staging_skip_reads_the_same_index_the_seed_will(tmp_path):
 
 
 def test_a_projection_left_dense_is_refused_not_budgeted():
-    """A projection left dense must be refused, not budgeted as engaged int8."""
     from torch import nn
 
     from core.inference.video_minimax_h3_te import _int8_convrot_linear_class

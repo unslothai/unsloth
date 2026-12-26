@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A 16 GB Windows CUDA NemoChonk Auto launch takes the Linux drafter/cache trade by default (drops Auto MTP for
---moe-cache-mib auto) on the normal launch and on the text-only mmproj retry, at the default ubatch so the context
-does not shrink below the MTP plan (UNSLOTH_SPILL_MTP_CACHE_WIN_UBATCH=1 raises it). UNSLOTH_SPILL_MTP_CACHE_WIN_ALL=0 or UNSLOTH_SPILL_MTP_CACHE_CROSS_OS=0 keeps the
-MTP plan; Linux plans and other Windows card sizes are unchanged either way."""
-
 from __future__ import annotations
 
 import sys
@@ -85,15 +80,13 @@ def test_windows_nemochonk_16g_drops_drafter_for_cache(tmp_path):
         assert H.flag(argv, "--ubatch-size", "-ub") == H.flag(argv0, "--ubatch-size", "-ub"), summ
         assert int(H.flag(argv, "-c")) >= int(H.flag(argv0, "-c")), (summ, summ0)
 
-    # Out of scope: 12 / 24 GB, a 32 GB host (#24633 pin guard), Linux (its own rule), gemma-4 (its own switch).
+    # The 32 GB host case is covered by the #24633 pin guard.
     for cid in (WIN_12, WIN_24, WIN_16_R32, LINUX_16, GEMMA_WIN_10):
         assert on[cid][2] == off[cid][2], (cid, on[cid][1], off[cid][1])
         assert on[cid][0]["env_added"] == off[cid][0]["env_added"], cid
 
-    # The Windows rule's kill switch turns the default off too.
     assert killed[WIN_16_R64][2] == off[WIN_16_R64][2], killed[WIN_16_R64][1]
 
-    # UNSLOTH_SPILL_MTP_CACHE_WIN_UBATCH=1 runs the Auto ubatch raise after the drop (prefill over context).
     r_argv = raised[WIN_16_R64][2]
     assert "spec=none" in raised[WIN_16_R64][1], raised[WIN_16_R64][1]
     assert int(H.flag(r_argv, "--ubatch-size", "-ub") or 512) > 512, raised[WIN_16_R64][1]

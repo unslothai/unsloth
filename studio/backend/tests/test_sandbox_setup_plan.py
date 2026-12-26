@@ -94,7 +94,8 @@ def test_apt_host_with_the_apparmor_restriction_gets_bwrap_and_the_profile(linux
     assert plan.action == plan_mod.LINUX_INSTALL and plan.elevation is None
     # A stale package list failed the install on a real Ubuntu 24.04 host: update first.
     assert plan.steps == (UPDATE, (*APT, "bubblewrap"), *_profile_steps(linux["profile"]))
-    assert plan.manual_command == " && ".join("sudo " + " ".join(step) for step in plan.steps)
+    update, *rest = ("sudo " + " ".join(step) for step in plan.steps)
+    assert plan.manual_command == f"{update}; " + " && ".join(rest)
 
 
 def test_the_steps_install_what_install_sh_and_the_remediation_name():
@@ -122,6 +123,14 @@ def test_other_package_managers_install_bwrap_and_never_the_ubuntu_profile(linux
     assert plan.steps == plan_mod._INSTALL_STEPS[manager] and len(plan.steps) == 1
     assert plan.steps[0][0] == manager and flag in plan.steps[0]
     assert "apparmor" not in plan.manual_command
+
+
+def test_pacman_without_databases_fetches_them_first(linux, monkeypatch, tmp_path):
+    monkeypatch.setattr(os_sandbox, "_PACMAN_ROOT", str(tmp_path))
+    linux["tool"]("pacman")
+    plan = plan_mod.detect(False)
+    assert plan.steps == (("pacman", "-Sy", "--needed", "--noconfirm", "bubblewrap"),)
+    assert plan.manual_command == "sudo pacman -Sy --needed --noconfirm bubblewrap"
 
 
 def test_installed_but_blocked_bwrap_only_needs_the_profile(linux):
@@ -239,7 +248,7 @@ def test_without_sudo_or_a_desktop_only_the_command_is_offered(linux, monkeypatc
     assert plan_mod.linux_elevation() == (None, None)
     fields = plan_mod.setup_fields_for(object(), True, available = False)
     assert fields["setup_action"] is None and fields["can_run_setup"] is False
-    assert fields["manual_command"].startswith("sudo apt-get update && sudo apt-get")
+    assert fields["manual_command"].startswith("sudo apt-get update; sudo apt-get")
 
 
 def test_a_root_process_runs_the_steps_itself_and_shows_them_without_sudo(linux, monkeypatch):
@@ -250,7 +259,7 @@ def test_a_root_process_runs_the_steps_itself_and_shows_them_without_sudo(linux,
     assert linux["sudo_checks"] == 0
     fields = plan_mod.setup_fields_for(object(), True, available = False)
     assert fields["can_run_setup"] is True and fields["setup_action"] == plan_mod.LINUX_INSTALL
-    assert fields["manual_command"].startswith("apt-get update && apt-get")
+    assert fields["manual_command"].startswith("apt-get update; apt-get")
     assert "sudo" not in fields["manual_command"]
 
 
@@ -428,8 +437,7 @@ def test_windows_with_the_built_in_container_only_installs_mxc(windows, installe
     plan = plan_mod.detect(False)
     assert not any("--prepare-host" in step for step in plan.steps)
     assert plan.elevation is None and plan.needs_consent is False
-    # windows-setup, the action Chat and Settings already offer, with only the install step: installed but
-    # failing, the installer probes 1.1.0 again and moves a PC without the built-in container to 1.0.1.
+    # A failed live check reinstalls, which may downgrade MXC.
     assert plan.action == plan_mod.WINDOWS_SETUP
     assert plan.steps == (("python", "install_mxc_prebuilt.py"),)
     assert (
@@ -609,6 +617,8 @@ def test_windows_names_the_update_that_adds_the_builtin_container(
 ):
     import types
 
+    from core.inference import mxc_runtime
+
     class Key:
         def __enter__(self):
             return self
@@ -629,6 +639,8 @@ def test_windows_names_the_update_that_adds_the_builtin_container(
         raising = False,
     )
     monkeypatch.setitem(sys.modules, "winreg", winreg)
+    # Pin the API probe off: a real Windows 11 host's answer would override the build table.
+    monkeypatch.setattr(mxc_runtime, "builtin_container_api_present", lambda: False)
     assert plan_mod.windows_builtin_container_update() == expected
 
 

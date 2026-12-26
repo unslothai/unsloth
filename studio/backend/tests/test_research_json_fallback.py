@@ -16,6 +16,8 @@ from fastapi.responses import JSONResponse
 from auth.authentication import get_current_subject
 from core import research_runs
 from core.inference.api_monitor import ApiMonitor
+from core.inference.external_provider import _error_sse_line
+from core.inference.stream_errors import LlamaStreamError
 from models.inference import ChatCompletionRequest, ChatMessage
 from routes import inference as inference_route
 from state import tool_policy
@@ -495,8 +497,7 @@ def test_ordinary_audio_request_retains_audio_dispatch(monkeypatch):
 
 @pytest.mark.parametrize("gguf", [True, False], ids = ["gguf", "non-gguf"])
 def test_a_request_without_headers_still_reaches_audio(monkeypatch, gguf):
-    """The durable-run producer builds its own request without headers, so reading the
-    opt-out off request.headers turned every audio reply there into an AttributeError."""
+    """The durable-run producer's request has no headers."""
     backend = _ScriptedBackend(_fixed("unused"))
     backend.models["sf-model"].update(is_audio = True, audio_type = "tts")
     audio_calls = []
@@ -577,15 +578,8 @@ def test_cancellation_before_fallback_releases_response_and_key(monkeypatch, res
     assert research_call.revoked == [1]
 
 
-@pytest.mark.parametrize(
-    "output",
-    [
-        '{"title": "Plan", "steps": [{"title": "Check docs", "query": "MLX JSON support"}]}',
-        "not JSON",
-        '{"title": "Plan", "steps": []}',
-    ],
-)
-def test_planning_after_fallback_still_validates_before_saving(monkeypatch, research_call, output):
+@pytest.fixture
+def planning_call(monkeypatch, research_call):
     run = research_call.run
     run.update(threadId = "thread", userMessageId = "message")
     run["config"]["budgets"]["maxSteps"] = 3
@@ -602,25 +596,112 @@ def test_planning_after_fallback_still_validates_before_saving(monkeypatch, rese
     monkeypatch.setattr(research_runs.db, "append_worker_event", lambda *args: 1)
     sent = []
 
-    def serve(request):
-        payload = json.loads(request.content)
-        sent.append(payload)
-        if len(sent) == 1:
-            return httpx.Response(400, json = _REFUSAL)
-        chunk = {"choices": [{"delta": {"content": output}, "finish_reason": "stop"}]}
-        return httpx.Response(200, text = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+    def plan(*replies):
+        def serve(request):
+            sent.append(json.loads(request.content))
+            return replies[len(sent) - 1]
 
-    research_call.install(httpx.MockTransport(serve))
-    if "Check docs" in output:
+        research_call.install(httpx.MockTransport(serve))
         asyncio.run(research_call.supervisor._plan(run))
-        assert saved == [json.loads(output)]
+
+    return SimpleNamespace(
+        plan = plan, sent = sent, saved = saved, run = run, supervisor = research_call.supervisor
+    )
+
+
+_PLAN = '{"title": "Plan", "steps": [{"title": "Check docs", "query": "MLX JSON support"}]}'
+
+
+@pytest.mark.parametrize("output", [_PLAN, "not JSON", '{"title": "Plan", "steps": []}'])
+def test_planning_after_fallback_still_validates_before_saving(planning_call, output):
+    replies = [httpx.Response(400, json = _REFUSAL), _completion(output)]
+    if output == _PLAN:
+        planning_call.plan(*replies)
+        assert planning_call.saved == [json.loads(output)]
     else:
         with pytest.raises(ValueError, match = "Planner"):
-            asyncio.run(research_call.supervisor._plan(run))
-        assert saved == []
-    assert len(sent) == 2
+            planning_call.plan(*replies, *replies)
+        assert planning_call.saved == []
+    sent = planning_call.sent
+    assert len(sent) == (2 if output == _PLAN else 4)
     assert "Return only strict JSON" in sent[1]["messages"][0]["content"]
     assert "response_format" not in sent[1]
+
+
+def _provider_refusal():
+    # A saved connection's refusal arrives inside a 200 stream.
+    line = _error_sse_line(400, "This response_format type is unavailable now", "custom")
+    return httpx.Response(200, text = f"{line}\n\ndata: [DONE]\n\n")
+
+
+@pytest.mark.parametrize(
+    "retries,formats,recovers",
+    [
+        ([lambda: _completion(_PLAN)], ["json_schema"], True),
+        ([lambda: _completion("{ }")], ["json_schema"], False),
+        ([_provider_refusal, lambda: _completion(_PLAN)], ["json_schema", "json_object"], True),
+        ([_provider_refusal, lambda: _completion("{ }")], ["json_schema", "json_object"], False),
+        ([_provider_refusal, _provider_refusal], ["json_schema", "json_object"], False),
+        ([lambda: httpx.Response(400, json = {"error": "bad schema"})], ["json_schema"], False),
+    ],
+    ids = ["schema", "still-empty", "refused", "refused-empty", "refused-twice", "http-error"],
+)
+def test_an_unusable_plan_is_retried_with_the_schema(
+    monkeypatch, planning_call, retries, formats, recovers
+):
+    if retries[0] is _provider_refusal:
+        planning_call.run["config"]["inferenceRequest"] = {
+            "providerType": "custom",
+            "providerId": "connection",
+            "externalModel": "model",
+        }
+        monkeypatch.setattr(research_runs, "_saved_connection_client", lambda run: None)
+    replies = [_completion("{ }"), *(reply() for reply in retries)]
+    if recovers:
+        planning_call.plan(*replies)
+        assert planning_call.saved == [json.loads(_PLAN)]
+    else:
+        with pytest.raises(ValueError, match = "Planner returned no steps"):
+            planning_call.plan(*replies)
+        assert planning_call.saved == []
+    sent = planning_call.sent
+    assert [call["response_format"]["type"] for call in sent] == ["json_object", *formats]
+    prompts = [call["messages"][1]["content"] for call in sent]
+    assert prompts[1].count("Fill in the plan now.") == 1
+    assert prompts[1:] == [prompts[1]] * len(retries)
+
+
+def _rejected_json():
+    error = {"code": "structured_output_failed", "message": "model did not return valid JSON"}
+    return httpx.Response(200, text = f"data: {json.dumps({'error': error})}\n\ndata: [DONE]\n\n")
+
+
+@pytest.mark.parametrize("first", [lambda: _completion("   "), _rejected_json])
+def test_a_blank_or_rejected_plan_is_retried(planning_call, first):
+    planning_call.plan(first(), _completion(_PLAN))
+    assert planning_call.saved == [json.loads(_PLAN)]
+
+
+def test_cancellation_stops_planning_after_a_refused_schema(monkeypatch, planning_call):
+    async def cancelled(*args):
+        if len(planning_call.sent) == 2:
+            raise research_runs.RunCancelled()
+
+    monkeypatch.setattr(planning_call.supervisor, "_check_active", cancelled)
+    with pytest.raises(research_runs.RunCancelled):
+        planning_call.plan(_completion("{ }"), _provider_refusal(), _completion(_PLAN))
+    assert len(planning_call.sent) == 2
+
+
+@pytest.mark.parametrize("marco", [False, True])
+def test_a_planning_error_with_no_plan_to_report_is_raised_as_is(planning_call, marco):
+    replies = [_provider_refusal()]
+    if marco:
+        planning_call.run["config"]["model"] = "Marco-DeepResearch-8B"
+        replies.insert(0, _completion("{ }"))
+    with pytest.raises(LlamaStreamError, match = "unavailable"):
+        planning_call.plan(*replies)
+    assert len(planning_call.sent) == len(replies)
 
 
 def test_json_fallback_does_not_restart_the_total_timeout(research_call):

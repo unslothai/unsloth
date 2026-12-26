@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The inference subprocess installs the torchao Windows-ROCm stub before transformers loads."""
-
 from __future__ import annotations
 
 import ast
@@ -15,8 +13,8 @@ from core._torchao_stub import (
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _CORE = _BACKEND / "core"
-_STUB = install_torchao_windows_rocm_stub.__name__  # a rename breaks the import loudly
-# The export worker loads real torchao when it can, falling back to the same stub.
+_STUB = install_torchao_windows_rocm_stub.__name__
+# The export worker loads real torchao when it can, else the stub.
 _REAL_OR_STUB = install_torchao_windows_rocm_real_or_stub.__name__
 
 _ENTRYPOINTS = [
@@ -28,7 +26,6 @@ _ENTRYPOINTS = [
 
 
 def _stub_call_linenos(node) -> list[int]:
-    """Line numbers of every ``install_torchao_windows_rocm_stub()`` call under ``node``."""
     return [
         c.lineno
         for c in ast.walk(node)
@@ -46,7 +43,6 @@ def _func(tree, name):
 
 
 def test_all_entrypoints_call_stub():
-    """Every entrypoint that imports transformers must call the stub; this is a presence check."""
     for path in _ENTRYPOINTS:
         assert _stub_call_linenos(ast.parse(path.read_text(encoding = "utf-8"))), (
             f"{path.relative_to(_BACKEND)} never calls {_STUB}() -- transformers would import "
@@ -58,7 +54,6 @@ _INFERENCE_MOD = "core.inference.inference"
 
 
 def _imports_transformers(node) -> bool:
-    """Matches any import form reaching transformers, directly or via core.inference.inference."""
     if isinstance(node, ast.Import):
         return any(
             a.name.split(".")[0] == "transformers"
@@ -75,8 +70,7 @@ def _imports_transformers(node) -> bool:
                 or module.startswith(_INFERENCE_MOD + ".")
                 or (module == "core.inference" and any(a.name == "inference" for a in node.names))
             )
-        # Relative forms inside core/inference/worker.py: ``from .inference import X`` and
-        # ``from . import inference`` both resolve to core.inference.inference.
+        # Relative imports in core/inference/worker.py also resolve to core.inference.inference.
         return module == "inference" or (
             not module and any(a.name == "inference" for a in node.names)
         )
@@ -84,7 +78,6 @@ def _imports_transformers(node) -> bool:
 
 
 def test_inference_worker_stubs_before_transformers():
-    """The stub must run first in run_inference_process, before transformers is reached by any path."""
     tree = ast.parse((_CORE / "inference" / "worker.py").read_text(encoding = "utf-8"))
     fn = _func(tree, "run_inference_process")
     assert (

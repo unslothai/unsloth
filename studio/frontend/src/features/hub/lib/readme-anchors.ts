@@ -5,7 +5,7 @@ import type { ElementContent, Root, RootContent } from "hast";
 import type { Plugin } from "unified";
 
 const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
-// Sanitize puts this in front of every id and name a card writes, as GitHub does.
+// Sanitize prefixes every card id and name with this, as GitHub does.
 const ID_PREFIX = "user-content-";
 const SETTLE_MS = 1000;
 const USER_SCROLL_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"];
@@ -76,7 +76,7 @@ export function scrollToReadmeAnchor(link: Element, href: string): void {
     details.open = true;
   }
   anchor.scrollIntoView();
-  // Code blocks above the target take their real height only once scrolled past.
+  // Code blocks above the target get real height only once scrolled past.
   const settle = new ResizeObserver(() => anchor.scrollIntoView());
   const done = new AbortController();
   const stop = () => {

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Trusted-org check for remote-code auto-enable; rejects local paths, fails closed on any
-uncertainty, never raises; a bare name prefix is spoofable."""
-
 from __future__ import annotations
 
 import hashlib
@@ -14,15 +11,13 @@ from utils.paths import is_local_path
 
 logger = get_logger(__name__)
 
-# Orgs we auto-enable remote code for.
 TRUSTED_ORGS: frozenset[str] = frozenset({"unsloth", "nvidia"})
 
-# Keyed on (name, verify_remote, token hash, endpoint) so an unauthenticated failure cannot poison a later authenticated lookup.
+# The key includes a token hash so an unauthenticated failure cannot poison an authenticated lookup.
 _verdict_cache: dict[tuple[str, bool, str, str], bool] = {}
 
 
 def _token_key(hf_token: Optional[str]) -> str:
-    """Non-reversible cache discriminator; empty when no token, never the raw token."""
     if not hf_token:
         return ""
     return hashlib.sha256(hf_token.encode("utf-8")).hexdigest()[:12]
@@ -34,7 +29,7 @@ def is_trusted_org_repo(
     *,
     verify_remote: bool = True,
 ) -> bool:
-    """Fails closed on any error; offline it trusts the namespace shape, as the Hub is unreachable."""
+    """Fails closed on errors, but offline it trusts the namespace shape."""
     if not name or not isinstance(name, str):
         return False
     from utils.hub_settings import MODELSCOPE, active_source
@@ -48,7 +43,7 @@ def is_trusted_org_repo(
     cache_key = (name, verify_remote, _token_key(hf_token), endpoint)
     if cache_key in _verdict_cache:
         return _verdict_cache[cache_key]
-    # Hub client offline: the load reads only the cache, so trust the shape, uncached so an online lookup still verifies.
+    # An offline load reads only the cache; this verdict is uncached so an online lookup still verifies.
     if verify_remote and constants.HF_HUB_OFFLINE:
         return _evaluate(name, hf_token, False, endpoint)
 
@@ -65,8 +60,8 @@ def _namespace(name: str) -> Optional[str]:
 
 
 def _evaluate(name: str, hf_token: Optional[str], verify_remote: bool, endpoint: str) -> bool:
-    # Local paths are never a trusted remote repo (the spoof this guards against).
     try:
+        # A local folder named like a trusted org must not pass as one.
         if is_local_path(name):
             logger.debug("is_trusted_org_repo(%s): local path -> not trusted", name)
             return False
@@ -107,5 +102,4 @@ def _evaluate(name: str, hf_token: Optional[str], verify_remote: bool, endpoint:
 
 
 def clear_cache() -> None:
-    """Test helper: drop the memoized verdicts."""
     _verdict_cache.clear()

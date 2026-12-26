@@ -3,7 +3,6 @@
 
 type ChatPageModule = typeof import("./chat-page");
 
-// One shared promise so preload, idle prefetch and mount share a single fetch.
 let chatPageModule: Promise<ChatPageModule> | null = null;
 let loadedModule: ChatPageModule | null = null;
 
@@ -27,7 +26,7 @@ export function loadedChatPage(): ChatPageModule["ChatPage"] | null {
   return loadedModule?.ChatPage ?? null;
 }
 
-/** A failure is left for the mount to surface. */
+/** The mount surfaces failures. */
 export function prefetchChatPage(): void {
   loadChatPage().catch(() => undefined);
 }

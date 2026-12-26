@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Install-wide model aliases resolved once at the ASGI edge, before access checks; never grant more
-than the target; names exclude / and :"""
-
 from __future__ import annotations
 
 import hashlib
@@ -17,7 +14,7 @@ MAX_MODEL_ALIASES = 100
 MAX_ALIAS_TARGET_LENGTH = 512
 _ALIAS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _ALIAS_PATH_PREFIXES = ("/v1", "/api/inference")
-# Chat routes only: media, lifecycle and Decision API ids (e.g. STT small) are never rewritten.
+# Chat routes only: media, lifecycle and Decision API ids are never rewritten.
 _ALIAS_ROUTES = frozenset(
     (
         "/chat/completions",
@@ -41,7 +38,6 @@ def _normalize_load_settings(name: str, raw: Any) -> dict[str, Any]:
         return {}
     if not isinstance(raw, dict):
         raise ValueError(f"Alias '{name}' has invalid load settings.")
-    # A misspelled or unsupported key would otherwise save an alias without the setting.
     for key in raw:
         if key not in _LOAD_SETTING_KEYS:
             raise ValueError(f"Alias '{name}' has an unknown load setting: {key}.")
@@ -55,7 +51,6 @@ def _normalize_load_settings(name: str, raw: Any) -> dict[str, Any]:
 
 
 def normalize_model_aliases(raw: Any) -> list[dict[str, Any]]:
-    """Validated ``[{"name", "model"}]``; raises ValueError naming the first bad entry."""
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -102,12 +97,12 @@ def get_model_aliases() -> list[dict[str, Any]]:
     from utils.openai_auto_switch_settings import _cached_setting
 
     raw = _cached_setting(MODEL_ALIASES_SETTING_KEY, None)
-    # The settings cache hands back the same object until it refreshes: validate once per object.
+    # The settings cache returns one object until refresh, so validate once per object.
     if raw is not _normalized[0]:
         try:
             aliases = normalize_model_aliases(raw)
         except ValueError:
-            # A row the current rules reject (hand-edited db) disables aliases instead of 500ing /v1.
+            # A rejected stored row disables aliases rather than 500ing /v1.
             aliases = []
         _normalized = (raw, aliases)
     return _normalized[1]
@@ -130,8 +125,7 @@ def set_model_aliases(
     model_ids: Iterable[str] = (),
     revision: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """Replaces the alias list (idempotent); alias names may not reuse model_ids, or rewrites would
-    silently serve other weights; revision is the list edited, absent for pre-load callers."""
+    """Replaces aliases; revision: the list edited (None pre-load). Names reusing model_ids would serve wrong weights."""
     from storage.studio_db import upsert_app_settings
     from utils.openai_auto_switch_settings import _invalidate
 
@@ -178,10 +172,6 @@ def resolve_model_alias(name: Any) -> Optional[str]:
 def alias_model_objects(
     objects: list[dict], pinned_object: Optional[Callable[[str, list[dict]], Optional[dict]]] = None
 ) -> list[dict]:
-    """``/v1/models`` rows for aliases whose target is in ``objects``, the caller's visible
-    catalog, so the listing never advertises a name that would 404. An alias the rewrite would
-    apply shadows a same-named model row (dropped by the caller). ``pinned_object`` resolves a
-    ``model:quant`` target the way ``GET /v1/models/{id}`` does (the quant must be on disk)."""
     aliases = get_model_aliases()
     if not aliases:
         return []
@@ -192,10 +182,10 @@ def alias_model_objects(
         listed = by_id.get(target.lower())
         if listed is None and ":" in target and pinned_object is not None:
             listed = pinned_object(target, objects)
-        # Chat models only: media routes take ``model`` in multipart or upload bodies the rewrite skips.
+        # Chat models only: the rewrite skips multipart and upload bodies of media routes.
         if listed is None or listed.get("task", "text-generation") != "text-generation":
             continue
-        # The alias already names its quant; a listed one would invite an unresolvable "alias:Q4".
+        # A listed quant would invite an unresolvable "alias:Q4".
         row = {k: v for k, v in listed.items() if k not in ("display_name", "quant")}
         row.update(id = alias["name"], alias_for = target)
         if alias.get("load_settings"):
@@ -207,8 +197,6 @@ def alias_model_objects(
 def _rewrite_alias_body(
     body: bytes, aliases: dict[str, dict[str, Any]]
 ) -> Optional[tuple[bytes, dict[str, Any]]]:
-    """The body with an aliased ``model`` swapped for its target, plus that alias, or None."""
-    # Cheap scan first so a large (image, audio) body is only parsed when it names an alias.
     if not any(
         value.decode("utf-8", "ignore").strip().lower() in aliases
         for value in _MODEL_VALUE_RE.findall(body)
@@ -231,8 +219,7 @@ def _rewrite_alias_body(
 
 
 class ModelAliasMiddleware:
-    """Swap an aliased ``model`` for its target before any route runs. Never reads the body when
-    no alias is configured; registered inside MaxBodyMiddleware, so what it buffers is capped."""
+    """Registered inside MaxBodyMiddleware, so what it buffers is capped."""
 
     def __init__(self, app):
         self.app = app
@@ -274,7 +261,7 @@ class ModelAliasMiddleware:
             body, scope[ALIAS_SCOPE_KEY] = rewritten
             headers = [(k, v) for k, v in scope.get("headers", []) if k != b"content-length"]
             headers.append((b"content-length", str(len(body)).encode("ascii")))
-            # In place: outer middlewares (keep-warm) read markers the route sets on this same dict.
+            # In place: outer middlewares (keep-warm) read markers the route sets on this dict.
             scope["headers"] = headers
 
         replayed = False

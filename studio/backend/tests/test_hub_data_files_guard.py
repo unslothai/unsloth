@@ -13,7 +13,7 @@ pytest.importorskip("datasets")
 
 BACKEND = Path(__file__).resolve().parent.parent
 
-# Each line names one way a Hub card reaches a host file, and whether datasets resolved it there.
+# Each output line: a Hub card route to a host file, and whether datasets resolved it.
 PROBE = """
 import os
 import pathlib
@@ -109,7 +109,6 @@ def _probe(tmp_path, before, after):
     return dict(line.split(" ", 1) for line in out.stdout.splitlines() if " " in line)
 
 
-# Installed before datasets loads (Studio's startup), after it, and twice: one wrapper, one finder.
 @pytest.mark.parametrize(
     "before,after",
     [
@@ -131,16 +130,14 @@ def test_a_hub_card_cannot_reach_a_host_file(tmp_path, before, after):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "records datasets' POSIX URL parsing")
 def test_without_the_guard_datasets_reads_the_host_file(tmp_path):
-    # The behaviour the guard exists for, so a datasets release that changes it shows up here.
     seen = _probe(tmp_path, "", "")
 
-    # datasets 4.3.0 already refuses the chained form; the guard keeps refusing it if that changes.
+    # datasets 4.3.0 already refuses the chained form.
     open_routes = [route for route in HUB_ROUTES if route != "CHAINED"]
     assert {route: seen[route] for route in open_routes} == dict.fromkeys(open_routes, "read")
 
 
-# A card whose data_files is an http(s) URL makes the server dial it, following redirects. The owner may
-# load such cards as before; a managed account may not, or it could read loopback, LAN or metadata services.
+# The owner may load http(s) data_files; a managed account may not (SSRF).
 URL_PROBE = """
 import http.server
 import os

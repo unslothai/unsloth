@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's AsyncDistillationTrainer must not unfreeze a PEFT VLM student's base text model or lm_head. CPU only.
-
-TRL >= 1.19 runs `model.requires_grad_(False); text_model.requires_grad_(True); lm_head.requires_grad_(True)` on a VLM
-student. A fake trainer module reproduces that block verbatim, so the test runs on any installed TRL.
-"""
+"""TRL >= 1.19 must not unfreeze a PEFT VLM student's base text model or lm_head."""
 
 import ast
 import functools
@@ -129,7 +125,6 @@ def _trainable(model):
 
 
 def test_fake_reproduces_trl_unfreeze(fake_trl):
-    # Control: without Unsloth's guard the block makes every base text weight and the head trainable.
     model = peft.get_peft_model(_vlm(), _lora())
     before = _trainable(model)
     fake_trl(model)
@@ -141,7 +136,7 @@ def test_fake_reproduces_trl_unfreeze(fake_trl):
 def test_peft_student_keeps_adapter_only_training(fake_trl):
     patch, logger = _lift_patch()
     patch()
-    patch()  # idempotent
+    patch()
     assert fake_trl.__init__._unsloth_peft_trainability
     model = peft.get_peft_model(_vlm(), _lora())
     before = _trainable(model)

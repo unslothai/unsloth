@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 condition latent cache: a re-render with the same reference / keyframe pixels skips the VAE encode.
-
-- Key: sha256 of the exact uint8 pixels the encode receives (so the file bytes, decode, trim, frame sampling, resize
-  and crop are all in it), their shape and device, the pixel normalisation, the latent mode and encode seed, the VAE
-  config, the encoder's parameter dtypes and every patched forward / tiling attribute on the VAE and its encoder.
-- Identity: each entry holds a weakref to the VAE it came from and only that object can hit it; a model load or unload
-  clears the cache, so nothing crosses a model / VAE load.
-- Value: the exact float32 CPU tensor the encode returned (the caller always moves it), handed out as a copy.
-- Bound: LRU, ``UNSLOTH_H3_REF_LATENT_CACHE_ENTRIES`` entries (default 12, one full Ref2VA request) and
-  ``UNSLOTH_H3_REF_LATENT_CACHE_MB`` host MiB (default 1024); an entry over the byte bound is not kept.
-- ``UNSLOTH_H3_REF_LATENT_CACHE=0`` disables it.
-"""
+"""Caches MiniMax-H3 condition latents so unchanged reference pixels skip the VAE encode."""
 
 from __future__ import annotations
 
@@ -28,7 +17,7 @@ H3_REF_LATENT_CACHE_ENTRIES_ENV = "UNSLOTH_H3_REF_LATENT_CACHE_ENTRIES"
 H3_REF_LATENT_CACHE_MB_ENV = "UNSLOTH_H3_REF_LATENT_CACHE_MB"
 _DEFAULT_ENTRIES = 12
 _DEFAULT_MB = 1024
-# above this many pixel bytes the digest is a sha256 over per-slice sha256s, one thread per slice
+# Above this many pixel bytes the digest is a sha256 over per-slice sha256s.
 _PARALLEL_HASH_BYTES = 64 * 2**20
 _HASH_THREADS = 8
 
@@ -57,8 +46,8 @@ def _limits() -> tuple[int, int]:
 
 
 def _pixel_digest(pixels: Any) -> str:
-    """sha256 of the pixel bytes, row-major; slices hash in parallel (hashlib drops the GIL)."""
-    # copied to host before the row-major layout is made, so no second device copy of the clip is allocated
+    """Slices hash in parallel: hashlib drops the GIL."""
+    # Copy to host before making it contiguous, so no second device copy of the clip is allocated.
     host = pixels.detach().cpu().contiguous()
     data = memoryview(host.view(-1).numpy()).cast("B")
     if len(data) <= _PARALLEL_HASH_BYTES:
@@ -73,8 +62,7 @@ def _pixel_digest(pixels: Any) -> str:
 
 
 def _plain(value: Any) -> Any:
-    """A hashable stand-in for one attribute; callables by identity, tensors and modules skipped (weights are keyed
-    by dtype, and a reload clears the cache)."""
+    """Tensors and modules are skipped: weights are keyed by dtype, and a reload clears the cache."""
     import torch
 
     if value is None or isinstance(value, (bool, int, float, str, torch.dtype, torch.device)):
@@ -96,8 +84,7 @@ def _plain(value: Any) -> Any:
 _SKIP = object()
 
 
-# Decode-side VAE state (decode/_decode wrappers re-bound per render, counters, canvas/OOM) is
-# unkeyed: encode never reads it, so keying on it would make every render miss; all else is keyed.
+# Encode never reads decode-side VAE state; keying on it would make every render miss.
 _UNKEYED_VAE_ATTR_PARTS = ("canvas", "_calls", "_stats", "oom_active", "logger", "strips")
 
 
@@ -151,7 +138,7 @@ def _vae_fingerprint(vae: Any) -> tuple:
 def condition_key(
     vae: Any, pixels: Any, pixel_mean: Any, pixel_std: Any, encode_seed: Any, recipe: tuple
 ) -> Optional[tuple]:
-    """Everything the encode's output depends on, or None when it cannot be keyed (then the encode always runs)."""
+    """None when the encode cannot be keyed; the encode then always runs."""
     import torch
 
     if not isinstance(pixels, torch.Tensor) or pixels.dtype != torch.uint8:
@@ -214,7 +201,7 @@ def store(key: tuple, vae: Any, latents: Any) -> bool:
 
 
 def clear(reason: str = "", logger: Any = None) -> int:
-    """Drops every entry (model load / unload, VAE change); returns how many were held."""
+    """Call on model load / unload or VAE change; returns how many entries were held."""
     with _LOCK:
         held = len(_ENTRIES)
         _ENTRIES.clear()
@@ -244,7 +231,6 @@ def cached_encode(
     recipe: tuple,
     logger: Any = None,
 ) -> Any:
-    """``encode()`` through the cache; with the cache off, or an unkeyable call, exactly ``encode()``."""
     if not enabled():
         return encode()
     import time
@@ -313,7 +299,6 @@ def _diff_names(old: Any, new: Any) -> list:
 
 
 def _miss_reason(key: tuple) -> str:
-    """Which part of the key changed, when the same pixels were encoded before (a diagnostic only)."""
     with _LOCK:
         same = [k for k in _ENTRIES if len(k) == len(key) and k[4] == key[4]]
     if not same:

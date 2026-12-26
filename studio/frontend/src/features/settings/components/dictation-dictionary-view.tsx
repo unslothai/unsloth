@@ -70,7 +70,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
             <Input
               value={entry}
               onChange={(e) => updateDictionaryEntry(index, e.target.value)}
-              // Tabbing to remove must not commit-splice first, which would delete the wrong entry.
+              // Tabbing to remove must not commit-splice first, which deletes the wrong entry.
               onBlur={(e) => {
                 if (
                   e.relatedTarget instanceof HTMLElement &&

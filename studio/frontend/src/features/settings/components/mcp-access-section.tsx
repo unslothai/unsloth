@@ -63,7 +63,6 @@ function errorMessage(error: unknown): string | null {
 export function McpAccessSection({
   apiKey = null,
 }: {
-  /** newly created key inserted into snippets instead of the environment variable */
   apiKey?: string | null;
 }): ReactElement | null {
   const t = useT();
@@ -73,7 +72,7 @@ export function McpAccessSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
-  // Newest save (switch or tools); each reply is a full snapshot, so an older one must not land last.
+  // Each save reply is a full snapshot, so an older one must not land last.
   const saveRequest = useRef(0);
   const [toolsError, setToolsError] = useState<string | null>(null);
   const sectionRef = useRef<HTMLDivElement | null>(null);
@@ -212,7 +211,6 @@ export function McpAccessSection({
       buildMcpSnippet(agent, settings.url, os, apiKey))
     : null;
   const agentDetails = detailsFor(agent);
-  // One note for the tools a chat never gets, instead of a label on each row.
   const chatDenied = (settings?.tools ?? [])
     .filter((tool) => tool.chat === false)
     .map((tool) => {

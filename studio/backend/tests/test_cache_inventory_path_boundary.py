@@ -235,9 +235,7 @@ def test_log_messages_lose_the_layout_and_keep_the_meaning(message, expected):
     ],
 )
 def test_a_path_written_as_a_uri_is_redacted_like_any_other(message):
-    """An exception that formats its filename as a URI went out whole: the lookbehind that
-    protects `https://` refuses the URI's own first slash, so nothing matched and the retained
-    error text an API-key caller reads carried the host path."""
+    """The https:// lookbehind must not swallow a URI's slash, leaking the host path."""
     redacted = redact_paths_in_text(message)
     assert HOST_ROOT not in redacted and "Users/operator" not in redacted, redacted
     assert "<path>" in redacted
@@ -1005,8 +1003,7 @@ def test_the_handle_a_caller_sent_is_the_handle_it_gets_back():
 
 
 def test_a_tuple_keeps_its_shape_through_both_walks():
-    """A NamedTuple is rebuilt field by field, a plain tuple from the iterable. Deciding that by
-    try/except is WRONG: `tuple(*["abc"])` raises nothing and spells the string out."""
+    """Check the type: tuple(*['abc']) raises nothing and spells the string out."""
     from collections import namedtuple
 
     Row = namedtuple("Row", "first second")
@@ -1038,9 +1035,7 @@ def test_a_tuple_keeps_its_shape_through_both_walks():
 
 
 def test_a_sibling_that_merely_starts_with_the_resolved_path_is_not_a_handle():
-    """A substring swap turned `<root>/models/Llama-3.2-1B-private` into `ref:<digest>-private`:
-    a handle resolving to nothing, and a value the redactor no longer reads as a path, so the
-    rest of the layout rode out in it."""
+    """Match whole paths: a substring swap would mangle a sibling directory's path."""
     path = f"{HOST_ROOT}/models/Llama-3.2-1B"
     sibling = f"{path}-private"
     reference = host_paths.cache_reference(path)
@@ -1264,8 +1259,6 @@ def test_a_second_load_does_not_hand_back_the_resident_path(monkeypatch):
             **{"loaded": True, "repo_id": resident, "model_path": resident}
         )
 
-    # The real request model, unvalidated: every field the route reads keeps its default
-    # (load_token, expected_load_id, ...), so a field the route starts reading cannot break this.
     from models.inference import DiffusionLoadRequest
 
     def _Request():
@@ -1328,8 +1321,6 @@ def test_every_route_that_answers_with_a_persisted_record_redacts():
 
 
 def test_a_live_training_status_does_not_quote_the_model_path():
-    """Every field a worker writes free text into, not just the one that named the model: the
-    warnings list quotes the file it is about, and the singular text fields do not reach it."""
     path = f"{HOST_ROOT}/my models/trained-from"
     status = {
         "job_id": "run-1",
@@ -1640,8 +1631,7 @@ def test_a_failed_downloads_error_does_not_carry_the_cache_path(monkeypatch):
 
 
 def test_a_caller_named_path_is_echoed_not_referenced():
-    """Referencing an identifier the caller CHOSE turns the route into an online oracle; the
-    per-process HMAC key defeats an offline attack and does nothing about this."""
+    """A caller-chosen id is echoed, not referenced: referencing makes an online oracle."""
     victim = f"{HOST_ROOT}/models--acme--private/snapshots/deadbeef"
     held = cache_reference(victim)
 
@@ -1680,8 +1670,7 @@ def _base_repo(answer):
 
 @pytest.mark.parametrize("kind", ["diffusion", "video"])
 def test_a_local_companion_base_is_referenced_not_returned(kind):
-    """A row advertised as actionable has to be actionable: the handle the status route hands
-    out must resolve back to the path on the load request that takes it."""
+    """The handle must resolve back to the path that the load request takes."""
     from models.inference import DiffusionLoadRequest, VideoLoadRequest
 
     response = _media_status(kind)(loaded = True, repo_id = "unsloth/x", base_repo = BASE_DIR)
@@ -1700,8 +1689,7 @@ def test_a_local_companion_base_is_referenced_not_returned(kind):
 
 @pytest.mark.parametrize("kind", ["diffusion", "video"])
 def test_a_hub_companion_base_is_not_a_path_and_is_left_alone(kind):
-    """BOUNDARY, and the reason this field is decided by VALUE: referencing the ordinary repo
-    id would make the field useless to every caller for nothing."""
+    """Decided by value: referencing an ordinary repo id would be useless to callers."""
     response = _media_status(kind)(
         loaded = True, repo_id = "unsloth/x", base_repo = "black-forest-labs/FLUX.2-klein-4B"
     )
@@ -1728,8 +1716,7 @@ def test_a_media_load_that_raises_redacts_the_path_it_resolved():
 
 
 def test_a_media_load_progress_error_does_not_publish_the_resolved_path():
-    """The worker stores `str(exc)`, and the progress routes answer with it on a LATER request,
-    where the load's handle map is gone: the path has to be removed, not referenced."""
+    """Progress errors outlive the handle map, so the path is removed, not referenced."""
     from hub.utils.host_paths import redact_load_progress
 
     progress = {"phase": "error", "error": f"could not read {REPO_DIR}/model.safetensors"}

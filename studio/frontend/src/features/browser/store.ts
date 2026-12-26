@@ -4,6 +4,7 @@
 import type { DocumentAnnotations } from "@/features/chat/utils/document-annotations";
 import { onChatThreadsDeleted } from "@/features/chat/utils/chat-thread-tombstones";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { sameBytes } from "@/lib/same-bytes";
 import { create } from "zustand";
 import { localOriginOf, unwrapRedirect } from "./address";
 import { followTabs, forgetMarks, markCount } from "./annotate-marks";
@@ -19,7 +20,6 @@ import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
-  /** `web`: the browser's start page, without the panel's tiles. */
   | { kind: "newtab"; web?: true }
   | { kind: "internal"; page: InternalPage }
   | {
@@ -29,7 +29,6 @@ export type BrowserEntry =
       body?: string;
       /** source page for link, form, script, or refresh; files reached here download on its behalf. */
       from?: string;
-      /** Opened beside a temporary chat, so it stays out of history. */
       temporary?: true;
     }
   | {
@@ -55,7 +54,7 @@ export type ChatDock = "minimized" | "composer" | "expanded";
 
 export type RequestEdits = (prompt: string, file?: File) => void;
 
-/** false keeps marks when the composer rejects them and explains why; `files` carries the annotation screenshot. */
+/** false means the composer rejected the marks and explains why, so keep them. */
 export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[]) => Promise<boolean>;
 
 export type AttachToChat = (file: File) => Promise<boolean>;
@@ -67,7 +66,7 @@ export type FileViewState = {
   consoleOpen: boolean;
   errorCount: number;
   wrap: boolean;
-  /** A PDF page to scroll to; a new object asks again for the same page. */
+  /** A new object scrolls to the same PDF page again. */
   pageTarget: { page: number } | null;
 };
 
@@ -86,35 +85,28 @@ export type BrowserTab = {
   title: string;
   favicon: string | null;
   documentType: string | null;
-  /** Address from pushState, shown instead of the loaded URL. */
   displayUrl: string | null;
   loading: boolean;
   reloadKey: number;
-  /** What the tab was opened for; opening it again focuses the tab. */
   openKey: string | null;
   zoom: number;
   nativeHistory: { back: boolean; forward: boolean } | null;
   nativeError: string | null;
-  /** The proxied page failed to load, so an error shows instead of its frame. */
   pageError?: boolean;
   pageHistory?: { back: boolean; forward: boolean } | null;
   typedAt?: number;
-  /** The name the reader gave the tab; kept as it navigates. */
   customTitle: string | null;
   muted: boolean;
   pinnedId: string | null;
-  /** The chat the tab belongs to (`BrowserState.chat`); the panel shows only that chat's tabs. */
   chat: string;
 };
 
 type ChatBrowser = { open: boolean; activeTabId: string | null; fullView: boolean; floating: boolean; floatedForAgent?: boolean };
 
-/** The chat on screen before the chat page names it (chat-page.tsx `shownChatKey`). */
 export const NEW_CHAT = "new";
 /** chat-page.tsx's key for a chat whose thread id it doesn't know yet. */
 const UNNAMED_CHAT = "single:new";
 
-/** A saved chat's key, as chat-page.tsx names the chat on screen. */
 export function chatKeyOfThread(threadId: string): string {
   return `single:${threadId}`;
 }
@@ -125,13 +117,12 @@ export type OpenFileInput = {
   contentType?: string;
   plainText?: boolean;
   key?: string;
-  /** 1-based PDF page to show; reopening the tab jumps to it. */
+  /** 1-based PDF page. */
   page?: number;
   diff?: string;
   pasteTitle?: string;
 };
 
-// Blobs live outside the store; documents can be 50 MB.
 const files = new Map<string, Blob>();
 
 export type RereadFile = (wanted: () => boolean) => Promise<unknown>;
@@ -172,17 +163,14 @@ export function setNativeWebHistory(native: boolean): void {
 
 const MAX_HISTORY = 50;
 
-// Page cache by history entry for back/forward; smaller on low-memory machines.
 const cacheLimit = cacheLimits(reportedDeviceMemory());
 const pageCache = new PageCache<BrowserEntry>(cacheLimit.maxPages, cacheLimit.maxTotalBytes);
 
-// The entry each page-driven navigation left, while it is still the one before it.
 const sentFrom = new WeakMap<BrowserEntry, BrowserEntry>();
 
 const entryIds = new WeakMap<BrowserEntry, number>();
 let nextEntryId = 0;
 
-/** Stable id for a history entry; entries can share a URL. */
 export function entryKey(entry: BrowserEntry): number {
   let id = entryIds.get(entry);
   if (id === undefined) {
@@ -210,25 +198,24 @@ const scrollPositions = new WeakMap<BrowserEntry, ScrollPosition & { url: string
 
 const withoutFragment = (url: string) => url.split("#")[0];
 
-/** Remember where a page was scrolled, with the address it showed: a route the page moved to is another view. */
 export function saveScroll(entry: BrowserEntry, position: ScrollPosition, url = entry.kind === "web" ? entry.url : ""): void {
   scrollPositions.set(entry, { x: position.x, y: position.y, url });
 }
 
-/** `loaded` is where the page ended up after redirects, which is what its scroll was taken on. */
+/** `loaded` is the post-redirect address, which the scroll was taken on. */
 export function savedScroll(entry: BrowserEntry, loaded = entry.kind === "web" ? entry.url : ""): ScrollPosition | undefined {
   const saved = scrollPositions.get(entry);
   if (!saved || entry.kind !== "web" || withoutFragment(saved.url) !== withoutFragment(loaded)) return undefined;
   return { x: saved.x, y: saved.y };
 }
 
-// Posted entries already sent: loading one again asks rather than resubmitting (tab-view.tsx).
+// Loading a sent POST entry again asks rather than resubmitting (tab-view.tsx).
 export const sentPosts = new WeakSet<BrowserEntry>();
 
 let nextId = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 
-function isBlankTab(tab: BrowserTab): boolean {
+export function isBlankTab(tab: BrowserTab): boolean {
   return tab.history.length === 1 && tab.history[0].kind === "newtab" && !tab.customTitle && !tab.pinnedId;
 }
 
@@ -249,7 +236,6 @@ function createTab(entry: BrowserEntry, openKey: string | null = null): BrowserT
     loading: false,
     reloadKey: 0,
     openKey,
-    // Files open fitted; the default zoom is for web pages.
     zoom: entry.kind === "file" ? 1 : defaultZoom(),
     nativeHistory: null,
     nativeError: null,
@@ -278,12 +264,12 @@ function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
     ...createTab({ kind: "newtab" }),
     history: tab.history.map((entry, index) => {
       const copy = { ...entry };
-      // The original keeps its key; a copy going Back must not claim it.
+      // A copy going Back must not claim the original's openKey.
       if (copy.kind === "file") delete copy.openKey;
       if (temporary && copy.kind === "web") copy.temporary = true;
-      // A form result is not sent again unasked just because the tab was copied.
+      // Copying a tab must not resend a form result unasked.
       if (entry.kind === "web" && entry.method === "POST") sentPosts.add(copy);
-      // Open where the tab got to: native-view clicks and router moves update only displayUrl.
+      // Native-view clicks and router moves update only displayUrl.
       if (index === tab.index && copy.kind === "web" && copy.method !== "POST" && tab.displayUrl && isWeb(tab.displayUrl)) {
         copy.url = tab.displayUrl;
       }
@@ -309,40 +295,8 @@ function webEntry(url: string, method?: "GET" | "POST", body?: string, from?: st
   return from ? { ...entry, from } : entry;
 }
 
-// Pending file refreshes per tab, run in order, and the blobs they will compare.
 const refreshes = new Map<string, Promise<void>>();
 const queuedFiles = new Set<string>();
-
-const COMPARE_CHUNK_BYTES = 1024 * 1024;
-
-// In slices, a word at a time: a 50 MB file never holds the UI thread or both copies whole.
-async function sameBytes(a: Blob | undefined, b: Blob): Promise<boolean> {
-  if (!a || a.size !== b.size) return false;
-  for (let start = 0; start < b.size; start += COMPARE_CHUNK_BYTES) {
-    const end = start + COMPARE_CHUNK_BYTES;
-    let x: ArrayBuffer;
-    let y: ArrayBuffer;
-    try {
-      [x, y] = await Promise.all([a.slice(start, end).arrayBuffer(), b.slice(start, end).arrayBuffer()]);
-    } catch {
-      // A File changed on disk can't be read: treat as different, so it is replaced.
-      return false;
-    }
-    if (!sameBuffer(x, y)) return false;
-  }
-  return true;
-}
-
-function sameBuffer(x: ArrayBuffer, y: ArrayBuffer): boolean {
-  const words = x.byteLength >> 2;
-  const wx = new Uint32Array(x, 0, words);
-  const wy = new Uint32Array(y, 0, words);
-  for (let i = 0; i < words; i++) if (wx[i] !== wy[i]) return false;
-  const bx = new Uint8Array(x);
-  const by = new Uint8Array(y);
-  for (let i = words << 2; i < bx.length; i++) if (bx[i] !== by[i]) return false;
-  return true;
-}
 
 type ClosedTab = { tab: BrowserTab; at: number };
 
@@ -365,30 +319,23 @@ function releaseFiles(tabs: BrowserTab[]): void {
 
 type BrowserState = {
   open: boolean;
-  /** Every chat's tabs; the panel lists `chatTabs`, the shown chat's. */
+  /** Holds every chat's tabs; the panel shows only `chatTabs`. */
   tabs: BrowserTab[];
   activeTabId: string | null;
-  /** The chat on screen. `open`, `activeTabId` and `fullView` are its; other chats keep theirs in `chats`. */
+  /** `open`, `activeTabId` and `fullView` belong to `chat`; other chats keep theirs in `chats`. */
   chat: string;
   chats: Record<string, ChatBrowser>;
-  /** Puts `chat`'s tabs on screen, keeping the last chat's for when it comes back. A chat with none
-   *  gets a new tab while the panel is open, so the browser stays where the reader left it. */
   showChat: (chat: string) => void;
-  /** A new chat got its id on its first save: its tabs go with it. */
   adoptChat: (from: string, to: string) => void;
-  /** A web tab for `chat`, in front only when that chat is on screen (`background`: behind its front tab); its id. */
   openTabIn: (chat: string, url: string, options?: { from?: string; background?: boolean; temporary?: boolean }) => string | null;
   forgetChat: (chat: string) => void;
-  /** `tabId` in front of `chat`'s open panel: now if it is on screen, else when it comes back. */
   revealIn: (chat: string, tabId: string) => void;
   /** Bumped on open, so the panel re-expands after a drag shut. */
   openSequence: number;
   focusAddressSequence: number;
-  /** Bumped by ⌘D, so the address bar's star bookmarks the page or opens its editor. */
   bookmarkSequence: number;
   device: DeviceMode;
   fullView: boolean;
-  /** The floating window layout of the chat on screen, kept across closes (others keep theirs in `chats`). */
   floating: boolean;
   /** Floated by a close mid-run (close-browser.ts): its own close restores the chosen layout. */
   floatedForAgent: boolean;
@@ -407,14 +354,11 @@ type BrowserState = {
   newTab: () => void;
   openBrowser: () => void;
   newTabAfter: (tabId: string) => void;
-  /** copies the tab and its history immediately after it. */
   duplicateTab: (tabId: string, chat?: string, temporary?: boolean) => void;
-  /** opens a pinned page in its own tab or focuses the tab already showing it. */
   openPinned: (pinnedId: string, url: string, title: string) => void;
   setTabPinned: (tabId: string, pinnedId: string | null) => void;
   renamingTabId: string | null;
   setRenamingTab: (tabId: string | null) => void;
-  /** sets a tab name, or null to use the page title. */
   renameTab: (tabId: string, title: string | null) => void;
   setMuted: (tabId: string, muted: boolean) => void;
   closeOtherTabs: (tabId: string) => void;
@@ -431,7 +375,6 @@ type BrowserState = {
     request: { url: string; method?: "GET" | "POST"; body?: string; from?: string; temporary?: boolean },
     options?: { replace?: boolean },
   ) => void;
-  /** removes a page-sent download from history and returns to its sending page unless the tab moved on. */
   leaveDownload: (tabId: string, entry: BrowserEntry) => void;
   goBack: (tabId: string) => void;
   goForward: (tabId: string) => void;
@@ -479,10 +422,7 @@ const maxZoom = (entry: BrowserEntry): number =>
 const patchTab = (tabs: BrowserTab[], tabId: string, update: (tab: BrowserTab) => BrowserTab) =>
   tabs.map((tab) => (tab.id === tabId ? update(tab) : tab));
 
-/** Zoom on entering `entry`, by opening it or going back or forward. A web page reached from a new
- *  tab, a history page or an unzoomed file starts at the default; a file reached from an unzoomed
- *  web page shows at 100%. A zoom the reader chose carries over, and Back/Forward (`traversal`)
- *  skip the new tab rule, so a page keeps the zoom its new tab entry carried. */
+/** A reader's zoom carries over; Back/Forward skip the new-tab default-zoom rule. */
 function zoomFor(tab: BrowserTab, entry: BrowserEntry, traversal = false): number {
   const from = tab.history[tab.index];
   if (!from) return tab.zoom;
@@ -498,7 +438,6 @@ function zoomFor(tab: BrowserTab, entry: BrowserEntry, traversal = false): numbe
   return carried;
 }
 
-/** The same-origin address the page's router moved to, for Reload and Back; null if unmoved or a POST. */
 function routerEntry(tab: BrowserTab): BrowserEntry | null {
   const entry = currentEntry(tab);
   if (nativeWebHistory || entry.kind !== "web" || entry.method === "POST") return null;
@@ -557,10 +496,20 @@ export function chatTabs(state: Pick<BrowserState, "tabs" | "chat">): BrowserTab
   return state.tabs.filter((tab) => tab.chat === state.chat);
 }
 
+async function releaseUnsavedChat(chat: string): Promise<void> {
+  if (!(await chatIsUnsaved(chat))) return;
+  const { tabs, chat: shown, updateTab } = useBrowserStore.getState();
+  if (chat === shown) return;
+  for (const tab of tabs) if (tab.chat === chat) updateTab(tab.id, { typedAt: undefined });
+}
+
+/** Files edited in a tab are not written back to the workspace. */
+export const tabOnlyEdits = new WeakSet<Blob>();
+
 export const useBrowserStore = create<BrowserState>((set, get) => {
   const session = loadTabSession();
   const { [NEW_CHAT]: shown, ...restoredChats } = session.chats;
-  // An unsaved chat returns from a reload under a new key: the first chat named takes its tabs and panel.
+  // An unsaved chat gets a new key on reload: the first chat named takes its tabs.
   let restoredShown: string | null = null;
   const claimRestored = (chat: string) => {
     if (!restoredShown || chat === NEW_CHAT || chat === UNNAMED_CHAT) return;
@@ -589,7 +538,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const tabs = [...state.tabs];
       tabs.splice(at < 0 ? tabs.length : at + 1, 0, owned);
       if (chat !== state.chat) {
-        // Another chat's: it shows there next time, without moving this chat's panel.
         const saved = state.chats[chat];
         const activeTabId = background && saved?.activeTabId ? saved.activeTabId : owned.id;
         return { tabs, chats: { ...state.chats, [chat]: { open: true, fullView: saved?.fullView ?? false, floating: saved?.floating ?? false, floatedForAgent: saved?.floatedForAgent, activeTabId } } };
@@ -622,7 +570,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (chat === state.chat) return;
       const chats = { ...state.chats };
       const left = state.tabs.filter((tab) => tab.chat === state.chat);
-      // Remade on return (`fresh` below), which a closed panel doesn't do: it would lose its closed state.
+      if (left.some((tab) => tab.typedAt !== undefined)) void releaseUnsavedChat(state.chat);
+      // A blank tab is remade on return, which a closed panel doesn't do, so keep it then.
       const blank = state.open && left.length === 1 && isBlankTab(left[0]) && !isWebStart(left[0].history[0]) ? left[0] : null;
       const tabs = blank ? state.tabs.filter((tab) => tab !== blank) : state.tabs;
       if (left.length > 0) {
@@ -642,7 +591,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const activeTabId =
         saved && own.some((tab) => tab.id === saved.activeTabId) ? saved.activeTabId : (own.at(-1)?.id ?? null);
       const open = saved ? saved.open : state.open;
-      // Not openTab: no address focus out of the composer, and no open bump, which closes the chat's research.
+      // Not openTab: it would take composer focus, and its open bump closes the chat's research.
       const fresh = open && own.length === 0 ? { ...createTab({ kind: "newtab" }), chat } : null;
       set({
         chat,
@@ -651,7 +600,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         activeTabId: fresh?.id ?? activeTabId,
         open,
         fullView: open && (saved ? saved.fullView : state.fullView),
-        // Each chat floats only once it was floated there; a chat new to the browser opens beside it.
         floating: saved?.floating ?? false,
         floatedForAgent: (saved?.floating && saved.floatedForAgent) ?? false,
         annotateTabId: null,
@@ -844,7 +792,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         kind: "file",
         fileId,
         name: name || "Untitled",
-        // Only a React preview opened from chat runs as one; a file that claims the type is text.
+        // Only a React preview opened from chat runs; a file claiming the type is text.
         contentType: type === REACT_PREVIEW_TYPE && !key?.startsWith(REACT_PREVIEW_KEY_PREFIX) ? "text/plain" : type,
         plainText,
         ...(openKey ? { openKey } : {}),
@@ -856,7 +804,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (openKey && existing) {
         focusExisting(openKey);
         if (page) get().setFileView(existing.id, { pageTarget: { page } });
-        // refresh changed files in order per tab so the last reopen wins; one that failed doesn't skip the next.
+        // Refreshes run in order per tab so the last reopen wins, even after a failure.
         const previous = (refreshes.get(existing.id) ?? Promise.resolve()).catch(() => undefined);
         queuedFiles.add(fileId);
         const next = previous.then(async () => {
@@ -909,6 +857,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const previous = files.get(shown.fileId);
       const origin = previous && sandboxHtmlOrigins.get(previous);
       if (origin) sandboxHtmlOrigins.set(blob, origin);
+      tabOnlyEdits.add(blob);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.
@@ -920,10 +869,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       set((state) => ({
         tabs: patchTab(state.tabs, tabId, (tab) => {
           let current = currentEntry(tab);
-          // A native view is rebuilt, losing its history, when it enters or leaves a local origin.
+          // A native view loses its history when rebuilt on entering or leaving a local origin.
           const rebuilt = nativeWebHistory && current.kind === "web" && localOriginOf(current.url) !== localOriginOf(request.url);
           const replace = options?.replace ?? (nativeWebHistory && current.kind === "web" && !rebuilt);
-          // So the page it leaves is kept as reached (after redirects and router moves), not as requested.
+          // A rebuild must keep the address actually reached, not the one requested.
           if (rebuilt && !replace && current.kind === "web" && current.method !== "POST" && tab.displayUrl && isWeb(tab.displayUrl) && tab.displayUrl !== current.url) {
             const reached = webEntry(tab.displayUrl, "GET", undefined, undefined, current.temporary);
             tab = { ...tab, history: tab.history.map((item) => (item === current ? reached : item)) };
@@ -984,7 +933,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
         tabs: patchTab(state.tabs, tabId, (tab) => {
           const moved = routerEntry(tab);
           if (!moved) return { ...tab, reloadKey: tab.reloadKey + 1, pageHistory: null, typedAt: undefined };
-          // Swapped in place, as a browser's reload: Forward keeps its pages.
+          // Swapped in place so Forward keeps its pages.
           const scroll = scrollPositions.get(currentEntry(tab));
           if (scroll) scrollPositions.set(moved, scroll);
           const next = pushEntry(tab, moved, true);
@@ -995,7 +944,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     activateTab: (tabId) => set({ activeTabId: tabId, annotateTabId: null }),
     moveTab: (tabId, index) =>
       set((state) => {
-        // `index` is in the strip, which lists only the shown chat's tabs.
+        // `index` is within the shown chat's tabs only.
         const strip = chatTabs(state);
         const from = strip.findIndex((tab) => tab.id === tabId);
         const to = Math.max(0, Math.min(index, strip.length - 1));
@@ -1161,7 +1110,6 @@ useBrowserStore.subscribe((state, previous) => {
 
 const adoptListeners = new Set<(from: string, to: string) => void>();
 
-/** `listener(from, to)` when a new chat's state moves to its saved id, so state kept per chat elsewhere follows. */
 export function onChatAdopted(listener: (from: string, to: string) => void): () => void {
   adoptListeners.add(listener);
   return () => adoptListeners.delete(listener);
@@ -1169,7 +1117,7 @@ export function onChatAdopted(listener: (from: string, to: string) => void): () 
 
 let watchingDeletes = false;
 
-/** A deleted chat's tabs go with it. Hooked on first use: the chat feature imports this module. */
+/** Hooked on first use because the chat feature imports this module. */
 function forgetDeletedChats(): void {
   if (watchingDeletes) return;
   watchingDeletes = true;

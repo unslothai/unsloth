@@ -14,11 +14,19 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
-from typing import Iterable, Optional
+from functools import partial
+from typing import Callable, Iterable, Optional
 from urllib.parse import unquote
 
 from core import project_files
-from core.project_files import ProjectPathError, _hidden_name, _worktree_args, relative_parts
+from core.project_files import (
+    GIT_AT_ONCE,
+    ProjectPathError,
+    _hidden_name,
+    _together,
+    _worktree_args,
+    relative_parts,
+)
 
 LOCAL_SECONDS = 120.0
 CHECKOUT_SECONDS = 600.0
@@ -537,6 +545,17 @@ def _status(repo: Repo) -> _Status:
     return found
 
 
+def untracked_folders(root: str, folders: list[str]) -> list[str]:
+    options = ("--no-literal-pathspecs", "--icase-pathspecs")
+    listed = _run(open_repo(root), *options, "ls-files", "-z", "--", *folders)
+    tracked = listed.text.casefold().split("\0")
+    return [
+        folder
+        for folder in folders
+        if not any(f"{path}/".startswith(f"{folder}/".casefold()) for path in tracked)
+    ]
+
+
 def _hidden(path: str) -> bool:
     return any(_hidden_name(part) for part in path.split("/"))
 
@@ -666,17 +685,30 @@ def _hooks(repo: Repo) -> bool:
     return any(os.access(os.path.join(folder, name), os.X_OK) for name in _HOOKS)
 
 
+def _pushed(repo: Repo, sha: str) -> bool:
+    """Rev-list rather than ``--contains``, which walks once per remote branch."""
+    one = ("rev-list", "--max-count=1")
+    missing = _run(repo, *one, sha, "--not", "--remotes", "--", check = False)
+    if missing.code == 0 and not missing.text:
+        return True
+    # That walk can stop too early when commit dates run backwards; one for its children cannot.
+    child = _run(repo, *one, "--ancestry-path", "--remotes", "--not", sha, "--", check = False)
+    if missing.code == 0 and child.code == 0:
+        return bool(child.text)
+    # Both give up on a broken remote ref, which this one skips.
+    return bool(_run(repo, "for-each-ref", "--count=1", f"--contains={sha}", "refs/remotes").text)
+
+
 def _last_commit(repo: Repo) -> dict:
     sha, parents, subject = (
         _run(repo, "log", "-1", "--format=%H%x00%P%x00%s")
         .out.decode("utf-8", "replace")
         .split("\0")
     )
-    shared = bool(_run(repo, "for-each-ref", "--count=1", f"--contains={sha}", "refs/remotes").text)
     return {
         "sha": sha,
         "subject": subject.strip(),
-        "undoable": len(parents.split()) == 1 and not shared,
+        "undoable": len(parents.split()) == 1 and not _pushed(repo, sha),
     }
 
 
@@ -705,44 +737,49 @@ def _rewritten(repo: Repo, ref: str) -> bool:
     return kept is not None and kept.code == 1
 
 
-def state(root: str) -> dict:
-    repo = open_repo(root)
-    status = _status(repo)
-    branch = status.branch
-    remote = _push_remote(repo, branch) if branch else None
-    known = bool(remote) and _ref_exists(repo, f"refs/remotes/{remote}/{branch}")
+def _tracked(repo: Repo, status: _Status, remote: Optional[str]) -> tuple[bool, int, int, bool]:
+    ref = f"refs/remotes/{remote}/{status.branch}"
+    known = bool(remote) and _ref_exists(repo, ref)
     ahead = incoming = 0
     if remote and status.head:
-        since = f"refs/remotes/{remote}/{branch}" if known else f"--remotes={remote}"
-        ahead = _count(repo, "HEAD", "--not", since)
-        incoming = _count(repo, since, "--not", "HEAD") if known else 0
+        ahead = _count(repo, "HEAD", "--not", ref if known else f"--remotes={remote}")
+        incoming = _count(repo, ref, "--not", "HEAD") if known else 0
+    return known, ahead, incoming, bool(ahead and incoming) and _rewritten(repo, ref)
+
+
+def state(root: str) -> dict:
+    repo = open_repo(root)
+    status, identity = _together(partial(_status, repo), partial(_has_identity, repo))
+    branch = status.branch
+    remote = _push_remote(repo, branch) if branch else None
+    main = ("symbolic-ref", "-q", "--short", f"refs/remotes/{remote or 'origin'}/HEAD")
+    tracked, default, left_out, url, last = _together(
+        partial(_tracked, repo, status, remote),
+        partial(_run, repo, *main, check = False),
+        partial(_left_out, repo, status),
+        lambda: _destination(repo, remote) if remote else None,
+        lambda: _last_commit(repo) if status.head else None,
+    )
+    known, ahead, incoming, rewritten = tracked
     behind = status.behind
     if status.ahead and status.upstream != f"{remote}/{branch}":
         behind = 0
-    default = _run(
-        repo,
-        "symbolic-ref",
-        "-q",
-        "--short",
-        f"refs/remotes/{remote or 'origin'}/HEAD",
-        check = False,
-    ).text.partition("/")[2]
     if known and not status.upstream:
         behind = incoming
-    large, secret, sources = _left_out(repo, status)
+    large, secret, sources = left_out
     return {
         "branch": branch,
         "head": status.head,
         "remote": remote,
-        "remoteUrl": _destination(repo, remote) if remote else None,
+        "remoteUrl": url,
         "published": known,
         "upstream": status.upstream,
         "ahead": ahead,
         "behind": behind,
         "incoming": incoming,
         "canUpdate": _version(repo.git) >= MERGE_VERSION,
-        "rewritten": bool(ahead and incoming) and _rewritten(repo, since),
-        "mainBranch": bool(branch) and branch in {default, "main", "master"},
+        "rewritten": rewritten,
+        "mainBranch": bool(branch) and branch in {default.text.partition("/")[2], "main", "master"},
         "operation": operation(repo),
         "conflicts": sum(kind == "conflicted" for kind in status.files.values()),
         "changed": sum(not _hidden(path) for path in status.files),
@@ -751,9 +788,9 @@ def state(root: str) -> dict:
         "secret": secret[: project_files.CHANGES_MAX],
         "leftOut": len(large) + len(secret) + len(sources),
         "hooks": _hooks(repo),
-        "identity": _has_identity(repo),
+        "identity": identity,
         "worktree": repo.linked,
-        "last": _last_commit(repo) if status.head else None,
+        "last": last,
     }
 
 
@@ -1419,30 +1456,36 @@ def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
         pass
 
 
-def _read(
-    root: str,
-    *args: str,
-    max_bytes: Optional[int] = None,
-) -> bytes:
+def _reader(root: str) -> Callable[..., bytes]:
+    """One request only: the folder can add filters to its config at any time, so ``config`` goes stale."""
     git = shutil.which("git")
     root = os.path.realpath(root)
     if not git or not os.path.lexists(os.path.join(root, ".git")):
         raise GitRefused("unsupported")
     deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS
-    config = ["log.showSignature=false", *project_files._disabled_filters(git, root, deadline)]
     try:
-        return project_files._run_git(
-            git, root, [*_worktree_args(root), *args], config, deadline, max_bytes
-        )
-    except subprocess.CalledProcessError as exc:
-        raise GitRefused("changed") from exc
+        filters = project_files._disabled_filters(git, root, deadline)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise GitRefused("failed") from exc
+        detail = str(exc) if isinstance(exc, project_files.GitUnconfinable) else ""
+        raise GitRefused("failed", detail) from exc
+    config = ["log.showSignature=false", *filters]
+
+    def read(*args: str, max_bytes: Optional[int] = None) -> bytes:
+        deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS
+        try:
+            return project_files._run_git(
+                git, root, [*_worktree_args(root), *args], config, deadline, max_bytes
+            )
+        except subprocess.CalledProcessError as exc:
+            raise GitRefused("changed") from exc
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise GitRefused("failed") from exc
+
+    return read
 
 
-def _refs(root: str) -> tuple[dict, dict]:
-    out = _read(
-        root,
+def _refs(read: Callable) -> tuple[dict, dict]:
+    out = read(
         "for-each-ref",
         "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(symref)",
         "refs/heads",
@@ -1467,21 +1510,21 @@ def _refs(root: str) -> tuple[dict, dict]:
     return labels, targets
 
 
-def _compared(root: str, targets: dict) -> Optional[dict]:
+def _compared(read: Callable, targets: dict) -> Optional[dict]:
     main = targets.get("refs/remotes/origin/HEAD")
     for ref in (main, "refs/remotes/origin/main", "refs/remotes/origin/master"):
         if ref in targets:
-            counts = _read(root, "rev-list", "--left-right", "--count", f"HEAD...{ref}", "--")
+            counts = read("rev-list", "--left-right", "--count", f"HEAD...{ref}", "--")
             ahead, behind = counts.split()
             name = ref.removeprefix("refs/remotes/")
             return {"base": name, "ahead": int(ahead), "behind": int(behind)}
     return None
 
 
-def _github(root: str) -> Optional[str]:
+def _github(read: Callable) -> Optional[str]:
     for remote in ("upstream", "origin"):
         try:
-            url = _read(root, "config", "--get", f"remote.{remote}.url").decode("utf-8", "replace")
+            url = read("config", "--get", f"remote.{remote}.url").decode("utf-8", "replace")
         except GitRefused:
             continue
         found = _GITHUB.match(_shown_url(url.strip()))
@@ -1499,9 +1542,9 @@ def _avatar(email: str) -> Optional[str]:
     return f"https://github.com/{found[2]}.png?size=48"
 
 
-def _born(root: str) -> bool:
+def _born(read: Callable) -> bool:
     try:
-        return bool(_read(root, "rev-parse", "--verify", "-q", "HEAD"))
+        return bool(read("rev-parse", "--verify", "-q", "HEAD"))
     except GitRefused as exc:
         if exc.code != "changed":
             raise
@@ -1515,19 +1558,36 @@ def log(
     query: str = "",
     every: bool = False,
 ) -> dict:
-    labels, targets = _refs(root)
-    born = _born(root)
+    read = _reader(root)
+    (labels, targets), born, github = _together(
+        partial(_refs, read), partial(_born, read), partial(_github, read)
+    )
     if not born and not (every and targets):
-        return {"commits": [], "more": False, "total": 0, "github": _github(root), "compared": None}
+        return {"commits": [], "more": False, "total": 0, "github": github, "compared": None}
     tips = [*(["HEAD"] if born else []), *(["--branches", "--remotes"] if every else [])]
     fields = "%H%n%P%n%at%n%an%n%ae%n%s"
     query = query.strip().casefold()
     page = (
         [f"--max-count={SEARCH_MAX}"] if query else [f"--skip={skip}", f"--max-count={limit + 1}"]
     )
-    size = int(_read(root, "rev-list", "--count", f"--max-count={LOG_SORTED_MAX + 1}", *tips, "--"))
-    order = ["--topo-order"] if size <= LOG_SORTED_MAX else []
-    out = _read(root, "log", "-z", *order, *page, f"--format={fields}", *tips, "--")
+
+    def read_page() -> tuple[int, list, bytes]:
+        size = int(read("rev-list", "--count", f"--max-count={LOG_SORTED_MAX + 1}", *tips, "--"))
+        order = ["--topo-order"] if size <= LOG_SORTED_MAX else []
+        return size, order, read("log", "-z", *order, *page, f"--format={fields}", *tips, "--")
+
+    def read_local() -> set:
+        if not any(ref.startswith("refs/remotes/") for ref in targets):
+            return set()
+        unpushed = ("rev-list", "--max-count=1000", *tips, "--not", "--remotes", "--")
+        return set(read(*unpushed).decode().split())
+
+    (size, order, out), known, local, compared = _together(
+        read_page,
+        partial(read, "log", "-z", f"--max-count={FACES_MAX}", "--format=%an%n%ae", *tips, "--"),
+        read_local,
+        lambda: _compared(read, targets) if born and not skip else None,
+    )
     commits = []
     for record in filter(None, out.decode("utf-8", "replace").split("\0")):
         sha, parents, date, author, email, subject = record.split("\n", 5)
@@ -1540,17 +1600,11 @@ def log(
     else:
         total = size if order and not skip else None
     faces = {}
-    known = _read(root, "log", "-z", f"--max-count={FACES_MAX}", "--format=%an%n%ae", *tips, "--")
     for record in filter(None, known.decode("utf-8", "replace").split("\0")):
         name, _, email = record.partition("\n")
         face = _avatar(email)
         if face:
             faces.setdefault(name, face)
-    local: set = set()
-    if any(ref.startswith("refs/remotes/") for ref in targets):
-        unpushed = ("rev-list", "--max-count=1000", *tips, "--not", "--remotes", "--")
-        local = set(_read(root, *unpushed).decode().split())
-    github = _github(root)
     found = []
     for sha, parents, author, email, date, subject in commits[:limit]:
         pull = _PULL.search(subject) if github else None
@@ -1572,30 +1626,33 @@ def log(
         "more": len(commits) > limit,
         "total": total,
         "github": github,
-        "compared": _compared(root, targets) if born and not skip else None,
+        "compared": compared,
     }
 
 
-def _commit_range(root: str, sha: str) -> tuple[str, str]:
+def _commit_range(read: Callable, sha: str) -> tuple[str, str]:
     if not _SHA.match(sha):
         raise GitRefused("changed")
-    found = _read(root, "rev-list", "--parents", "--max-count=1", sha, "--").decode().split()
+    found = read("rev-list", "--parents", "--max-count=1", sha, "--").decode().split()
     if not found:
         raise GitRefused("changed")
     return (found[1] if len(found) > 1 else _EMPTY_TREES[len(sha)]), found[0]
 
 
 def commit_changes(root: str, sha: str) -> dict:
-    since, until = _commit_range(root, sha)
+    read = _reader(root)
+    return _changed_between(read, *_commit_range(read, sha))
+
+
+def _changed_between(read: Callable, since: str, until: str) -> dict:
     diff = ("diff", *project_files._DIFF_FLAGS, "-M", "-z")
-    names = (
-        _read(root, *diff, "--name-status", since, until, "--")
-        .decode("utf-8", "replace")
-        .split("\0")
+    names, numstat = _together(
+        partial(read, *diff, "--name-status", since, until, "--"),
+        partial(read, *diff, "--numstat", since, until, "--"),
     )
-    counts, _ = project_files._parse_numstat(_read(root, *diff, "--numstat", since, until, "--"))
+    counts, _ = project_files._parse_numstat(numstat)
     changes = []
-    fields = iter(names)
+    fields = iter(names.decode("utf-8", "replace").split("\0"))
     for letter in fields:
         if not letter:
             continue
@@ -1625,13 +1682,14 @@ def commit_changes(root: str, sha: str) -> dict:
 
 def commit_file_diff(root: str, sha: str, path: str) -> dict:
     rel = "/".join(relative_parts(path))
-    change = next((c for c in commit_changes(root, sha)["changes"] if c["path"] == rel), None)
+    read = _reader(root)
+    since, until = _commit_range(read, sha)
+    changes = _changed_between(read, since, until)["changes"]
+    change = next((c for c in changes if c["path"] == rel), None)
     if change is None:
         raise ProjectPathError(path)
-    since, until = _commit_range(root, sha)
     old = change.get("oldPath")
-    out = _read(
-        root,
+    out = read(
         "diff",
         *project_files._DIFF_FLAGS,
         "-M" if old else "--no-renames",
@@ -1651,13 +1709,23 @@ def commit_file_diff(root: str, sha: str, path: str) -> dict:
     }
 
 
+def _drafted(root: str, paths: list[str]) -> Iterable[tuple[str, dict]]:
+    def diff_of(path: str) -> Optional[dict]:
+        try:
+            return project_files.git_file_diff(root, path)
+        except (ProjectPathError, OSError, subprocess.SubprocessError, ValueError):
+            return None
+
+    for start in range(0, len(paths), GIT_AT_ONCE):
+        batch = paths[start : start + GIT_AT_ONCE]
+        for path, diff in zip(batch, _together(*(partial(diff_of, path) for path in batch))):
+            if diff is not None:
+                yield path, diff
+
+
 def draft(root: str, paths: list[str]) -> str:
     parts, left = [], DRAFT_MAX_BYTES
-    for path in paths[:DRAFT_MAX_FILES]:
-        try:
-            diff = project_files.git_file_diff(root, path)
-        except (ProjectPathError, OSError, subprocess.SubprocessError, ValueError):
-            continue
+    for path, diff in _drafted(root, paths[:DRAFT_MAX_FILES]):
         body = "\n".join(
             line
             for line in diff["diff"].splitlines()

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev fused guidance: each fused row equals the same row of a call with the pass's global flag, bit for
-bit; only batch shape differs from the separate calls. Tiny real Diffusers LTX-2 on CPU; skips without LTX-2."""
-
 from __future__ import annotations
 
 import pytest
@@ -51,7 +48,7 @@ def _transformer(perturbed: bool = True):
 
 
 class _Runner:
-    """The three guidance flags the pipeline exposes, as properties (the router reads them off the class)."""
+    """The router reads these three guidance flags off the class, so they are properties."""
 
     def __init__(
         self,
@@ -84,7 +81,7 @@ def _main_kwargs(
     rows = 2,
     seed = 0,
 ):
-    """A CFG call shaped as ``LTX2Pipeline`` makes it (latents and coords duplicated, prompts uncond then cond)."""
+    """Shaped as LTX2Pipeline's CFG call: latents and coords duplicated, prompts uncond then cond."""
     import torch
 
     g = torch.Generator().manual_seed(seed)
@@ -131,7 +128,7 @@ def _main_kwargs(
 
 
 def _pass_kwargs(main, latents, audio, kind):
-    """The STG / modality call the pipeline makes after the CFG call: cond rows, uncond-half coords and timestep."""
+    """The STG / modality call after CFG: cond rows, uncond-half coords and timestep."""
     out = dict(main)
     out.update(
         hidden_states = latents.clone(),
@@ -151,7 +148,7 @@ def _pass_kwargs(main, latents, audio, kind):
 
 
 def _batched(main):
-    """The fused call's own inputs: the CFG rows, then a cond row for STG and one for modality isolation."""
+    """Fused inputs: the CFG rows, then a cond row for STG and one for modality isolation."""
     import torch
 
     out = dict(main)
@@ -194,7 +191,6 @@ def test_each_fused_row_equals_its_pass_at_the_same_shape():
         assert type(t).__name__ == "LTX2VideoTransformer3DModel" and not getattr(
             type(t), "_unsloth_fused_guidance_cls", False
         )
-        # The same batched inputs, each pass's global flag: the fused rows must match bit for bit.
         ref_main = t(**big)
         ref_stg = t(**dict(big, spatio_temporal_guidance_blocks = _STG))
         ref_mod = t(**dict(big, isolate_modalities = True))
@@ -202,7 +198,7 @@ def test_each_fused_row_equals_its_pass_at_the_same_shape():
     assert torch.equal(video, ref_main[0][:2]) and torch.equal(audio_out, ref_main[1][:2])
     assert torch.equal(stg[0], ref_stg[0][2:3]) and torch.equal(stg[1], ref_stg[1][2:3])
     assert torch.equal(mod[0], ref_mod[0][3:4]) and torch.equal(mod[1], ref_mod[1][3:4])
-    # Each pass really changes its row (a no-op mask would pass the checks above vacuously).
+    # A no-op mask would pass the checks above vacuously.
     assert not torch.equal(stg[0], ref_main[0][2:3])
     assert not torch.equal(mod[0], ref_main[0][3:4]) and not torch.equal(mod[1], ref_main[1][3:4])
 
@@ -282,7 +278,6 @@ def test_only_the_passes_the_pipeline_runs_are_fused():
 
 
 def test_no_cfg_rows_fuse_too():
-    """CFG 1 with STG and modality on: the cond call (one row) carries both passes."""
     import torch
 
     t = _transformer()
@@ -335,7 +330,6 @@ def test_declines_a_step_cache_and_other_denoisers(monkeypatch):
 
 
 def test_dev_render_through_the_pipeline_one_call_per_step(monkeypatch):
-    """The real ``LTX2Pipeline`` dev loop through Studio's render: 3 DiT calls per step become 1, same output."""
     import numpy as np
     import torch
 

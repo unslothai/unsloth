@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Managed-account dataset media limited to readable local paths and Hub URLs with caller token
-only; other URLs refused; .arrow fully validated; install() lazy, idempotent."""
-
 import functools
 import importlib.abc
 import importlib.util
@@ -24,7 +21,6 @@ _ARROW = "datasets.packaged_modules.arrow.arrow"
 _EXTRACT = "datasets.utils.extract"
 _SOURCE_SUFFIX = ".unsloth-source"
 _SOURCE_MAX_BYTES = 16384
-# Protocols ``datasets`` chains in front of an outer location ("zip://member::<outer>").
 _MARK = "_unsloth_dataset_media_guard"
 _SNAPSHOT_REPO = re.compile(r"[\\/]datasets--([^\\/]+?)--([^\\/]+)[\\/]")
 _dataset_repos: set[str] = set()
@@ -33,7 +29,7 @@ _extracted_sources: dict[str, str] = {}
 
 
 class MediaPathRefused(PermissionError, ValueError):
-    """A ValueError too, so check-format answers 400 like any other unreadable dataset."""
+    """A ValueError too, so check-format answers 400."""
 
 
 def _is_owner() -> bool:
@@ -45,7 +41,7 @@ def _is_owner() -> bool:
 
 
 def allow_dataset_repos(*repo_ids) -> None:
-    """Snapshot files of these Hub datasets may be decoded: the job loaded them with the account's own token."""
+    """Call only for datasets the job loaded with the account's own token."""
     _dataset_repos.update(
         str(repo).strip() for repo in repo_ids if isinstance(repo, str) and repo.strip()
     )
@@ -71,7 +67,6 @@ def _training_snapshot(path: str) -> bool:
 
 
 def _extracted_source(path: str):
-    """The archive an extracted file came from, or None when it is not under the extraction cache."""
     from datasets import config
     from datasets.utils.extract import ExtractManager
 
@@ -83,7 +78,7 @@ def _extracted_source(path: str):
     source = _extracted_sources.get(top)
     if source is None:
         try:
-            # A record planted as a FIFO or a link (an archive member can name it) must not block or redirect the read.
+            # A planted FIFO or symlink record must not block or redirect the read.
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(top + _SOURCE_SUFFIX, flags)
             with os.fdopen(fd, "rb") as f:
@@ -95,7 +90,7 @@ def _extracted_source(path: str):
             source = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return ""
-        # The directory is named by a hash of the archive's path, so a recorded source can not name another one.
+        # The dir name hashes the archive path, so a record cannot name another source.
         expected = ExtractManager(cache_dir = None)._get_output_path(source)
         if os.path.realpath(expected) != top:
             return ""
@@ -107,8 +102,15 @@ def _require_readable(path: str, depth: int = 0) -> None:
     from fastapi import HTTPException
 
     from core.training.account_jobs import visible_cached_path
+    from utils.paths.path_utils import is_network_or_device_path
 
-    path = os.path.abspath(os.path.expanduser(path))
+    # Resolve as decoders open it: ~ is literal, and .. steps up from a link's target.
+    if os.pardir in re.split(r"[\\/]", path):
+        if is_network_or_device_path(path):
+            _refuse(path)
+        parent, name = os.path.split(path)
+        path = os.path.join(os.path.realpath(parent), name)
+    path = os.path.abspath(path)
     try:
         visible_cached_path(path, "dataset")
         return
@@ -132,7 +134,6 @@ def _record_extraction(extract):
         if output_path != input_path:
             source, top = os.path.abspath(str(input_path)), os.path.realpath(str(output_path))
             _extracted_sources[top] = source
-            # Atomic rename: readers never see a partial record.
             temp = None
             try:
                 fd, temp = tempfile.mkstemp(
@@ -159,7 +160,6 @@ def _record_extraction(extract):
 
 
 def require_readable_media(path) -> None:
-    """Refuse a local media path the managed account may not read; a no-op for the owner."""
     if not _is_owner():
         _require_readable(str(path))
 
@@ -170,7 +170,6 @@ _READ_THROUGH_PROTOCOLS = frozenset(
 
 
 def _anchored(pattern: str):
-    """``pattern``'s ``{field}`` placeholders as groups and the rest literal, matched against a whole string."""
     parts = re.split(r"{([^:}]+)(?::[^}]+)?}", pattern)
     regex = "".join(
         f"(?P<{part}>.+)" if index % 2 else re.escape(part) for index, part in enumerate(parts)
@@ -179,7 +178,7 @@ def _anchored(pattern: str):
 
 
 def _hub_fields(source: str):
-    """Repo fields of a Hub dataset file URL, else None. Matched whole: string_to_dict searches anywhere."""
+    """Match the whole URL: string_to_dict searches anywhere."""
     from datasets import config
     from datasets.utils.py_utils import string_to_dict
 
@@ -204,7 +203,6 @@ def _hub_fields(source: str):
 
 
 def _permitted_tokens(value, token_per_repo_id):
-    """The token mapping the decoder may use for ``value``; raises for a path the account may not read."""
     if isinstance(value, str):
         path, raw = value, None
     elif isinstance(value, dict):
@@ -215,8 +213,7 @@ def _permitted_tokens(value, token_per_repo_id):
         return token_per_repo_id
     from datasets.utils.file_utils import is_local_path
 
-    # A chained URL ("zip://inner::<outer>") reads the outer location, but only an archive,
-    # compression or cache hop reads through to the next one: `file://x::hf://...` opens x.
+    # Only archive, compression or cache hops read through "::"; file://x::hf://... opens x.
     *hops, source = path.split("::")
     if any(hop.split("://", 1)[0] not in _READ_THROUGH_PROTOCOLS for hop in hops):
         _refuse(path)
@@ -225,17 +222,17 @@ def _permitted_tokens(value, token_per_repo_id):
         return token_per_repo_id
     fields = _hub_fields(source)
     if fields is None:
-        # Not a Hub file the decoder can key a token on: it would dial it with the server's credentials.
+        # The decoder would dial a non-Hub URL with the server's credentials.
         _refuse(path)
     tokens = dict(token_per_repo_id or {})
     if not isinstance(tokens.get(fields["repo_id"]), str):
-        # None and True both mean the server's own token; only a token the caller supplied is sent.
+        # None and True both mean the server's token; only a caller-supplied token is sent.
         tokens[fields["repo_id"]] = False
     return tokens
 
 
 def _refuse_network_share(value) -> None:
-    """A bytes-less cell naming a Windows share: opening it signs in to that host (NTLM), owner or not."""
+    """Opening a Windows share signs in to that host (NTLM), so this applies to the owner too."""
     path = (
         value if isinstance(value, str) else value.get("path") if isinstance(value, dict) else None
     )
@@ -271,7 +268,7 @@ def _validated_cast(cast_table):
 
 
 def guard_decoder(decode_example):
-    """``decode_example`` behind the account check; for a decoder installed after ``install()``."""
+    """Puts the account check on a decoder installed after install()."""
     if getattr(decode_example, _MARK, False):
         return decode_example
     guarded = _decode_guard(decode_example)

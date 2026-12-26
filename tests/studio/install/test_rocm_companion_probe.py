@@ -1,4 +1,4 @@
-"""Executes setup.ps1's ROCm companion probe, which decides if torchvision/torchaudio can be kept."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import csv
 import re
@@ -13,7 +13,6 @@ SETUP_PS1 = Path(__file__).resolve().parents[3] / "studio" / "setup.ps1"
 
 
 def _probe_source(names = "('torchvision', 'torchaudio')"):
-    """The -Code string of the companion probe, as Python."""
     for line in SETUP_PS1.read_text(encoding = "utf-8").splitlines():
         if line.lstrip().startswith("$_companionProbe = Invoke-BoundedPythonProbe"):
             code = line.split("-Code ", 1)[1].strip()
@@ -31,7 +30,6 @@ def _install(
     record = True,
     resize = False,
 ):
-    """A dist-info and package good enough for importlib.metadata and find_spec."""
     pkg = root / name
     if payload:
         pkg.mkdir()
@@ -96,7 +94,6 @@ class TestCompanionProbe:
         assert out.startswith("torchvision==0.23.0+rocm6.2.4 (rocm6.2.4 beside torch rocm6.4.2)")
 
     def test_git_tagged_community_wheels_keep_the_fast_path(self, venv):
-        """No numeric ROCm version on either side is not evidence of a mismatch."""
         _install(venv, "torch", "2.7.0a0+rocm.gitabc1234")
         _install(venv, "torchvision", "0.22.0a0+rocm.gitdef5678")
         _install(venv, "torchaudio", "2.7.0a0+rocm.git99aabb0")
@@ -115,7 +112,6 @@ class TestCompanionProbe:
         assert _run(venv) == "torchvision==0.23.0+rocm6.4.2 (payload damaged)"
 
     def test_absent_companion_is_not_a_mismatch(self, venv):
-        """The pinned install brings it in; nothing to repair."""
         _install(venv, "torch", "2.8.0+rocm6.4.2")
         _install(venv, "torchvision", "0.23.0+rocm6.4.2")
         assert _run(venv) == ""
@@ -127,7 +123,6 @@ class TestCompanionProbe:
         assert _run(venv, "('torchvision',)") == ""
 
     def test_a_torch_without_a_rocm_version_does_not_force_on_release(self, venv):
-        """Only the +cpu/+cu/untagged rule may fire when torch names no release."""
         _install(venv, "torch", "2.8.0+rocm")
         _install(venv, "torchvision", "0.23.0+rocm6.4.2")
         assert _run(venv) == ""

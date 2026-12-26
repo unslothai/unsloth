@@ -94,7 +94,7 @@ test("a completed update stays hidden when no update remains", () => {
 });
 
 test("an apply adopts an already-running update but never a switch", () => {
-  // Both share one job, so following a switch would mark an uninstalled release applied.
+  // Both share one job; following a switch would mark an uninstalled release applied.
   assert.equal(
     llamaUpdateAdoptsRunningJob("already_running", {
       state: "running",
@@ -200,7 +200,7 @@ test("an ordinary update still reports the release it moved to", () => {
   );
 });
 
-// The job's tag is llama.cpp's, so it must not be pinned on every component a bundle names.
+// The job's tag is llama.cpp's, so never pin it on a bundle's components.
 test("a bundle with nothing from the job names no single release", () => {
   assert.equal(
     llamaUpdateToastMessage({
@@ -214,12 +214,10 @@ test("a bundle with nothing from the job names no single release", () => {
   );
 });
 
-// The card's muting is per component, and a chained apply drops llama.cpp from status once its
-// phase lands; reading the live switch then hid a running update for the whole second phase.
+// A chained apply drops llama.cpp from status mid-job, so the muting is held.
 test("the switch a running card started under is held until the job is over", () => {
   let held = heldUpdateBannerPref(null, true, true);
   assert.equal(held, true);
-  // The llama phase lands and only the muted whisper.cpp is left pending.
   held = heldUpdateBannerPref(held, true, false);
   assert.equal(held, true, "the running update was taken off screen");
   held = heldUpdateBannerPref(held, true, false);
@@ -232,7 +230,6 @@ test("a muted card stays muted for a job it never showed", () => {
   assert.equal(heldUpdateBannerPref(null, false, true), null);
 });
 
-// Update installs every pending component in one job, so the card lists them all.
 test("the card lists every component Update will install", () => {
   const none = { llama: false, whisper: false, audio: false };
   assert.deepEqual(updateBannerComponents({ llama: true, whisper: true, audio: true }), [
@@ -240,7 +237,6 @@ test("the card lists every component Update will install", () => {
     "whisper.cpp",
     "audio.cpp",
   ]);
-  // One pending: the same single-component card as before.
   assert.deepEqual(
     updateBannerComponents({ llama: false, whisper: true, audio: false }),
     ["whisper.cpp"],
@@ -272,7 +268,6 @@ test("one due component opens the card for all of them", () => {
     false,
     "audio.cpp is due but has nothing listed",
   );
-  // Open and recorded: nothing is due any more, and it stays up.
   assert.equal(
     updateBannerAllowed(listed, { llama: false, whisper: false, audio: false }, noneMuted, true),
     true,
@@ -283,17 +278,14 @@ test("one due component opens the card for all of them", () => {
 test("a muted component is listed but never opens or holds the card", () => {
   const listed = ["llama.cpp", "whisper.cpp"] as const;
   const whisperOff = { llama: false, whisper: true, audio: false };
-  // whisper.cpp alone cannot open it, even when its clock would say due.
   assert.equal(
     updateBannerAllowed(listed, { llama: false, whisper: true, audio: false }, whisperOff, false),
     false,
   );
-  // llama.cpp opens it, and whisper.cpp rides along on the same card.
   assert.equal(
     updateBannerAllowed(listed, { llama: true, whisper: false, audio: false }, whisperOff, false),
     true,
   );
-  // Every listed component turned off while the card is open: it goes.
   assert.equal(
     updateBannerAllowed(
       listed,
@@ -305,27 +297,21 @@ test("a muted component is listed but never opens or holds the card", () => {
   );
 });
 
-// llama.cpp and whisper.cpp land, audio.cpp fails: the retry is for audio.cpp alone.
 test("a failed phase hands the card back to what is still pending", () => {
   const all = ["llama.cpp", "whisper.cpp", "audio.cpp"];
   let held = heldJobRows<string>(null, true, all);
   assert.deepEqual(held, all);
-  // Phases land and leave the status mid-job; the card keeps naming the whole job.
   held = heldJobRows(held, true, ["whisper.cpp", "audio.cpp"]);
   held = heldJobRows(held, true, ["audio.cpp"]);
   assert.deepEqual(held, all);
-  // audio.cpp fails: nothing is held, so the card shows the live rows.
   held = heldJobRows(held, false, ["audio.cpp"]);
   assert.equal(held, null);
-  // The retry starts from what is left.
   held = heldJobRows(held, true, ["audio.cpp"]);
   assert.deepEqual(held, ["audio.cpp"]);
-  // A job started elsewhere with nothing listed holds nothing.
   assert.equal(heldJobRows<string>(null, true, []), null);
 });
 
-// The reported annoyance: the card named one component per appearance and recorded
-// only that one, so one pending job came back once per component, each on its own clock.
+// Recording only one component made one pending job return once per component.
 function appearances(
   listed: ReturnType<typeof updateBannerComponents>,
   frequency: Record<"llama" | "whisper" | "audio", NotificationFrequency>,
@@ -357,7 +343,6 @@ test("one pending job interrupts once per quiet period, not once per component",
   const HOUR = 60 * 60 * 1000;
   const start = 1_000_000_000_000;
   const sameDay = [start, start + HOUR, start + 2 * HOUR, start + 3 * HOUR];
-  // Defaults, llama.cpp current, whisper.cpp and audio.cpp both behind.
   assert.deepEqual(
     appearances(
       ["whisper.cpp", "audio.cpp"],
@@ -366,7 +351,6 @@ test("one pending job interrupts once per quiet period, not once per component",
     ),
     [start],
   );
-  // llama.cpp set to daily with all three behind.
   assert.deepEqual(
     appearances(
       ["llama.cpp", "whisper.cpp", "audio.cpp"],
@@ -375,7 +359,6 @@ test("one pending job interrupts once per quiet period, not once per component",
     ),
     [start],
   );
-  // The shortest quiet period still governs when the card returns.
   assert.deepEqual(
     appearances(
       ["llama.cpp", "whisper.cpp"],
@@ -396,15 +379,12 @@ test("a finished update reports the release its card advertised", () => {
     updateToastTag("audio.cpp", "b11100", "v0.9.0-unsloth.1"),
     "v0.9.0-unsloth.1",
   );
-  // Either side falls back to the other rather than reporting nothing.
   assert.equal(updateToastTag("whisper.cpp", "b11100", null), "b11100");
   assert.equal(updateToastTag("llama.cpp", null, "b11100"), "b11100");
   assert.equal(updateToastTag("llama.cpp", null, null), null);
 });
 
-// The chat "Update llama.cpp" button rides the shared update item, whose
-// update_available is the union: a whisper.cpp or audio.cpp offer alone must not
-// show it for a llama.cpp build that is current.
+// update_available is a union; a whisper.cpp or audio.cpp offer must not show this button.
 test("chat settings offer the llama.cpp update only for a llama.cpp release", () => {
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
   assert.match(sheet, /mtpUpdatable && llamaUpdateStatus\?\.llama\.update_available/);
@@ -412,14 +392,15 @@ test("chat settings offer the llama.cpp update only for a llama.cpp release", ()
 });
 
 // whisper.cpp rides along: its own releases never open the card, so it has no notification setting.
-test("whisper.cpp is listed in the update card but never opens it", () => {
+test("whisper.cpp opens the update card only for a retry or a withdrawn release", () => {
   const banner = readSrc("components/llama-update-banner.tsx");
   assert.match(banner, /const due: UpdateComponentFlags = \{[^}]*whisper: whisperRetry,/);
   assert.match(banner, /const muted: UpdateComponentFlags = \{[^}]*whisper: !whisperRetry,/);
   assert.match(
     banner,
-    /const whisperRetry =\s*status\?\.job\.state === "error" && status\.job\.whisperFailed;/,
+    /const whisperRetry =\s*Boolean\(status\?\.whisper\?\.withdrawn\) \|\|\s*\(status\?\.job\.state === "error" && status\.job\.whisperFailed\);/,
   );
+  assert.match(banner, /\.filter\(\(row\) => row\.withdrawn\)[\s\S]*?t\("runtimeUpdate\.takenBack"/);
   const general = readSrc("features/settings/tabs/general-tab.tsx");
   assert.doesNotMatch(general, /channel="whisper"/);
   const listed = ["whisper.cpp"] as const;
@@ -434,7 +415,6 @@ test("whisper.cpp is listed in the update card but never opens it", () => {
   );
 });
 
-// a failed whisper.cpp phase keeps its Retry after a reload, when no earlier open state is held.
 test("a failed whisper.cpp phase reopens the card for its retry", () => {
   assert.equal(
     updateBannerAllowed(

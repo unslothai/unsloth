@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""An empty PYTHONPATH component means the cwd, so keep it; a set-but-empty one must stay empty."""
 
 import importlib.util
 import os
@@ -29,7 +16,7 @@ from unsloth import import_fixes as IF  # noqa: E402
 
 
 def _stage(monkeypatch, tmp_path, pythonpath):
-    """Force the gate open, since it returns early on a healthy torch/torchao pair and nothing would run."""
+    """A healthy torch/torchao pair returns early."""
     if importlib.util.find_spec("torchao") is None:
         pytest.skip("no torchao here; the function returns before PYTHONPATH")
     monkeypatch.setattr(
@@ -37,7 +24,6 @@ def _stage(monkeypatch, tmp_path, pythonpath):
     )
     monkeypatch.setattr(IF, "_torch_really_has", lambda F, name: False)
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
-    # monkeypatch restores PYTHONPATH at teardown even though the function writes os.environ.
     if pythonpath is None:
         monkeypatch.delenv("PYTHONPATH", raising = False)
     else:
@@ -65,14 +51,11 @@ def test_empty_components_survive(monkeypatch, tmp_path, before):
 
 @pytest.mark.parametrize("before", [None, ""])
 def test_an_absent_or_empty_pythonpath_does_not_gain_the_cwd(monkeypatch, tmp_path, before):
-    """CPython ignores a set-but-empty PYTHONPATH, so "" must not be split
-    into a lone "" component."""
     directory, after = _stage(monkeypatch, tmp_path, before)
     assert after == directory, after
 
 
 def test_it_is_still_idempotent(monkeypatch, tmp_path):
-    """Two calls must not stack the directory, or eat the empty components the first preserved."""
     before = os.pathsep + "/opt/lib"
     directory, after = _stage(monkeypatch, tmp_path, before)
     assert IF.propagate_torchao_fix_to_subprocesses() == directory
@@ -80,7 +63,7 @@ def test_it_is_still_idempotent(monkeypatch, tmp_path):
 
 
 def _probe_tree(tmp_path):
-    """Child's sys.path[0] is scriptdir, so only_in_cwd imports only if PYTHONPATH carries the cwd."""
+    """The child's sys.path[0] is scriptdir, so only_in_cwd imports only via PYTHONPATH."""
     cwddir = tmp_path / "cwddir"
     libdir = tmp_path / "libdir"
     scriptdir = tmp_path / "scriptdir"
@@ -111,7 +94,6 @@ def _cwd_is_importable(cwddir, scriptdir, pythonpath):
 
 
 def test_the_cwd_really_is_importable_from_an_empty_component(tmp_path):
-    """The premise, against this interpreter, with both controls."""
     cwddir, libdir, scriptdir = _probe_tree(tmp_path)
     assert _cwd_is_importable(cwddir, scriptdir, None) is False
     assert _cwd_is_importable(cwddir, scriptdir, str(libdir)) is False
@@ -119,7 +101,6 @@ def test_the_cwd_really_is_importable_from_an_empty_component(tmp_path):
 
 
 def test_the_rewritten_pythonpath_still_reaches_the_cwd(monkeypatch, tmp_path):
-    """The consequence: what a descendant process actually sees afterwards."""
     cwddir, libdir, scriptdir = _probe_tree(tmp_path)
     before = os.pathsep + str(libdir)
     assert _cwd_is_importable(cwddir, scriptdir, before) is True
@@ -128,7 +109,6 @@ def test_the_rewritten_pythonpath_still_reaches_the_cwd(monkeypatch, tmp_path):
 
 
 def test_a_set_but_empty_pythonpath_still_reaches_nothing_new(monkeypatch, tmp_path):
-    """And the mirror image: no cwd before, no cwd after."""
     cwddir, _libdir, scriptdir = _probe_tree(tmp_path)
     assert _cwd_is_importable(cwddir, scriptdir, "") is False
     _directory, after = _stage(monkeypatch, tmp_path, "")

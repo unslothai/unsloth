@@ -4,15 +4,15 @@
 import "@/i18n/en/surfaces";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import {
-  ACTIVITY_SIDEBAR_WIDTH_MIN,
-  clampActivitySidebarWidth,
-  useActivitySidebarWidth,
-} from "@/hooks/use-activity-sidebar-width";
+  CHAT_SETTINGS_WIDTH_MIN,
+  clampChatSettingsWidth,
+  useChatSettingsWidth,
+} from "@/hooks/use-chat-settings-width";
 import { useT } from "@/i18n";
 import { type CSSProperties, useRef } from "react";
 import {
   useActivitySidebar,
-  useActivitySidebarFits,
+  useActivitySidebarShown,
 } from "../stores/activity-sidebar-store";
 import { ActivityPages, useActivityShown } from "./chat-files-menu";
 
@@ -20,8 +20,7 @@ const NOTHING = () => undefined;
 
 export function useActivityDocked(): boolean {
   const shown = useActivityShown();
-  const fits = useActivitySidebarFits();
-  return useActivitySidebar((state) => state.open) && fits && shown;
+  return useActivitySidebarShown() && shown;
 }
 
 export function ActivitySidebar() {
@@ -30,7 +29,7 @@ export function ActivitySidebar() {
   const aside = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const { width, max, scale, stored, setWidth, resetWidth } =
-    useActivitySidebarWidth();
+    useChatSettingsWidth();
   const title = t("chatFiles.summary.title");
   return (
     <aside
@@ -47,10 +46,10 @@ export function ActivitySidebar() {
         open={true}
         width={width}
         stored={stored}
-        min={ACTIVITY_SIDEBAR_WIDTH_MIN}
+        min={CHAT_SETTINGS_WIDTH_MIN}
         max={max}
         scale={scale}
-        clamp={clampActivitySidebarWidth}
+        clamp={clampChatSettingsWidth}
         setWidth={setWidth}
         resetWidth={resetWidth}
         onToggle={() => useActivitySidebar.setState({ open: false })}

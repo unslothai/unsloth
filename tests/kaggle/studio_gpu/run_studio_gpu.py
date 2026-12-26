@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth Studio end to end on a real CUDA GPU: GGUF offload, LoRA training, and GGUF export."""
-
 from __future__ import annotations
 
 import argparse
@@ -51,29 +49,25 @@ EVIDENCE_PREFIX = "STUDIO_GPU_EVIDENCE_B64 "
 
 EVIDENCE_CHUNK = 4096
 
-# Evidence travels inside notebook cell output, the only channel the launcher collects.
+# Evidence travels in notebook cell output, the only channel the launcher collects.
 MAX_EVIDENCE_BYTES = 2_500_000
 
 MAX_LOG_TAIL_BYTES = 400_000
 
-# Running out of disk halfway produces a failure that reads like a code bug.
 MIN_FREE_GB = 25.0
 
 LLAMA_CPP_INSTALL_TIMEOUT_S = 900.0
-# The UI timeout measures silence, so pass the driver a total instead. ~6x a healthy pass,
-# inside the 120 min job; SIGKILL would lose the driver's stderr.
+# A total timeout, as the UI's measures silence; SIGKILL at the job limit would lose driver stderr.
 UI_DRIVER_TOTAL_TIMEOUT_S = 3600.0
 UI_DRIVER_PROC_TIMEOUT_S = UI_DRIVER_TOTAL_TIMEOUT_S + 300.0
-# 12 x 2.5s bounds the wait at 30s, well past a llama-server exit.
 VRAM_SETTLE_POLL_S = 2.5
 VRAM_SETTLE_SAMPLES = 12
 VRAM_SETTLE_TOLERANCE_MIB = 16.0
-# One quiet interval may be a stall, which would leave the previous model in the baseline.
+# One quiet poll may be a stall, leaving the previous model in the baseline.
 VRAM_SETTLE_QUIET_POLLS = 2
 
 CANARY = "__UNSLOTH_STUDIO__!!!"
 
-# Not answerable from parametric knowledge, so prose and a tool call cannot be confused.
 WEATHER_TOOL = {
     "type": "function",
     "function": {
@@ -93,7 +87,6 @@ def log(msg: str) -> None:
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    """Run a command; a missing binary returns a 127 CompletedProcess instead of raising OSError."""
     try:
         return subprocess.run(cmd, capture_output = True, text = True, **kw)
     except OSError as exc:
@@ -101,7 +94,7 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 
 
 def visible_device_selector() -> str | None:
-    """CUDA_VISIBLE_DEVICES as an nvidia-smi -i selector; nvidia-smi itself ignores that variable."""
+    """nvidia-smi ignores CUDA_VISIBLE_DEVICES, so pass it as an -i selector."""
     raw = os.environ.get("CUDA_VISIBLE_DEVICES")
     if raw is None:
         return None
@@ -109,7 +102,6 @@ def visible_device_selector() -> str | None:
 
 
 def _scoped(cmd: list[str]) -> list[str] | None:
-    """`cmd` restricted to the visible cards, or None when none are visible at all."""
     selector = visible_device_selector()
     if selector is None:
         return cmd
@@ -120,7 +112,6 @@ def _scoped(cmd: list[str]) -> list[str] | None:
 
 
 def nvidia_used_mib() -> float | None:
-    """VRAM in use, summed over the cards this process can actually see."""
     cmd = _scoped(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"])
     if cmd is None:
         return None
@@ -142,7 +133,6 @@ def nvidia_used_mib() -> float | None:
 
 
 def card_is_shared(apps_before: dict[int, int] | None, listed_before: set[int] | None) -> bool:
-    """True if a pid was on the card before launch; a device-wide VRAM delta then is not this run's."""
     return bool(apps_before) or bool(listed_before)
 
 
@@ -154,8 +144,6 @@ def cli_run_gpu_failure(
     listed_before: set[int] | None = None,
     listed_after: set[int] | None = None,
 ) -> tuple[str | None, dict]:
-    """Judge the card by pids that appeared during the window; the shared device total is only a
-    fallback."""
     detail: dict = {}
     if baseline is not None and settled is not None:
         detail["vram_delta_mib"] = round(settled - baseline, 1)
@@ -185,7 +173,6 @@ def cli_run_gpu_failure(
     detail["compute_apps_appeared"] = appeared
     grew = sum(appeared.values())
     detail["process_vram_mib"] = grew
-    # A new pid without a figure: defer to the device-wide delta.
     if listed_before is not None and listed_after is not None:
         appeared_unattributed = sorted((listed_after - set(listed_before)) - set(apps_after))
         if appeared_unattributed:
@@ -206,8 +193,7 @@ def cli_run_gpu_failure(
                 ), detail
             if settled - baseline < 200.0:
                 if grew >= 200.0:
-                    # The device total cannot overrule a direct per-process reading;
-                    # this is a hedge, not a pass.
+                    # The device total cannot overrule a per-process reading; a hedge, not a pass.
                     return (
                         f"the device total moved {settled - baseline:.1f} MiB while "
                         f"{sorted(appeared)} appeared holding {grew} MiB and "
@@ -233,7 +219,7 @@ def cli_run_gpu_failure(
 
 
 def nvidia_compute_apps_listing() -> tuple[dict[int, int], set[int]] | None:
-    """Returns (pids with figures, all listed pids) or None; a listed pid with no figure is on the card."""
+    """A listed pid with no memory figure is still on the card."""
     cmd = _scoped(
         ["nvidia-smi", "--query-compute-apps=pid,used_gpu_memory", "--format=csv,noheader,nounits"]
     )
@@ -246,7 +232,6 @@ def nvidia_compute_apps_listing() -> tuple[dict[int, int], set[int]] | None:
 
 
 def attributed_apps(listing: tuple[dict[int, int], set[int]] | None) -> dict[int, int] | None:
-    """The readable figures from a listing, or None when it cannot attribute at all."""
     if listing is None:
         return None
     apps, listed = listing
@@ -261,8 +246,6 @@ def nvidia_compute_apps() -> dict[int, int] | None:
 
 
 def wait_for_card_to_settle() -> None:
-    """Wait for the stopped server's pids to exit and VRAM to hold still, so the baseline is not
-    inflated."""
     listing = nvidia_compute_apps_listing()
     resident = listing[1] if listing else set()
     previous_mib = nvidia_used_mib()
@@ -284,7 +267,6 @@ def wait_for_card_to_settle() -> None:
 
 
 def visible_device_indices() -> list[int] | None:
-    """Physical indices CUDA_VISIBLE_DEVICES exposes, None if unset; an empty value means no cards."""
     raw = os.environ.get("CUDA_VISIBLE_DEVICES")
     if raw is None:
         return None
@@ -302,7 +284,6 @@ def visible_device_indices() -> list[int] | None:
 
 
 def gpu_inventory() -> list[str]:
-    """Cards this process can use, not all physical ones: nvidia-smi ignores CUDA_VISIBLE_DEVICES."""
     proc = run(
         ["nvidia-smi", "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader"],
         timeout = 60,
@@ -317,7 +298,6 @@ def gpu_inventory() -> list[str]:
 
 
 def log_paths(server_log: Path, studio_home: Path) -> list[Path]:
-    """Every log Unsloth or a llama-server child may write to; the offload line can land in any of them."""
     candidates = [server_log]
     log_dir = studio_home / "logs"
     if log_dir.is_dir():
@@ -326,7 +306,6 @@ def log_paths(server_log: Path, studio_home: Path) -> list[Path]:
 
 
 def log_marks(server_log: Path, studio_home: Path) -> dict[str, int]:
-    """Log sizes taken before a model load, so offload evidence read afterwards belongs to that load."""
     marks: dict[str, int] = {}
     for path in log_paths(server_log, studio_home):
         try:
@@ -343,7 +322,6 @@ def studio_log_text(
     *,
     since: dict[str, int] | None = None,
 ) -> str:
-    """Log text since a log_marks() snapshot, read from each saved offset; a shrunk file is read whole."""
     parts: list[str] = []
     for path in log_paths(server_log, studio_home):
         start = (since or {}).get(str(path), 0)
@@ -361,7 +339,6 @@ def studio_log_text(
 
 
 def llama_server_pids() -> list[int]:
-    """PIDs of llama-server children, read from /proc; the status API carries no pid to match."""
     pids: list[int] = []
     proc_root = Path("/proc")
     if not proc_root.is_dir():
@@ -380,7 +357,6 @@ def llama_server_pids() -> list[int]:
 
 
 def llama_server_argvs() -> dict[int, list[str]]:
-    """Full argv of each llama-server child, split on NUL so a model path with spaces stays one argument."""
     out: dict[int, list[str]] = {}
     proc_root = Path("/proc")
     if not proc_root.is_dir():
@@ -401,7 +377,6 @@ def llama_server_argvs() -> dict[int, list[str]]:
 
 
 def argv_flag(argv: list[str], name: str) -> str | None:
-    """Value of name in argv (--flag v or --flag=v); None if absent, and raises on a duplicate flag."""
     hits: list[str] = []
     for i, token in enumerate(argv):
         if token == name:
@@ -415,7 +390,6 @@ def argv_flag(argv: list[str], name: str) -> str | None:
 
 
 def split_ratio(raw: str | None) -> tuple[float, ...] | None:
-    """Normalize a --tensor-split value to proportions, so 3,1 and 75,25 compare equal."""
     if raw is None:
         return None
     try:
@@ -443,19 +417,17 @@ class Payload:
         self.assertions: list[dict] = []
         self.failures: list[str] = []
         self.started = time.time()
-        # Studio's banner prints the bootstrap password into studio.log, which ships in
-        # evidence; scrub it.
+        # Studio's banner prints the bootstrap password into studio.log, which ships in evidence.
         self.secrets: set[str] = set()
 
-        # Registered before anything can log it; minted per run since a repo constant is a credential.
+        # Minted per run, since a repo constant is a credential.
         if self.args.studio_password == "auto":
             self.args.studio_password = "ci-" + secrets_module.token_urlsafe(18)
         if self.args.studio_password:
             self.secrets.add(self.args.studio_password)
 
     def record(self, name: str, passed: bool, detail: dict) -> bool:
-        # Elapsed since the previous record, not a timer around the body.
-        # getattr defaults: CPU guards call record on stubs with no clock.
+        # CPU guards call record on stubs with no clock, hence the getattr defaults.
         now = time.time()
         started = getattr(self, "started", now)
         previous = getattr(self, "_last_record_at", started)
@@ -551,8 +523,7 @@ class Payload:
         return self.record("preflight", not failures, detail)
 
     def studio_command(self) -> list[str]:
-        """The unsloth script beside sys.executable, not shutil.which, so a global install is not
-        measured."""
+        """Not shutil.which, so a global install is not measured."""
         bin_dir = Path(sys.executable).parent
         for name in ("unsloth", "unsloth.exe"):
             candidate = bin_dir / name
@@ -563,8 +534,6 @@ class Payload:
             head = [sys.executable, "-c", "from unsloth_cli import app; app()"]
         cmd = head + ["studio", "-H", "127.0.0.1", "-p", str(self.args.port)]
         if self.args.studio_password:
-            # --password sets the initial admin password headlessly. Generated per run and scrubbed
-            # from logs; visible in the process list, acceptable on a single-tenant CI kernel.
             cmd += ["--password", self.args.studio_password]
         return cmd
 
@@ -580,7 +549,7 @@ class Payload:
 
         cmd = self.studio_command()
         log(f"starting Unsloth: {' '.join(cmd)}")
-        # Append: assert_chat_ui restarts the server, and truncation would lose earlier evidence.
+        # Append: assert_chat_ui restarts the server, and truncating would lose evidence.
         handle = open(self.server_log, "ab")
         self.proc = subprocess.Popen(
             cmd,
@@ -606,7 +575,6 @@ class Payload:
         return self.record("studio_ready", ok, detail)
 
     def remember_bootstrap(self) -> str | None:
-        """Learn the bootstrap password so it can be scrubbed, not so it can be used."""
         path = self.studio_home / "auth" / ".bootstrap_password"
         try:
             value = path.read_text(encoding = "utf-8").strip()
@@ -634,7 +602,7 @@ class Payload:
     def authenticate(self) -> bool:
         failures: list[str] = []
         if self.args.studio_password:
-            # Log in with the password we passed; no bootstrap fallback, or an ignored flag would pass.
+            # No bootstrap fallback, or an ignored --password flag would pass.
             try:
                 self.studio.login(self.args.studio_password)
             except StudioError as exc:
@@ -652,7 +620,6 @@ class Payload:
         if not path.is_file():
             failures.append(f"no bootstrap password was seeded at {path}")
             return self.record("authenticate", False, {"failures": failures})
-        # Never logged; remembered only so it can be scrubbed.
         password = self.remember_bootstrap() or ""
         try:
             self.studio.login(password)
@@ -665,8 +632,6 @@ class Payload:
         )
 
     def request_hardware_detection(self) -> list[str]:
-        """Without the startup hardware warmup Unsloth detects on the first authenticated
-        ``/api/health?detect_hardware=true`` (what the UI sends after sign-in); train and export wait on it."""
         ok, last, reason = wait_for(
             probe = lambda: self.studio.get("/api/health?detect_hardware=true")[1],
             accept = hardware_detected,
@@ -693,13 +658,9 @@ class Payload:
             self.proc.kill()
 
     def settled_baseline(self) -> float | None:
-        """Unload any loaded model, then wait for VRAM to settle, so the load's delta excludes the
-        eviction."""
         code, body = self.studio.get("/api/inference/status")
         active = None
         if code == 200 and isinstance(body, dict):
-            # Field names from InferenceStatusResponse: model_identifier is what /unload's
-            # model_path wants.
             active = body.get("model_identifier") or body.get("active_model")
             if not active:
                 loaded = body.get("loaded")
@@ -714,7 +675,6 @@ class Payload:
                 )
             except StudioError:
                 pass
-        # Freeing is asynchronous: settle on two consecutive samples that did not drop.
         previous = nvidia_used_mib()
         for _ in range(VRAM_SETTLE_SAMPLES):
             time.sleep(VRAM_SETTLE_POLL_S)
@@ -727,13 +687,12 @@ class Payload:
         return previous
 
     def load_model(self, model_path: str, *, variant: str | None, label: str) -> dict:
-        """Load a GGUF with an explicit GPU pin and judge whether it landed there."""
         before = self.settled_baseline()
         body = {
             "model_path": model_path,
             "is_lora": False,
             "max_seq_length": 2048,
-            # Manual, not Auto: a fitter choosing zero layers is indistinguishable in the response.
+            # Manual, not Auto: a fitter choosing zero layers looks the same in the response.
             "gpu_memory_mode": "manual",
             "gpu_layers": self.args.gpu_layers,
             "force": True,
@@ -743,7 +702,6 @@ class Payload:
 
         failures: list[str] = []
         status_body: dict = {}
-        # Only log lines past this mark are evidence about this load.
         marks = log_marks(self.server_log, self.studio_home)
         try:
             self.studio.expect("POST", "/api/inference/load", body, timeout = self.args.load_timeout)
@@ -758,7 +716,6 @@ class Payload:
         after = nvidia_used_mib()
         delta = None if (before is None or after is None) else after - before
 
-        # The status response has no pid field.
         server_pids = llama_server_pids()
         verdict = offload_verdict(
             server_pid = None,
@@ -779,8 +736,7 @@ class Payload:
                 f"(a clamp to the model's layer count looks like this)"
             )
 
-        # Read off the status: an MTP repo can silently serve without its drafter.
-        # spec_fallback_reason names why, so record it always.
+        # An MTP repo can silently serve without its drafter, so record it from the status.
         spec = {
             "drafter_kind": status_body.get("spec_drafter_kind"),
             "fallback_reason": status_body.get("spec_fallback_reason"),
@@ -831,7 +787,6 @@ class Payload:
             elif not text.strip():
                 detail["failures"].append("the model on the GPU returned empty content")
 
-            # An MTP repo whose drafter never engaged passes everything above; name the reason.
             spec = detail.get("spec_decoding") or {}
             if "MTP" in (self.args.chat_model or "").upper() and spec.get("drafter_kind") != "mtp":
                 detail["failures"].append(
@@ -846,7 +801,6 @@ class Payload:
         return self.record("gpu_inference", not detail["failures"], detail)
 
     def assert_server_flags(self) -> bool:
-        """Reload with KV-cache and tensor_split flags and check what was applied, not what was asked."""
         failures: list[str] = []
         cards = gpu_inventory()
         detail: dict = {"requested": {}, "cards_visible": len(cards)}
@@ -857,9 +811,9 @@ class Payload:
             "gpu_memory_mode": "manual",
             "gpu_layers": self.args.gpu_layers,
             "force": True,
-            # q8_0 is supported by every llama.cpp build, so a refusal is about the model's cache layout.
+            # Every llama.cpp build supports q8_0, so a refusal is about the model's cache layout.
             "cache_type_kv": "q8_0",
-            # Relative weights, one per visible card: --studio-concurrent pins this half to one card.
+            # One weight per visible card; --studio-concurrent pins this half to one card.
             "tensor_split": [1.0] * max(1, len(cards)),
         }
         if self.args.chat_variant:
@@ -867,7 +821,6 @@ class Payload:
         detail["requested"] = {
             k: body[k] for k in ("max_seq_length", "cache_type_kv", "tensor_split")
         }
-        # Stated, not silent: a one-card split is not the two-card flag.
         detail["tensor_split_over_two_cards"] = len(cards) >= 2
         if len(cards) < 2:
             detail["tensor_split_note"] = (
@@ -898,7 +851,6 @@ class Payload:
         }
         detail["applied"] = applied
 
-        # 1. KV cache type in force. Reported, not asserted: a model may refuse, but must say so.
         got_cache = (applied.get("cache_type_kv") or "").lower()
         if not got_cache:
             failures.append(
@@ -916,7 +868,6 @@ class Payload:
                     f"exists for"
                 )
 
-        # 2. Context length is the pinned one; llama-server admits prompts on n_ctx alone.
         ctx = applied.get("context_length")
         if ctx is None:
             failures.append("the status reports no context_length")
@@ -926,7 +877,6 @@ class Payload:
                 f"was requested, so the pin did not take"
             )
 
-        # 3. Still on the GPU: a CPU fallback would otherwise look healthy.
         used = nvidia_used_mib()
         detail["gpu_used_mib"] = used
         if used is not None and used < 200:
@@ -942,7 +892,7 @@ class Payload:
     _TP_FILE = "studio/backend/core/inference/llama_cpp.py"
 
     def _auto_tp_load(self, ratio: list[float] | None, *, force: bool) -> dict:
-        """One auto-mode tensor-parallel load; uses force_reload, as LoadRequest silently drops force."""
+        """LoadRequest silently drops force, so this sends force_reload."""
         body: dict = {
             "model_path": self.args.chat_model,
             "is_lora": False,
@@ -984,7 +934,6 @@ class Payload:
             "status_tensor_parallel": (status or {}).get("tensor_parallel")
             if isinstance(status, dict)
             else None,
-            # What /status says the split is, beside the actual argv.
             "status_tensor_split": (status or {}).get("tensor_split")
             if isinstance(status, dict)
             else None,
@@ -998,8 +947,6 @@ class Payload:
         }
 
     def _checkout_tp_file(self, ref: str) -> tuple[bool, str]:
-        """Put ONE file at ``ref``. The two legs then differ by the PR, and by
-        nothing else: same install, same binary, same weights, same session."""
         fetch = run(
             ["git", "-C", str(self.repo_root), "fetch", "--depth", "1", "origin", ref],
             timeout = 600,
@@ -1018,8 +965,7 @@ class Payload:
         ).strip() or f"checkout rc={checkout.returncode} " f"fetch rc={fetch.returncode}"
 
     def _restart_for_leg(self, label: str) -> bool:
-        """Restart Unsloth: an editable install only takes effect in a new process, not in a reused
-        server."""
+        """An editable install only takes effect in a new process."""
         self.stop_server()
         for _ in range(60):
             if not llama_server_pids():
@@ -1031,7 +977,6 @@ class Payload:
         return self.authenticate()
 
     def assert_auto_tensor_split(self) -> bool:
-        """The per-GPU ratio must reach the live llama-server argv in auto mode; status cannot show it."""
         failures: list[str] = []
         cards = gpu_inventory()
         detail: dict = {"cards_visible": len(cards), "legs": {}}
@@ -1071,7 +1016,6 @@ class Payload:
                 f"proportion {ratio} that was asked for"
             )
         else:
-            # The API must also report the split; users cannot read /proc.
             reported = first.get("status_tensor_split")
             if reported is None:
                 failures.append(
@@ -1094,8 +1038,7 @@ class Payload:
                 {
                     "model": self.args.chat_model,
                     "messages": [{"role": "user", "content": "Say OK."}],
-                    # Generous: a reasoning model spends tight budgets on thinking and returns
-                    # empty content.
+                    # A reasoning model may spend a tight budget on thinking and return empty content.
                     "max_tokens": 256,
                     "stream": False,
                 },
@@ -1103,7 +1046,6 @@ class Payload:
             )
             choice = (completion.get("choices") or [{}])[0]
             message = choice.get("message") or {}
-            # Either channel counts as decoding: `reasoning_content` holds a thinking model's tokens.
             text = (message.get("content") or "") + (message.get("reasoning_content") or "")
             usage = completion.get("usage") or {}
             detail["completion_chars"] = len(text)
@@ -1153,8 +1095,7 @@ class Payload:
         return self.record("auto_tensor_split", not failures, detail)
 
     def assert_auto_tensor_split_baseline(self) -> bool:
-        """The merge-base must reproduce the defect, or the head result proves nothing and the run
-        is void."""
+        """The merge-base must reproduce the defect, or the head result proves nothing."""
         ok, blob = self._checkout_tp_file(self.args.base_sha)
         detail: dict = {"base_sha": self.args.base_sha, "blob": blob}
         if not ok:
@@ -1201,7 +1142,6 @@ class Payload:
         return ok and self._restart_for_leg("head")
 
     def assert_compaction(self) -> bool:
-        """Compaction needs both checks: a long conversation must drop messages and a short one must not."""
         failures: list[str] = []
         detail: dict = {}
 
@@ -1216,7 +1156,7 @@ class Payload:
             except (TypeError, ValueError):
                 return 0
 
-        # Distinct filler, sized well past studio_ctx since the budget subtracts reserve and framing.
+        # Sized well past studio_ctx, since the budget subtracts reserve and framing.
         long_messages = []
         for i in range(40):
             long_messages.append(
@@ -1229,8 +1169,7 @@ class Payload:
             long_messages.append({"role": "assistant", "content": f"Noted fact {i}."})
         long_messages.append({"role": "user", "content": "Reply with one word."})
 
-        # context_overflow defaults to "error" (correct); compaction must be requested.
-        # truncate_middle only applies to client-tool and response_format passthrough.
+        # context_overflow defaults to "error", so compaction must be requested.
         code, body = self.chat(long_messages, max_tokens = 32, context_overflow = "truncate_oldest")
         detail["context_overflow"] = "truncate_oldest"
         detail["long_status"] = code
@@ -1251,7 +1190,6 @@ class Payload:
                 f"compaction happened and the reply used a prompt nobody sized"
             )
 
-        # Policy control: the default must refuse, or the field would be decorative.
         code, body = self.chat(long_messages, max_tokens = 32)
         detail["long_status_default_policy"] = code
         # Check the code, not just 400: openai_error_body leaves it None for other failures.
@@ -1287,7 +1225,6 @@ class Payload:
         return self.record("compaction", not failures, detail)
 
     def assert_api_key(self) -> bool:
-        """Drive a minted API key alone, not the session token; a corrupted key must be refused."""
         failures: list[str] = []
         detail: dict = {}
         raw_key = None
@@ -1312,7 +1249,6 @@ class Payload:
             failures.append(f"creating an API key raised: {type(exc).__name__}: {exc}"[:300])
 
         if raw_key:
-            # Registered before it is used anywhere, so it cannot reach a log.
             self.secrets.add(raw_key)
             saved = self.studio.token
             try:
@@ -1387,8 +1323,6 @@ class Payload:
         return self.record("tool_calling", not failures, detail)
 
     def assert_code_execution(self) -> bool:
-        """Proof is a token file on disk written by the executed python tool; permission_mode must
-        be off."""
         failures: list[str] = []
         detail: dict = {}
 
@@ -1451,21 +1385,10 @@ class Payload:
         return self.record("code_execution", not failures, detail)
 
     def assert_web_search(self) -> bool:
-        """Execution is shown by the execute_tool: name=web_search log line; search results are not
-        asserted."""
         failures: list[str] = []
         detail: dict = {}
 
-        # TWO attempts, and the second is what makes a failure diagnosable.
-        # `enabled_tools = ["web_search"]` is one name out of ALL_TOOLS, and
-        # `routes/inference.py` also reads a request naming only hosted-tool
-        # names as a provider-hosted ask. Omitting `enabled_tools` selects
-        # every local tool instead, which is a different path through the same
-        # loop. If the first fails and the second executes, the fault is in the
-        # single-name selection; if neither does, the model will not call the
-        # tool however it is offered. Reporting "the loop offered web_search
-        # and never ran it" off one attempt was a guess dressed as a finding:
-        # nothing in that run showed the tool had been offered at all.
+        # Retry without enabled_tools = ["web_search"]: single-name selection takes a different path.
         marker = "execute_tool: name=web_search"
         prompt = (
             "Search the web for the current version of the Linux kernel, "
@@ -1486,8 +1409,7 @@ class Payload:
                 [{"role": "user", "content": prompt}],
                 enable_tools = True,
                 permission_mode = "off",
-                # Forced by name: tool_choice "required" did not force web_search;
-                # chat_template_helpers.forced_tool_name reads this dict shape.
+                # Forced by name: tool_choice "required" did not force web_search.
                 tool_choice = {"type": "function", "function": {"name": "web_search"}},
                 max_tokens = 512,
                 **selection,
@@ -1506,7 +1428,6 @@ class Payload:
                 after = ""
             fresh = after[len(before) :]
             record["executions"] = fresh.count(marker)
-            # Separates "chose another tool" from "the loop never ran".
             record["any_tool_executions"] = fresh.count("execute_tool: name=")
             attempts.append(record)
             if record["executions"]:
@@ -1585,7 +1506,6 @@ class Payload:
             accept = _accept,
             deadline_s = self.args.train_deadline,
             interval_s = 5.0,
-            # A dead server makes wait_for retry for the whole deadline; fail fast instead.
             alive = self.server_alive,
         )
         status = last if isinstance(last, dict) else {}
@@ -1620,7 +1540,6 @@ class Payload:
         return self.record("lora_training", not failures, detail)
 
     def install_llama_cpp(self) -> bool:
-        """Install a CUDA llama.cpp into STUDIO_HOME as its own check; its failure does not stop the run."""
         detail: dict = {}
         installer = self.repo_root / "studio" / "install_llama_prebuilt.py"
         detail["installer"] = str(installer)
@@ -1632,7 +1551,6 @@ class Payload:
             )
 
         install_dir = self.studio_home / "llama.cpp"
-        # Record the prior state: build_kernel.py's install.sh --local may already have installed one.
         detail["install_kind_before"] = install_kind(llama_cpp_marker(self.studio_home))
         env = dict(os.environ)
         env["UNSLOTH_STUDIO_HOME"] = str(self.studio_home)
@@ -1666,7 +1584,6 @@ class Payload:
         if proc.returncode != 0:
             failures.append(f"the llama.cpp installer exited {proc.returncode}")
         elif not is_cuda_install(kind):
-            # Installer succeeded but chose a non-CUDA bundle: the selection regression this leg catches.
             failures.append(
                 f"the installer succeeded but selected install_kind={kind!r} on a CUDA "
                 f"box; see stdout_tail for its linux_cuda_selection lines"
@@ -1682,7 +1599,6 @@ class Payload:
         kind = install_kind(marker)
         detail["llama_cpp_install_kind"] = kind
         if not is_cuda_install(kind):
-            # A CPU bundle on a working NVIDIA host is a failure, not a skip.
             failures.append(
                 f"the llama.cpp install on this box is install_kind={kind!r}, not a CUDA "
                 f"bundle, so the export ran against the same CPU build every other CI job "
@@ -1728,8 +1644,7 @@ class Payload:
             detail["failures"] = failures
             return self.record("gguf_export", False, detail)
         except OSError as exc:
-            # The transport timeout is shorter than the export deadline; the export is still in flight,
-            # so fall through to the status poll.
+            # On transport timeout the export is still in flight, so fall through to polling.
             detail["export_request_timeout"] = f"{type(exc).__name__}: {exc}"
             log(f"the export request timed out in transport ({type(exc).__name__}); still polling")
 
@@ -1802,7 +1717,6 @@ class Payload:
         detail["failures"] = failures
         return self.record("gguf_export", not failures, detail)
 
-    # A tab whose router failed to import 404s on its backing endpoint.
     TAB_ENDPOINTS = (
         # Not /jobs/current, which legitimately 404s when idle.
         ("data_designer", "/api/data-recipe/seed/github/env-token"),
@@ -1818,8 +1732,6 @@ class Payload:
     )
 
     def assert_tabs(self) -> bool:
-        """Smoke each tab's first endpoint; 404 (route missing) and 500 (broken handler) are
-        reported apart."""
         failures: list[str] = []
         detail: dict = {"checked": len(self.TAB_ENDPOINTS)}
         results: dict = {}
@@ -1851,8 +1763,6 @@ class Payload:
         return self.record("tabs", not failures, detail)
 
     def assert_lora_vs_base(self, gguf: str | None) -> bool:
-        """Export must answer differently from its base; a base-twice control first rules out
-        nondeterminism."""
         failures: list[str] = []
         detail: dict = {"gguf": gguf}
         prompt = [{"role": "user", "content": "What is the Unsloth Studio Kaggle canary?"}]
@@ -1910,7 +1820,6 @@ class Payload:
         return self.record("lora_vs_base", not failures, detail)
 
     def assert_image_generation(self) -> bool:
-        """Check the downloaded file itself: PNG magic, 256x256 from its IHDR, and not a flat colour."""
         import urllib.error
         import urllib.request
 
@@ -1930,7 +1839,7 @@ class Payload:
                 detail["failures"] = failures
                 return self.record("image_generation", False, detail)
 
-            # The load is asynchronous: generating before images/status says loaded returns 409.
+            # Image load is asynchronous: generating before status says loaded returns 409.
             deadline = time.time() + self.args.export_deadline
             status: dict = {}
             progress: dict = {}
@@ -2001,7 +1910,7 @@ class Payload:
                     f"served is not a PNG: {png[:16]!r}"
                 )
             else:
-                # IHDR is fixed-offset: 8 magic, 4 length, 4 type, then big-endian width and height.
+                # PNG IHDR: 8 magic, 4 length, 4 type, then big-endian width and height.
                 width = int.from_bytes(png[16:20], "big")
                 height = int.from_bytes(png[20:24], "big")
                 detail["png_size"] = [width, height]
@@ -2022,7 +1931,6 @@ class Payload:
                     detail["flatness_source"] = "pixels"
                 except Exception as exc:  # noqa: BLE001
                     detail["pil_error"] = f"{type(exc).__name__}: {exc}"[:200]
-                    # A uniform 256x256 frame compresses to well under 2 KB.
                     flat = len(png) < 2000
                     detail["flatness_source"] = "compressed size"
                 if flat:
@@ -2044,8 +1952,6 @@ class Payload:
         return self.record("image_generation", not failures, detail)
 
     def assert_cloudflare(self) -> bool:
-        """Public URL must serve health and refuse unauthenticated requests; no URL at all is only
-        reported."""
         failures: list[str] = []
         detail: dict = {}
         port = self.args.port + 2
@@ -2105,7 +2011,7 @@ class Payload:
                     if api_key:
                         self.secrets.add(api_key)
                 if url is None:
-                    # Same negative lookahead as Studio: api.trycloudflare.com appears in failure lines.
+                    # Excludes api.trycloudflare.com, which appears in failure lines.
                     found = re.search(r"https://(?!api\.)[A-Za-z0-9-]+\.trycloudflare\.com", text)
                     if found:
                         url = found.group(0)
@@ -2124,14 +2030,12 @@ class Payload:
                 public = Studio(url, timeout = 30.0)
                 code, body = public.get("/api/health", auth = False)
                 detail["public_health_status"] = code
-                # A Cloudflare error page answers 530.
                 if code != 200:
                     failures.append(
                         f"the quick tunnel URL answered HTTP {code} on /api/health, "
                         f"so a URL was published that does not serve"
                     )
 
-                # A public URL onto a CI box is only defensible behind auth, so assert refusal.
                 code, _ = public.post(
                     "/v1/chat/completions",
                     {
@@ -2162,7 +2066,6 @@ class Payload:
         return self.record("cloudflare", not failures, detail)
 
     def assert_cli_run(self) -> bool:
-        """unsloth run: healthy server, VRAM growth on launch, minted key works, corrupted key refused."""
         failures: list[str] = []
         detail: dict = {}
         port = self.args.port + 1
@@ -2171,8 +2074,7 @@ class Payload:
 
         baseline = nvidia_used_mib()
         detail["vram_before_mib"] = baseline
-        # The device reading is only valid when this payload owns the card
-        # (not under --studio-concurrent).
+        # The device reading is only valid when this payload owns the card.
         _listing_before = nvidia_compute_apps_listing()
         apps_before = attributed_apps(_listing_before) or {}
         listed_before = _listing_before[1] if _listing_before else None
@@ -2227,7 +2129,6 @@ class Payload:
                 if api_key is None and "UNSLOTH_START_API_KEY:" in text:
                     api_key = text.split("UNSLOTH_START_API_KEY:", 1)[1].split("\n", 1)[0].strip()
                     if api_key:
-                        # Before anything else reads this file.
                         self.secrets.add(api_key)
                 if api_key and health_is_ready(client.get("/api/health", auth = False)[1]):
                     break
@@ -2242,8 +2143,7 @@ class Payload:
 
             if api_key:
                 client.token = api_key
-                # The server answers before `unsloth run` finishes loading its model (no startup hardware warmup
-                # gates /api/health any more): retry "No model loaded" while the process lives, up to the deadline.
+                # The server answers before the model loads, so retry "No model loaded" until the deadline.
                 load_deadline = time.time() + self.args.health_deadline
                 while True:
                     code, body = client.post(
@@ -2279,7 +2179,7 @@ class Payload:
                 elif not text.strip():
                     failures.append("the CLI-served model returned empty content")
 
-                # A corrupted key must be refused, or a server ignoring the header passes.
+                # Corrupt the key, or a server ignoring the header would pass.
                 client.token = api_key[:-4] + "0000" if len(api_key) > 8 else "bogus"
                 code, _ = client.post(
                     "/v1/chat/completions",
@@ -2297,7 +2197,7 @@ class Payload:
                         f"check above passes whatever is sent"
                     )
 
-            # After a completion: `unsloth run` prints the key before weights are resident.
+            # `unsloth run` prints the key before weights are resident.
             settled = nvidia_used_mib()
             detail["vram_after_mib"] = settled
             _listing_after = nvidia_compute_apps_listing()
@@ -2329,13 +2229,11 @@ class Payload:
         return self.record("cli_run", not failures, detail)
 
     def assert_chat_ui(self) -> bool:
-        """Drive the repo's own chat UI driver. Runs last: it stops the server."""
         driver = self.repo_root / "tests" / "studio" / "playwright_chat_ui.py"
         failures: list[str] = []
         detail: dict = {"driver": str(driver)}
 
-        # Re-seed: the UI driver needs the forced password change pending, which the API already
-        # completed; start_server() removes $STUDIO_HOME/auth, re-seeding the bootstrap password.
+        # Restart re-seeds the bootstrap password; the UI driver needs the password change pending.
         self.stop_server()
         if not self.start_server():
             failures.append("Unsloth did not come back after the restart that re-seeds the account")
@@ -2357,13 +2255,12 @@ class Payload:
         env.update(
             {
                 "BASE_URL": self.base_url,
-                # Passed only through one child's environment, written nowhere.
                 "STUDIO_OLD_PW": current,
                 "STUDIO_NEW_PW": rotated,
                 "PW_ART_DIR": str(self.art_dir),
                 "GGUF_REPO": self.args.chat_model,
                 "GGUF_VARIANT": self.args.chat_variant or "",
-                # Not strict: STRICT hardens cosmetic soft checks this leg does not care about.
+                # Not strict, to skip cosmetic soft checks.
                 "STUDIO_UI_STRICT": "0",
                 "STUDIO_UI_WALL_TIMEOUT_S": str(self.args.ui_wall_timeout),
                 "STUDIO_UI_TOTAL_TIMEOUT_S": str(UI_DRIVER_TOTAL_TIMEOUT_S),
@@ -2406,13 +2303,10 @@ class Payload:
         return self.record("chat_ui_driver", not failures, detail)
 
     def redacted(self, path: Path) -> bytes:
-        """Scrub credentials from logs before they leave as artifacts, using a visible fixed marker."""
         self.remember_bootstrap()
         return self.scrub(path.read_text(encoding = "utf-8", errors = "replace")).encode("utf-8")
 
     def emit_evidence(self, passed: bool) -> None:
-        """Encode the evidence bundle into stdout, the only path home; screenshots ship only on failure."""
-
         def _pack(*, with_screenshots: bool, log_tail_bytes: int | None = None) -> bytes:
             buf = io.BytesIO()
             with tarfile.open(fileobj = buf, mode = "w:gz") as tar:
@@ -2448,7 +2342,6 @@ class Payload:
 
         blob = _pack(with_screenshots = not passed)
         if len(blob) > MAX_EVIDENCE_BYTES:
-            # Drop screenshots, not logs, when over the cap.
             log(f"evidence bundle is {len(blob)} bytes, over the cap; shipping logs only")
             blob = _pack(with_screenshots = False)
         if len(blob) > MAX_EVIDENCE_BYTES:
@@ -2461,7 +2354,6 @@ class Payload:
             print(f"{EVIDENCE_PREFIX}{index + 1}/{len(chunks)} {chunk}", flush = True)
 
     def execute_legs(self) -> int:
-        """Run only the assertions named by --legs, in order; unknown names are refused up front."""
         available = {
             "auto_tensor_split": self.assert_auto_tensor_split,
             "gpu_inference": self.assert_gpu_inference,
@@ -2502,7 +2394,7 @@ class Payload:
     def execute(self) -> int:
         if not self.preflight():
             return self.finish()
-        # Before the server; result recorded but not checked so other assertions still run.
+        # The llama.cpp install result is not checked, so other assertions still run.
         self.install_llama_cpp()
         if not self.start_server():
             return self.finish()
@@ -2512,10 +2404,8 @@ class Payload:
         if self.args.legs:
             return self.execute_legs()
 
-        # Before GPU work so a training failure cannot hide API key results.
         self.assert_api_key()
 
-        # Before model work so a training failure cannot hide missing tabs.
         self.assert_tabs()
 
         gpu_ok = self.assert_gpu_inference()
@@ -2540,10 +2430,9 @@ class Payload:
                 {"failures": ["skipped: the model was not on the GPU, so this proves nothing"]},
             )
 
-        # After GPU inference and before training: it reloads the chat model with different flags.
+        # Must follow GPU inference and precede training: it reloads the chat model.
         if gpu_ok:
             self.assert_server_flags()
-            # After the reload, which pins the window to --studio-ctx.
             self.assert_compaction()
         else:
             self.record(
@@ -2587,13 +2476,11 @@ class Payload:
         if not self.args.skip_ui:
             self.assert_chat_ui()
 
-        # Last: `unsloth run` starts a second backend on the same home. Stop and wait first,
-        # since a stopping server is briefly still listed and resident.
+        # Stop and wait first: `unsloth run` starts a second backend on the same home.
         self.stop_server()
         wait_for_card_to_settle()
         self.assert_cli_run()
 
-        # Its own wildcard launch; assert_cli_run's claim is about a loopback server.
         if self.args.cloudflare_check:
             self.assert_cloudflare()
         else:
@@ -2631,7 +2518,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--studio-home", required = True, help = "UNSLOTH_STUDIO_HOME for this run")
     ap.add_argument("--port", type = int, default = 18902)
     ap.add_argument(
-        # 2048 also keeps the KV-cache check from becoming an OOM on a 14.56GB card.
+        # 2048 keeps the KV-cache check from OOMing a 14.56GB card.
         "--studio-ctx",
         dest = "studio_ctx",
         type = int,
@@ -2652,7 +2539,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help = "load a diffusion model and generate one 256x256 image at 2 steps",
     )
     ap.add_argument(
-        # Off-able: the one assertion that reaches the public internet.
         "--no-cloudflare-check",
         dest = "cloudflare_check",
         action = "store_false",
@@ -2660,12 +2546,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help = "skip the quick-tunnel assertion (it opens a public URL)",
     )
     ap.add_argument(
-        # Empty means use the bootstrap password; `auto` generates one.
         "--studio-password",
         default = "",
         help = "start Studio with --password and log in with it; 'auto' generates one",
     )
-    # MTP-GGUF: multi-token prediction is a distinct llama.cpp serving path.
     ap.add_argument("--chat-model", default = "unsloth/Qwen3.5-2B-MTP-GGUF")
     ap.add_argument("--chat-variant", default = "UD-Q4_K_XL")
     ap.add_argument("--train-model", default = "unsloth/Qwen3.5-2B")

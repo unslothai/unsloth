@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Snapshot/verify guard for tool-call parsing: AST inventory, golden outputs, patch-target routing."""
-
 from __future__ import annotations
 
 import ast
@@ -32,18 +30,17 @@ GUARDED_MODULES = {
     ),
 }
 
-# Must not import the inference stack, so llama_cpp is deliberately absent.
+# llama_cpp is absent because this must not import the inference stack.
 BEHAVIOUR_MODULES = ("core.tool_healing", "core.inference.tool_call_parser")
 
 
-# Every re entry point carrying a pattern, not just compile.
 _RE_CALLS = frozenset(
     {"compile", "match", "search", "fullmatch", "sub", "subn", "split", "findall", "finditer"}
 )
 
 
 def _compiled_patterns(mod_name: str) -> dict:
-    """Read `.pattern` from live objects: AST call source pins only a constant's name, not its text."""
+    """Read live objects: the AST pins only a constant's name, not its text."""
     module = importlib.import_module(mod_name)
     out = {}
     for name in dir(module):
@@ -56,7 +53,6 @@ def _compiled_patterns(mod_name: str) -> dict:
 
 
 def _pattern_literals(tree: ast.Module) -> dict:
-    """Regex literals are pinned on their own: a rewrite is the easiest silent change to stripping."""
     calls = []
     for node in ast.walk(tree):
         if (
@@ -74,7 +70,7 @@ def _pattern_literals(tree: ast.Module) -> dict:
 
 
 def ast_inventory() -> dict:
-    """Only two restructured modules pin signatures; the rest pin name and kind, to avoid churn."""
+    """Only BEHAVIOUR_MODULES pin signatures; others pin name and kind, to avoid churn."""
     inventory = {}
     for mod_name, path in GUARDED_MODULES.items():
         detailed = mod_name in BEHAVIOUR_MODULES
@@ -90,7 +86,6 @@ def ast_inventory() -> dict:
                     for target in node.targets:
                         if isinstance(target, ast.Name):
                             symbols[target.id] = {"kind": "assign"}
-                # An annotated global is an AnnAssign, not an Assign.
                 elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                     symbols[node.target.id] = {"kind": "assign"}
                 continue
@@ -129,7 +124,7 @@ def ast_inventory() -> dict:
 
 
 def runtime_inventory() -> dict:
-    """``dir()`` plus signatures, which catches re-export aliasing the AST cannot see."""
+    """Catches re-export aliasing the AST cannot see."""
     out = {}
     for mod_name in BEHAVIOUR_MODULES:
         module = importlib.import_module(mod_name)
@@ -166,7 +161,6 @@ _FRAGMENTS = (
     'call:terminal{command:<|"|>id<|"|>}',
     '{"name": "terminal", "parameters": {"command": "id"}};'
     '{"name": "get_weather", "parameters": {"city": "Paris"}}',
-    # Chunk boundaries mid-call, so the streaming holds are driven.
     "Here is prose call:get_weather{city:",
     "Here is prose cal",
     '{"name": "terminal", "parameters": {"command": "id"}}; call:get_weather{city:1}',
@@ -189,7 +183,7 @@ _FRAGMENTS = (
     "<|tool_call_start|>[get_weather(city='Paris'), get_weather(city=\"Ly, on\")]<|tool_call_end|>",
     "<|tool_call_start|>[get_weather(city='Par",
     "<|tool_call_start|>[get_weather(city='Paris's')]<|tool_call_end|>",
-    # Cross-format markup, so an arm swap inside strip_segment is visible.
+    # Cross-format markup exposes an arm swap inside strip_segment.
     "<function=x><tool_call> txt <arg_key>c</arg_key></function><parameter=p>",
     '<tool_call>{"name": "search", "arguments": {"q": "<function=get_weather>"}}</tool_call>',
     '<tool_call>{"name": "search", "arguments": {"q": "[TOOL_CALLS]other[ARGS]{}"}}</tool_call>',
@@ -221,7 +215,6 @@ _ENABLED_NAMES = ("get_weather", "search", "trunc", "broken", "terminal")
 
 
 def build_corpus(seed: int = 20260811, count: int = 600) -> list:
-    """Deterministic corpus: every fragment alone, every ordered pair, then random splices."""
     corpus = list(_FRAGMENTS)
     for left in _FRAGMENTS:
         for right in _FRAGMENTS:
@@ -234,7 +227,7 @@ def build_corpus(seed: int = 20260811, count: int = 600) -> list:
     return list(dict.fromkeys(corpus))
 
 
-# Offsets come from the text so scanners start on a real delimiter, else <undrivable>.
+# Offsets come from the text so scanners start on a real delimiter.
 _ARG_FIXTURES = {
     "brace_start": lambda text: max(text.find("{"), 0),
     "brace_pos": lambda text: max(text.find("{"), 0),
@@ -257,7 +250,7 @@ _ARG_FIXTURES = {
     # _safe_cut needs the real first-sentinel offset; at 0 it pins nothing.
     "first": lambda text: _parser_first_sentinel(text),
     "found": lambda text: max(_parser_first_sentinel(text), 0),
-    # Offset of the first FOREIGN signal, as callers pass; 0 would pin nothing.
+    # First foreign-signal offset, as callers pass; 0 would pin nothing.
     "signal": lambda text: max(_parser_first_foreign_signal(text) or 0, 0),
     "out": lambda text: [],
     "result": lambda text: text,
@@ -268,7 +261,8 @@ _ARG_FIXTURES = {
     "markers": lambda text: _tool_healing_build_markers(text),
     "patterns": lambda text: _tool_healing_all_pats(),
     "strip_segment": lambda text: (lambda segment, is_last: segment),
-    # The DeepSeek opener match the envelope parser is handed; None (no opener) pins the raise.
+    "skip_re": lambda text: _tool_healing_array_skip_re(),
+    # None (no DeepSeek opener) pins the raise.
     "begin": lambda text: _parser_deepseek_begin(text),
 }
 
@@ -281,10 +275,9 @@ _BOTH_WAYS = ("final", "seg_final", "with_spans", "allow_incomplete", "gemma_quo
 
 _TEXT_ADAPTERS = {
     "_gemma_arguments_to_json": lambda text: _gemma_argument_body(text),
-    # The LFM body readers take what sits between the block markers, not a whole corpus entry.
     "_lfm_pythonic_calls": lambda text: _lfm_block_body(text),
     "_lfm_one_string_call": lambda text: _lfm_block_body(text),
-    # The corpus holds no backticked tags; backtick each one so the spans vary with the text.
+    # The corpus holds no backticked tags, so add backticks to vary the spans.
     "tag_mention_spans": lambda text: re.sub(r"<[^<>`\n]+>|\[/?TOOL_CALLS\]", r"`\g<0>`", text),
 }
 
@@ -295,7 +288,6 @@ def _sweep_offsets(text: str):
 
 
 def _gemma_argument_body(text: str) -> str:
-    """The parser takes a raw argument body; a whole corpus entry makes it raise JSONDecodeError."""
     from core import tool_healing
 
     brace = text.find("{")
@@ -335,13 +327,18 @@ def _tool_healing_build_markers(text: str):
     return tool_healing._build_markers(text)
 
 
+def _tool_healing_array_skip_re():
+    from core import tool_healing
+    return tool_healing._ARRAY_SKIP_RE
+
+
 def _tool_healing_all_pats():
     from core import tool_healing
     return tool_healing._TOOL_ALL_PATS
 
 
 def _drive(func, text: str):
-    """Returns a marker string when func raises; a refactor that starts or stops raising is a change."""
+    """A function that starts or stops raising is a change, so a raise returns a marker."""
     params = inspect.signature(func).parameters
     names = list(params)
     kwargs = {}
@@ -406,7 +403,7 @@ def _jsonable(value):
     if isinstance(value, dict):
         return {str(k): _jsonable(v) for k, v in value.items()}
     if inspect.isgenerator(value):
-        # A generator repr carries its address; the yielded values are the behaviour.
+        # A generator repr carries its address; pin the yielded values.
         try:
             return [_jsonable(item) for item in value]
         except Exception as exc:  # noqa: BLE001 - raising mid-iteration is pinned too
@@ -415,7 +412,6 @@ def _jsonable(value):
 
 
 def _guarded_functions(mod_name):
-    """Single-text-argument functions in a behaviour module, in a stable order."""
     module = importlib.import_module(mod_name)
     out = []
     for name in sorted(dir(module)):
@@ -434,7 +430,6 @@ def _guarded_functions(mod_name):
 
 
 def golden_outputs(corpus) -> dict:
-    """Stores one digest per function, plus one for the corpus, so a corpus edit reports as one change."""
     out = {"corpus": _digest([len(corpus), corpus])}
     for mod_name in BEHAVIOUR_MODULES:
         per_module = {}
@@ -450,21 +445,19 @@ def _digest(value) -> str:
 
 
 def first_divergence(corpus, mod_name, func_name):
-    """Outputs per corpus input, to localise a digest change; run on each side of the revision."""
     module = importlib.import_module(mod_name)
     func = getattr(module, func_name)
     return [{"input": text, "output": _drive(func, text)} for text in corpus]
 
 
 def _variants(result):
-    """Detect variants by the tag key, not by dict type: a parser may legitimately return {}."""
+    """Detect variants by the tag key: a parser may legitimately return {}."""
     if isinstance(result, dict) and set(result) == {_VARIANTS_KEY}:
         return sorted(result[_VARIANTS_KEY].items())
     return [("", result)]
 
 
 def idempotence_failures(corpus) -> list:
-    """A stripper that is not idempotent shows different text depending on how a stream is chunked."""
     failures = []
     for mod_name in BEHAVIOUR_MODULES:
         for name, func in _guarded_functions(mod_name):
@@ -506,7 +499,6 @@ _PATCH_TARGET_RE = re.compile(
 
 
 def patch_targets(tests_dir = None) -> dict:
-    """String patch targets found in the test suite, grouped by module."""
     tests_dir = tests_dir or (BACKEND_ROOT / "tests")
     targets = {}
     for path in sorted(tests_dir.rglob("test_*.py")):
@@ -518,7 +510,6 @@ def patch_targets(tests_dir = None) -> dict:
 
 
 def unresolvable_patch_targets(targets = None) -> list:
-    """Longest importable prefix of a dotted target is the module; the rest must resolve by getattr."""
     targets = targets if targets is not None else patch_targets()
     broken = []
     for dotted, users in sorted(targets.items()):
@@ -534,7 +525,7 @@ def unresolvable_patch_targets(targets = None) -> list:
             rest = parts[split:]
             break
         else:
-            # A ModuleNotFoundError naming a target prefix means gone; else a missing dependency.
+            # A missing target prefix means gone; other import errors mean a missing dependency.
             environment = not (
                 isinstance(last_error, ModuleNotFoundError)
                 and last_error.name in {".".join(parts[:i]) for i in range(1, len(parts))}
@@ -656,7 +647,6 @@ def _diff(
     *,
     additions_matter = True,
 ):
-    """additions_matter = False reports only changes and removals; adding a symbol is not a regression."""
     if old == new:
         return []
     problems = []
@@ -713,7 +703,6 @@ def snapshot():
 
 
 def _ast_problems() -> list:
-    """AST diff, strict for the modules this branch owns and additive-tolerant elsewhere."""
     recorded = _read("ast_inventory.json")
     live = ast_inventory()
     problems = []

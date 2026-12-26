@@ -10,6 +10,7 @@ import psutil
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from own_thread_clock import patch_own_clock
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -564,7 +565,7 @@ def test_windows_quit_never_escalates_to_force(monkeypatch):
     monkeypatch.setattr(desktop, "pids", lambda: [4242])
     monkeypatch.setattr(desktop, "_run", lambda command, timeout: commands.append(command))
     ticks = iter([0, 6, 11])
-    monkeypatch.setattr(desktop.time, "monotonic", lambda: next(ticks))
+    patch_own_clock(monkeypatch, desktop.time, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
     assert not desktop.quit_app(10)
     assert commands == [["taskkill", "/PID", "4242"]]

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Make tracked files outside a workflow's paths unreadable in its CI jobs, so a new unlisted read fails in its PR."""
+"""Makes files outside a workflow's paths unreadable in CI, so a new unlisted read fails in its PR."""
 
 import os
 import re
@@ -35,7 +35,7 @@ def _regex(pattern: str) -> re.Pattern:
 
 
 def triggers(path: str, patterns: list) -> bool:
-    """Whether a change to `path` starts the workflow: the last pattern that matches decides."""
+    """The last matching pattern decides."""
     hit = False
     for pattern in patterns:
         if _regex(pattern.lstrip("!")).match(path):

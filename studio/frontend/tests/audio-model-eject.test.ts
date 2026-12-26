@@ -11,7 +11,6 @@ const source = readAudioWorkspaceSource();
 const adapterSource = readSrc("features/chat/adapters/studio-model-dictation-adapter.ts");
 
 test("Audio exposes the shared picker eject action only while idle", () => {
-  // The selector keeps showing the last Transcribe model once it is unloaded; Eject there did nothing.
   assert.match(
     source,
     /onEject=\{\s*!connection &&\s*audioEjectAvailable\(\{\s*mode,\s*busy,\s*hasValue: Boolean\(selectorValue\),\s*showLastPageModel,\s*sttReady,\s*\}\)\s*\? handleEject\s*: undefined\s*\}/,
@@ -55,7 +54,6 @@ test("a Speak load asks the same question and forces from the answer", () => {
     source,
     /const stopDecision = keepsChat\s*\? \{[\s\S]*?\}\s*: await confirmStopRunningChatsIfNeeded\(\);/,
   );
-  // Only a load kept beside the chat model skips the question: its chats keep running.
   assert.match(
     source,
     /const keepsChat = useChatRuntimeStore\.getState\(\)\.keepModelsLoaded;/,
@@ -75,7 +73,7 @@ test("a Speak load asks the same question and forces from the answer", () => {
 });
 
 test("a Speak load stops local queues only once /load is going out", () => {
-  // loadModel can return without sending (invalid HF token), so cancelling before it loses work.
+  // loadModel can return without sending (invalid HF token), so cancelling first loses work.
   assert.match(
     source,
     /onRequestStart: \(\) => \{\s*pending\.requestStarted = true;[\s\S]{0,700}?cancelPreStreamRunReservations\(stopDecision\.preStreamRunTokens\);\s*requestLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\}\s*\},/,
@@ -121,7 +119,7 @@ test("the Generate-mode release only unloads a sidecar owned by the current sele
     source,
     /const handleEject[\s\S]*?if \(mode === "transcribe"\)/,
   );
-  // The selection is forgotten only after the unload lands, so a 500 leaves Eject usable.
+  // Forget the selection only after unload lands, so a 500 leaves Eject usable.
   assert.match(
     source,
     /const releaseTranscribeSelection = useCallback\([\s\S]*?await unloadSttModel\(sttEngineFor\(selected\), claim\);\s*forgetSttSelection\(\);\s*await refreshSttStatus\(\)/,
@@ -141,8 +139,7 @@ test("the Generate-mode release only unloads a sidecar owned by the current sele
 });
 
 test("an explicit Transcribe eject unloads what is resident, claimed or not", () => {
-  // A reload, Settings > Voice or dictation leave no page claim; the claim-gated release then
-  // skipped the unload while the page still toasted success.
+  // After a reload there is no page claim; eject must still unload.
   const eject = source.match(
     /const ejectTranscribeModel = useCallback\([\s\S]*?\n {2}\}, \[/,
   )?.[0];
@@ -156,7 +153,6 @@ test("an explicit Transcribe eject unloads what is resident, claimed or not", ()
     source,
     /if \(mode === "transcribe"\)[\s\S]*?const outcome = await ejectTranscribeModel\(\);\s*if \(outcome === "unloaded"\) \{\s*toast\.success\("Transcription model unloaded"/,
   );
-  // Only the Generate-mode transition keeps the ownership-gated release.
   assert.doesNotMatch(
     source,
     /const handleEject[\s\S]*?await releaseTranscribeSelection\(\)[\s\S]*?const activeModel = status\?\.active_model;/,
@@ -168,7 +164,6 @@ test("an explicit Transcribe eject unloads what is resident, claimed or not", ()
 });
 
 test("Transcribe re-reads STT status while a model shows as loaded", () => {
-  // The sidecar unloads after its idle keep-alive without telling the page.
   assert.match(
     source,
     /if \(!active \|\| mode !== "transcribe" \|\| busy !== null \|\| !sttLoadedModel\)\s*return;[\s\S]*?window\.setInterval\(refresh, STT_STATUS_POLL_MS\);[\s\S]*?return \(\) => \{\s*window\.clearInterval\(interval\);\s*window\.removeEventListener\("focus", refresh\);\s*document\.removeEventListener\("visibilitychange", refresh\);/,
@@ -177,7 +172,7 @@ test("Transcribe re-reads STT status while a model shows as loaded", () => {
 });
 
 test("leaving Transcribe releases the sidecar it loaded", () => {
-  // Anchored inside transitionMode: an unanchored [\s\S]* matched handleEject instead.
+  // An unanchored [\s\S]* would match handleEject instead.
   assert.match(
     source,
     /setMode\(nextMode\);[\s\S]*?if \(mode === "transcribe"\) \{[\s\S]*?const release = releaseTranscribeSelection\(\)\.then\(/,
@@ -204,9 +199,9 @@ test("selected and fallback clip actions remain named and downloadable", () => {
 });
 
 test("a dictation model this page did not load survives a mode switch", () => {
-  // match model identity because gguf can report the Transformers fallback engine
+  // GGUF can report the Transformers fallback engine, so match model identity.
   assert.match(source, /claim !== null &&\s*claim === sttLoadedModel;/);
-  // claim only after load succeeds because cancellation can leave the previous model resident
+  // Claim only after load succeeds: cancellation can leave the previous model resident.
   assert.doesNotMatch(
     source,
     /setBusy\("loading"\);\s*sttLoadedByThisPage\.current = sidecarKey;/,
@@ -231,7 +226,6 @@ test("the unload request carries the claimed model to the backend", () => {
 });
 
 test("the engine picked for a Transcribe model is remembered and reused", () => {
-  // Re-deriving it from the id drops the GGUF flag, so a suffix-less GGUF repo read as Transformers.
   assert.match(
     source,
     /const engine = sttEngineForRepoId\(id, meta\.isGguf\);\s*sttEngines\.current\.set\(id\.toLowerCase\(\), engine\);/,
@@ -247,7 +241,7 @@ test("the engine picked for a Transcribe model is remembered and reused", () => 
 });
 
 test("Transcribe reuses a resident model that a legacy key or other casing names", () => {
-  // An exact compare reloaded it on every run and took over dictation's model.
+  // An exact compare would reload it and take over dictation's model.
   assert.match(
     source,
     /const resident = await readSttResidency\(engine\)[\s\S]*?if \(\s*!resident \|\|\s*resident\.engine !== engine \|\|\s*!sttSameModel\(\s*repo,\s*resident\.model,\s*sttSidecarKeyFor,\s*engine,\s*sttRepoIdForSidecarKey,\s*\)\s*\) \{\s*if \(!\(await ensureSttLoaded\(repo, model, engine\)\)\) return null;/,
@@ -255,7 +249,6 @@ test("Transcribe reuses a resident model that a legacy key or other casing names
 });
 
 test("a status read never overwrites a pick made while it was in flight", () => {
-  // The poll widened the window in which a stale read reverted the selection and dropped the pick.
   assert.match(
     source,
     /if \(selectedSttRepoRef\.current !== selectedRepo\) return;[\s\S]{0,400}?selectedSttRepoRef\.current = reconciled;\s*setSelectedSttRepo\(reconciled\);/,
@@ -263,8 +256,7 @@ test("a status read never overwrites a pick made while it was in flight", () => 
 });
 
 test("the resident engine is adopted even when the repo id is unchanged", () => {
-  // Reconcile returns the same id when only the engine moved, so a guard on a changed id
-  // left a stale Transformers engine and the row never showed ready.
+  // Reconcile returns the same id when only the engine moved.
   assert.match(
     source,
     /if \(reconciled && residency\) \{\s*sttEngines\.current\.set\(reconciled\.toLowerCase\(\), residency\.engine\);\s*\}/,
@@ -279,7 +271,7 @@ test("a pick made while Transcribe reads residency is not overridden by the old 
 });
 
 test("leaving Audio during the residency read skips the transcription load", () => {
-  // The hidden page has no load to abort yet, so ensureSttLoaded would still post /stt/load.
+  // The hidden page has no load to abort yet, so ensureSttLoaded would still post.
   assert.match(
     source,
     /await readSttResidency\(engine\)[\s\S]{0,400}?\|\| !activeRef\.current\) return null;[\s\S]*?await ensureSttLoaded\(repo, model, engine\)/,

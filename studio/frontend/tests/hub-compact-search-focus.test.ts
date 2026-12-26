@@ -6,8 +6,7 @@ import test from "node:test";
 
 import { readSrcAsync } from "./helpers/kit.ts";
 
-// Below lg the toolbar lives in the catalog pane, so clearing an NPU search swaps the pane and
-// remounts the search field; focus has to follow it or the next keystrokes are lost.
+// Below lg, clearing NPU search remounts its field.
 test("clearing a compact NPU search keeps the search field focused", async () => {
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   const handler = page.slice(

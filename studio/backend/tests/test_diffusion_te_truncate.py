@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Generic text-encoder dead-tail truncation: the probe finds what encode_prompt reads, the rest never runs."""
-
 from __future__ import annotations
 
 import copy
@@ -50,8 +48,6 @@ def _ids(prompt: str, device = None):
 
 
 class _Pipe:
-    """Stands in for a diffusers pipeline: ``encode_prompt`` is the only contract the probe uses."""
-
     def __init__(self, encoder, read):
         self.text_encoder = encoder
         self._read = read
@@ -67,15 +63,11 @@ class _Pipe:
 
 
 READERS = {
-    # FLUX.2-klein: stack of three intermediate hidden states.
     "klein": (lambda o: torch.stack([o.hidden_states[k] for k in (2, 4, 6)], 1), True, 6, True),
-    # Z-Image: penultimate hidden state of a head-less model.
     "z-image": (lambda o: o.hidden_states[-2], False, LAYERS - 1, False),
-    # HunyuanVideo-1.5: hidden_states[-3].
     "hv15": (lambda o: o.hidden_states[-3], True, LAYERS - 2, True),
-    # Qwen-Image: the final hidden state, never the head.
     "qwen-image": (lambda o: o.hidden_states[-1], True, LAYERS, True),
-    # Every layer and the logits (a consumer this must refuse to trim).
+    # A logits consumer must be refused.
     "logits": (lambda o: o.logits, True, LAYERS, False),
 }
 
@@ -139,7 +131,7 @@ def test_probe_failure_restores_everything(monkeypatch):
     assert out["skipped"].startswith("probe: boom")
     assert list(pipe.text_encoder.model.layers) == originals and pipe.text_encoder.lm_head is head
     pipe.encode_prompt = real
-    # Restored layers must still record hidden states after the probe installed recorders.
+    # Restored layers must still record hidden states after the probe.
     for a, b in zip(_encode_all(ref), _encode_all(pipe)):
         assert torch.equal(a, b)
 
@@ -148,7 +140,7 @@ def test_uncallable_encode_prompt_declines(monkeypatch):
     monkeypatch.delenv(TRUNCATE_ENV, raising = False)
 
     class NeedsImage(_Pipe):
-        def encode_prompt(self, prompt, image):  # a required argument the probe cannot fill
+        def encode_prompt(self, prompt, image):
             return super().encode_prompt(prompt)
 
     pipe = NeedsImage(_qwen3(), READERS["klein"][0])

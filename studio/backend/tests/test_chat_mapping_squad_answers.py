@@ -53,7 +53,7 @@ def test_template_mapping_trains_the_squad_answer_not_the_dict():
 
 
 def test_race_question_keeps_labeled_options_in_the_user_turn():
-    from utils.datasets import check_dataset_format
+    from hub.utils import dataset_format
 
     for name in ("options", "choices"):
         rows = Dataset.from_list(
@@ -62,7 +62,7 @@ def test_race_question_keeps_labeled_options_in_the_user_turn():
                 for choices, label in [(["Dry", "Wet"], "B"), (["Wet", "Dry"], "A")]
             ]
         )
-        hint = check_dataset_format(rows)["suggested_mapping"]
+        hint = dataset_format.check_dataset_format(rows)["suggested_mapping"]
         for mapping in (None, hint, {**hint, "__system_prompt": "Read."}):
             data = format_dataset(rows, custom_format_mapping = mapping)["dataset"]
             for row, expected in zip(data, ("A. Dry\nB. Wet", "A. Wet\nB. Dry")):

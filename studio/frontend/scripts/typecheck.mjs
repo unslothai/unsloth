@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Type-checks the frontend with `bun check` when a Bun that has it is on PATH, else with the
-// pinned TypeScript compiler. Usage: node scripts/typecheck.mjs [--tests]
-// UNSLOTH_TYPECHECK=auto (default) | tsc | bun. Bun is used only when the TypeScript version its
-// `check` follows (process.versions.typescript) is the one the project pins, so both apply the
-// same rules. In auto mode a red Bun result is also re-checked with tsc.
-
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,7 +27,6 @@ function fail(message, code = 1) {
   process.exit(code);
 }
 
-// bun check runs the check script if present; an unreadable package.json counts as present.
 function hasCheckScript() {
   try {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -43,7 +36,6 @@ function hasCheckScript() {
   }
 }
 
-// Output of a short bun command, or null when bun is missing or the command fails.
 function bunOutput(args) {
   const probe = spawnSync("bun", args, {
     cwd: root,
@@ -61,8 +53,7 @@ function bunOutput(args) {
   return probe.stdout.replace(ansi, "").replace(/\r/g, "");
 }
 
-// Returns the Bun version string ("" if unknown) when `bun check` exists, else null.
-// Bun before 1.4.3 has no `check` command and would treat it as `bun run check`.
+// Bun < 1.4.3 has no `check` command and would treat it as `bun run check`.
 function probeBun() {
   const help = bunOutput(["--help"]);
   if (help === null || !/^ {2}check\s/m.test(help)) {
@@ -71,7 +62,7 @@ function probeBun() {
   return help.match(/\((\d+\.\d+\.\d+)[^)]*\)/)?.[1] ?? "";
 }
 
-// The TypeScript version `bun check` follows, "" if Bun does not say.
+// The TypeScript version `bun check` follows.
 function bunTypeScript() {
   return bunOutput(["-p", "process.versions.typescript"])?.trim() ?? "";
 }

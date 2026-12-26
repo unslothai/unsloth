@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type * as DraftFilesHook from "../src/features/chat/hooks/use-draft-files.ts";
 import * as store from "../src/features/chat/utils/draft-files.ts";
+import { saveDraftFiles } from "../src/features/chat/utils/composer-draft.ts";
 import { draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
 import { ACCOUNT_DATABASES, DRAFT_FILES_DATABASE } from "../src/lib/account-transition.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -39,13 +40,14 @@ test("Send waits for a slow restored file until it shows in the composer", async
   const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
-    "../utils/draft-files": { ...store, draftFiles: async () => [slow, stuck, refused], draftFilesRead: () => false, keepDraftFiles: async () => {} },
+    "../utils/draft-files": { ...store, draftFiles: async () => [slow, stuck, refused], draftFilesRead: () => false },
+    "../utils/composer-draft": { saveDraftFiles: async () => {} },
     "../utils/pasted-text": { draftPasteOf },
   });
   const gate: boolean[] = [];
   const render = () => {
     at = 0;
-    useDraftFiles("chat", "scope", String(attachments.length), (restoring) => gate.push(restoring));
+    useDraftFiles("chat", "scope", String(attachments.length), (restoring) => gate.push(restoring), () => {});
   };
   render();
   await new Promise(setImmediate);
@@ -61,3 +63,85 @@ test("Send waits for a slow restored file until it shows in the composer", async
   render();
   assert.equal(gate.at(-1), false, "removing the chip does not lock Send again");
 });
+
+test("files the composer refuses when two messages are put back stay in the draft", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  const [photo, dog, lease] = [file("cat.jpg"), file("dog.jpg"), file("lease.pdf")];
+  const attachments: { file: File }[] = [];
+  const composer = {
+    getState: () => ({ isEditing: true, attachments }),
+    addAttachment: async (added: File) => {
+      if (added !== lease) throw new Error("MCP settings");
+      attachments.push({ file: added });
+    },
+  };
+  const refs: { current: unknown }[] = [];
+  let at = 0;
+  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
+    "../utils/draft-files": store,
+    "../utils/composer-draft": { saveDraftFiles },
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  const render = (key: string | null) => {
+    at = 0;
+    return useDraftFiles(key, "scope", String(attachments.length), () => {}, () => {});
+  };
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const putBack = render("new chat");
+  await settled();
+  render("saved chat");
+  putBack([photo, lease]);
+  putBack([dog]);
+  await settled();
+  render("saved chat");
+  assert.deepEqual([await draftFiles("saved chat"), await draftFiles("new chat")], [[lease, photo, dog], []]);
+  attachments.pop();
+  render("saved chat");
+  assert.deepEqual(await draftFiles("saved chat"), [photo, dog], "removing the other file's chip removes only that one");
+});
+
+for (const key of ["gated chat", null]) {
+  test(`Send waits for files put back in ${key ? "a saved" : "a temporary"} chat, and a held one stops if a file is refused`, async () => {
+    (globalThis as { window?: unknown }).window = globalThis;
+    const [photo, dog] = [file("cat.jpg"), file("dog.jpg")];
+    const attachments: { file: File }[] = [];
+    let refuse = () => {};
+    const composer = {
+      getState: () => ({ isEditing: true, attachments }),
+      addAttachment: (added: File) =>
+        new Promise<void>((_resolve, reject) => {
+          if (added === dog) refuse = () => reject(new Error("MCP settings"));
+        }),
+    };
+    const refs: { current: unknown }[] = [];
+    let at = 0;
+    const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+      "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+      react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
+      "../utils/draft-files": store,
+      "../utils/composer-draft": { saveDraftFiles },
+      "../utils/pasted-text": { draftPasteOf },
+    });
+    const events: (boolean | "stop")[] = [];
+    const render = () => {
+      at = 0;
+      return useDraftFiles(key, "scope", String(attachments.length), (waiting) => events.push(waiting), () => events.push("stop"));
+    };
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const putBack = render();
+    await settled();
+    assert.equal(events.at(-1), false);
+    putBack([photo]);
+    putBack([dog]);
+    assert.equal(events.at(-1), true, "neither photo shows yet");
+    attachments.push({ file: photo });
+    render();
+    await settled();
+    assert.equal(events.at(-1), true, "one of them still does not");
+    refuse();
+    await settled();
+    assert.deepEqual(events.slice(-2), ["stop", false]);
+  });
+}

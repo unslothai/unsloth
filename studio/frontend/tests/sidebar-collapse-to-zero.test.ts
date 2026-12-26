@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-// The desktop sidebar collapses to zero, so it must not wear the icon rail's styling mid-way.
+// A sidebar collapsing to zero must not wear icon-rail styling mid-way.
 
 async function source(path: string): Promise<string> {
   return readFile(new URL(path, import.meta.url), "utf8");
@@ -43,7 +43,6 @@ test("no styling keys off the zero-width collapse value", async () => {
 });
 
 test("the icon rail styling still exists for the web build", async () => {
-  // The web sidebar really does collapse to the rail, so its rules must stay.
   const css = await source("../src/index.css");
   assert.match(css, /\[data-collapsible="icon"\] \[data-sidebar="sidebar"\]/);
   const sidebar = await source("../src/components/ui/sidebar.tsx");

@@ -143,7 +143,7 @@ def no_collector():
 
 
 def _live_graphs():
-    return sum(isinstance(o, av.filter.Graph) for o in gc.get_objects())
+    return sum(issubclass(type(o), av.filter.Graph) for o in gc.get_objects())
 
 
 @pytest.mark.parametrize("use", USES, ids = lambda use: use.__name__.strip("_"))

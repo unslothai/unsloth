@@ -1,24 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes optimizer base classes for Unsloth's bitsandbytes stand-in.
-
-Optimizer8bit / Optimizer1State / Optimizer2State follow bitsandbytes' own classes: the same constructor arguments,
-param-group config, GlobalOptimManager overrides, state layout and names (step, state1, state2,
-qmap1, qmap2, absmax1, absmax2), the same state_dict (8-bit tensors wrapped for FSDP), so an
-optimizer checkpoint moves between this and bitsandbytes both ways. Adam / AdamW, Lion and AdEMAMix run Unsloth's
-Triton kernels (bit-identical to bitsandbytes' CUDA kernels on NVIDIA) or torch on CPU tensors; 8-bit state is blockwise,
-about 1 to 3 bytes per
-parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bits=32 overrides)
-keep 32-bit state, as in bitsandbytes.
-
-Paged optimizers (is_paged=True) keep their state in ordinary device memory: paging is part of
-bitsandbytes' native library, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it. Optimizers without a
-counterpart here (SGD / RMSprop / Adagrad) use plain torch after a one-time notice;
-LAMB and LARS refuse."""
+"""bitsandbytes' optimizer base classes for the stand-in: same arguments, state layout and state_dict."""
 
 import os
 import struct
+import sys
 import weakref
 from collections import abc as container_abcs, defaultdict
 from copy import deepcopy
@@ -42,7 +29,6 @@ __all__ = [
     "Optimizer1State",
     "Optimizer2State",
     "Optimizer8bit",
-    "torch_optimizer_fallback",
 ]
 
 
@@ -109,10 +95,8 @@ class GlobalOptimManager:
         self.module_weight_config_triple.append((module, param_name, config))
 
 
-# UNSLOTH_BNB_SHIM_TRITON=0 steps with the torch path everywhere; read once, not inside traced code.
 _KERNELS = {"module": None, "ok": None, "wanted": True}
-# Triton releases the kernels are known to compile on (Triton 3.0 compile failures can end the
-# process instead of raising, so older releases take the torch path without trying).
+# Triton 3.0 compile failures can end the process instead of raising, so older releases are never tried.
 _MIN_TRITON = (3, 2)
 
 
@@ -124,9 +108,7 @@ def _triton_wanted():
 
 
 def _modes_active():
-    """A TorchDispatchMode / TorchFunctionMode (make_fx, fake tensors, profilers) is on: raw-pointer
-    Triton launches would bypass it, so the torch ops route steps instead. `with torch.device(...)`
-    (a DeviceContext function mode) does not count."""
+    """Raw-pointer Triton launches would bypass an active torch mode; a DeviceContext does not count."""
     for probe in (
         getattr(torch._C, "_len_torch_dispatch_stack", None),
         getattr(getattr(torch, "_ops", None), "_len_torch_dispatch_stack_pre_dispatch", None),
@@ -169,7 +151,6 @@ def _triton_version_ok():
 
 
 def _triton_kernels(device):
-    """unsloth/kernels/adam8bit_blockwise.py when it can run on `device`, else None."""
     if not _triton_wanted() or device.type != "cuda" or _KERNELS["ok"] is False:
         return None
     if not torch.compiler.is_compiling() and _modes_active():
@@ -180,9 +161,7 @@ def _triton_kernels(device):
         try:
             if not _triton_version_ok():
                 raise RuntimeError(f"needs Triton >= {_MIN_TRITON[0]}.{_MIN_TRITON[1]}")
-            from unsloth.kernels import adam8bit_blockwise
-
-            _KERNELS["module"] = adam8bit_blockwise
+            _KERNELS["module"] = F._Q.kernel_module("adam8bit_blockwise")
             _KERNELS["ok"] = True
         except Exception as error:
             _KERNELS["ok"] = False
@@ -201,8 +180,7 @@ def _lion_ademamix_kernels(device):
         if torch.compiler.is_compiling():
             return None
         try:
-            from unsloth.kernels import lion_ademamix_8bit
-            _KERNELS["lion_ademamix"] = lion_ademamix_8bit
+            _KERNELS["lion_ademamix"] = F._Q.kernel_module("lion_ademamix_8bit")
         except Exception as error:
             _KERNELS["ok"] = False
             print(
@@ -247,8 +225,7 @@ def _triton_failed(error):
 
 
 def _torch_moments_to_32bit(entry):
-    """A checkpoint from torch Adam / AdamW (what the stand-in ran before it kept 8-bit state, or
-    any torch run): its moments become this optimizer's 32-bit state, same update rule from there."""
+    """Turns the moments of a torch Adam / AdamW checkpoint into this optimizer's 32-bit state."""
     if not isinstance(entry, dict) or "state1" in entry:
         return
     m, v = entry.get("exp_avg"), entry.get("exp_avg_sq")
@@ -263,9 +240,7 @@ def _torch_moments_to_32bit(entry):
 
 
 def _flat_state(t, p):
-    """State shaped like p in memory order: bitsandbytes' kernels index state buffers flat, so a
-    non-contiguous buffer (zeros_like of a transposed weight in a bitsandbytes checkpoint) is read
-    in storage order, never permuted."""
+    """bitsandbytes' kernels index state flat, so a non-contiguous buffer is read in storage order, never permuted."""
     if t.is_contiguous():
         return t
     n = t.numel()
@@ -283,11 +258,7 @@ def _multi_tensor_wanted():
 _PLANS = "_unsloth_multi_tensor_plans"
 _STEPS = "_unsloth_multi_tensor_steps"
 
-# Deferred gradient clipping. transformers' Trainer clips (clip_grad_norm_: total norm, then every gradient
-# multiplied in place by min(max_norm / (norm + 1e-6), 1)) right before optimizer.step(). When that step is this
-# multi-tensor launch and nothing reads the gradients in between, the multiply is folded into the launch: the kernel
-# reads the coefficient from the device and rounds g * coef to the gradient dtype as the in place multiply stores it,
-# so weights and state match bit for bit, minus one pass over every gradient. UNSLOTH_DEFER_GRAD_CLIP=0 turns it off.
+# Deferred gradient clipping: the launch rounds g * coef to the gradient dtype, as the in place multiply does.
 _PENDING_CLIP = "_unsloth_pending_clip"
 CLIP_DEFERRED = [0]  # clip_grad_norm_ multiplies deferred to a step
 CLIP_FOLDED = [0]  # deferred multiplies a launch folded in
@@ -313,14 +284,11 @@ class _PendingClip:
     def __init__(self, scale, records):
         self.scale = scale
         self.applied = False  # the multiply ran on the gradients (their versions moved)
-        # [(param, weakref(grad), grad._version)] at clip time: a step GradScaler skipped must not keep the old
-        # gradients alive through the next backward
+        # weakref: a step GradScaler skipped must not keep the old gradients alive through the next backward
         self.records = [(p, weakref.ref(g), v) for p, g, v in records]
 
     def take(self, optimizer):
-        """The scale to fold into this step, or None. Gradients replaced or changed in place since the clip (zero_grad
-        after a step GradScaler skipped, with or without set_to_none) drop it, as their multiplied values were dropped;
-        the same unchanged gradients but a different set with gradients get the multiply now and step as before."""
+        """The scale to fold into this step, or None; gradients replaced or changed since the clip drop it."""
         if any(
             p.grad is None or p.grad is not g() or p.grad._version != v for p, g, v in self.records
         ):
@@ -344,8 +312,7 @@ class _PendingClip:
 
 
 def _unwrapped(fn):
-    """fn is the routed step itself (this module's, or own_8bit's by its own code: a functools.wraps decorator copies
-    attributes, not code), reached through torch's own step wrappers only (hooks / profiling, LR scheduler counter)."""
+    """Whether fn is the routed step, by code: a functools.wraps decorator copies attributes, not code."""
     torch_dir = os.path.dirname(torch.__file__) + os.sep
     seen = 0
     while fn is not None and seen < 8:
@@ -362,8 +329,7 @@ def _unwrapped(fn):
 
 
 def _lr_counter_or_none(own, step):
-    """No instance-level step, or only torch's LR scheduler step counter around the class's own `step` (transformers
-    5.x builds the scheduler on accelerate's wrapper, so the counter sits there): it calls `step` unchanged."""
+    """No instance-level step, or only torch's LR scheduler step counter around the class's own `step`."""
     if own is None:
         return True
     code = getattr(own, "__code__", None)
@@ -387,8 +353,7 @@ def _codes(fn):
     return codes
 
 
-# transformers' Trainer: the methods that run the clip and then optimizer.step() (one per version), the clip helpers
-# between them and accelerate; any of them overridden may clip again or touch the gradients in between
+# Trainer methods that clip and then step, and their clip helpers; an override may touch the gradients.
 _STEP_SITES = ("_inner_training_loop", "_run_epoch")
 _CLIP_HELPERS = ("_clip_grad_norm", "_get_grad_norm")
 
@@ -400,16 +365,12 @@ def _trainer_codes(base, names):
     return codes
 
 
-# accelerator.clip_grad_norm_ wrappers that forward to accelerate's clip (fp16 unscale, a narrowed parameter
-# list, bookkeeping): Unsloth's and unsloth_zoo's fast_grad_params
+# accelerator.clip_grad_norm_ wrappers (Unsloth's, unsloth_zoo's) that forward to accelerate's clip
 _CLIP_WRAPPER_NAMES = ("clip_grad_norm_", "_clip_grad_norm")
 
 
 def _trainer_in_stack(frame):
-    """transformers' Trainer whose stock training step (its loop or epoch method, Unsloth's rewrite installed on
-    Trainer included) made this clip through its stock clip helpers, accelerate, torch and the forwarding accelerator
-    clip wrappers only, with none of those methods overridden; None for any other caller (a clip in a custom
-    training_step or override, a callback, user code), which is never deferred."""
+    """The Trainer whose stock training step made this clip, with no method overridden; None for any other caller."""
     import sys
 
     base = getattr(sys.modules.get("transformers"), "Trainer", None)
@@ -454,8 +415,7 @@ def _step_observer(hook):
 
 
 def _defer_target(trainer, params, total_norm):
-    """The optimizer the next optimizer.step() of `trainer` runs, when it is this multi-tensor launch and nothing
-    between the clip and its step reads or changes the gradients; else None."""
+    """The optimizer and gradient records if nothing between clip and step reads the gradients; else None."""
     import sys
 
     transformers = sys.modules.get("transformers")
@@ -471,8 +431,7 @@ def _defer_target(trainer, params, total_norm):
         return None
     if getattr(accelerator, "_optimizers", None) is not None and len(accelerator._optimizers) != 1:
         return None
-    # on_pre_optimizer_step runs between the clip and the step, on_optimizer_step after the step but before
-    # zero_grad: either may read the gradients, which keep their unscaled values when the multiply is folded in
+    # Either callback may read the gradients, which keep their unscaled values when the multiply is folded in
     for cb in getattr(trainer.callback_handler, "callbacks", ()):
         for event in ("on_pre_optimizer_step", "on_optimizer_step"):
             # the bound method transformers calls, instance overrides included
@@ -484,8 +443,7 @@ def _defer_target(trainer, params, total_norm):
         inner = getattr(optimizer, "optimizer", None)
         if inner is None or not isinstance(inner, torch.optim.Optimizer):
             break
-        # only accelerate's forwarding wrapper, unhooked and with its own step; any other wrapper's step or hooks
-        # may read or change the gradients before the routed step
+        # any wrapper except accelerate's unhooked one may read or change the gradients before the routed step
         if (
             wrapper_type is None
             or type(optimizer) is not wrapper_type
@@ -496,9 +454,7 @@ def _defer_target(trainer, params, total_norm):
         optimizer = inner
     if not isinstance(optimizer, torch.optim.Optimizer) or not optimizer.__dict__.get(_STEPS):
         return None
-    # the step must be the routed one (its own pre-step hooks may read the gradients)
-    # instance-level steps allowed: torch's LR scheduler counter and the optimizer's own bound step (accelerate's
-    # GradScaler path stores it back after each step); anything else may read the gradients first
+    # accelerate's GradScaler path stores the optimizer's own bound step back on the instance after each step
     own = vars(optimizer).get("step")
     if own is not None and not (
         # by code, from the outermost layer: a functools.wraps decorator around the counter copies its flag
@@ -543,8 +499,7 @@ def _defer_target(trainer, params, total_norm):
             or not g.is_contiguous()
         ):
             return None
-        # a 0-dim gradient times a 0-dim coefficient of another dtype multiplies in the promoted dtype, not the
-        # gradient's (the kernel's order): such a step runs as torch's
+        # 0-dim gradient times 0-dim coefficient of another dtype multiplies in the promoted dtype, unlike the kernel
         if g.dim() == 0 and g.dtype != total_norm.dtype:
             return None
         records.append((p, g, g._version))
@@ -579,8 +534,7 @@ def _deferring_clip(original):
         if target is None:
             return original(parameters, max_norm, total_norm, foreach)
         optimizer, records = target
-        # a clip with no step since: replaced gradients drop it; the same ones get its multiply now, but total_norm
-        # was measured before it, so this clip runs as torch's
+        # If the pending clip was multiplied in now, total_norm was measured before it, so this clip runs as torch's
         if flush_pending_clip(optimizer):
             return original(parameters, max_norm, total_norm, foreach)
         with torch.no_grad():
@@ -596,9 +550,7 @@ def _deferring_clip(original):
 
 
 def _install_clip_deferral():
-    """Route torch.nn.utils' clip_grads_with_norm_ (accelerate) and _clip_grads_with_norm_ (clip_grad_norm_) through
-    _deferring_clip. Once, after the first multi-tensor launch; skipped when torch's multiply is not the one the
-    kernel reproduces."""
+    """Patches torch's clip functions once; skipped when torch's multiply is not the one the kernel reproduces."""
     global _CLIP_PATCHED
     if not _defer_clip_wanted():
         return  # retried at a later launch, once enabled
@@ -636,15 +588,13 @@ def _multi_tensor_step(
     base2 = None,
     base8 = None,
 ):
-    """_multi_tensor_launch, folding in a clip_grad_norm_ scale deferred to this step (see _defer_clip). Whatever does
-    not take the launch gets its gradients scaled first, exactly as clip_grad_norm_ would have."""
+    """_multi_tensor_launch with any deferred clip scale; if it declines, the gradients are scaled first."""
     pending = optimizer.__dict__.pop(_PENDING_CLIP, None)
     clip = None if pending is None else pending.take(optimizer)
     if clip is None:
         done = _multi_tensor_launch(optimizer, base2, base8)
     else:
-        # False: nothing launched (the gradients get the multiply, then the per tensor route); True: every
-        # gradient was read scaled (a failed later launch scales the rest in _finish_rest)
+        # False: nothing launched; True: every gradient was read scaled (_finish_rest scales after a failed launch)
         done = _multi_tensor_launch(optimizer, base2, base8, clip)
         if done:
             CLIP_FOLDED[0] += 1
@@ -656,8 +606,7 @@ def _multi_tensor_step(
 
 
 def flush_pending_clip(optimizer):
-    """Scale the gradients now by a clip_grad_norm_ scale deferred to `optimizer`'s step (a step route that does not
-    fold it in calls this first)."""
+    """A step route that does not fold in the deferred clip_grad_norm_ scale must call this first."""
     pending = optimizer.__dict__.pop(_PENDING_CLIP, None)
     if pending is None:
         return False
@@ -673,17 +622,10 @@ def _multi_tensor_launch(
     base8 = None,
     clip = None,
 ):
-    """Every weight of the step in one launch per (weight dtype, state kind): bitsandbytes' update,
-    bit for bit, without a launch per tensor. Returns False (nothing changed) when the optimizer or a
-    weight is not one it covers; then each weight takes update_step as before. Covered: plain
-    contiguous CUDA weights and gradients of one device, float32 / float16 / bfloat16, Python int
-    steps (not capturable), at most 4 param groups, no instance-level or subclass override of
-    update_step (bf16 stochastic rounding's excepted) / init_state / get_config. base2 / base8:
-    own_8bit passes real bitsandbytes' classes."""
+    """One launch per (weight dtype, state kind, floor), bit for bit bitsandbytes' update; False: nothing changed."""
     if not _multi_tensor_wanted() or getattr(optimizer, "capturable", False):
         return False
-    # Under CUDA graph capture the gradient-pointer refresh (a host copy) cannot be recorded; a
-    # captured non-capturable step takes the per-tensor route as it did before.
+    # Under CUDA graph capture the gradient-pointer refresh (a host copy) cannot be recorded.
     if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
         return False
     base2 = Optimizer2State if base2 is None else base2
@@ -784,20 +726,17 @@ def _multi_tensor_launch(
                 paged.append(v)
                 if id(p) in fresh:
                     fresh_bytes += v.numel() * v.element_size()
-        # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
-        # rounding the weight as the per-tensor V_FLOOR kernel does
+        # 8-bit embedding state launches apart with a floored second moment, as the per-tensor V_FLOOR kernel does
         floor = eight and floored is not None and floored(p)
         parts.setdefault((p.dtype, eight, floor), []).append((gindex, p, st))
-    # Before any plan is built: a declined step runs bitsandbytes' own, which advances the step counts the plans
-    # check, so a plan built here would be rebuilt on every declined step.
+    # Before any plan is built: a declined step advances the step counts, so its plans would be rebuilt each step.
     if paged and not _paged_fits(optimizer, paged, fresh_bytes, device):
         return False
     plans = optimizer.__dict__.setdefault(_PLANS, {})
     if any(
         plan.members_ids != _active_ids(parts.get(key, ())) for key, plan in plans.items()
     ) or set(parts) - set(plans):
-        # (Re)building: one launch updates its weights concurrently, so no weight may appear twice
-        # or share memory with another (the per-tensor route steps them one after another).
+        # One launch updates its weights concurrently, so no weight may appear twice or share memory with another.
         if _overlapping([p for _, _, _, p in active]):
             return False
     order = sorted(scalars)
@@ -832,7 +771,7 @@ def _multi_tensor_launch(
         _prefetch(paged)
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
-    # Before the first launch: a later failed launch still returns True via _finish_rest, which needs the fence too.
+    # Before the first launch: a failed later launch returns True via _finish_rest, which needs the fence too.
     optimizer.__dict__[_LAUNCH_DEVICE] = device
     for plan, members in launches:
         try:
@@ -864,14 +803,13 @@ def _multi_tensor_launch(
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
-# The device the last routed multi-tensor step launched on (its weights with gradients), for the caller's fence.
+# The device the last routed multi-tensor step launched on, for the caller's fence.
 _LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
 
 
 def _init_fresh(optimizer, active, device):
-    """init_state on `device`: bitsandbytes zero-fills it on the current device; the fit gate credits it to `device`."""
-    # Once per weight: a weight listed twice in a group (torch only warns) would otherwise allocate two pairs of paged
-    # moments, and bitsandbytes' page manager keeps the first pair after the second replaces it in the state.
+    """bitsandbytes zero-fills state on the current device, so make `device` current."""
+    # A weight listed twice in a group would otherwise allocate two pairs of paged moments and leak the first.
     fresh, seen = [], set()
     for gindex, pindex, group, p in active:
         if len(optimizer.state[p]) == 0 and id(p) not in seen:
@@ -885,7 +823,7 @@ def _init_fresh(optimizer, active, device):
 
 
 def _paged_on(t, device):
-    """Installed bitsandbytes' paged state: managed memory on a CPU-typed tensor, page_deviceid names the device."""
+    """bitsandbytes' paged state is managed memory on a CPU-typed tensor; page_deviceid names the device."""
     return (
         getattr(t, "is_paged", False)
         and t.device.type == "cpu"
@@ -899,7 +837,7 @@ _CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS = 89
 
 
 def _query_concurrent_managed(index):
-    """CONCURRENT_MANAGED_ACCESS of torch's device index (CUDA_VISIBLE_DEVICES applies); None if unavailable."""
+    """`index` is torch's device index (CUDA_VISIBLE_DEVICES applies); None if the query is unavailable."""
     import ctypes
     import sys
 
@@ -929,7 +867,7 @@ def _wsl_or_windows():
 
 
 def _concurrent_managed_access(device):
-    """concurrentManagedAccess: 0 on Windows and WSL2 (no host access to managed memory mid-kernel, no prefetch)."""
+    """False on Windows and WSL2: no host access to managed memory while a kernel runs, and no prefetch."""
     index = torch.cuda.current_device() if device.index is None else device.index
     known = _CONCURRENT_MANAGED.get(index)
     if known is None:
@@ -941,7 +879,7 @@ def _concurrent_managed_access(device):
 
 
 def _paged_declined(optimizer, base2, device):
-    """True when bitsandbytes' paged optimizer keeps its own step: no concurrent managed access on this device."""
+    """True when bitsandbytes' paged optimizer must keep its own step."""
     return (
         getattr(optimizer, "is_paged", False)
         and base2 is not Optimizer2State
@@ -953,19 +891,12 @@ def _paged_margin(total):
     return max(1 << 30, total // 10)
 
 
-# (paged state tensor ids, free memory once all of it is on the card, torch's reserved memory) after a step that
-# fits; None when unknown.
+# After a step that fits: (paged tensor ids, free memory with all on the card, torch reserved memory) or None.
 _PAGED_RESIDENT = "_unsloth_paged_resident"
 
 
 def _paged_fits(optimizer, paged, fresh_bytes, device):
-    """One launch touches every paged buffer at once: only while free memory holds the part of it not on the card
-    plus a margin (max(1 GiB, 10% of the card)). Otherwise pages would thrash (2.6-3.3x slower steps on a T4 at 50%
-    spill). Known on the card: state bitsandbytes just created (it zero-fills it with a kernel on the device), and
-    state a step that fitted left there. Since that step, free + torch's reserved + this state's resident pages +
-    everything else on the card is constant, so a change of free + reserved is pages leaving (or, unseen, another
-    allocation coming or going): either direction counts as off the card. Device-wide usage is never credited by
-    itself: it cannot be told apart from another process's allocation."""
+    """One launch touches every paged buffer at once, so pages thrash unless the missing part plus a margin fits."""
     need = sum(t.numel() * t.element_size() for t in paged)
     try:
         free, total = torch.cuda.mem_get_info(device)
@@ -975,7 +906,7 @@ def _paged_fits(optimizer, paged, fresh_bytes, device):
         return False
     margin = _paged_margin(total)
     if need + margin > total:
-        # never all on the card with the margin free; creating it may have evicted its own first buffers
+        # Creating state this large may have evicted its own first buffers.
         optimizer.__dict__[_PAGED_RESIDENT] = None
         return False
     key = tuple(map(id, paged))
@@ -987,7 +918,6 @@ def _paged_fits(optimizer, paged, fresh_bytes, device):
         credited = min(need, fresh_bytes)
         missing = need - credited
     fits = free >= missing + margin
-    # Either step (this launch or bitsandbytes' per weight) leaves all of it on the card when the missing part fits.
     # Creation credit holds only with the margin still free: a card it filled may have evicted earlier buffers.
     fits_now = free >= missing and (fits or not credited)
     optimizer.__dict__[_PAGED_RESIDENT] = (key, free - missing, reserved) if fits_now else None
@@ -1016,9 +946,7 @@ def _v_floor_check():
 
 
 def _stochastic_seeds(optimizer):
-    """bfloat16 stochastic rounding (unsloth/optimizers/bf16_stochastic_rounding.py) wraps this optimizer's
-    update_step and leaves `seed_for(p, step) -> int | None`: the multi-tensor launch then rounds those weights
-    itself, with the wrapper's own seeds and draws. None when update_step is overridden by anything else."""
+    """bf16_stochastic_rounding.py's seed_for(p, step); None when anything else overrides update_step."""
     own = vars(optimizer).get("update_step")
     seed_for = vars(optimizer).get("_unsloth_sr_seed_for")
     if own is None or not getattr(own, "_unsloth_sr_bnb", False) or not callable(seed_for):
@@ -1045,7 +973,7 @@ def _steps_together(optimizer, step):
     ):
         return False
     if not vars(optimizer)[_TOGETHER]:
-        # Weights that share memory, 32-bit state included, step in order; a strided one is copied by its update_step.
+        # Weights that share memory must step in order; a strided one is copied by its update_step.
         active = [
             p for group in optimizer.param_groups for p in group["params"] if p.grad is not None
         ]
@@ -1056,7 +984,7 @@ def _steps_together(optimizer, step):
 
 
 def _step_together(optimizer, members):
-    """The 8-bit Adam steps update_step left for the end of step(), without Triton: same bits as one by one."""
+    """Runs the 8-bit Adam steps update_step deferred to the end of step(): same bits as one by one."""
     if not members:
         return
     # A loaded checkpoint holds one copy of the codes per weight.
@@ -1087,7 +1015,6 @@ def _step_together(optimizer, members):
 
 
 def _overlapping(params):
-    """Any weight listed twice, or two weights whose memory overlaps."""
     if len({id(p) for p in params}) != len(params):
         return True
     spans = sorted(
@@ -1136,8 +1063,7 @@ def _finish_rest(
     failed,
     clip = None,
 ):
-    """A later launch failed after earlier ones stepped their weights: step the rest per tensor (their gradients
-    scaled first by a deferred clip scale the earlier launches folded in)."""
+    """After a failed launch, step the remaining weights per tensor, their gradients first scaled by `clip` if given."""
     done = set()
     for plan, members in launches:
         if plan is failed:
@@ -1162,7 +1088,7 @@ def _finish_rest(
 
 class Optimizer8bit(torch.optim.Optimizer):
     _FSDP_WRAPPED_QUANT_STATE_KEY = "__bnb_optimizer_quant_state__"
-    # percentile_clipping from args (set by Optimizer1State / Optimizer2State; read per weight in get_config)
+    # Set from args by Optimizer1State / Optimizer2State; read per weight in get_config.
     _percentile_clipping = 100
     # is_paged is cosmetic here: state_offload and parallel_auto read this to still offload the state.
     _unsloth_state_not_paged = True
@@ -1177,7 +1103,7 @@ class Optimizer8bit(torch.optim.Optimizer):
         super().__init__(params, defaults)
         self.initialized = False
         self.name2qmap = {}
-        # Paged state lives in ordinary device memory here (bitsandbytes pages via its native library).
+        # Paged state lives in ordinary device memory here.
         self.is_paged = is_paged
         self.page_mng = None
         self.mng = GlobalOptimManager.get_instance()
@@ -1203,8 +1129,7 @@ class Optimizer8bit(torch.optim.Optimizer):
         self.name2qmap["udynamic"] = F.create_dynamic_map(signed = False)
 
     def state_dict(self):
-        """bitsandbytes' layout: the 8-bit tensors of each parameter wrapped in one nested dict
-        (hidden from FSDP's gather), the step a Python int."""
+        """bitsandbytes' layout: 8-bit tensors nested in one dict per parameter (hidden from FSDP's gather), int step."""
         state_dict = super().state_dict()
         state_dict["state"] = {
             k: {kk: vv for kk, vv in v.items()} if isinstance(v, dict) else v
@@ -1349,8 +1274,7 @@ class Optimizer8bit(torch.optim.Optimizer):
                         self.mng.index2config[(gindex, pindex)] = self.mng.pid2config[id(p)]
                         found = True
 
-    # Eager, like bitsandbytes' ctypes step: a compiled caller graph-breaks here once instead of
-    # recompiling on every Python int step count. Traced code reaches the kernels as opaque ops.
+    # Eager: a compiled caller graph-breaks here once instead of recompiling on every Python int step count.
     @torch._disable_dynamo
     @torch.no_grad()
     def step(self, closure = None):
@@ -1365,7 +1289,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.to_gpu()
             self.initialized = True
         self._unsloth_preflight_overrides()
-        if _multi_tensor_step(self):
+        if self._step_all():
             return loss
         self.__dict__[_TOGETHER] = []
         try:
@@ -1381,8 +1305,11 @@ class Optimizer8bit(torch.optim.Optimizer):
         finally:
             # also after an error: the weights before it have their step counted
             _step_together(self, self.__dict__.pop(_TOGETHER))
-        # No per-parameter device sync: the kernels run on the current stream (nothing is paged).
         return loss
+
+    def _step_all(self):
+        """One launch for all weights; False: nothing changed, each weight takes update_step."""
+        return _multi_tensor_step(self)
 
     def get_config(self, gindex, pindex, group):
         config = {}
@@ -1404,8 +1331,7 @@ class Optimizer8bit(torch.optim.Optimizer):
         if id(p) in self.mng.pid2config:
             config.update(self.mng.pid2config[id(p)])
         if config["optim_bits"] == 32 and self.args.optim_bits == 8:
-            # The Trainer's 32-bit embedding override: 8-bit state where Unsloth's kernel steps it. Only once
-            # Unsloth's GPU init loaded own_8bit: importing the unsloth package here fails on a CPU-only host.
+            # Only once own_8bit is loaded: importing the unsloth package here fails on a CPU-only host.
             import sys
             own = sys.modules.get("unsloth.optimizers.own_8bit")
             if own is not None:
@@ -1423,8 +1349,7 @@ class Optimizer8bit(torch.optim.Optimizer):
         p,
         dtype = torch.float32,
     ):
-        # Paged or not: ordinary memory on the parameter's device, contiguous whatever p's strides
-        # (the kernels index state flat, as bitsandbytes' do).
+        # Contiguous whatever p's strides: the kernels index state flat, as bitsandbytes' do.
         return torch.zeros(p.shape, dtype = dtype, device = p.device)
 
     def prefetch_state(self, p):
@@ -1447,6 +1372,8 @@ def _check_legacy(name, kwargs):
 
 
 class Optimizer2State(Optimizer8bit):
+    _NAMES = ("adam", "ademamix")  # lamb.py adds its own
+
     def __init__(
         self,
         optimizer_name,
@@ -1467,14 +1394,13 @@ class Optimizer2State(Optimizer8bit):
         capturable = False,
         **legacy,
     ):
-        """bitsandbytes' Optimizer2State. capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs.
-        Adam also takes max_unorm and the older bitsandbytes' percentile_clipping (see _clipping_scales)."""
+        """capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs."""
         percentile_clipping = legacy.pop("percentile_clipping", 100)
         _check_legacy(type(self).__name__, legacy)
-        if optimizer_name not in ("adam", "ademamix"):
+        if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Adam / AdamW / AdEMAMix only, not "
-                f"`{optimizer_name}`. Install bitsandbytes for it."
+                f"`{optimizer_name}`. {F.USE_PACKAGE}"
             )
         if capturable and optimizer_name != "adam":
             raise ValueError("Unsloth: capturable=True is supported for Adam / AdamW only")
@@ -1526,8 +1452,7 @@ class Optimizer2State(Optimizer8bit):
         self.capturable = bool(capturable)
 
     def _device_lr(self, gindex, lr, device):
-        # capturable: the kernel reads the rate from device memory. A float fills a per-group
-        # buffer (inside a captured graph that value is fixed; pass a tensor lr to schedule it).
+        # In a captured graph a float lr is fixed at its captured value; pass a tensor lr to schedule it.
         if torch.is_tensor(lr):
             return lr if lr.device == device else lr.to(device)
         bufs = self.__dict__.setdefault("_unsloth_lr_buffers", {})
@@ -1720,14 +1645,13 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
                 )  # fmt: skip
             return
         except Exception as error:
-            # Torch ops for an unsupported dtype / layout or a kernel failure; other errors re-raise.
             if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
                 raise
     if eight:
         ademamix_8bit_blockwise_torch(
             p, grad, state["state1"], state["state2"], state["qmap1"], state["qmap2"],
             state["absmax1"], state["absmax2"], step, lr, beta1, beta2, beta3, alpha, eps,
-            weight_decay,
+            weight_decay, v_floor = _v_floor_of(p),
         )  # fmt: skip
     else:
         ademamix_32bit_torch(
@@ -1737,6 +1661,8 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
 
 
 class Optimizer1State(Optimizer8bit):
+    _NAMES = ("lion",)  # sgd.py, rmsprop.py, adagrad.py and lars.py add theirs
+
     def __init__(
         self,
         optimizer_name,
@@ -1754,10 +1680,10 @@ class Optimizer1State(Optimizer8bit):
         **legacy,
     ):
         _check_legacy(type(self).__name__, legacy)
-        if optimizer_name != "lion":
+        if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Lion as its one-state optimizer, not "
-                f"`{optimizer_name}`. Install bitsandbytes for it."
+                f"`{optimizer_name}`. {F.USE_PACKAGE}"
             )
         if not 0.0 <= lr:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -1811,6 +1737,8 @@ class Optimizer1State(Optimizer8bit):
                 self.fill_qmap()
             self.name2qmap["dynamic"] = self.name2qmap["dynamic"].to(p.device)
             state["state1"] = self.get_state_buffer(p, dtype = torch.uint8)
+            if _v_floor_of(p):
+                state["state1"].fill_(127)  # own_8bit._lion_init_state
             state["qmap1"] = self.name2qmap["dynamic"]
             n = p.numel()
             blocks = (n // 256) + bool(n % 256)
@@ -1863,7 +1791,6 @@ def _unsupported(
     name = None,
     capturable = None,
 ):
-    """skip_zeros always; max_unorm / percentile_clipping except on non-capturable Adam."""
     if config.get("skip_zeros", False):
         return True
     clipping = config.get("percentile_clipping", 100)
@@ -1873,7 +1800,8 @@ def _unsupported(
         if optimizer is not None:
             name = getattr(optimizer, "optimizer_name", None)
             capturable = getattr(optimizer, "capturable", False)
-        return name != "adam" or bool(capturable)
+        trust = clipping == 100 and name in ("lamb", "lars")
+        return not (name == "adam" or trust) or bool(capturable)
     return False
 
 
@@ -1889,7 +1817,7 @@ def _refuse_unsupported(
         and not config.get("skip_zeros", False)
         and not config.get("max_unorm", 0.0) > 0.0
     ):
-        return  # per weight, per step: the plain case first
+        return
     if type(clipping) is not int or not 0 <= clipping <= 100:
         raise ValueError(
             f"Unsloth: percentile_clipping must be an int in [0, 100], got {clipping!r}"
@@ -1897,8 +1825,8 @@ def _refuse_unsupported(
     if _unsupported(config, optimizer, name, capturable):
         raise ValueError(
             "Unsloth: skip_zeros needs the bitsandbytes package; the stand-in supports "
-            "skip_zeros=False, and max_unorm / percentile_clipping only for Adam / AdamW without "
-            "capturable=True (also as a per-parameter override)."
+            "skip_zeros=False, percentile_clipping only for Adam / AdamW without capturable=True, and "
+            f"max_unorm for those, LAMB and LARS (also as a per-parameter override). {F.USE_PACKAGE}"
         )
 
 
@@ -1907,7 +1835,7 @@ _GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
 
 
 def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
-    """(gnorm_scale, update_scale) on device, None when off. A fresh history is filled with this grad, not zeros."""
+    """(gnorm_scale, update_scale) on device, None when off; a fresh history is filled with this grad's norm."""
     gnorm_scale = None
     percentile = config.get("percentile_clipping", 100)
     if percentile < 100:
@@ -1936,7 +1864,7 @@ def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
     if unorm_vec is None:
         unorm_vec = state["unorm_vec"] = torch.zeros((1,), dtype = torch.float32, device = p.device)
     param_norm = torch.linalg.vector_norm(p, dtype = torch.float32)
-    # float32 scalars, as the CUDA kernel's (a float64 beta2 moves the norm by ~1e-5)
+    # float32 scalars, as in the CUDA kernel: a float64 beta2 changes the norm.
     beta1, beta2, eps = (_f32(x) for x in (beta1, beta2, eps))
     s1 = grad.float() if grad.dtype != torch.float32 else grad.clone()
     if gnorm_scale is not None:
@@ -2000,95 +1928,4 @@ def _clipped_adam_step(p, grad, state, config, step, lr, eight, kernels):
         update_scale = update_scale,
         round_g = gnorm_scale is not None,
         decay_before = decay_before,
-    )
-
-
-_NOTICED = set()
-# bitsandbytes-only constructor arguments, dropped for the torch optimizer.
-_BNB_ONLY = (
-    "optim_bits",
-    "args",
-    "min_8bit_size",
-    "percentile_clipping",
-    "block_wise",
-    "is_paged",
-    "max_unorm",
-    "skip_zeros",
-)
-# Keys only bitsandbytes optimizer state has: such a checkpoint cannot resume a torch optimizer.
-_BNB_STATE_KEYS = ("state1", "state2", "qmap1", "qmap2", "absmax1", "absmax2")
-
-
-def _materialize(params):
-    """List of parameters or of param-group dicts, every generator consumed exactly once."""
-    out = []
-    for item in params:
-        if isinstance(item, dict):
-            group = dict(item)
-            group_params = group.get("params", ())
-            if isinstance(group_params, torch.Tensor):
-                group_params = [group_params]
-            group["params"] = list(group_params)
-            out.append(group)
-        else:
-            out.append(item)
-    return out
-
-
-def _parameters(params):
-    for item in params:
-        if isinstance(item, dict):
-            yield from item["params"]
-        else:
-            yield item
-
-
-def _refuse_bnb_state(optimizer, state_dict):
-    for state in (state_dict.get("state") or {}).values():
-        if isinstance(state, dict) and any(key in state for key in _BNB_STATE_KEYS):
-            raise RuntimeError(
-                "Unsloth: this optimizer checkpoint holds bitsandbytes 8-bit state, which the "
-                "bitsandbytes stand-in's torch optimizer cannot resume. Resume with bitsandbytes "
-                "installed, or start the optimizer fresh."
-            )
-
-
-def torch_optimizer_fallback(name, base):
-    """A `base` subclass named `name` whose construction returns a plain `base` (torch) optimizer,
-    ignoring bitsandbytes-only arguments (SGD / RMSprop / Adagrad: no 8-bit state here)."""
-
-    def __new__(cls, params, *args, **kwargs):
-        for key in _BNB_ONLY:
-            kwargs.pop(key, None)
-        params = _materialize([params] if isinstance(params, torch.Tensor) else params)
-        if any(
-            getattr(p, "dtype", None) is torch.float16 and p.requires_grad
-            for p in _parameters(params)
-        ):
-            # bitsandbytes keeps fp32 math for fp16 weights; torch state in fp16 overflows.
-            raise RuntimeError(
-                f"Unsloth: `{name}` without bitsandbytes runs torch.optim.{base.__name__}, which "
-                "cannot step float16 parameters safely. Train float32 / bfloat16 parameters, "
-                "or install bitsandbytes."
-            )
-        if name not in _NOTICED:
-            _NOTICED.add(name)
-            # print, not warnings.warn: training scripts commonly silence warnings.
-            print(
-                f"Unsloth: bitsandbytes is unavailable, so `{name}` runs torch.optim."
-                f"{base.__name__} with full precision optimizer states (more memory than 8-bit "
-                "states, same update rule). Install bitsandbytes for 8-bit optimizers."
-            )
-        optimizer = base(params, *args, **kwargs)
-        hook = getattr(optimizer, "register_load_state_dict_pre_hook", None)
-        if hook is not None:
-            hook(_refuse_bnb_state)
-        return optimizer
-
-    # A torch.optim subclass, so transformers >= 5 (which calls anything else a factory) builds it
-    # like a class; __new__ hands back the plain `base` instance, so __init__ here never runs.
-    return type(
-        name,
-        (base,),
-        {"__new__": __new__, "__module__": "bitsandbytes.optim", "__qualname__": name},
     )

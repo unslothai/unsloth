@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Tool calls that stay visible whatever the fold preferences say; shared by the group and header.
-
 import { MEDIA_CHAT_TOOLS, hasCreatedFiles } from "./sandbox-files.ts";
 
 export interface ToolPartLike {
@@ -31,8 +29,7 @@ export function carriesImages(result: unknown): boolean {
   );
 }
 
-/** Canvases, Python, generated images and videos, results that carry images and anything that wrote a
- *  file: their output lives only in the card, so it is never tucked away. */
+/** Output lives only in the card; never hide it. */
 export function holdsOwnOutput(part: ToolPartLike): boolean {
   return (
     part.type === "tool-call" &&
@@ -47,7 +44,7 @@ export function holdsOwnOutput(part: ToolPartLike): boolean {
   );
 }
 
-/** A blocking allow or deny prompt must never sit behind a collapsed header. */
+/** Never hide a blocking allow/deny prompt. */
 export function awaitsConfirmation(
   part: ToolPartLike,
   toolConfirmations: Record<string, unknown>,

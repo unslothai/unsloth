@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings > Chat tool output limit (#10349, #10135): env first, then the owner's saved value, then 16,000; a small
-context window still lowers it."""
+"""Tool output limit (#10349, #10135): env, saved value, then 16,000; small windows lower it."""
 
 from pathlib import Path
 import sys
@@ -22,7 +21,7 @@ from utils import tool_result_limit as limit
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account
 
 ALICE = AccountContext("a" * 32, "alice")
-# 625 lines, 50,000 characters: the reporter's ~50k file.
+# The reporter's ~50k-character file.
 FILE_50K = ("x" * 79 + "\n") * 625
 
 
@@ -34,7 +33,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", limit.DEFAULT_MAX_CHARS)
     monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
     token = tools._REQUEST_CONTEXT_TOKENS.set(tools._UNSET_CONTEXT_TOKENS)
-    # `execute_tool` sets the room for the rest of the thread.
+    # execute_tool sets the room for the rest of the thread.
     room = tools._REQUEST_RESULT_BUDGET.set(None)
     yield
     tools._REQUEST_RESULT_BUDGET.reset(room)
@@ -74,7 +73,7 @@ def test_a_saved_value_raises_the_cap_and_saving_again_is_a_no_op(tmp_path):
 
 @pytest.mark.parametrize("unknown", [None, 0], ids = ["no-probe", "external-provider"])
 def test_a_raise_is_not_applied_where_the_window_is_unknown(unknown):
-    """An external provider's window cannot be measured and may be a small local server."""
+    """An external provider's window cannot be measured and may be small."""
     limit.set_max_chars(64000)
     tools._REQUEST_CONTEXT_TOKENS.set(unknown)
     assert tools._tool_result_char_budget() == 16000
@@ -196,12 +195,12 @@ def test_route_refuses_a_save_the_environment_decides(monkeypatch):
 def test_built_in_non_code_tools_keep_the_install_cap(monkeypatch, saved):
     limit.set_max_chars(saved)
     tools._REQUEST_CONTEXT_TOKENS.set(131072)
-    monkeypatch.setattr(tools, "_request_result_room", lambda: 10**9)
+    monkeypatch.setattr(tools, "_request_result_room", lambda *_: 10**9)
     out = tools._fit_result_to_room(FILE_50K, "edit_file")
     assert "truncated to 16000 chars for the model" in out
 
 
-# The reporter's case (#13576): Settings at 32,000, a third-party MCP tool returning 23,098 characters.
+# #13576: Settings at 32,000, an MCP tool returning 23,098 characters.
 MCP_23K = ("y" * 99 + "\n") * 230 + "z" * 98
 
 
@@ -209,7 +208,7 @@ MCP_23K = ("y" * 99 + "\n") * 230 + "z" * 98
 def test_mcp_results_follow_the_setting(monkeypatch, saved, cut):
     limit.set_max_chars(saved)
     tools._REQUEST_CONTEXT_TOKENS.set(131072)
-    monkeypatch.setattr(tools, "_request_result_room", lambda: 10**9)
+    monkeypatch.setattr(tools, "_request_result_room", lambda *_: 10**9)
     out = tools._fit_result_to_room(MCP_23K, "mcp__server__tool")
     if cut is None:
         assert out == MCP_23K
@@ -223,16 +222,16 @@ def test_a_priced_room_lets_a_raised_mcp_cap_through_where_the_window_is_unknown
 ):
     limit.set_max_chars(32000)
     tools._REQUEST_CONTEXT_TOKENS.set(unknown)
-    monkeypatch.setattr(tools, "_request_result_room", lambda: 10**9)
+    monkeypatch.setattr(tools, "_request_result_room", lambda *_: 10**9)
     assert tools._fit_result_to_room(MCP_23K, "mcp__server__tool") == MCP_23K
 
 
 def test_a_small_window_still_lowers_a_raised_mcp_cap(monkeypatch):
     limit.set_max_chars(32000)
     tools._REQUEST_CONTEXT_TOKENS.set(8192)
-    monkeypatch.setattr(tools, "_request_result_room", lambda: 10**9)
+    monkeypatch.setattr(tools, "_request_result_room", lambda *_: 10**9)
     out = tools._fit_result_to_room(MCP_23K, "mcp__server__tool")
-    # 8192 tokens * 4 chars * 0.35 share = 11,468 before the notice is priced in.
+    # 8192 * 4 * 0.35 = 11,468 chars before the notice is priced in.
     assert "chars for the model; 23098 chars total" in out and len(out) < 11468 + 200
 
 
@@ -274,7 +273,7 @@ def test_an_api_model_mcp_result_honours_a_lowered_environment_cap(monkeypatch):
     assert "truncated to 4000 chars for the model; 23098 chars total" in out
 
 
-# A connection (llama.cpp, vLLM, Ollama, Custom) runs tools with `context_tokens=0` and the room it priced (#17553).
+# A connection runs tools with context_tokens=0 and the room it priced (#17553).
 MCP_40K = ("w" * 99 + "\n") * 400
 
 
@@ -301,7 +300,7 @@ def test_an_mcp_result_on_a_connection_is_still_cut_to_the_room(monkeypatch):
     limit.set_max_chars(64000)
     out = tools.execute_tool("mcp__srv1__read", {}, context_tokens = 0, result_budget_tokens = 4_000)
     assert "chars for the model; 40000 chars total" in out
-    # 4,000 tokens, halved because a remote server's tokens cannot be counted: far under the setting and the default.
+    # Uncountable remote tokens halve the 4,000-token room.
     assert len(out) < 8_000
 
 

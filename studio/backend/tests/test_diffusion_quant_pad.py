@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small-M activation padding: real CPU torch; the granularity gate reads fake torchao attributes."""
-
 from __future__ import annotations
 
 import types
@@ -27,15 +25,13 @@ from core.inference.diffusion_quant_pad import (  # noqa: E402
 
 
 class _RecordingLinear(nn.Linear):
-    """A Linear that remembers the activation it was handed, so the pad rows are inspectable."""
-
     def forward(self, x):
         self.seen = x.detach().clone()
         return super().forward(x)
 
 
 def _fake_quant_tensor_type(**class_attrs):
-    """Fake torchao weight type; granularity is set on the class, as nn.Parameter loses instance attrs."""
+    """Granularity is set on the class, as nn.Parameter loses instance attrs."""
 
     def __tensor_flatten__(self):  # pragma: no cover - presence is the whole point
         return ["qdata"], None
@@ -54,7 +50,6 @@ def _fake_quantized_linear(
     per_row = True,
     unknown = False,
 ):
-    """A Linear whose weight advertises a torchao layout with a chosen activation granularity."""
     if unknown:
         attrs = {}
     elif per_row:
@@ -75,7 +70,7 @@ def _fake_quantized_linear(
 @pytest.mark.parametrize("m", [1, 5, 10, 16, 17, 19, 64])
 @pytest.mark.parametrize("lead", [(), (2,), (2, 3)])
 def test_padding_returns_the_unpadded_result(m, lead):
-    """Padded output must match the unpadded result; dense float tolerates BLAS reordering."""
+    """Dense float tolerates BLAS reordering."""
     torch.manual_seed(0)
     inner = nn.Linear(8, 6)
     wrapped = PadToMinM(inner, min_m = INT_MM_MIN_M, pad_to = DEFAULT_PAD_TO)
@@ -87,8 +82,7 @@ def test_padding_returns_the_unpadded_result(m, lead):
 
 
 def test_pad_rows_replicate_row_zero_rather_than_being_zeros():
-    """Zero pad rows give amax 0 and NaN in the activation quantizer; replicating row 0 stays
-    finite, adds no new element values, and keeps the per-tensor AMAX invariant."""
+    """Zero pad rows give amax 0 and NaN in the activation quantizer."""
     inner = _RecordingLinear(8, 6)
     wrapped = PadToMinM(inner, min_m = 17, pad_to = 32)
     x = torch.randn(5, 8)
@@ -102,7 +96,6 @@ def test_pad_rows_replicate_row_zero_rather_than_being_zeros():
 
 
 def test_every_small_activation_normalises_to_one_row_count():
-    """Small activations pad to one row count, so one inductor graph covers every prompt length."""
     inner = _RecordingLinear(8, 6)
     wrapped = PadToMinM(inner, min_m = 17, pad_to = 32)
     for m in (1, 10, 13, 14, 16, 17, 19, 31):
@@ -111,7 +104,6 @@ def test_every_small_activation_normalises_to_one_row_count():
 
 
 def test_no_padding_at_or_above_pad_to():
-    """At or above pad_to the activation reaches the GEMM unpadded; large calls pay nothing."""
     inner = _RecordingLinear(8, 6)
     wrapped = PadToMinM(inner, min_m = 17, pad_to = 32)
     wrapped(torch.randn(32, 8))
@@ -121,7 +113,7 @@ def test_no_padding_at_or_above_pad_to():
 
 
 def test_zero_rows_return_the_projected_width():
-    """torchao returns zero-row output unprojected (adds crash); the wrapper synthesises it."""
+    """torchao returns zero-row output unprojected."""
     inner = _RecordingLinear(8, 6)
     wrapped = PadToMinM(inner)
     out = wrapped(torch.randn(0, 8))
@@ -130,7 +122,7 @@ def test_zero_rows_return_the_projected_width():
 
 
 def test_pad_to_can_never_sit_below_min_m():
-    """pad_to can never sit below min_m: a padded activation under it still trips the assert."""
+    """A padded activation under min_m still trips the assert."""
     inner = nn.Linear(8, 6)
     assert PadToMinM(inner, min_m = 17, pad_to = 8).pad_to == 17
     assert PadToMinM(inner, min_m = 17, pad_to = None).pad_to == 17
@@ -138,8 +130,7 @@ def test_pad_to_can_never_sit_below_min_m():
 
 
 def test_forward_holds_no_mutable_integer_state():
-    """Dynamo guards on module int attributes: a counter bumped in forward recompiles each call
-    until the limit drops to eager; wrapper ints must be exactly the two configured constants."""
+    """Dynamo guards on module ints, so a counter bumped in forward would recompile."""
 
     def int_attrs(module):
         return {
@@ -154,9 +145,6 @@ def test_forward_holds_no_mutable_integer_state():
 
 
 def test_attributes_pass_through_to_the_inner_linear():
-    """diffusers' attention processors read ``to_q.weight.dtype`` and H3's blocks read
-    ``context_embedder.weight``; without the passthrough the wrapper is a drop-in only until the
-    first such access, which fails at render time rather than at wrap time."""
     inner = nn.Linear(8, 6)
     wrapped = PadToMinM(inner)
     assert wrapped.in_features == 8
@@ -175,9 +163,7 @@ class _Tiny(nn.Module):
 
 
 def test_state_dict_hides_the_wrapper_in_both_directions():
-    """The prequant builder saves a state dict and the loader loads one into a fresh tree, so a
-    wrapper that renamed ``context_embedder.weight`` to ``context_embedder.inner.weight`` would
-    split the two halves of the checkpoint contract. It must be invisible either way round."""
+    """The prequant builder and loader need the wrapper invisible in state dict keys."""
     plain, wrapped_model = _Tiny(), _Tiny()
     wrapped_model.context_embedder = PadToMinM(wrapped_model.context_embedder)
 
@@ -190,9 +176,7 @@ def test_state_dict_hides_the_wrapper_in_both_directions():
 
 
 def test_activation_granularity_probe_reads_both_torchao_layouts():
-    """v1 tensors expose the activation quantizer as ``input_quant_func`` and v2 ones as
-    ``act_quant_kwargs.granularity``. An unrecognised layout answers None, not True: the caller
-    treats unproven as unsafe."""
+    """None means unrecognised, which the caller treats as unsafe."""
     assert activation_granularity_is_per_row(_fake_quantized_linear(per_row = True)) is True
     assert activation_granularity_is_per_row(_fake_quantized_linear(per_row = False)) is False
     assert activation_granularity_is_per_row(_fake_quantized_linear(unknown = True)) is None
@@ -215,7 +199,6 @@ def test_activation_granularity_probe_reads_both_torchao_layouts():
 
 
 def test_wrap_raises_rather_than_skipping_an_unprovable_linear():
-    """Skipping an unprovable linear leaves a half-padded model that crashes inside _int_mm."""
     model = _Tiny()
     model.context_embedder = _fake_quantized_linear(per_row = False)
     with pytest.raises(RuntimeError, match = "provably per row"):
@@ -228,7 +211,6 @@ def test_wrap_raises_rather_than_skipping_an_unprovable_linear():
 
 
 def test_wrap_skips_dense_and_already_wrapped_linears():
-    """Skip dense F.linear (no row floor) and PadToMinM: padding must never apply twice."""
     model = _Tiny()
     assert wrap_small_m_linears(model, ["context_embedder"]) == ()
     assert isinstance(model.context_embedder, nn.Linear)
@@ -238,19 +220,16 @@ def test_wrap_skips_dense_and_already_wrapped_linears():
     assert isinstance(model.context_embedder, PadToMinM)
     assert wrap_small_m_linears(model, ["context_embedder"]) == ()
     assert not isinstance(model.context_embedder.inner, PadToMinM)
-    # the wrapper forwards `weight` to its inner Linear, so the gate cannot rely on it alone
+    # The wrapper forwards `weight`, so the gate cannot rely on it alone.
     assert model.context_embedder.weight is model.context_embedder.inner.weight
     assert is_quantized_linear(model.context_embedder) is False
 
 
 def test_wrap_ignores_names_absent_from_this_checkpoint_variant():
-    """Family token lists are name lists, not promises: pruned and dense H3 trees differ."""
     assert wrap_small_m_linears(_Tiny(), ["token_refiner.refiner_blocks.0.attn.to_q"]) == ()
 
 
 def test_matching_fqns_selects_quantized_linears_by_substring():
-    """Same substring rule ``make_filter_fn`` applies to exclusions, so the pad list and the
-    exclude list are read the same way -- and a dense Linear never enters the pad list."""
     model = _Tiny()
     model.context_embedder = _fake_quantized_linear()
     assert matching_linear_fqns(model, ("context_embedder",)) == ("context_embedder",)
@@ -347,8 +326,7 @@ def test_the_guard_list_is_read_with_the_same_substring_rule():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "int8 dynamic quant needs CUDA")
 def test_int8_padding_is_bitwise_exact_on_a_real_quantized_linear():
-    """Closes the loop the fakes leave open: a genuinely torchao-quantized Linear, at the row
-    counts H3's seven eval prompts produce (M = 10..19, straddling ``_int_mm``'s floor of 16)."""
+    """M = 10..19 straddles _int_mm's floor of 16."""
     pytest.importorskip("torchao")
     from torchao.quantization import quantize_
 
@@ -398,7 +376,6 @@ def test_a_static_row_count_still_compiles_fullgraph(dynamic):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "nvfp4 dynamic quant needs Blackwell")
 def test_the_zero_row_guard_on_a_real_nvfp4_linear():
-    """A real nvfp4 Linear survives a zero-row call once wrapped."""
     pytest.importorskip("torchao")
     if torch.cuda.get_device_capability() < (10, 0):
         pytest.skip("nvfp4 needs sm_100+")

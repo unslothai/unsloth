@@ -46,7 +46,9 @@ import {
   loadSandboxCapability,
   onSandboxCapabilityChange,
 } from "./api/sandbox-capability";
-import { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
+import { useChatProjectScope } from "./chat-project-scope";
+import { useChatProjects } from "./hooks/use-chat-projects";
+import { SANDBOX_DOCS_URL, sandboxOffInFolder, sandboxSwitchState } from "./sandbox-level";
 import {
   pickSandboxLevel,
 } from "./sandbox-pick";
@@ -137,14 +139,11 @@ const FULL_ACCESS_SCOPES = [
 export function permissionModeOption(mode: PermissionMode) {
   return (
     PERMISSION_MODE_OPTIONS.find((option) => option.value === mode) ??
-    // Unknown values fall back to the default ("Approve for me"), not row 0.
     PERMISSION_MODE_OPTIONS.find((option) => option.value === "auto") ??
     PERMISSION_MODE_OPTIONS[0]
   );
 }
 
-/** Menu heading. `sandboxControls` adds the Sandbox Low/High picker; Settings shows its own row.
- *  `onOsSandboxMissing` opens the install popup; by default the one at the chat-page root. */
 export function PermissionMenuLabel({
   sandboxControls,
   onOsSandboxMissing,
@@ -161,18 +160,15 @@ export function PermissionMenuLabel({
   );
 }
 
-/** Space between the permission menu and the sandbox picker beside it. */
 const SANDBOX_PICKER_GAP = 8;
 
-/** Sandbox levels, weakest first. Disabled only shows under Full access and is never picked. */
 const SANDBOX_LEVEL_OPTIONS = [
   { value: "off", labelKey: "settings.sandbox.levelOff", descriptionKey: "settings.sandbox.levelOffShort" },
   { value: "low", labelKey: "settings.sandbox.levelLow", descriptionKey: "settings.sandbox.levelLowShort" },
   { value: "high", labelKey: "settings.sandbox.levelHigh", descriptionKey: "settings.sandbox.levelHighShort" },
 ] as const;
 
-/** "Sandbox High ›" chip that opens the level picker. High without an OS sandbox reads Low and
- *  picking it opens the setup popup. Full access shows Disabled and locks Low and High. */
+/** The "Sandbox High ›" chip; without an OS sandbox High reads Low, and picking High opens setup. */
 function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: () => void }) {
   const t = useT();
   const sandboxLevel = useChatRuntimeStore((s) => s.sandboxLevel);
@@ -184,6 +180,11 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
   const active = disabled ? "off" : checked ? "high" : "low";
   const options = SANDBOX_LEVEL_OPTIONS.filter((option) => disabled || option.value !== "off");
   const activeOption = SANDBOX_LEVEL_OPTIONS.find((option) => option.value === active)!;
+  const projectId = useChatProjectScope();
+  const { projects } = useChatProjects();
+  const offInFolder = sandboxOffInFolder(projects.find(({ id }) => id === projectId));
+  const description = (option: (typeof SANDBOX_LEVEL_OPTIONS)[number]) =>
+    t(offInFolder && option.value === "high" ? "settings.sandbox.levelHighFolderShort" : option.descriptionKey);
   const descriptionId = useId();
   const chipRef = useRef<HTMLDivElement | null>(null);
   const [offsets, setOffsets] = useState({ side: SANDBOX_PICKER_GAP, align: 0 });
@@ -192,7 +193,6 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
   // Ours, not Radix's: it closes a submenu once the pointer or focus leaves it.
   const [open, setOpen] = useState(false);
 
-  // Stays open until a click outside the picker. The chip toggles it itself.
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -204,8 +204,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [open, picker]);
 
-  // Places the picker a gap clear of the menu, tops aligned. Radix applies one sideOffset to
-  // whichever side it lands on, so pick the side here: right if it fits, else left.
+  // Radix applies one sideOffset to either side, so the side is picked here.
   useLayoutEffect(() => {
     const chip = chipRef.current;
     const menu = chip?.closest<HTMLElement>('[role="menu"]');
@@ -227,7 +226,6 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
   return (
     <DropdownMenuPrimitive.Sub
       open={open}
-      // Close requests are ignored; see the pointerdown effect.
       onOpenChange={(next) => {
         if (next) setOpen(true);
       }}
@@ -235,14 +233,12 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
       <DropdownMenuPrimitive.SubTrigger
         ref={chipRef}
         aria-describedby={descriptionId}
-        // Opens on click or arrow key, not hover.
         onPointerMove={(event) => event.preventDefault()}
         onClick={(event) => {
           if (!open) return;
           event.preventDefault();
           setOpen(false);
         }}
-        // Negative margins cancel the hover pill's padding so nothing shifts.
         className="menu-heading-chip -my-1 -mr-1.5 flex shrink-0 cursor-pointer items-center gap-1 rounded-full border-0 py-1 pr-1.5 pl-2.5 text-ui-12 font-medium outline-none transition-colors"
       >
         <span className="text-foreground">{t("settings.sandbox.levelLabel")}</span>
@@ -255,7 +251,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
           className="-ml-0.5 size-[calc(13px*var(--ui-space-scale,1))] text-foreground"
         />
         <span id={descriptionId} className="sr-only">
-          {t(activeOption.descriptionKey)}
+          {description(activeOption)}
         </span>
       </DropdownMenuPrimitive.SubTrigger>
       <DropdownMenuSubContent
@@ -270,7 +266,6 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
         <DropdownMenuLabel className="flex items-start justify-between gap-3">
           <span className="min-w-0">{t("settings.sandbox.levelPickerTitle")}</span>
           <DropdownMenuPrimitive.Item
-            // my-0!: drops the menu item margin so it lines up with the question.
             className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground shadow-none! underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
             onSelect={() => openExternalLink(SANDBOX_DOCS_URL)}
           >
@@ -293,7 +288,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-ui-13 leading-tight">{t(option.labelKey)}</span>
               <span className="text-xs font-normal leading-snug text-muted-foreground">
-                {t(option.descriptionKey)}
+                {description(option)}
               </span>
             </span>
             {active === option.value ? (
@@ -310,8 +305,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
   );
 }
 
-/** The option rows shared by every permission dropdown or submenu. Non-full levels apply
- *  directly; picking Full access must go through the caller's danger confirmation. */
+/** The option rows shared by permission menus; picking Full access needs the caller's danger confirmation. */
 function useAccountPermissionMode() {
   const fullAccessAllowed = useFullAccessAllowed();
   const permissionMode = useChatRuntimeStore((s) => s.permissionMode);
@@ -325,8 +319,7 @@ function useAccountPermissionMode() {
   };
 }
 
-/** Null while unknown, when the server is too old to say, or when `enabled` is false (Low needs no
- *  OS sandbox answer, and the read probes it); follows later reads and resets. */
+/** Null while unknown, on too old a server, or when disabled, since the read probes the OS sandbox. */
 export function useSandboxCapability(enabled: boolean): SandboxCapability | null {
   const [capability, setCapability] = useState<SandboxCapability | null>(null);
   useEffect(() => {
@@ -367,8 +360,7 @@ export function PermissionModeMenuItems({
           onSelect={() => {
             // Picking Ask again still takes back Always allow.
             if (option.value === permissionMode && option.value !== "ask") return;
-            // Run automatically applies at once: without an OS sandbox the switch reads Low and
-            // risky Python and Terminal calls still ask.
+            // Run automatically needs no confirmation: without an OS sandbox, risky Python and Terminal calls still ask.
             if (option.value === "full") {
               onRequestFullAccess();
             } else {
@@ -547,8 +539,6 @@ export function FullAccessConfirmDialog({
   );
 }
 
-/** Select-style dropdown (like the MCP composer menu) for picking the permission level. Used in
- *  Settings > Sandbox and the chat settings sheet. */
 export function PermissionModeDropdown({
   side = "bottom",
   align = "end",
@@ -558,7 +548,6 @@ export function PermissionModeDropdown({
   side?: "top" | "bottom";
   align?: "start" | "end";
   triggerClassName?: string;
-  /** Off in Settings, which shows the level and the setup in their own rows. */
   sandboxControls?: boolean;
 } = {}) {
   const t = useT();
@@ -615,7 +604,7 @@ export function PermissionModeDropdown({
   );
 }
 
-/** Full access routes through a confirm dialog at the chat-page root so it survives unmount. */
+/** The Full access confirm dialog sits at the chat-page root so it survives unmount. */
 export function PermissionModeComposerPill({
   side = "bottom",
 }: {

@@ -40,6 +40,10 @@
   "bnb-4bit",
   "deepseek41"
  ],
+ "core/training/text_only_load.py": [
+  "_text",
+  "llama4_text"
+ ],
  "core/training/trainer.py": [
   "/LLM",
   "DeepseekOCR2ForCausalLM",
@@ -60,11 +64,6 @@
  ],
  "utils/datasets/dataset_utils.py": [
   "gemma"
- ],
- "utils/datasets/llm_assist.py": [
-  "audio",
-  "embeddings",
-  "gemma-3n"
  ],
  "utils/models/model_config.py": [
   "D1Model",

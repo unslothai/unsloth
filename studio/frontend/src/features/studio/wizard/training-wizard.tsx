@@ -28,8 +28,10 @@ import {
   TRAINING_METHOD_META,
   TRAINING_METHOD_ORDER,
   isGrpoSupported,
+  isTextDataset,
   useTrainingConfigStore,
 } from "@/features/training";
+import { fetchSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -39,7 +41,7 @@ import {
   Database02Icon,
   Edit03Icon,
 } from "@hugeicons/core-free-icons";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
 import { FieldHint } from "../sections/field-hint";
@@ -112,7 +114,7 @@ function TrainingMethodSelect() {
   const cpuTrainingHost = usePlatformStore((state) =>
     state.isCpuTrainingHost(),
   );
-  // GRPO trains text models on a GPU; the card stays listed while it is the selection.
+  // GRPO trains text and vision models on a GPU; the card stays listed while it is the selection.
   const grpoAvailable = useTrainingConfigStore(
     (s) =>
       s.trainingMethod === "grpo" ||
@@ -120,7 +122,7 @@ function TrainingMethodSelect() {
         s.modelFormat !== "gguf" &&
         isGrpoSupported(s.modelType, deviceType, s)),
   );
-  // DPO / ORPO / KTO share GRPO's scope: text models on a GPU.
+  // DPO / ORPO / KTO share GRPO's scope.
   const preferenceAvailable = useTrainingConfigStore(
     (s) =>
       s.trainingMethod === "preference" ||
@@ -128,6 +130,7 @@ function TrainingMethodSelect() {
         s.modelFormat !== "gguf" &&
         isGrpoSupported(s.modelType, deviceType, s)),
   );
+  const textDataset = useTrainingConfigStore(isTextDataset);
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
   return (
@@ -174,10 +177,12 @@ function TrainingMethodSelect() {
               (decisionTakesQlora && method === "qlora")),
         ).map((method) => {
           const meta = TRAINING_METHOD_META[method];
+          const needsTextDataset =
+            !textDataset && (method === "grpo" || method === "preference");
           return (
             <Tooltip key={method} delayDuration={300}>
               <TooltipTrigger asChild={true} disableClickToggle={true}>
-                <SelectItem value={method}>
+                <SelectItem value={method} disabled={needsTextDataset}>
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -186,7 +191,16 @@ function TrainingMethodSelect() {
                         meta.dotClass,
                       )}
                     />
-                    {t(meta.labelKey)}
+                    {needsTextDataset ? (
+                      <span className="flex flex-col">
+                        {t(meta.labelKey)}
+                        <span className="text-ui-11p5">
+                          {t("studio.wizard.methodNeedsTextDataset")}
+                        </span>
+                      </span>
+                    ) : (
+                      t(meta.labelKey)
+                    )}
                   </span>
                 </SelectItem>
               </TooltipTrigger>
@@ -363,6 +377,10 @@ export function TrainingWizard({
   onParamModeChange: (next: ParamMode) => void;
 }) {
   const t = useT();
+  // Asked on entry, not when Memory opens: Core needs some seconds to say which LoRA precisions run here.
+  useEffect(() => {
+    void fetchSystemInfo({ probeLoraPrecision: true });
+  }, []);
   return (
     <div className="flex flex-col gap-6">
       <SectionBox

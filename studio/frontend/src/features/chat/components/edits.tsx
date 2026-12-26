@@ -8,13 +8,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type ReactNode, useEffect, useState } from "react";
+import { useChatProjects } from "../hooks/use-chat-projects";
 import { type FoundEdit, editsByFile, foundEdits } from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
 import { useChatActive } from "../runtime-provider";
@@ -36,12 +37,15 @@ export function EditsBridge() {
     return stable(session ? foundEdits(thread.messages, live) : []);
   });
   const shown = useChatActive();
+  const { projects } = useChatProjects();
+  const { folder, unmarkedFolder } = projects.find(({ id }) => id === projectId) ?? {};
   useEffect(() => {
     useEditsStore.setState({
-      files: shown ? editsByFile(found, session) : [],
+      files: shown ? editsByFile(found, session, folder, unmarkedFolder) : [],
       session,
+      folder,
     });
-  }, [found, session, shown]);
+  }, [found, session, shown, folder, unmarkedFolder]);
   useEffect(() => () => useEditsStore.setState({ files: [] }), []);
   return null;
 }
@@ -49,17 +53,23 @@ export function EditsBridge() {
 export function Counts({
   added,
   removed,
+  zeros = false,
   className,
-}: { added: number; removed: number; className?: string }) {
+}: { added: number; removed: number; zeros?: boolean; className?: string }) {
+  const locale = useLocale();
   if (!added && !removed) return null;
   return (
-    <span className={cn("shrink-0 text-xs tabular-nums", className)}>
-      {added ? (
-        <span className="text-emerald-700 dark:text-emerald-400">+{added}</span>
+    <span dir="ltr" className={cn("shrink-0 text-xs tabular-nums", className)}>
+      {added || zeros ? (
+        <span className="text-emerald-700 dark:text-emerald-400">
+          +{added.toLocaleString(locale)}
+        </span>
       ) : null}
-      {added && removed ? " " : null}
-      {removed ? (
-        <span className="text-red-700 dark:text-red-400">−{removed}</span>
+      {(added && removed) || zeros ? " " : null}
+      {removed || zeros ? (
+        <span className="text-red-700 dark:text-red-400">
+          −{removed.toLocaleString(locale)}
+        </span>
       ) : null}
     </span>
   );

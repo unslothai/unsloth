@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA forward pricing: mismatched adapter dtypes and edit reference tokens. CPU only."""
-
 import types
 import weakref
 
@@ -129,8 +127,7 @@ def test_reference_images_raise_a_priced_lora_request(monkeypatch):
 
 @pytest.mark.parametrize("adapter_dtype", [torch.float16, torch.float32])
 def test_an_embedding_adapter_is_priced_at_least_its_forward(adapter_dtype):
-    # PEFT keeps an Embedding's factors in lora_embedding_A/B (Anima's llm_adapter.embed); a smaller
-    # adapted Linear beside it must not set the price for the whole set
+    # PEFT keeps Embedding factors in lora_embedding_A/B; the smaller Linear must not set the price.
     tokens = 256
     torch.manual_seed(0)
     holder = torch.nn.Module()

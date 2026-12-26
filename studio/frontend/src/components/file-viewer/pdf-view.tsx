@@ -172,8 +172,11 @@ function PdfPage({
       live = false;
     };
   }, [pdf, index]);
+  // A thumbnail's text cannot be selected, and laying out a dense page's text stops the app for seconds.
+  const readable = onGoTo !== undefined;
   const [selectable, setSelectable] = useState<number | null>(null);
   useEffect(() => {
+    if (!readable) return;
     let live = true;
     let reader: ReadableStreamDefaultReader<{ items: unknown[] }> | undefined;
     void (async () => {
@@ -190,7 +193,7 @@ function PdfPage({
     return () => {
       live = false;
     };
-  }, [pdf, index]);
+  }, [pdf, index, readable]);
   const [tooLong, setTooLong] = useState<number | null>(null);
   const markOverflow = useCallback(() => {
     const pages = overflowed.get(pdf) ?? new Set<number>();
@@ -387,8 +390,7 @@ export default function PdfView({
   const slot = useParseSlot(firstPageOnly, file);
   const pdfWorker = usePdfWorker(slot.ready && failed !== file);
   const options = useMemo(() => (pdfWorker ? { ...PDF_OPTIONS, worker: pdfWorker.worker } : null), [pdfWorker]);
-  // Held until the reader scrolls after it was shown, so the remounts as the width and page size
-  // settle land on it too, and input while the document loads doesn't drop it.
+  // Kept until the reader scrolls after it shows, so remounts land on it and input during loading keeps it.
   const [pending, setPending] = useState(pageTarget);
   const applied = useRef<PageTarget | undefined>(undefined);
   const onApplied = useCallback((target: PageTarget) => {

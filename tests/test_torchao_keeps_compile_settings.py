@@ -26,16 +26,24 @@ def test_torchao_turns_the_tuner_on():
 
 
 def test_settings_come_back_also_after_an_error():
-    inductor.fx_graph_cache = cache = not inductor.fx_graph_cache
+    names = ("fx_graph_cache", "force_fuse_int_mm_with_mul")
+    before = {name: getattr(inductor, name) for name in names}
     try:
+        for name in names:
+            setattr(inductor, name, False)
+        # Read back: TORCHINDUCTOR_FX_GRAPH_CACHE overrules writes to fx_graph_cache.
+        chosen = {name: getattr(inductor, name) for name in names}
+        assert chosen["force_fuse_int_mm_with_mul"] is False
         with pytest.raises(RuntimeError), loader_utils.keep_compile_settings():
             quantize_(torch.nn.Sequential(torch.nn.Linear(8, 8)), Int8WeightOnlyConfig())
+            assert inductor.force_fuse_int_mm_with_mul
             raise RuntimeError
         assert not inductor.coordinate_descent_tuning
         assert not inductor.coordinate_descent_check_all_directions
-        assert inductor.fx_graph_cache is cache
+        assert {name: getattr(inductor, name) for name in names} == chosen
     finally:
-        inductor.fx_graph_cache = not cache
+        for name, value in before.items():
+            setattr(inductor, name, value)
 
 
 def test_float32_matmuls_stay_as_exact_as_before():

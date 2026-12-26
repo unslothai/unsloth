@@ -145,7 +145,7 @@ def test_a_runtime_in_use_says_so(x64_windows, monkeypatch):
     monkeypatch.setattr(job_mod, "_spawn", lambda argv, *_env: _Proc(["busy"], 3))
     job = _wait(job_mod.start(plan_mod.WINDOWS_RUNTIME))
     assert job.state == "failed" and job.exit_code == 3
-    assert "using the runtime" in job.note
+    assert "virus scanner" in job.note and "try again" in job.note
 
 
 def test_a_spawn_failure_is_a_failed_job(x64_windows, monkeypatch):

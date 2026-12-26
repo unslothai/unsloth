@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""GC keep-layers under expert parallel (gloo CPU, 2 ranks, tiny Qwen3-MoE): "ep" layout, MIN-agreed count."""
 
 import multiprocessing
 import os
@@ -48,7 +47,7 @@ def _decoder_layers(model):
 
 
 def _planner_ns():
-    """Exec the planner as unsloth.models._utils so its relative imports resolve (ranks cannot import unsloth)."""
+    """Exec as unsloth.models._utils so relative imports resolve; ranks cannot import unsloth."""
     src = open(os.path.join(HERE, "unsloth", "models", "_utils.py"), encoding = "utf-8").read()
     src += "\n" + open(os.path.join(HERE, "unsloth", "_gc_kwargs.py"), encoding = "utf-8").read()
     ns = {
@@ -185,7 +184,7 @@ def test_ep_keeps_the_same_layers_on_every_rank_with_unchanged_loss_and_grads(en
     for r in results:
         on, off = r["on"], r["off"]
         assert on["layout"] == "ep" and on["default"] is True, (on["layout"], on["default"])
-        # MIN over the ranks' votes (2 and 1): one kept layer, the same one everywhere.
+        # MIN over the ranks' votes (2 and 1): one kept layer, the same everywhere.
         assert len(on["kept"]) == 1, on["kept"]
         assert on["checkpointed"].count(False) == 1 and all(off["checkpointed"]), (
             on["checkpointed"],

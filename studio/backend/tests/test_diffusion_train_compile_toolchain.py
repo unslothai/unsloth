@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests: the diffusion LoRA trainers' torch.compile needs inductor's host C++ compiler on Windows. Without one
-(a stock install has no ``cl``) the run must train eager with a warning, not die at the first step."""
-
 from __future__ import annotations
 
 import sys
@@ -71,7 +68,7 @@ def test_compile_unchanged_where_the_compiler_resolves_or_off_windows(
 
 
 def test_windows_cuda_keeps_its_compile(monkeypatch):
-    # Unmeasured on Windows CUDA: the gate must not turn off a compile that may have been running there.
+    # Windows CUDA is unmeasured: the gate must not disable a compile that may work there.
     compiled, calls, warnings = _compile(monkeypatch, "win32", None, rocm = False)
     assert compiled is True
     assert calls == 1

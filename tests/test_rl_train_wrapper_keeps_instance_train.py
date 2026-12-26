@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The generated trainer's post-init wraps train() in prepare_for_training_mode. An instance-level train set
-before it (the context parallel wrapper bound with MethodType, or a plain closure an __init__ hook such as
-optimizers/auto_fit.py put over that) must stay in the chain: falling back to the class method skipped the
-context parallel train scope, so every cp rank read its own rows. Lifted out of the template with ``ast``, so
-this runs without ``import unsloth``."""
 
 import ast
 import functools
@@ -26,7 +21,7 @@ def _helpers():
     start = lines.index("def _unsloth_train_to_wrap(self):")
     end = lines.index("    return instance_train", start)
     namespace = {"functools": functools}
-    # The template is filled with str.format: a literal brace in the block breaks every trainer.
+    # str.format fills the template: a literal brace in the block breaks every trainer.
     exec("\n".join(lines[start : end + 1]).format(), namespace)
     return namespace["_unsloth_train_to_wrap"]
 
@@ -37,7 +32,6 @@ class _Trainer:
 
 
 def _post_init(trainer):
-    # The generated post-init line, with a pass-through prepare_for_training_mode.
     trainer.train = types.MethodType(_helpers()(trainer), trainer)
     return trainer
 
@@ -72,7 +66,7 @@ def test_closure_over_the_bound_train_is_kept():
     trainer.train = types.MethodType(cp_train, trainer)
     inner = trainer.train
 
-    def recorded(*args, **kwargs):  # an __init__ hook's closure: no __func__, trainer already bound
+    def recorded(*args, **kwargs):
         calls.append("hook")
         return inner(*args, **kwargs)
 

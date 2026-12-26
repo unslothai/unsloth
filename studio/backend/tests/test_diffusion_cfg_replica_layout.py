@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CFG replica layout's pure parts (price, fit, OOM fallback). CPU only."""
-
 import types
 
 import pytest
@@ -48,7 +46,7 @@ def test_price_matches_the_kaggle_measurement():
     [
         (14600, 15360, 9582, True),  # Wan 5B fp16 replica on an idle T4
         (10400, 15360, 9582, False),  # the 1 GiB reserve does not fit beside it
-        (None, 15360, 100, False),  # unknown free memory never fits
+        (None, 15360, 100, False),
     ],
 )
 def test_replica_fits_keeps_the_reserve(free, total, need, fits):
@@ -79,7 +77,7 @@ def test_replica_need_adds_only_a_working_set_over_the_reserve(monkeypatch):
     assert mg.replica_need_mib(small) == weights + 1200 - 1024
 
 
-# Meta-device stand-ins: real configs, weights as recorded on the Kaggle 2x T4 sweep.
+# Meta-device stand-ins with real configs and recorded weight sizes.
 _WAN_5B = dict(
     config = dict(num_attention_heads = 24, attention_head_dim = 128, ffn_dim = 14336, num_layers = 30),
     weights_mib = 9558,
@@ -118,7 +116,6 @@ def _family(spec, monkeypatch):
 
 def test_replica_activation_matches_the_measured_wan_peak():
     wan = _Denoiser(_WAN_5B["config"], 1, torch.float16)
-    # Kaggle T4, 1280x704x49 (11440 tokens): replica card peaked 10956 MiB allocated over 9558 of weights
     assert abs(mg.replica_activation_mib(wan, 11440) - (10956 - 9558)) < 100
     assert mg.replica_activation_mib(wan, 2 * 11440) <= 2 * mg.replica_activation_mib(wan, 11440)
 
@@ -157,7 +154,7 @@ def _pair(total, name):
         (_WAN_5B, 23034, True),
         (_WAN_5B, 40960, True),
         (_WAN_5B, 24564, True),
-        # 9558 + 1024 fits 11888 free, but the replica peaked 11756 MiB allocated on a T4: no replica here
+        # the weights fit, but the activation peak does not
         (_WAN_5B, 12288, False),
     ],
 )
@@ -188,7 +185,7 @@ def test_latent_tokens_read_the_actual_request(frames, tokens):
 
 @pytest.mark.parametrize("force", [False, True])
 def test_an_explicit_selection_is_not_declined_on_the_default_request(monkeypatch, force):
-    # default (121 frames) needs 12915+1024 MiB; 49 frames needs 10966+1024 of 13000 free
+    # the default 121-frame request would not fit the 13000 MiB free; 49 frames does.
     pipe, model = _family(_WAN_T4, monkeypatch)
     if force:
         monkeypatch.setenv(mg.CFG_PARALLEL_ENV, "force")
@@ -359,7 +356,7 @@ def test_a_family_whose_guidance_split_is_off_refuses_the_replica(monkeypatch, c
 
 
 def _fake_cuda(mib, ordinal):
-    """A tensor that reports ``cuda:<ordinal>`` and ``mib`` MiB of storage, without a CUDA context (FakeTensor)."""
+    """Fake cuda:<ordinal> storage with no CUDA context, so no GPU is needed."""
     from torch._subclasses.fake_tensor import FakeTensorMode
     with FakeTensorMode(allow_non_fake_inputs = True):
         return torch.empty(mib << 18, dtype = torch.float32, device = f"cuda:{ordinal}")
@@ -372,8 +369,7 @@ def _encoder_card_host(
     util,
     reread = 0.0,
 ):
-    """2 same-model cards; cuda:1 holds this load's text encoder (placed by the companion split). ``util`` = the
-    card's utilisation at the first read; ``reread`` = what a read after the encoder finished returns."""
+    """cuda:1 holds the text encoder; util is the first read's utilisation, reread the later one."""
 
     class Dit(torch.nn.Module):
         def __init__(self):
@@ -426,7 +422,7 @@ def test_the_card_holding_this_loads_own_encoder_takes_the_replica(monkeypatch, 
 
 
 def test_an_encoder_card_another_process_keeps_busy_is_not_borrowed(monkeypatch):
-    # recheck r9 P1: 92% busy with only this load's encoder and 400 MiB of other use; still busy after the encoder ran
+    # another process keeps the card busy after this load's encoder has finished.
     pipe = _encoder_card_host(monkeypatch, used_by_encoder = 6000, util = 92.0, reread = 92.0)
     try:
         with mg.selection_scope(mg.MultiGpuSelection(0, (1,), automatic = True)):
@@ -456,7 +452,6 @@ def test_automatic_partner_does_not_count_this_loads_own_components():
     assert pick is None and "busy" in why
     pick, why = mg.automatic_partner(primary, [card], 6000, own_mib = {1: 4000})
     assert pick == 1, why
-    # another process beyond this load's own memory is still busy
     pick, why = mg.automatic_partner(primary, [card], 6000, own_mib = {1: 2000})
     assert pick is None and "busy" in why
     # planned but not yet placed: the replica must fit beside it
@@ -469,7 +464,7 @@ def test_automatic_partner_does_not_count_this_loads_own_components():
 
 @pytest.mark.parametrize("util", [92.0, 100.0])
 def test_own_encoder_memory_never_waives_the_utilisation_check(util):
-    # recheck r9 P1 (both reviewers): this load's encoder on the card must not hide another process's compute
+    # this load's own encoder on the card must not hide another process's compute.
     primary = mg.DeviceProbe(0, "RTX PRO 4500", 32768, 8000, util_pct = 100.0)
     card = mg.DeviceProbe(1, "RTX PRO 4500", 32768, 32768 - 4096 - 512, util_pct = util)
     pick, why = mg.automatic_partner(primary, [card], 8000, own_mib = {1: 4096})
@@ -516,7 +511,6 @@ def test_the_replica_build_counts_a_card_without_this_loads_encoder_as_busy(monk
 
 
 def test_own_encoder_bytes_are_credited_to_the_card_that_holds_them():
-    # recheck r9 P2: a 1 MiB buffer on cuda:1 and 2048 MiB on the host credit 1 MiB to cuda:1, not 2049
     te = torch.nn.Module()
     te.register_buffer("on_card", _fake_cuda(1, 1))
     te.register_buffer("on_host", torch.empty(2048 << 18, dtype = torch.float32, device = "meta"))
@@ -532,8 +526,7 @@ def test_own_encoder_bytes_are_credited_to_the_card_that_holds_them():
 def test_a_replica_beside_the_encoder_leaves_room_for_its_next_encode(
     monkeypatch, encode_mib, armed
 ):
-    # Codex P2 on #19671: the replica's weights stay between renders, so the next uncached prompt encodes beside them;
-    # 9000 MiB of weights + 400 working + 1024 reserve fit 14264 free, but not with a 6000 MiB encode peak
+    # the replica's weights stay resident between renders, so an uncached encode runs beside them.
     pipe = _encoder_card_host(monkeypatch, used_by_encoder = 10000, util = 0.0)
     monkeypatch.setattr(mg, "_module_mib", lambda m: 9000 if m is pipe.transformer else 0)
     mg.note_encoder_working_mib(pipe, encode_mib)
@@ -582,11 +575,7 @@ def test_encode_extra_is_what_the_peak_exceeds_the_idle_working_set_and_reserve_
     import unittest.mock as um
 
     with um.patch.object(mg, "_module_mib", lambda m: 9000):
-        assert (
-            mg.beside_encoder_extra_mib(pipe, dit, 9400) == 0
-        )  # default encoder headroom fits the reserve
+        assert mg.beside_encoder_extra_mib(pipe, dit, 9400) == 0
         mg.note_encoder_working_mib(pipe, 6000)
         assert mg.beside_encoder_extra_mib(pipe, dit, 9400) == 6000 - 400 - 1024
-        assert (
-            mg.beside_encoder_extra_mib(pipe, dit, 15000) == 0
-        )  # a working set larger than the encode
+        assert mg.beside_encoder_extra_mib(pipe, dit, 15000) == 0

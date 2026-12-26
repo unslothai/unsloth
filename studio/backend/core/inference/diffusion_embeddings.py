@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Textual-inversion embeddings, safetensors only (.pt is pickled); filename stem is the trigger;
-applying one never reloads or mutates a loaded component, denoiser untouched"""
+"""Textual-inversion embeddings, safetensors only (.pt is pickled); the filename stem is the trigger."""
 
 from __future__ import annotations
 
@@ -49,7 +48,6 @@ class EmbeddingEntry:
 
 
 def _shapes(path: Path) -> dict[str, tuple[int, ...]]:
-    """Tensor shapes from the safetensors header, without reading the data."""
     from safetensors import safe_open
 
     out: dict[str, tuple[int, ...]] = {}
@@ -64,7 +62,6 @@ def _vectors(shape: tuple[int, ...]) -> int:
 
 
 def classify(shapes: dict[str, tuple[int, ...]]) -> tuple[Optional[str], int]:
-    """``(kind, vectors)`` of an embedding file's tensors; kind None when it is not one we can apply."""
     if "clip_l" in shapes and "clip_g" in shapes:
         l, g = shapes["clip_l"], shapes["clip_g"]
         if l[-1:] == (768,) and g[-1:] == (1280,) and _vectors(l) == _vectors(g) > 0:
@@ -89,7 +86,6 @@ def _account_allows():
 
 
 def list_embeddings(kind: Optional[str] = None) -> list[EmbeddingEntry]:
-    """Embedding files in ``embeddings_dir()``, optionally only those of ``kind``. Never raises on one bad file."""
     root = embeddings_dir()
     allows = _account_allows()
     try:
@@ -151,7 +147,6 @@ def _texts(value: Any) -> list[str]:
 
 
 def find_triggers(texts: Iterable[str], entries: Iterable[EmbeddingEntry]) -> list[EmbeddingEntry]:
-    """The entries whose trigger appears in any of ``texts``, in listing order."""
     by_lower = {e.id.lower(): e for e in entries}
     pattern = _trigger_pattern(e.id for e in by_lower.values())
     if pattern is None:
@@ -169,7 +164,6 @@ def _internal_token(index: int, stem: str) -> str:
 
 
 def _read_tensors(path: str) -> dict[str, Any]:
-    """The file's tensors, read through a handle pinned to the account-readable file."""
     from safetensors.torch import load as load_bytes
 
     from .diffusion_lora import _open_pinned
@@ -205,8 +199,6 @@ def _vectors_for_slot(tensors: dict[str, Any], kind: str, sdxl_key: str) -> Any:
 
 
 def _fits(tensors: dict[str, Any], kind: str, widths: list[int]) -> bool:
-    """Whether ``tensors`` is an embedding for these text encoders (widths in slot order)."""
-
     def shape(t: Any) -> tuple[int, ...]:
         return tuple(getattr(t, "shape", ()))
 
@@ -226,7 +218,7 @@ def _fits(tensors: dict[str, Any], kind: str, widths: list[int]) -> bool:
 
 
 def _make_extended_embedding(base: Any, extra: Any) -> Any:
-    """``base`` (an nn.Embedding, left untouched) plus ``extra`` rows for ids >= ``base.num_embeddings``."""
+    """base stays untouched; extra holds the rows for ids >= base.num_embeddings."""
     import torch
 
     class _ExtendedTokenEmbedding(torch.nn.Module):
@@ -260,8 +252,6 @@ def _make_extended_embedding(base: Any, extra: Any) -> Any:
 
 @dataclass
 class AppliedEmbeddings:
-    """What ``apply`` installed on one pipe; ``restore`` undoes it exactly."""
-
     pipe: Any
     tokenizers: list[tuple[str, Any]]
     encoders: list[tuple[Any, Any]]
@@ -274,7 +264,6 @@ class AppliedEmbeddings:
     pool_eos: list[tuple[Any, Any]] = field(default_factory = list)
 
     def rewrite(self, call_kwargs: dict) -> dict:
-        """``call_kwargs`` with every trigger replaced by its internal token (a new dict; the input is kept)."""
         if self.pattern is None or not self.tokens:
             return call_kwargs
         out = dict(call_kwargs)
@@ -330,8 +319,7 @@ def _clip_pooling_module(encoder: Any) -> Any:
 
 
 def _pool_at_eos(applied: AppliedEmbeddings, encoder: Any, tokenizer: Any) -> None:
-    """Legacy ``eos_token_id == 2`` configs (pre transformers #24773, both SDXL encoders) pool at
-    ``input_ids.argmax(-1)``, which an added token outranks; pool at the real EOS instead."""
+    """Configs with eos_token_id == 2 pool at input_ids.argmax(-1), which an added token outranks."""
     text_model = _clip_pooling_module(encoder)
     eos = getattr(tokenizer, "eos_token_id", None)
     if text_model is None or getattr(text_model, "eos_token_id", None) != 2:
@@ -364,10 +352,7 @@ def apply(
     marker_owners: Iterable[Any] = (),
     logger: Any = None,
 ) -> Optional[AppliedEmbeddings]:
-    """Install the embeddings the prompts in ``call_kwargs`` name; None (nothing touched) when they name none.
-
-    ``kind`` is the family's ``textual_inversion`` format. A named file of another format is skipped (as A1111
-    does) and reported in ``skipped``."""
+    """None when the prompts name no embedding; a file of another format is reported in skipped."""
     if kind is None:
         return None
     texts = [t for key in _PROMPT_KEYS for t in _texts(call_kwargs.get(key))]
@@ -387,7 +372,7 @@ def apply(
     loaded: list[tuple[int, EmbeddingEntry, dict]] = []
     skipped: list[str] = []
     for e in named:
-        # Fit is checked against the loaded encoders, not the listing's kind: a file for another model is skipped.
+        # Fit is checked against the loaded encoders, not the listing's kind.
         tensors = _read_tensors(e.path)
         if _fits(tensors, kind, widths):
             loaded.append((len(usable), e, tensors))
@@ -466,11 +451,3 @@ def apply(
             f" (skipped {', '.join(skipped)})" if skipped else "",
         )
     return applied
-
-
-def embedding_state(pipe: Any) -> tuple:
-    """The embeddings applied on ``pipe`` right now, () when none (prompt-cache key)."""
-    try:
-        return tuple(pipe.__dict__.get("_unsloth_embeddings", ()) or ())
-    except Exception:  # noqa: BLE001
-        return ()

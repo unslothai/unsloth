@@ -18,6 +18,7 @@ export type BackgroundTaskState = "running" | "finished" | "stopped";
 export interface BackgroundTask {
   id: string;
   label: string;
+  kind: string;
   command: string;
   state: BackgroundTaskState;
   elapsedS: number;
@@ -32,6 +33,7 @@ function fromApi(raw: Record<string, unknown>): BackgroundTask {
   return {
     id: String(raw.id ?? ""),
     label: String(raw.label ?? ""),
+    kind: String(raw.kind ?? ""),
     command: String(raw.command ?? ""),
     state:
       raw.state === "finished" || raw.state === "stopped"
@@ -44,6 +46,22 @@ function fromApi(raw: Record<string, unknown>): BackgroundTask {
     tail: String(raw.tail ?? ""),
     note: String(raw.note ?? ""),
   };
+}
+
+export async function listBackgroundTasks(
+  threadId: string,
+): Promise<BackgroundTask[]> {
+  const query = new URLSearchParams({ thread_id: threadId });
+  const response = await authFetch(
+    `/api/inference/tool-tasks?${query.toString()}`,
+  );
+  if (!response.ok) {
+    throw new Error(`Background task request failed (${response.status})`);
+  }
+  const { tasks } = (await response.json()) as {
+    tasks: Record<string, unknown>[];
+  };
+  return tasks.map(fromApi);
 }
 
 export async function fetchBackgroundTask(
@@ -78,15 +96,14 @@ export async function stopBackgroundTask(taskId: string): Promise<void> {
   }
 }
 
-const RUNNING_POLL_MS = 2000;
-const HIDDEN_POLL_MS = 15000;
+export const RUNNING_POLL_MS = 2000;
+export const HIDDEN_POLL_MS = 15000;
 
 export type BackgroundTaskLookup =
   | { status: "loading" }
   | { status: "gone" }
   | { status: "ready"; task: BackgroundTask };
 
-/** Polls a task while it runs: often while visible, rarely while the tab is hidden. */
 export function useBackgroundTask(
   threadId: string | null | undefined,
   label: string | null,
@@ -162,7 +179,6 @@ export function backgroundLookupSummary(lookup: BackgroundTaskLookup): string {
     : "Running in background";
 }
 
-/** One line for the card: "Running in background · 12 min", "Finished · 41 min", "Exit code 1 · 3 min". */
 export function backgroundTaskSummary(task: BackgroundTask): string {
   const elapsed = formatTaskDuration(task.elapsedS);
   if (task.state === "running") {

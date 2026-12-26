@@ -127,3 +127,27 @@ test("the card names each shortcut the server presses, and shows a call it canno
   assert.equal(computerCallFullySaid(JSON.stringify({ action: "click", x: "left", y: 5 })), false);
   assert.equal(computerCallFullySaid(JSON.stringify({ action: "click", x: 5, y: 6 })), true);
 });
+
+test("the card says what the server runs for the spellings models were trained on", () => {
+  const said = (args: unknown) => computerCallFullySaid(JSON.stringify(args));
+  const end = [40, 50];
+  const cases: [Record<string, unknown>, string, boolean][] = [
+    [{ action: "key", text: "ctrl c" }, "Press ctrl+c", true],
+    [{ action: "key", text: '["ctrl", "c"]' }, "Press ctrl+c", true],
+    [{ action: "key", text: "Control_L shift t" }, "Press Control_L+shift+t", true],
+    [{ action: "key", text: "tab tab" }, "Press tab, then tab", true],
+    [{ action: "key", text: "ctrl+a ctrl+c" }, "Press ctrl+a, then ctrl+c", true],
+    [{ action: "left_click_drag", coordinate: end }, "Drag from the pointer to (40, 50)", true],
+    [{ action: "drag", x: 1, y: 2, coordinate: end }, "Drag from (1, 2) to (40, 50)", true],
+    [{ action: "drag", x: 1, y: 2, coordinate: "40, 50" }, "Drag from (1, 2) to (?, ?)", false],
+    [{ action: "left_click_drag", start_coordinate: [1, 2], coordinate: end }, "Drag from (1, 2) to (40, 50)", false],
+    [{ action: "drag", coordinate: end, to_x: 1, to_y: 2 }, "Drag from (40, 50) to (1, 2)", true],
+    [{ action: "left_click", coordinate: end, text: "ctrl+shift" }, "Click at (40, 50) holding ctrl+shift", true],
+    [{ action: "left_click", coordinate: end, text: "Save" }, "Click at (40, 50)", false],
+    [{ action: "right_click", x: 40, y: 50, text: "ctrl" }, "Right-click at (40, 50)", false],
+  ];
+  for (const [args, words, full] of cases) {
+    assert.deepEqual(describe(args), [words]);
+    assert.equal(said(args), full, JSON.stringify(args));
+  }
+});

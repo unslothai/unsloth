@@ -437,8 +437,6 @@ def test_the_context_window_reaches_the_served_catalog():
         }
     }
     catalog = trim_models_dev_catalog(raw)
-    # limit.input is the prompt share and limit.output the completion cap; neither is the window,
-    # so the prompt share is kept apart, for agents that may only fill that much.
     assert catalog["openrouter"]["openai/gpt-4o"] == {
         "input": ["text", "image"],
         "context": 128_000,
@@ -570,8 +568,7 @@ def test_the_registry_lists_the_catalog_chat_models_newest_first(listed_catalog)
 def test_the_registry_never_fetches_and_is_never_empty_before_a_catalog_exists(listed_catalog):
     rows = asyncio.run(providers_route.list_registry(current_subject = "tester"))
     listed = {row["provider_type"] for row in rows if row["default_models"]}
-    # Perplexity ships a fixed list: its /models names Agent API ids that /chat/completions does not take.
-    # Claude Agent ships the CLI's own aliases.
+    # Perplexity's /models names ids /chat/completions rejects; Claude Agent ships CLI aliases.
     assert listed == set(MODELS_DEV_MODEL_LIST_SOURCES) | {"perplexity", "claude_agent"}
     assert _FakeCatalogClient.calls == 0
 

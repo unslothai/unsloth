@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Setup log must be UTF-8 and print each step once; redirected 5.1 output is OEM-encoded."""
-
 from __future__ import annotations
 
 import os
@@ -35,7 +33,6 @@ pwsh_only = pytest.mark.skipif(_PWSH is None, reason = "PowerShell is unavailabl
 
 
 def _harness(redirected_probe: bool) -> str:
-    """Extracted from setup.ps1, not restated, so a change in shape fails here instead of drifting."""
     sink = "$true" if redirected_probe else "[Console]::IsOutputRedirected"
     return f"""
 $ErrorActionPreference = 'Stop'
@@ -69,7 +66,6 @@ substep "installing OXC validator runtime..."
 
 
 def _section(source: str, title: str) -> str:
-    """Slices the box-header section out of setup.ps1 so a rewrite back onto Write-Host fails here."""
     match = re.search(rf"(?m)^# {re.escape(title)}\n#[^\n]*\n", source)
     assert match, f"no '{title}' section header in {SETUP_PS1.name}"
     body = source[match.end() :]
@@ -77,7 +73,6 @@ def _section(source: str, title: str) -> str:
 
 
 def _banner_footer_harness() -> str:
-    """Print setup.ps1's real banner and footer with the redirected sink on."""
     source = SETUP_PS1.read_text(encoding = "utf-8")
     return f"""
 $ErrorActionPreference = 'Stop'
@@ -109,7 +104,6 @@ def _run_capturing_bytes(
     use_command_shape: bool,
     stem: str = "setup_output",
 ) -> bytes:
-    """Runs through a real pipe in both launch shapes (-File, -Command *>&1), returning undecoded bytes."""
     # Unique per call so xdist workers cannot unlink each other's script.
     tmp = (
         REPO_ROOT
@@ -125,7 +119,6 @@ def _run_capturing_bytes(
             argv = base + ["-Command", f"& '{literal}' *>&1"]
         else:
             argv = base + ["-File", str(tmp)]
-        # run_pwsh: an aborted interpreter would read as a mangled banner.
         proc = run_pwsh(argv, stdout = subprocess.PIPE, stderr = subprocess.PIPE, timeout = 180)
         assert proc.returncode == 0, proc.stderr.decode("utf-8", errors = "replace")
         return proc.stdout
@@ -136,9 +129,8 @@ def _run_capturing_bytes(
 @pwsh_only
 @pytest.mark.parametrize("use_command_shape", [False, True], ids = ["-File", "-Command-merged"])
 def test_setup_output_is_valid_utf8(use_command_shape: bool) -> None:
-    """Strict decode. Lossy decoding here would hide the exact regression."""
     raw = _run_capturing_bytes(_harness(redirected_probe = True), use_command_shape)
-    text = raw.decode("utf-8")  # strict on purpose; UnicodeDecodeError is the failure
+    text = raw.decode("utf-8")
     assert REPLACEMENT not in text, "output contains U+FFFD (OEM bytes decoded as UTF-8)"
 
 
@@ -166,7 +158,6 @@ def test_every_step_appears_exactly_once(use_command_shape: bool) -> None:
 @pwsh_only
 @pytest.mark.parametrize("use_command_shape", [False, True], ids = ["-File", "-Command-merged"])
 def test_step_label_and_value_stay_on_one_line(use_command_shape: bool) -> None:
-    """The `gpu` / newline / `none (chat-only / GGUF)` split."""
     raw = _run_capturing_bytes(_harness(redirected_probe = True), use_command_shape)
     lines = raw.decode("utf-8").splitlines()
     matches = [line for line in lines if "gpu" in line]
@@ -178,7 +169,7 @@ def test_step_label_and_value_stay_on_one_line(use_command_shape: bool) -> None:
 @pytest.mark.parametrize("use_command_shape", [False, True], ids = ["-File", "-Command-merged"])
 def test_banner_and_footer_are_valid_utf8(use_command_shape: bool) -> None:
     raw = _run_capturing_bytes(_banner_footer_harness(), use_command_shape, stem = "banner_footer")
-    text = raw.decode("utf-8")  # strict on purpose
+    text = raw.decode("utf-8")
     assert REPLACEMENT not in text, "banner/footer contain U+FFFD (OEM bytes decoded as UTF-8)"
     assert "??" not in text, "emoji was transcoded to '?' by a non-UTF-8 code page"
 
@@ -186,7 +177,6 @@ def test_banner_and_footer_are_valid_utf8(use_command_shape: bool) -> None:
 @pwsh_only
 @pytest.mark.parametrize("use_command_shape", [False, True], ids = ["-File", "-Command-merged"])
 def test_banner_and_footer_print_once_each(use_command_shape: bool) -> None:
-    """One sink, so no line survives twice even when *>&1 merges the streams."""
     raw = _run_capturing_bytes(_banner_footer_harness(), use_command_shape, stem = "banner_footer")
     text = raw.decode("utf-8")
     assert text.count(SLOTH) == 1, "sloth emoji lost or duplicated"
@@ -200,7 +190,6 @@ def _strip_comments(source: str) -> str:
 
 
 def _mask_literals(source: str) -> str:
-    """Blanks comments and strings so a regex cannot match inside a here-string or commented-out code."""
     out = list(source)
     index, size = 0, len(source)
 
@@ -243,7 +232,6 @@ def _mask_literals(source: str) -> str:
 
 
 def _close_brace(masked: str, open_offset: int) -> int:
-    """Offset of the `}` closing the `{` at `open_offset`, over masked source."""
     depth = 0
     for offset in range(open_offset, len(masked)):
         if masked[offset] == "{":
@@ -256,7 +244,6 @@ def _close_brace(masked: str, open_offset: int) -> int:
 
 
 def _function_span(masked: str, name: str) -> tuple[int, int]:
-    """Offsets of `function <name> { ... }`, brace-matched over masked source."""
     match = _function_match(masked, name)
     assert match, f"no function {name}"
     return match.start(), _close_brace(masked, masked.index("{", match.end())) + 1
@@ -319,7 +306,6 @@ def test_write_host_only_survives_inside_gated_helpers(path: Path) -> None:
 
 @pytest.mark.parametrize("path", [SETUP_PS1, INSTALL_PS1], ids = ["setup.ps1", "install.ps1"])
 def test_every_allow_listed_helper_rules_out_the_redirected_sink(path: Path) -> None:
-    """The allow-list is only safe while each entry still checks the sink."""
     masked = _mask_literals(path.read_text(encoding = "utf-8"))
     for name in WRITE_HOST_ALLOW_LIST[path]:
         lo, hi = _function_span(masked, name)
@@ -331,7 +317,6 @@ def test_every_allow_listed_helper_rules_out_the_redirected_sink(path: Path) -> 
 
 @pytest.mark.parametrize("path", [SETUP_PS1, INSTALL_PS1], ids = ["setup.ps1", "install.ps1"])
 def test_the_sink_helper_is_defined_before_the_first_line_it_prints(path: Path) -> None:
-    """PowerShell resolves functions at call time, but not before their line runs."""
     masked = _mask_literals(path.read_text(encoding = "utf-8"))
     definition = masked.index("function Write-StudioLine")
     first_call = min(m.start() for m in re.finditer(r"\bWrite-StudioLine\b", masked))
@@ -357,14 +342,13 @@ def test_entry_scripts_resolve_the_redirect_sink_once(path: Path) -> None:
 
 
 def test_refresh_environment_cannot_clobber_the_python_encoding_vars() -> None:
-    """A registry PYTHONUTF8=0 reloaded by Refresh-Environment would clobber ours and restore mojibake."""
     source = SETUP_PS1.read_text(encoding = "utf-8")
     assert "$key -eq 'PYTHONUTF8' -or $key -eq 'PYTHONIOENCODING'" in source
 
 
 @pytest.mark.parametrize("path", [SETUP_PS1, INSTALL_PS1], ids = ["setup.ps1", "install.ps1"])
 def test_entry_scripts_bind_a_utf8_writer_when_there_is_no_console(path: Path) -> None:
-    """The setter throws without a console, so the cached writer must be dropped before it, not after."""
+    """Without a console the setter throws, so the cached writer must be dropped before it."""
     source = path.read_text(encoding = "utf-8")
     assert "[Console]::OpenStandardOutput()" in source
     assert "[Console]::SetOut(" in source
@@ -373,7 +357,7 @@ def test_entry_scripts_bind_a_utf8_writer_when_there_is_no_console(path: Path) -
 
 
 def test_managed_cli_command_uses_the_utf8_switch_not_just_env() -> None:
-    """The CLI child needs -X utf8 in its command line; env vars lose to an exported PYTHONIOENCODING."""
+    """The CLI child needs -X utf8 in argv; env vars lose to an exported PYTHONIOENCODING."""
     source = (REPO_ROOT / "studio" / "src-tauri" / "src" / "process.rs").read_text(encoding = "utf-8")
     assert re.search(
         r'"-X"\s*,\s*"utf8"', source
@@ -385,7 +369,6 @@ def test_managed_cli_command_uses_the_utf8_switch_not_just_env() -> None:
     ["install.rs", "update.rs", "process.rs"],
 )
 def test_rust_windows_spawns_force_utf8(rust_file: str) -> None:
-    """The Rust readers decode as UTF-8, so their Windows children must emit it."""
     source = (REPO_ROOT / "studio" / "src-tauri" / "src" / rust_file).read_text(encoding = "utf-8")
     assert 'cmd.env("PYTHONUTF8", "1");' in source, f"{rust_file} does not force PYTHONUTF8"
     assert (
@@ -393,18 +376,17 @@ def test_rust_windows_spawns_force_utf8(rust_file: str) -> None:
     ), f"{rust_file} does not force PYTHONIOENCODING"
 
 
-# Windows-only, opt-in: runners give CREATE_NO_WINDOW children a console, so the child calls
-# FreeConsole() (Add-Type trips AV); not DETACHED_PROCESS, which makes 5.1 exit 0 without running.
+# Opt-in; child calls FreeConsole() (Add-Type trips AV); DETACHED_PROCESS makes 5.1 exit 0 unrun.
 CREATE_NO_WINDOW = 0x08000000
 
 _CONSOLE_LESS_OPTED_IN = (
     os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("UNSLOTH_TEST_CONSOLE_LESS") == "1"
 )
 
-# install.rs::powershell_launch_args minus -File; RemoteSigned as the shipped spawn uses.
+# install.rs::powershell_launch_args minus -File.
 TAURI_FLAGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned"]
 
-# Absolute path, no fallback: pwsh 7 is UTF-8 by default and would pass vacuously.
+# No fallback: pwsh 7 is UTF-8 by default and would pass vacuously.
 _WINDOWS_POWERSHELL = (
     Path(os.environ.get("SystemRoot", r"C:\Windows"))
     / r"System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -429,14 +411,12 @@ _UTF8_ENCODER = "$_UnslothUtf8NoBom = New-Object System.Text.UTF8Encoding $false
 
 
 def _dedent(block: str) -> str:
-    """Strip the common indent; install.ps1 defines all of this inside a block."""
     indents = [len(line) - len(line.lstrip()) for line in block.split("\n") if line.strip()]
     cut = min(indents) if indents else 0
     return "\n".join(line[cut:] if line.strip() else "" for line in block.split("\n"))
 
 
 def _slice_preamble(source: str) -> str:
-    """The UTF-8 output invariant, from the encoder to the PYTHONIOENCODING line."""
     head = source.rindex("\n", 0, source.index(_UTF8_ENCODER)) + 1
     tail = source.index("\n", source.index("$env:PYTHONIOENCODING = 'utf-8'")) + 1
     return _dedent(source[head:tail])
@@ -449,7 +429,7 @@ def _slice_optional(source: str, pattern: str) -> str | None:
 
 
 def _slice_if_chain(source: str, masked: str, start: int) -> str:
-    """Brace matching alone drops the non-ANSI else branch; the redirected run is the one that takes it."""
+    """Brace matching alone drops the non-ANSI else branch, which the redirected run takes."""
     end = _close_brace(masked, masked.index("{", start))
     chained = r"[ \t\r\n]*(?:elseif[ \t]*\(.*?\)|else)[ \t\r\n]*\{"
     while True:
@@ -460,7 +440,6 @@ def _slice_if_chain(source: str, masked: str, start: int) -> str:
 
 
 def _slice_banner(source: str, masked: str) -> str:
-    """The blank line, the VT/plain branch and the trailing blank, verbatim."""
     match = re.search(
         r'(?m)^[ \t]*(?:Write-Host|Write-StudioLine) ""\n'
         r"[ \t]*if \(\$script:StudioVtOk -and -not \$env:NO_COLOR\) \{",
@@ -474,7 +453,6 @@ def _slice_banner(source: str, masked: str) -> str:
 
 
 def _console_less_probe(path: Path) -> str:
-    """Assemble a probe out of the script's own preamble, helpers and banner."""
     source = path.read_text(encoding = "utf-8")
     masked = _mask_literals(source)
     eap = _slice_optional(source, r'(?m)^[ \t]*\$ErrorActionPreference = "Stop"')
@@ -511,20 +489,18 @@ def _console_less_probe(path: Path) -> str:
         '[Console]::Error.WriteLine("studio_vt_ok=" + $script:StudioVtOk)',
     ]
     assembled = "\n".join(parts) + "\n"
-    # 5.1 parses a BOM-less file as ANSI, which is why both scripts are ASCII-only.
+    # 5.1 parses a BOM-less file as ANSI, so the probe must be ASCII.
     assembled.encode("ascii")
     return assembled
 
 
 @lru_cache(maxsize = None)
 def _run_console_less(path: Path, source: str | None = None) -> tuple[int, bytes, str]:
-    """Spawns the probe as install.rs does and returns raw bytes; a str source keeps lru_cache usable."""
     if not _CONSOLE_LESS_OPTED_IN:
         pytest.skip(
             "the FreeConsole probe trips AV heuristics; set UNSLOTH_TEST_CONSOLE_LESS=1 to run it"
         )
     with tempfile.TemporaryDirectory() as workdir:
-        # A file written here has no Zone.Identifier, so RemoteSigned admits it.
         probe = Path(workdir) / f"{path.stem}_console_less_probe.ps1"
         text = _console_less_probe(path) if source is None else source
         probe.write_bytes(text.replace("\n", "\r\n").encode("ascii"))
@@ -539,10 +515,9 @@ def _run_console_less(path: Path, source: str | None = None) -> tuple[int, bytes
 
 
 def _decode_like_install_rs(raw: bytes) -> str:
-    """Decodes as install.rs does; Python's 'replace' emits U+FFFD per maximal subpart, as Rust does."""
     records = raw.split(b"\n")
     if records and records[-1] == b"":
-        records.pop()  # read_until returning Ok(0) at EOF, not an empty line
+        records.pop()
     return "\n".join(r.rstrip(b"\r\n").decode("utf-8", errors = "replace") for r in records)
 
 
@@ -554,12 +529,11 @@ def _explain(path: Path, code: int, raw: bytes, err: str) -> str:
     )
 
 
-# A floor so a dead script (2 bytes) cannot pass the stream checks; not exact, to allow rewording.
+# A floor, not exact, so a dead script cannot pass and rewording stays allowed.
 _MIN_BANNER_BYTES = 64
 
 
 def _banner_or_explain(path: Path) -> tuple[str, str]:
-    """Requires the banner itself: a truthy raw output is not enough, since an aborted run is truthy too."""
     code, raw, err = _run_console_less(path)
     detail = _explain(path, code, raw, err)
     assert code == 0, (
@@ -581,7 +555,6 @@ def _banner_or_explain(path: Path) -> tuple[str, str]:
 @powershell_51_only
 @pytest.mark.parametrize("path", [SETUP_PS1, INSTALL_PS1], ids = ["setup.ps1", "install.ps1"])
 def test_banner_survives_a_console_less_spawn(path: Path) -> None:
-    """Without the sink this exits 1 with 2 bytes: the banner never arrives."""
     _banner_or_explain(path)
 
 
@@ -589,7 +562,6 @@ def test_banner_survives_a_console_less_spawn(path: Path) -> None:
 @powershell_51_only
 @pytest.mark.parametrize("path", [SETUP_PS1, INSTALL_PS1], ids = ["setup.ps1", "install.ps1"])
 def test_console_less_banner_is_valid_utf8(path: Path) -> None:
-    """Lossy first: it names how bad the stream is before the strict decode."""
     lossy, detail = _banner_or_explain(path)
     assert REPLACEMENT not in lossy, (
         "the desktop app decodes this pipe as UTF-8 and got bytes that are not, so the "
@@ -611,7 +583,6 @@ def test_console_less_banner_keeps_its_glyphs(path: Path) -> None:
     )
 
 
-# Without the fast path a bare SupportsVirtualTerminal read answers True when redirected.
 _VT_FAST_PATH = re.compile(
     r"(?m)^[ \t]*# A redirected stdout is not a console.*?\n"
     r"(?:^[ \t]*#.*\n)*"
@@ -640,17 +611,7 @@ def _vt_verdict(err: str) -> str:
 @powershell_51_only
 @pytest.mark.parametrize("path", [SETUP_PS1, INSTALL_PS1], ids = ["setup.ps1", "install.ps1"])
 def test_a_redirected_stream_is_answered_false_and_gets_no_escape_bytes(path: Path) -> None:
-    """The branch the desktop app actually takes, asserted on the code that ships.
-
-    install.rs spawns the installer with a pipe, so `$script:StudioStdoutRedirected` is true and
-    the early return is what runs. Getting this wrong is not subtle: the Unsloth log panel is that
-    pipe, and a True here puts raw escape sequences in front of a user.
-
-    `$Host.UI.SupportsVirtualTerminal` does NOT answer this question on its own. It reports True on
-    a redirected stream, which is why the redirect check is consulted first and why deleting it
-    would be a user-visible regression rather than a tidy-up. That is measured below rather than
-    asserted from the source: the fast path is removed and the remainder must disagree.
-    """
+    """SupportsVirtualTerminal is True even when redirected, so the redirect check must come first."""
     code, raw, err = _run_console_less(path)
     assert code == 0, f"the shipped probe exited {code}{_explain(path, code, raw, err)}"
     assert _vt_verdict(err) == "False", (

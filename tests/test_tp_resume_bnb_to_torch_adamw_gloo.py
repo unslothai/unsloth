@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""2 gloo ranks: a tensor parallel checkpoint whose optimizer was bitsandbytes AdamW8bit stepping the DTensor
-shards locally resumes into torch AdamW (Studio steps sharded full finetunes with it), and the next step runs."""
-
 import multiprocessing
 import os
 

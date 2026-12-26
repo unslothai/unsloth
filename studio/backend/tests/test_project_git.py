@@ -8,11 +8,13 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
 from core import project_git
+from core.inference import moved_chats
 from core.project_git import GitRefused, ProjectPathError, open_repo, writing
 from routes import project_git as routes
 from state import active_generations
@@ -633,6 +635,66 @@ def test_history_labels_searches_and_pages(repo, clone, monkeypatch):
     assert log()["commits"] == [] and len(log(every = True)["commits"]) == 4
 
 
+def spawned(monkeypatch, call):
+    seen, start = [], subprocess.Popen
+
+    def spy(argv, *args, **kwargs):
+        seen.append(argv)
+        return start(argv, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", spy)
+        return call(), seen
+
+
+def test_a_pushed_commit_is_found_in_one_walk_even_with_clocks_set_back(repo, remote, monkeypatch):
+    def dated(date, *parents):
+        ident = f"Ada <a@b.c> {date} +0000"
+        tree = repo.git("rev-parse HEAD^{tree}")
+        text = "".join([f"tree {tree}\n", *(f"parent {sha}\n" for sha in parents)])
+        text += f"author {ident}\ncommitter {ident}\n\nx\n"
+        args = ["git", "hash-object", "-t", "commit", "-w", "--stdin"]
+        return subprocess.check_output(args, cwd = repo.root, input = text.encode()).decode().strip()
+
+    def undoable():
+        done, seen = spawned(monkeypatch, lambda: repo.sees("last")[0]["undoable"])
+        return done, any("--contains" in part for argv in seen for part in argv)
+
+    assert undoable() == (False, False)
+    tip = None
+    for step in range(20):
+        tip = dated(1_000_000_000 + step, *filter(None, [tip]))
+    tip = head = dated(1_900_000_000, dated(1_900_000_000, tip))
+    repo.git(f"reset -q --hard {head}")
+    assert undoable() == (True, False)
+    for step in range(20):
+        tip = dated(100_000_000 + step, tip)
+    repo.git(f"update-ref refs/remotes/origin/theirs {tip}")
+    assert repo.git(f"rev-list --max-count=1 {head} --not --remotes") == head
+    assert undoable() == (False, False)
+    (repo.root / ".git/refs/remotes/origin/broken").write_text("")
+    assert undoable() == (False, True)
+    repo.git("update-ref -d refs/remotes/origin/theirs")
+    assert undoable() == (True, True)
+
+
+def test_history_reads_the_filters_once_for_each_request(repo, remote, monkeypatch):
+    def asked(call):
+        return sum("--get-regexp" in argv for argv in spawned(monkeypatch, call)[1])
+
+    assert asked(lambda: project_git.log(repo.path)) == 1
+    assert asked(lambda: project_git.commit_changes(repo.path, repo.head)) == 1
+    assert asked(lambda: project_git.commit_file_diff(repo.path, repo.head, "a.txt")) == 1
+    assert asked(lambda: project_git.log(repo.path)) == 1
+
+
+def test_a_draft_keeps_the_order_of_its_files(repo):
+    names = [f"f{n}.txt" for n in range(11)]
+    repo.write({name: name for name in names})
+    text = project_git.draft(repo.path, ["gone.txt", *names])
+    assert [line.split()[1] for line in text.splitlines() if line.startswith("### ")] == names
+
+
 def test_a_repository_without_commits(repo):
     repo.git("init -q ../fresh")
     fresh = Checkout(repo.root.with_name("fresh"))
@@ -698,6 +760,139 @@ def project(env, repo):  # noqa: F811
     return found
 
 
+@pytest.fixture
+def tree(env, project):  # noqa: F811
+    from core import chat_originals
+
+    made = routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic"))
+    sha256, size = chat_originals.save([b"rent,900"])
+
+    def attach(project_id):
+        thread = {"id": f"t-{project_id}", "projectId": project_id, "modelType": "base"}
+        studio_db.upsert_chat_thread({**thread, "createdAt": 1})
+        sheet = {"id": "a", "name": "sheet.csv", "original": {"sha256": sha256, "sizeBytes": size}}
+        message = {"id": f"m-{project_id}", "threadId": thread["id"], "role": "user", "content": []}
+        studio_db.upsert_chat_message({**message, "attachments": [sheet], "createdAt": 1})
+
+    def copy(project_id = made.id):
+        session = f"project-{project_id}"
+        env.tools.materialize_sandbox_attachments(session, [(sha256, "sheet.csv")])
+        path = env.tools.sandbox_attachment_path(sha256, "sheet.csv")
+        return Path(env.tools._get_workdir(session), path)
+
+    attach(made.id)
+    managed = Path(studio_db.get_chat_project(made.id)["sandboxPath"])
+    root = Path(made.workingFolder)
+    return SimpleNamespace(id = made.id, root = root, managed = managed, attach = attach, copy = copy)
+
+
+def test_an_attachment_edited_in_a_worktree_outlives_it(tree):
+    tree.copy().write_text("rent,950")
+    tree.copy().with_name("total.txt").write_text("1,250")
+    removed = routes.remove_worktree(tree.id)
+    assert removed.workingFolder is None and len(removed.savedEdits) == 2
+    assert not tree.root.exists()
+    assert tree.copy().is_relative_to(tree.managed)
+    assert tree.copy().read_text() == "rent,950"
+    assert tree.copy().with_name("total.txt").read_text() == "1,250"
+
+
+def test_both_versions_stay_when_the_project_already_has_an_edited_one(tree):
+    there = tree.managed / tree.copy().relative_to(tree.root)
+    there.parent.mkdir(parents = True)
+    there.write_text("older")
+    tree.copy().write_text("newer")
+    ((edit, saved),) = routes.remove_worktree(tree.id).savedEdits.items()
+    assert (tree.managed / edit, tree.managed / saved) == (there, there.with_name("sheet (2).csv"))
+    assert (there.read_text(), (tree.managed / saved).read_text()) == ("older", "newer")
+
+
+def test_a_refused_removal_leaves_the_edit_where_it_was(tree):
+    tree.copy().write_text("draft")
+    loose = tree.root / "loose.txt"
+    loose.write_text("x")
+    with pytest.raises(HTTPException) as refused:
+        routes.remove_worktree(tree.id)
+    assert refused.value.detail["code"] == "worktree_dirty"
+    assert not list(tree.managed.rglob("sheet*"))
+    tree.copy().write_text("final")
+    loose.unlink()
+    routes.remove_worktree(tree.id)
+    assert tree.copy().read_text() == "final"
+
+
+@pytest.mark.parametrize("broken", ["missing", "full"])
+def test_a_worktree_stays_while_an_edit_in_it_cannot_be_saved(env, tree, monkeypatch, broken):  # noqa: F811
+    tree.copy().write_text("only copy")
+    if broken == "missing":
+        shutil.rmtree(tree.managed.parent)
+    else:
+
+        def full(*_, **__):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(env.tools, "_install_upload", full)
+    with pytest.raises(HTTPException) as refused:
+        routes.remove_worktree(tree.id)
+    assert (refused.value.detail["code"], refused.value.detail["paths"]) == ("edits", ["sheet.csv"])
+    assert tree.copy().read_text() == "only copy"
+    tree.copy().write_bytes(b"rent,900")
+    if broken == "full":
+        routes.remove_worktree(tree.id)
+        assert not tree.root.exists()
+
+
+def test_every_project_in_a_removed_worktree_keeps_its_edits(env, tree):  # noqa: F811
+    nested = tree.root / "docs"
+    nested.mkdir()
+    for project_id, folder in (("p3", tree.root), ("p4", nested)):
+        row = {"id": project_id, "name": project_id, "createdAt": 1, "updatedAt": 1}
+        info = os.stat(folder)
+        studio_db.upsert_chat_project(row, working_folder = (str(folder), (info.st_dev, info.st_ino)))
+        tree.attach(project_id)
+        tree.copy(project_id).write_text(f"of {project_id}")
+    routes.remove_worktree(tree.id)
+    for project_id in ("p3", "p4"):
+        studio_db.set_chat_project_working_folder(project_id, None)
+        assert tree.copy(project_id).read_text() == f"of {project_id}"
+
+
+def test_a_worktree_stays_when_an_edit_changes_while_it_is_saved(tree, monkeypatch):
+    tree.copy().write_text("before")
+    copy_in = moved_chats._copy_in
+
+    def copying(path, *rest):
+        copy_in(path, *rest)
+        Path(path).write_text("after")
+
+    with monkeypatch.context() as saving:
+        saving.setattr(moved_chats, "_copy_in", copying)
+        with pytest.raises(HTTPException) as refused:
+            routes.remove_worktree(tree.id)
+    assert refused.value.detail["code"] == "changed"
+    routes.remove_worktree(tree.id)
+    assert tree.copy().with_name("sheet (2).csv").read_text() == "after"
+
+
+def test_a_worktree_with_attachments_in_its_commits_is_removed(tree):
+    tree.copy().write_text("committed")
+    Checkout(tree.root).git("add -f .unsloth_attachments", "commit -qm sheet")
+    routes.remove_worktree(tree.id)
+    assert not tree.root.exists()
+
+
+def test_only_a_tool_inside_a_worktree_keeps_it(env, tree, tmp_path):  # noqa: F811
+    tree.copy()
+    elsewhere, inside = (env.tools._call_started(str(at)) for at in (tmp_path, tree.root / "docs"))
+    with pytest.raises(HTTPException) as refused:
+        routes.remove_worktree(tree.id)
+    assert refused.value.detail["code"] == "tools_busy"
+    env.tools._call_finished(inside)
+    routes.remove_worktree(tree.id)
+    env.tools._call_finished(elsewhere)
+    assert not tree.root.exists()
+
+
 def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F811
     def denied(
         status,
@@ -716,6 +911,8 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
     with monkeypatch.context() as patch:
         patch.setitem(env.tools._workdir_calls, str(env.repo), [{}])
         denied(409, "tools_busy")
+        assert routes.get_state("p1")["inUse"]
+    assert not routes.get_state("p1")["inUse"]
     thread = {"id": "t1", "projectId": "p1", "modelType": "base", "createdAt": 1}
     studio_db.upsert_chat_thread(thread)
     with active_generations.ActiveGeneration(threading.Event(), thread_id = "t1"):
@@ -724,6 +921,31 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
         routes.set_identity("p1", routes.IdentityRequest(name = "Ada", email = "a@b.c"))
     assert routes.get_state("p1")["replying"] == []
     assert routes.commit("p1", body)["files"] == 1
+
+
+def test_a_worktree_keeps_the_skill_choices_and_memories_of_its_project(project):
+    from core import chat_memory
+
+    def known(project_id):
+        entries = chat_memory.read(project_id)["entries"]
+        return {key: entry["value"] for key, entry in entries.items()}
+
+    studio_db.update_chat_project("p1", {"skillChoices": {"house-style": False, "review": True}})
+    chat_memory.update("p1", "rounding", "Totals use two decimals.", 0)
+    made = routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic"))
+    assert made.skillChoices == {"house-style": False, "review": True}
+    assert not made.folderSkills
+    assert known(made.id) == {"rounding": "Totals use two decimals."}
+
+    studio_db.update_chat_project(made.id, {"skillChoices": {"review": None}})
+    chat_memory.update(made.id, "rounding", None, chat_memory.read(made.id)["revision"])
+    chat_memory.update(made.id, "tax", "Tax is 21%.", chat_memory.read(made.id)["revision"])
+    again = routes.open_worktree(made.id, routes.WorktreeRequest(branch = "deeper"))
+    assert again.skillChoices == {"house-style": False}
+    assert known(again.id) == {"tax": "Tax is 21%."}
+    assert known("p1") == {"rounding": "Totals use two decimals."}
+    assert routes.open_worktree("p1", routes.WorktreeRequest(branch = "topic")).id == made.id
+    assert known(made.id) == {"tax": "Tax is 21%."}
 
 
 def test_a_worktree_gets_its_own_project(project, monkeypatch):

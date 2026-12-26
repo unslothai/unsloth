@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO training in Studio: the request model, the built-in reward library, the prompt-only dataset
-mapping, the route's refusals, the worker / trainer wiring and the RL metrics in the progress stream."""
-
 from __future__ import annotations
 
 import ast
@@ -482,6 +479,20 @@ def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_the_currency_sign_on_fractions(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for amount in ("-$1,000/2,", "−€1000 / 2", r"-$\frac{1,000}{2}"):
+        assert _score(
+            spec, [_chat(amount), amount, "-500", "500"], ["-500", "500", amount, amount]
+        ) == [1, 0, 1, 0]
+    assert _score(
+        spec,
+        ["- $1/2", "$3-$1/2", "$3 -$1/2", "$-1/2", "-$1/0"],
+        ["0.5", "0.5", "0.5", "-0.5", "0"],
+    ) == [1, 1, 1, 1, 0]
+
+
 def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     spec = {"type": "numeric_match"}
     completions = ["Answer:\n- $5", "$8 - $5", "$3 -$5", "10 -$5", "-$5", "\u2212$5"]
@@ -623,6 +634,38 @@ def test_validate_rewards(rewards, message):
 def _dataset(rows):
     datasets = pytest.importorskip("datasets")
     return datasets.Dataset.from_list(rows)
+
+
+def test_grpo_uses_a_prompt_completion_pair_as_the_reference():
+    g = _grpo_module()
+    prompt = [{"role": "user", "content": "Double 7"}]
+    reply = [{"role": "assistant", "content": "#### 14"}]
+    for question, answer in (("Double 7", "#### 14"), (prompt, reply)):
+        rows = _dataset([{"prompt": question, "completion": answer}])
+        host = _prepare_harness()
+        result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows)
+        assert result is not None, host.progress
+        info, held = result
+        for data in (info["dataset"], held):
+            assert data[0] == {"prompt": prompt, "answer": "#### 14"}
+            assert _score({"type": "numeric_match"}, ["14", "7"], data["answer"][:] * 2) == [1, 0]
+        assert g.build_prompt_dataset(rows, rewards = [{"type": "xml_format"}])[2] is None
+        labeled = rows.add_column("answer", ["42"])
+        assert g.build_prompt_dataset(labeled, rewards = GSM8K_REWARDS)[2] == "answer"
+        explicit, _, _ = g.build_prompt_dataset(labeled, answer_column = "completion")
+        assert explicit[0]["answer"] == "#### 14"
+
+    numbers = _dataset([{"prompt": "Double 7", "completion": 14}])
+    mapped, _, _ = g.build_prompt_dataset(numbers, rewards = GSM8K_REWARDS)
+    assert mapped["answer"][:] == ["14"]
+
+    turns = (reply, prompt, reply + prompt)
+    rows = _dataset([{"prompt": prompt, "completion": turn} for turn in turns])
+    mapped, _, _ = g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    assert mapped["answer"][:] == ["#### 14", "", ""]
+    with pytest.raises(g.GRPOConfigError, match = "none was found"):
+        graded = rows.add_column("reward_model", [{"style": "model"}] * 3)
+        g.build_prompt_dataset(graded, rewards = GSM8K_REWARDS)
 
 
 def test_openmath_expected_answer_is_the_reference():
@@ -1075,7 +1118,7 @@ def test_grpo_model_error_refuses_non_text_models():
     exec(compile(ast.Module(body = body, type_ignores = []), str(_WORKER), "exec"), namespace)
     check = namespace["_grpo_model_error"]
     assert check(SimpleNamespace(is_vlm = False, is_audio_vlm = False, _audio_type = None)) is None
-    assert "vision" in check(SimpleNamespace(is_vlm = True))
+    assert "images or audio" in check(SimpleNamespace(is_vlm = True))
     assert "audio" in check(SimpleNamespace(_audio_type = "snac"))
     assert "diffusion" in check(SimpleNamespace(diffusion_lm_profile = "llada"))
 
@@ -1482,8 +1525,7 @@ def test_every_prompt_over_budget_is_a_clear_error():
 
 
 class _Processor:
-    """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
-    With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
+    """Like a vision processor; typed_only skips plain-text content, as LLaVA's template does."""
 
     chat_template = "{% if content['type'] == 'text' %}"
 
@@ -1934,6 +1976,13 @@ def test_nested_ground_truth_is_the_last_choice():
         ({"ground_truth": "[0, 1]", "style": "rule"}, "[0, 1]"),
         ({"value": "first", "ground_truth": "4"}, "first"),
         ({"text": ["first"], "answer": "4"}, "first"),
+        ({"content": None, "value": "4", "text": "6"}, "4"),
+        ({"value": None, "text": "6"}, "6"),
+        ({"value": None, "text": "6", "ground_truth": "8"}, "6"),
+        ({"value": 0, "text": "6"}, "0"),
+        ({"value": False, "text": "6"}, "False"),
+        ({"value": "", "text": "6"}, ""),
+        ({"content": None, "value": None, "text": None, "target": "4"}, "4"),
     ],
 )
 def test_a_dict_answer_gives_its_answer_field(cell, answer):
@@ -2151,6 +2200,76 @@ def test_prepare_grpo_dataset_leaves_other_choice_columns_alone(rows):
     data = pytest.importorskip("datasets").Dataset.from_list(rows)
     mapped = _grpo_module().build_prompt_dataset(data)[0]
     assert [p[-1]["content"] for p in mapped["prompt"]] == [row["question"] for row in rows]
+
+
+@pytest.mark.parametrize(
+    ("options", "prompts"),
+    [
+        (
+            [["A ) 14", "B ) 15"], ["A ) 7", "B ) 5"]],
+            ["Which0?\n\nA ) 14\nB ) 15", "Which1?\n\nA ) 7\nB ) 5"],
+        ),
+        ([["A)14", "B)15"]] * 2, ["Which0?\n\nA)14\nB)15", "Which1?\n\nA)14\nB)15"]),
+        ([["14", "15"]] * 2, ["Which0?\n\nA. 14\nB. 15", "Which1?\n\nA. 14\nB. 15"]),
+        ([{"A": "14", "B": "15"}] * 2, ["Which0?\n\nA. 14\nB. 15", "Which1?\n\nA. 14\nB. 15"]),
+        ([{"А": "14", "Б": "15"}] * 2, ["Which0?\n\nА. 14\nБ. 15", "Which1?\n\nА. 14\nБ. 15"]),
+        ([["A ) १४", "B ) १५"]] * 2, ["Which0?\n\nA ) १४\nB ) १५", "Which1?\n\nA ) १४\nB ) १५"]),
+    ],
+    ids = ["aqua_rat", "no space", "no label", "dict", "cyrillic dict", "devanagari digits"],
+)
+def test_grpo_reads_the_letter_of_the_right_option_from_correct(options, prompts):
+    ds = pytest.importorskip("datasets").Dataset
+    g = _grpo_module()
+    spec = {"type": "exact_match"}
+    letters = ["Б", "А"] if "А" in options[0] else ["B", "A"]
+    rows = ds.from_list(_choice_rows(options, letters, "options", "correct"))
+    info, held = _prepare_harness()._prepare_grpo_dataset(
+        rows, _grpo(rewards = [spec]), eval_dataset = rows.select([1])
+    )
+    mapped = info["dataset"]
+    assert [p[-1]["content"] for p in mapped["prompt"]] == prompts
+    assert held[0] == mapped[1]
+    assert list(mapped["answer"]) == letters
+    assert _score(spec, [letters[0]] * 2, list(mapped["answer"])) == [1.0, 0.0]
+    if "А" not in options[0]:
+        typed = g.build_prompt_dataset(rows, answer_column = "correct", rewards = [spec])[0]
+        assert [p[-1]["content"] for p in typed["prompt"]] == prompts
+
+
+@pytest.mark.parametrize(
+    ("options", "correct"),
+    [
+        (["x", "y"], [True, False]),
+        (["true", "false"], [True, False]),
+        (["x", "y"], [1, 0]),
+        (["x", "y"], [1, 1]),
+        ({"1": "x", "2": "y"}, [1, 1]),
+        (["x", "y"], [0.5, 1.0]),
+        (["x", "y"], ["1", "0"]),
+        (["x", "y"], ["B", "Z"]),
+        (["x", "y"], ["yes", "no"]),
+    ],
+)
+def test_grpo_does_not_take_a_grade_named_correct_for_the_answer(options, correct):
+    ds = pytest.importorskip("datasets").Dataset
+    g = _grpo_module()
+    rows = ds.from_list(_choice_rows([options] * 2, correct, "options", "correct"))
+    with pytest.raises(g.GRPOConfigError, match = "answer_column"):
+        g.build_prompt_dataset(rows, rewards = [{"type": "exact_match"}])
+
+
+def test_grpo_uses_correct_only_when_no_other_answer_is_there():
+    ds = pytest.importorskip("datasets").Dataset
+    g = _grpo_module()
+    rows = ds.from_list(_choice_rows([["x", "y"]] * 2, ["B", "A"], "options", "correct"))
+    exact = [{"type": "exact_match"}]
+    assert g.build_prompt_dataset(rows, rewards = exact)[2] == "correct"
+    for name in ("answer", "answerKey", "ground_truth"):
+        other = rows.add_column(name, ["A", "B"])
+        assert g.build_prompt_dataset(other, rewards = exact)[2] == name
+    for rewards in ([{"type": "numeric_match"}], [{"type": "exact_match", "weight": 0}]):
+        with pytest.raises(g.GRPOConfigError, match = "answer_column"):
+            g.build_prompt_dataset(rows, rewards = rewards)
 
 
 def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passage():

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Own module so node tests can import it without the chat runtime store.
-
 export type SpeechOnlyStatusInput = {
   active_model?: string | null;
   is_audio?: boolean;

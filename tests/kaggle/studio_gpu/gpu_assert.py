@@ -1,21 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decide GPU offload from three probes; a CPU fallback is silent, so text output proves nothing."""
-
 from __future__ import annotations
 
 import json
 import re
 from pathlib import Path
 
-# CUDA context plus scratch alone is tens of MiB, so less than this is not real offload.
 MIN_PROCESS_VRAM_MIB = 96
 
-# Device-wide growth across the load that no CPU-resident model explains.
+# No CPU-resident model explains this much device-wide VRAM growth.
 MIN_DEVICE_VRAM_DELTA_MIB = 256
 
-# Checked before loading: a truncated file passes os.path.exists.
 GGUF_MAGIC = b"GGUF"
 
 _OFFLOAD_RE = re.compile(r"offloaded\s+(\d+)\s*/\s*(\d+)\s+layers?\s+to\s+GPU")
@@ -27,12 +23,11 @@ _CUDA_BUFFER_RE = re.compile(
 
 CUDA_INSTALL_KINDS = frozenset({"linux-cuda", "linux-arm64-cuda"})
 
-# Anchored on the digit so "cudart" or a repo name containing "cuda" cannot match.
+# The digit keeps "cudart" and repo names from matching.
 _CUDA_RUNTIME_RE = re.compile(r"cuda\d+")
 
 
 def parse_compute_apps(csv_text: str) -> dict[int, int]:
-    """Parse compute-apps CSV to {pid: MiB}; a unit suffix is accepted, since getting it wrong yields {}."""
     apps: dict[int, int] = {}
     for line in csv_text.splitlines():
         line = line.strip()
@@ -56,7 +51,6 @@ def parse_compute_apps(csv_text: str) -> dict[int, int]:
 
 
 def count_listed_pids(csv_text: str) -> int:
-    """Count pids nvidia-smi listed, with or without a memory figure; [N/A] rows cannot be attributed."""
     n = 0
     for line in csv_text.splitlines():
         line = line.strip()
@@ -74,7 +68,6 @@ def count_listed_pids(csv_text: str) -> int:
 
 
 def listed_pids(csv_text: str) -> set[int]:
-    """Every pid listed, figure or not; a mixed listing can hide the one process being checked."""
     pids: set[int] = set()
     for line in csv_text.splitlines():
         line = line.strip()
@@ -91,7 +84,6 @@ def listed_pids(csv_text: str) -> set[int]:
 
 
 def offloaded_layers(log_text: str) -> tuple[int, int] | None:
-    """The last 'offloaded N/M layers to GPU' line, since a session may load the model more than once."""
     matches = _OFFLOAD_RE.findall(log_text or "")
     if not matches:
         return None
@@ -100,7 +92,6 @@ def offloaded_layers(log_text: str) -> tuple[int, int] | None:
 
 
 def cuda_buffer_mib(log_text: str) -> float | None:
-    """Largest device model-buffer allocation llama.cpp reported, in MiB."""
     matches = _CUDA_BUFFER_RE.findall(log_text or "")
     if not matches:
         return None
@@ -108,7 +99,7 @@ def cuda_buffer_mib(log_text: str) -> float | None:
 
 
 def install_kind(marker_path: Path | None) -> str | None:
-    """Read runtime_line from the marker, not install_kind (absent from it); asset is the fallback."""
+    """The marker lacks install_kind, so read runtime_line; asset is the fallback."""
     if marker_path is None:
         return None
     try:
@@ -125,16 +116,13 @@ def install_kind(marker_path: Path | None) -> str | None:
 
 
 def is_cuda_install(kind: str | None) -> bool:
-    """Match any cuda runtime line, not a fixed set, so a new CUDA major never reads as non-CUDA."""
     if not kind:
         return False
     lowered = str(kind).lower()
     return bool(_CUDA_RUNTIME_RE.search(lowered)) or lowered in CUDA_INSTALL_KINDS
 
 
-# Most specific first; the canonical location is install_llama_prebuilt.py's default.
 def llama_cpp_marker(studio_home: Path) -> Path | None:
-    """Marker in ~/.unsloth/llama.cpp (where the installer writes) or studio_home/llama.cpp; else None."""
     candidates = (
         Path(studio_home) / "llama.cpp" / "UNSLOTH_PREBUILT_INFO.json",
         Path.home() / ".unsloth" / "llama.cpp" / "UNSLOTH_PREBUILT_INFO.json",
@@ -146,7 +134,6 @@ def llama_cpp_marker(studio_home: Path) -> Path | None:
 
 
 def gguf_magic_ok(path: Path) -> bool:
-    """Does this file start with GGUF's magic? Cheap, and catches a truncation."""
     try:
         with open(path, "rb") as fh:
             return fh.read(4) == GGUF_MAGIC
@@ -163,7 +150,7 @@ def offload_verdict(
     status: dict | None,
     server_pids: list[int] | None = None,
 ) -> dict:
-    """Negative signals: cpu_fallback_reason, or gpu_layers of 0; gpu_layers -1 (Auto) is neutral."""
+    """gpu_layers -1 means Auto and is not a CPU signal."""
     evidence: list[str] = []
     failures: list[str] = []
     positives: list[str] = []

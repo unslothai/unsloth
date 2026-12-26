@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block FP8 forward on sm_90 through cuBLASLt's 1x128 x 128x128 scaled_mm (CPU checks + an H100 check)."""
-
 import pytest
 import torch
 
@@ -50,7 +48,7 @@ def _reference(q, s, weight, ws):
 
 
 class _FakeScaledMM:
-    """F.scaled_mm with the layout rules torch / cuBLASLt enforce for (BlockWise1x128, BlockWise128x128)."""
+    """F.scaled_mm with torch / cuBLASLt layout rules for (BlockWise1x128, BlockWise128x128)."""
 
     def __init__(self, fail = None):
         self.calls = []
@@ -186,7 +184,6 @@ def test_failure_disables_the_device_and_falls_back(sm90, monkeypatch):
 
 
 def test_block_matmul_launchers_take_the_cublas_route(sm90):
-    # Both selectable block matmuls (Triton, torchao) hand eligible calls to cuBLASLt before their kernels.
     weight, ws = _block_weight(256, 512)
     q, s = _activation((2048,), 512)
     ref = _reference(q, s, weight, ws).to(torch.bfloat16)

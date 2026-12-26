@@ -45,7 +45,6 @@ def _shared_setup_1(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def isolate_runtime_and_stub_audio_decoder(monkeypatch, tmp_path):
-    """Unit tests exercise orchestration, not PyAV container parsing."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.delenv("WHISPER_SERVER_PATH", raising = False)
     monkeypatch.delenv("UNSLOTH_WHISPER_CPP_PATH", raising = False)
@@ -81,18 +80,17 @@ def test_curated_ids_mirror_transformers_sidecar():
 
 
 def test_curated_filenames_match_repo_naming():
-    # The download filename must stay in lockstep with unslothai/whisper-<id>-GGUF.
+    # Download filenames must stay in lockstep with unslothai/whisper-<id>-GGUF.
     for model_id, repo in GGML_STT_REPOS.items():
         expected = repo.split("/", 1)[1].removesuffix("-GGUF") + ".bin"
         assert GGML_STT_MODELS[model_id] == expected
 
 
-# Use the platform's binary name, or the fixture is invisible to the launcher and slim guard.
+# The launcher and slim guard only see the platform's binary name.
 _SERVER_NAME = "whisper-server.exe" if sys.platform == "win32" else "whisper-server"
 
 
 def _core_ggml_names() -> list[str]:
-    """The two core ggml libraries _slim_install writes for this platform."""
     if sys.platform == "win32":
         return ["ggml.dll", "ggml-base.dll"]
     return ["libggml.so.0", "libggml-base.so.0"]
@@ -148,7 +146,6 @@ def _slim_install(
     linked_runtime_directories = None,
     runtime_wiring_version = None,
 ) -> str:
-    """A managed-looking install tree: marker at the root, server in build/bin."""
     install_dir = tmp_path / "whisper.cpp"
     bin_dir = install_dir / "build" / "bin"
     bin_dir.mkdir(parents = True)
@@ -187,7 +184,7 @@ def _slim_install(
 
 
 def test_slim_guard_flags_missing_ggml_links(monkeypatch, tmp_path):
-    # Missing ggml links in a slim marker mean unavailable (reinstall), never a server launch.
+    # Missing ggml links in a slim marker must mean reinstall, never a server launch.
     binary = _slim_install(tmp_path, with_ggml = False)
     assert ggml_module.slim_runtime_intact(binary) is False
     monkeypatch.setattr(ggml_module, "find_whisper_server_binary", lambda: binary)
@@ -205,7 +202,7 @@ def test_slim_guard_passes_with_links_in_place(monkeypatch, tmp_path):
 
 
 def test_slim_guard_verifies_the_marker_linked_libraries(monkeypatch, tmp_path):
-    # New markers list exact filenames; any missing one fails even with legacy ggml names.
+    # Every file the marker lists is required, even if legacy ggml names are present.
     names = ["libggml.dylib", "libggml-base.dylib", "libggml-metal.dylib"]
     binary = _slim_install(tmp_path, with_ggml = True, linked_libraries = names)
     bin_dir = Path(binary).parent
@@ -274,8 +271,7 @@ def test_slim_guard_accepts_rocm_wiring_without_a_hipblaslt_catalog(tmp_path):
 
 
 def test_slim_guard_rejects_rocm_wiring_without_rocblas(tmp_path):
-    # rocblas is load-bearing (libggml-hip.so links librocblas directly), so a
-    # marker that never wired it is stale wiring, not a target quirk.
+    # rocblas is required: libggml-hip.so links librocblas directly.
     names = ["libggml.so.0", "libggml-base.so.0", "libggml-hip.so"]
     for case in ([], ["hipblaslt"]):
         root = tmp_path / f"case_{len(case)}"
@@ -292,7 +288,6 @@ def test_slim_guard_rejects_rocm_wiring_without_rocblas(tmp_path):
 
 
 def test_slim_guard_rejects_an_empty_catalog_the_marker_names(tmp_path):
-    # A wired catalog gone empty is still a broken install.
     names = ["libggml.so.0", "libggml-base.so.0", "libggml-hip.so"]
     for empty in ("hipblaslt", "rocblas"):
         root = tmp_path / f"empty_{empty}"
@@ -312,8 +307,7 @@ def test_slim_guard_rejects_an_empty_catalog_the_marker_names(tmp_path):
 
 
 def test_slim_guard_rejects_rocm_wiring_with_no_version(tmp_path):
-    # The version floor is a positive test, not a default: a marker with no
-    # runtime_wiring_version at all predates catalog wiring and must reinstall.
+    # A marker with no runtime_wiring_version predates catalog wiring and must reinstall.
     names = ["libggml.so.0", "libggml-base.so.0", "libggml-hip.so"]
     binary = _slim_install(
         tmp_path,
@@ -341,7 +335,7 @@ def test_slim_guard_rejects_rocm_wiring_with_an_unknown_catalog(tmp_path):
 
 
 def test_slim_guard_accepts_newer_rocm_wiring_version(tmp_path):
-    # A floor, not one version: newer ROCm wiring passes when every wired library is present.
+    # The wiring version is a floor, so newer ROCm wiring passes.
     names = [*_core_ggml_names(), "libggml-hip.so"]
     binary = _slim_install(
         tmp_path,
@@ -384,7 +378,7 @@ def test_slim_guard_accepts_windows_rocm_dll_overlay(monkeypatch, tmp_path):
 
 
 def test_slim_guard_windows_rocm_still_expects_no_catalogs(monkeypatch, tmp_path):
-    # Windows is unchanged (#8364): it wires DLLs and no catalogs, so any catalog is foreign.
+    # Windows ROCm wires DLLs and no catalogs (#8364), so any catalog is foreign.
     monkeypatch.setattr(ggml_module.sys, "platform", "win32")
     names = ["ggml.dll", "ggml-base.dll", "ggml-hip.dll", "amdhip64.dll"]
     binary = _slim_install(
@@ -461,7 +455,7 @@ def test_child_env_wsl_rocm_prepends_system_hip(monkeypatch, tmp_path):
 
 
 def test_child_env_adds_cuda_runtime_dirs_for_cuda_bundle(monkeypatch, tmp_path):
-    # Versioned CUDA backends still need CUDA-from-PyTorch wheel dirs for libcudart/libcublas.
+    # Versioned CUDA backends still need PyTorch's CUDA wheel dirs for libcudart/libcublas.
     if sys.platform == "darwin":
         pytest.skip("no CUDA on macOS")
     import utils.prebuilt.runtime_libs as rl
@@ -482,8 +476,7 @@ def test_child_env_adds_cuda_runtime_dirs_for_cuda_bundle(monkeypatch, tmp_path)
 
 
 def test_child_env_omits_cuda_runtime_dirs_for_cpu_bundle(monkeypatch, tmp_path):
-    # No libggml-cuda.so beside the binary -> a static CPU/Metal bundle -> the CUDA
-    # wheel discovery must not run and must not touch the loader path.
+    # No libggml-cuda.so means a CPU/Metal bundle, which must not touch the loader path.
     if sys.platform == "darwin":
         pytest.skip("no CUDA on macOS")
     import utils.prebuilt.runtime_libs as rl
@@ -512,7 +505,6 @@ def _make_cuda_bundle(
     runtime_line = "cuda13",
     linked_from = None,
 ):
-    """A CUDA whisper bundle whose install marker names a CUDA runtime line."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / _SERVER_NAME).write_text("#!/bin/sh\n")
@@ -693,7 +685,7 @@ def test_transcribe_requires_engine(monkeypatch):
 
 def test_transcribe_rejects_unknown_language(monkeypatch):
     _available(monkeypatch)
-    # Without the real list the helper returns None and the check is skipped, passing vacuously.
+    # Without the real list the language check is skipped and this passes vacuously.
     monkeypatch.setattr(ggml_module, "_known_whisper_languages", lambda: frozenset({"en", "fr"}))
     sidecar = GgmlSttSidecar()
     with pytest.raises(SttLanguageError):
@@ -779,7 +771,7 @@ def test_server_pid_is_tracked_for_parent_lifetime(monkeypatch):
 
 
 def test_training_forces_whisper_server_off_gpu(monkeypatch):
-    # Keep whisper.cpp on CPU during training so dictation cannot take back VRAM just freed.
+    # CPU during training, so dictation cannot take back VRAM just freed.
     _available(monkeypatch)
     monkeypatch.setattr(ggml_module, "_cached_model_path", lambda model_id: "/tmp/ggml.bin")
     commands: list[list[str]] = []
@@ -856,7 +848,6 @@ def test_cpu_root_marker_forces_no_gpu_despite_inner_packaging_marker(monkeypatc
 
 
 def test_startup_is_cancellable_before_training(monkeypatch):
-    # A whisper-server still binding its backend must be preemptible by training coordination.
     _available(monkeypatch)
     monkeypatch.setattr(ggml_module, "_cached_model_path", lambda model_id: "/tmp/ggml.bin")
 
@@ -917,8 +908,6 @@ def test_startup_is_cancellable_before_training(monkeypatch):
 
 
 class _FakeWhisperHandler(http.server.BaseHTTPRequestHandler):
-    """Stands in for whisper-server's /inference endpoint."""
-
     response_text = "Hello world.\n Second line."
 
     def do_POST(self):
@@ -1254,8 +1243,7 @@ def test_unload_all_attempts_every_backend_even_when_one_fails(monkeypatch):
         asyncio.run(ri.stt_unload(engine = None, current_subject = "tester"))
 
     assert excinfo.value.status_code == 500
-    # The later engines are still attempted after transformers raised. mtmd and audiocpp are
-    # included so an Unload with no engine frees a resident llama-server or audiocpp_server too.
+    # mtmd and audiocpp are included so an engine-less Unload frees their resident servers too.
     assert attempted == ["transformers", "gguf", "mtmd", "audiocpp"]
 
 
@@ -1308,7 +1296,7 @@ def test_free_stt_frees_gguf_even_when_transformers_unload_raises(monkeypatch):
 
 
 def test_unload_without_a_resident_backend_does_not_crash(monkeypatch):
-    """The registry's unload takes expected_model keyword-only, so the route must pass it by name."""
+    """The registry's unload takes expected_model keyword-only."""
     import routes.inference as ri
     from core.inference import orchestrator, stt_registry
 
@@ -1334,7 +1322,7 @@ def test_unload_without_a_resident_backend_does_not_crash(monkeypatch):
 
 
 def test_both_unload_callables_accept_the_arguments_the_route_passes(monkeypatch):
-    """The two unload callables in _stt_lifecycle differ in signature, so one route call must fit both."""
+    """The two unload callables in _stt_lifecycle differ in signature; one route call must fit both."""
     import inspect
     import routes.inference as ri
     from core.inference import orchestrator, stt_registry

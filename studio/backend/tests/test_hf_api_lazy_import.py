@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The account and token-validation modules import HfApi (huggingface_hub.hf_api) on first use, not at boot."""
-
 import subprocess
 import sys
 from pathlib import Path

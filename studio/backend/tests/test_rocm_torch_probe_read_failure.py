@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm torch counts the cards but its memory read raises (a HIP context gone bad in a long-lived
-backend): the probe sizes them from llama-server --list-devices instead of returning nothing,
-which would let Auto size the context to host RAM (1M -> 8K on 2x R9700)."""
+"""When ROCm torch's memory read raises, the probe sizes cards from llama-server --list-devices."""
 
 import sys
 import types
@@ -27,7 +25,6 @@ MASK_ENV = (
 
 @pytest.fixture
 def gr33n(monkeypatch):
-    """Windows, ROCm torch over 2x R9700 + the gfx1036 iGPU, amd-smi off, no NVIDIA."""
     from utils.hardware import gpu_query, mig
     import utils.hardware as hardware
 
@@ -109,7 +106,6 @@ def test_a_healthy_torch_read_never_spawns_list_devices(gr33n):
 def test_a_failed_torch_read_sizes_the_cards_from_list_devices(gr33n, capsys):
     gr33n["read"] = _hip_error
     rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
-    # Both R9700s, the gfx1036 iGPU still gated out, and the failure logged above debug.
     assert rows == [(0, 32472, 32624), (1, 32472, 32624)]
     assert gr33n["list_calls"] == 1
     assert "torch could not read GPU 0's memory: RuntimeError" in capsys.readouterr().out
@@ -118,12 +114,11 @@ def test_a_failed_torch_read_sizes_the_cards_from_list_devices(gr33n, capsys):
 def test_one_failed_read_is_filled_from_list_devices(gr33n):
     gr33n["read"] = lambda o: _hip_error(o) if o == 1 else (30000 << 20, 32624 << 20)
     rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
-    # Card 0 keeps torch's own reading; only card 1 comes from the listing.
     assert rows == [(0, 30000, 32624), (1, 32472, 32624)]
 
 
 def test_a_readable_apu_row_survives_the_fallback(gr33n, monkeypatch):
-    # Strix Halo + eGPU: the APU reads fine, the discrete card does not; the listing drops APUs.
+    # Strix Halo + eGPU: the listing drops APUs, so the APU row torch read must survive.
     monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0}))
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 10**6)
@@ -141,7 +136,7 @@ def test_a_readable_apu_row_survives_the_fallback(gr33n, monkeypatch):
     ]
     rows = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
     assert [r[0] for r in rows] == [0, 1]
-    assert rows[0][2] == 0  # the APU's shared-pool row from torch, total unpublished
+    assert rows[0][2] == 0
     assert rows[1] == (1, 32472, 32624)
 
 
@@ -167,7 +162,7 @@ def test_the_fallback_honours_the_list_devices_opt_out(gr33n, monkeypatch):
 
 
 def test_the_no_torch_inventory_still_declines_on_a_rocm_torch_host(gr33n):
-    # #22093's chat-only arm stays off when ROCm torch is installed; only a failed read opens it.
+    # #22093's chat-only arm stays off with ROCm torch installed; only a failed read opens it.
     assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     assert gr33n["list_calls"] == 0
 
@@ -180,7 +175,7 @@ def test_no_torch_is_not_a_failed_read(gr33n, monkeypatch, capsys):
 
 
 def test_listed_free_is_capped_by_what_this_process_reserved(gr33n):
-    # WDDM: the child's free reading cannot see the parent's allocator, so cap at total - reserved.
+    # WDDM: the child's free reading misses the parent's allocations, so cap at total - reserved.
     gr33n["read"] = _hip_error
     gr33n["reserved"] = {1: 20000 << 20}
     assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [
@@ -198,7 +193,6 @@ def test_gpu_device_ordinal_declines_the_fallback(gr33n, monkeypatch):
 
 
 def test_listed_free_is_capped_by_the_linux_drm_reading(gr33n):
-    # Linux: sysfs counts the desktop and Vulkan users that HIP's free misses.
     gr33n["read"] = _hip_error
     gr33n["kernel"] = {0: 28000}
     assert LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True) == [
@@ -207,7 +201,6 @@ def test_listed_free_is_capped_by_the_linux_drm_reading(gr33n):
     ]
 
 
-# Follow-ups: gfx1010 gate, one spawn per load, blind cap off for counted discrete cards.
 RX5700 = "AMD Radeon RX 5700 XT (8176 MiB, 8000 MiB free)"
 
 
@@ -231,7 +224,6 @@ def test_the_listing_spawns_once_per_load(gr33n):
         second = LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
     assert first == second == [(0, 32472, 32624), (1, 32472, 32624)]
     assert gr33n["list_calls"] == 1
-    # Outside a load (settle / poll), each read is live.
     LlamaCppBackend._get_gpu_memory(BINARY, for_llama_server = True)
     assert gr33n["list_calls"] == 2
 
@@ -263,7 +255,7 @@ def test_an_apu_keeps_the_blind_cap(counted):
 
 
 def test_a_legacy_hip_apu_keeps_the_blind_cap(counted):
-    # gfx1103 Phoenix on a pre-6.2 runtime: is_integrated unset, the arch-set classifier says discrete.
+    # A gfx1103 APU on a pre-6.2 runtime leaves is_integrated unset.
     counted["by_ordinal"] = {0: ("gfx1103", False), 1: ("gfx1201", False), 2: ("gfx1201", False)}
     assert LlamaCppBackend._rocm_counts_unsized_discrete_gpu(None) is False
 
@@ -282,7 +274,6 @@ def test_cuda_torch_keeps_the_blind_cap(counted, monkeypatch):
 
 
 def test_a_torch_classified_apu_with_a_generic_name_is_not_listed_as_discrete(gr33n, monkeypatch):
-    # Windows names the gfx1036 iGPU "AMD Radeon(TM) Graphics", which the name classifier misses.
     monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {2}))
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_llama_gfx_archs", staticmethod(lambda b = None: None)
@@ -308,7 +299,6 @@ def test_a_torch_import_that_raises_oserror_is_contained(gr33n, monkeypatch):
 
 
 def test_a_legacy_hip_apu_is_not_listed_as_discrete(gr33n, monkeypatch):
-    # gfx1103 on a pre-6.2 runtime: is_integrated unset, so only the unnamed-APU arch set knows it.
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_llama_gfx_archs", staticmethod(lambda b = None: None)
     )

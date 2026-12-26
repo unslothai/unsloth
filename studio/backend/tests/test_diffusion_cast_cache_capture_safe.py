@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The background cast cache write must not sync the device while another thread records a CUDA graph: a device
-sync during a capture invalidates it (the first render ran eager, the cache was never written). CPU only."""
+"""A device sync during another thread's CUDA graph capture invalidates the capture."""
 
 from __future__ import annotations
 

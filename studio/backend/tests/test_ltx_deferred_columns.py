@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-row LTX decode keeps the same decoder calls and accumulation order."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +19,7 @@ torch = pytest.importorskip("torch")
         (40, 16, 17, True),
         (40, 24, 9, True),
         (40, 24, 17, False),
-        (41, 16, 17, True),  # five tiles would retain too many columns
+        (41, 16, 17, True),  # Five tiles retain too much.
     ],
 )
 @torch.no_grad()

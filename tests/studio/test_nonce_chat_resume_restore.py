@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compare leaves a /chat?new=<uuid> chat detached unless its thread id is re-attached on return."""
-
 from __future__ import annotations
 
 import re
@@ -23,7 +21,6 @@ SOURCES = (PROVIDER,)
 
 
 def _restore_effect() -> str:
-    """The component's single ``useEffect`` body, verbatim."""
     component = slice_between(
         read(PROVIDER),
         "function NonceThreadResumeRestore(",
@@ -107,7 +104,6 @@ def _run(body: str) -> dict:
 
 
 def test_returning_from_compare_reattaches_the_materialized_thread() -> None:
-    """The bug, end to end: hide the view, clear the id as Compare does, show it again."""
     out = _run(
         """
         remoteIds["thread-42"] = "remote-42";   // materialized: a row exists for it
@@ -128,7 +124,6 @@ def test_returning_from_compare_reattaches_the_materialized_thread() -> None:
 
 
 def test_a_resume_never_overwrites_an_id_somebody_else_already_set() -> None:
-    """The restore only fills a hole. Racing whoever owns the id would be worse than the gap."""
     out = _run(
         """
         const render = mount(true);
@@ -144,8 +139,6 @@ def test_a_resume_never_overwrites_an_id_somebody_else_already_set() -> None:
 
 
 def test_a_fresh_new_chat_is_not_attached_on_its_first_render() -> None:
-    """Mounting is not resuming. An empty New Chat has no thread yet, and publishing one
-    would price and pair a chat the user has not started."""
     out = _run(
         """
         const render = mount(true);
@@ -158,7 +151,7 @@ def test_a_fresh_new_chat_is_not_attached_on_its_first_render() -> None:
 
 
 def test_a_materialized_chat_keeping_its_runtime_id_is_still_restored() -> None:
-    """A materialized chat keeps its __LOCALID_ id after initialize() persists it, so no id-prefix check."""
+    """A persisted chat keeps its __LOCALID_ id, so an id-prefix check would be wrong."""
     out = _run(
         """
         // initialize() wrote the row under the minted id and handed it back, so this
@@ -177,8 +170,7 @@ def test_a_materialized_chat_keeping_its_runtime_id_is_still_restored() -> None:
 
 
 def test_a_view_with_no_thread_at_all_publishes_nothing() -> None:
-    """Nothing to attach to. `null` is already the state, and writing it again would
-    clear the contextUsage the store keys off it."""
+    """Writing `null` again would clear the contextUsage the store keys off it."""
     out = _run(
         """
         const render = mount(true);
@@ -193,7 +185,6 @@ def test_a_view_with_no_thread_at_all_publishes_nothing() -> None:
 
 
 def test_staying_hidden_never_restores() -> None:
-    """A backgrounded provider must not write the active thread the visible view owns."""
     out = _run(
         """
         const render = mount(true);
@@ -208,7 +199,7 @@ def test_staying_hidden_never_restores() -> None:
 
 
 def test_the_provider_gates_the_restore_on_a_nonce_view_that_is_visible() -> None:
-    """The emulator cannot see JSX props, so the enable expression is pinned here instead."""
+    """The emulator cannot see JSX props, so the enable expression is pinned here."""
     jsx = slice_between(
         read(PROVIDER),
         "<NonceThreadResumeRestore",
@@ -229,8 +220,6 @@ def test_the_provider_gates_the_restore_on_a_nonce_view_that_is_visible() -> Non
 
 
 def test_the_harness_binds_every_name_the_effect_reaches() -> None:
-    """The effect is replayed verbatim, so a name this harness does not define becomes a
-    ReferenceError -- which reads as "the restore never fired", a bug that is not there."""
     body = _restore_effect()
     for name in re.findall(r"\b([A-Za-z_$][\w$]*)\s*\(", body):
         if name in {"if", "return", "for", "while", "switch", "catch"}:
@@ -239,7 +228,7 @@ def test_the_harness_binds_every_name_the_effect_reaches() -> None:
 
 
 def test_an_untouched_landing_is_not_read_into_a_chat_on_resume() -> None:
-    """Blank placeholders share the __LOCALID_ shape of a sent chat; only a missing row tells them apart."""
+    """Blank placeholders share the __LOCALID_ shape; only a missing row tells them apart."""
     out = _run(
         """
         const render = mount(true);

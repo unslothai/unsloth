@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""composer_click_ms must time only the click, not the instrument hooks wrapping the window body."""
-
 from __future__ import annotations
 
 import contextlib
@@ -20,8 +18,6 @@ CLICK_S = 0.1
 
 
 class _Session:
-    """A session whose instrument hooks are expensive, which is the whole point."""
-
     def __init__(self) -> None:
         self.opened: list[tuple] = []
 
@@ -84,16 +80,12 @@ def test_composer_click_ms_excludes_the_instrument_hooks():
 
 
 def test_the_click_is_filed_as_setup_and_not_as_an_action():
-    """`action` would pool an 11 s driver stall into the cell's frame metrics. See
-    `scoring/from_payload.UNSCORED_WINDOW_KINDS`."""
     runner = _run()
     assert runner.session.opened == [("setup:composer_click", "setup")]
 
 
 class _ProbePage(_Page):
-    """Every in-page reading comes back 0, which is the case that matters: an unseeded rung has no
-    code blocks, and `performance.now()` is coarsened to 100 us in a page that is not
-    cross-origin isolated, so a sub-100 us operation genuinely reads 0."""
+    """In-page readings can be 0: performance.now() is coarsened without cross-origin isolation."""
 
     def evaluate(
         self,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rungs declared for the tier but never produced are passed through as INCOMPLETE, never dropped."""
-
 from __future__ import annotations
 
 import json
@@ -50,7 +48,7 @@ def _completion_by_rung(records: Sequence[Mapping[str, Any]]) -> dict[int, tuple
         reason = None
         if not completed:
             reason = f"{failure.get('kind') or 'unknown'}: {failure.get('message') or 'no message'}"
-        # Gate-failed cells are marked incomplete, not dropped, so score_rung keeps their weight at 0.
+        # Keep gate-failed cells incomplete, so score_rung weighs them 0.
         elif str(r.get("cell_id")) in gate_failures:
             completed = False
             reason = gate_failures[str(r.get("cell_id"))]
@@ -61,12 +59,10 @@ def _completion_by_rung(records: Sequence[Mapping[str, Any]]) -> dict[int, tuple
 
 
 def score_payload(path: str | Path, declared_rungs: Sequence[int] | None = None) -> LadderScore:
-    """Score one run. `declared_rungs` is the ladder the tier promised, in tokens."""
-
-    # Refuse probed payloads before scoring, on raw rows, so superseded probed attempts still count.
+    # Superseded probed attempts count too.
     raw = _records(path)
     refuse_if_probed(raw, str(path))
-    # Score re-run cells on their latest attempt; --resume reuses cell_id in the same file.
+    # --resume reuses cell_id; score the latest attempt.
     records = latest_attempt_rows(raw)
     measures = measures_from_records(records)
     completion = _completion_by_rung(records)
@@ -96,9 +92,6 @@ def build_report(
     *,
     extra_sections: Sequence[str] = (),
 ) -> tuple[str, LadderScore, dict[str, Any]]:
-    """Return (rendered summary, ladder, assembled payload)."""
-
-    # Refuse first so an unrelated schema error cannot pre-empt the probe refusal.
     refuse_if_probed(_records(path), str(path))
     payload = assemble_rows(path)
     ladder = score_payload(path, declared_rungs)

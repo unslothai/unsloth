@@ -3,9 +3,11 @@
 
 import "@/i18n/en/surfaces";
 import { translate } from "@/i18n";
+import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { toast } from "@/lib/toast";
+import type { RouterHistory } from "@tanstack/react-router";
 
-// Read directly, so the shell loads the characters feature only when New chat opens an assistant.
+// Avoids loading the characters feature.
 const ASSISTANT_PREFERENCES_KEY = "unsloth_assistant_preferences";
 
 function defaultAssistantId(): string | null {
@@ -18,16 +20,32 @@ function defaultAssistantId(): string | null {
   }
 }
 
-export function newChatAsDefaultAssistant(openThread: (threadId: string) => void, plain: () => void): boolean {
+function onceFreeToLeave(history: RouterHistory, go: () => void): void {
+  const leave = createNavigationNonce();
+  const stop = history.subscribe(({ location }) => {
+    stop();
+    if ((location.state as { leave?: string }).leave === leave) go();
+  });
+  history.replace(history.location.href, { ...history.location.state, leave } as typeof history.location.state);
+}
+
+/** Callbacks must pass `ignoreBlocker`. */
+export function newChatAsDefaultAssistant(
+  history: RouterHistory,
+  openThread: (threadId: string) => void,
+  plain: () => void,
+): boolean {
   const id = defaultAssistantId();
   if (!id) return false;
-  void import("@/features/characters/actions")
-    .then((m) => m.startCharacterChat([id]))
-    .then(openThread, (error: unknown) => {
-      toast.error(translate("settings.assistants.defaultFailed"), {
-        description: error instanceof Error ? error.message : String(error),
+  onceFreeToLeave(history, () => {
+    void import("@/features/characters/actions")
+      .then((m) => m.startCharacterChat([id]))
+      .then(openThread, (error: unknown) => {
+        toast.error(translate("settings.assistants.defaultFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+        plain();
       });
-      plain();
-    });
+  });
   return true;
 }

@@ -155,8 +155,6 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   const tabClass = mobile
     ? "h-10 flex-1 rounded-full px-3 text-ui-13"
     : "h-9 flex-1 rounded-full px-3 text-ui-12p5";
-  // Recent searches surface while the empty search field is focused, only on
-  // Discover (on-device search is a local filter and isn't recorded).
   const recentSearches = useRecentSearches();
   const [searchFocused, setSearchFocused] = useState(false);
   const isDiscover = tab === "discover";

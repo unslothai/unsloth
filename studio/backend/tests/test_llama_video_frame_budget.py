@@ -206,8 +206,7 @@ def test_a_build_without_the_timestamp_flag_is_not_sent_it(tmp_path, monkeypatch
 
 
 def test_the_timestamp_lands_on_every_other_frame():
-    """llama-server labels frame k when k / fps * 1000 reaches a threshold that grows by
-    the interval per label. Even frames only keeps Qwen-VL's frame pairs whole."""
+    """Even frames only keeps Qwen-VL's frame pairs whole."""
     caps = {"supports_video_fps": True, "supports_video_timestamp_interval": True}
     for fps in ("1", "2", "3", "4", "0.5", "7"):
         flags = _video_fps_flags(caps, env = {}, extra_args = ["--video-fps", fps])

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CLI renders logged exceptions as plain tracebacks, not structlog's slow rich ones."""
-
 import ast
 from pathlib import Path
 
@@ -69,7 +67,7 @@ def test_logged_exception_is_plain_traceback(quiet, capsys):
     assert "╭" not in out
     assert "locals" not in out.lower()
 
-    # The builtin default renderer is copied, not mutated, so reset_defaults() restores it.
+    # The builtin renderer is copied, not mutated, so reset_defaults() restores it.
     structlog.reset_defaults()
     assert [_formatter(r) for r in _renderers()] == builtin_before
 
@@ -86,7 +84,7 @@ def test_quiet_logging_keeps_level_filter(capsys):
 
 @pytest.mark.parametrize("command", ["inference.py", "chat.py"])
 def test_verbose_branch_uses_plain_tracebacks(command):
-    """Both branches of `if not verbose:` pick a logging setup, so --verbose gets plain tracebacks too."""
+    """Both branches of `if not verbose:` set up logging."""
     tree = ast.parse((_COMMANDS / command).read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
         if (

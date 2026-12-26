@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * Chromium recomputes a backdrop-filter on every frame that draws anything over it, so a spinner in the sidebar
- * re-blurred the whole sidebar at the display rate (#24446). Behind the sidebar there is only the wallpaper and the
- * page colour, so while those hold still the sidebar paints a copy of them blurred once, under its own fill, and
- * drops its backdrop-filter. The copy mirrors the backdrop at the sidebar's edges as Chromium's backdrop-filter
- * does, so the two match to within rounding. Anything that moves or changes switches back to the live blur first.
- */
+/* Chromium re-blurs a backdrop-filter on each frame drawn over it (#24446); a still sidebar paints a blurred copy. */
 
 import { visibleInterval } from "../../lib/visible-interval.ts";
 import { GLASS_MOVING_ATTR, STATIC_GLASS_ATTR, resumeStandingGlass } from "./glass-motion.ts";
@@ -15,14 +9,12 @@ import { softwareCompositing } from "./software-compositing.ts";
 
 export { STATIC_GLASS_ATTR };
 const HOST = '[data-slot="sidebar-inner"]';
-// Pinned under the Desktop title bar (Windows, Linux) the glass is the frame's 100vw ::before, masked to the column and strip.
 const FRAME = '[data-slot="sidebar-container"][data-windows-glass-frame]';
 const MASK_PROPS = ["image", "size", "position", "repeat", "origin", "clip", "composite", "mode"].flatMap((p) => [
   `mask-${p}`,
   `-webkit-mask-${p}`,
 ]);
 const POLL_MS = 300;
-/** A layout must hold this long before the copy replaces the live blur. */
 export const STABLE_MS = 400;
 const UNPAINTED_ATTRS = new Set(["aria-hidden", "data-aria-hidden", "data-modal-lock-region", "inert"]);
 const OFF_KEY = "unsloth_static_glass";
@@ -33,7 +25,6 @@ export function chromiumEngine(ua = typeof navigator === "undefined" ? "" : navi
   return /(?:Chrome|Chromium|Edg)\//.test(ua) && !/(?:Firefox|FxiOS)\//.test(ua);
 }
 
-/** How far past an edge a blur reaches: three standard deviations, plus a pixel of rounding. */
 export function blurReach(filter: string): number {
   let reach = 0;
   for (const m of filter.matchAll(/blur\(\s*([\d.]+)px\s*\)/g)) reach = Math.max(reach, Number(m[1]));
@@ -41,19 +32,16 @@ export function blurReach(filter: string): number {
 }
 
 export interface Tile {
-  /** Where the tile sits, in the host's coordinates. */
   x: number;
   y: number;
   w: number;
   h: number;
-  /** The host-coordinate origin of the backdrop the tile shows before it is flipped. */
   sx: number;
   sy: number;
   flipX: boolean;
   flipY: boolean;
 }
 
-/** The host's backdrop and its mirror images in a band `r` wide around it, as Chromium extends a backdrop. */
 export function mirrorTiles(w: number, h: number, r: number): Tile[] {
   const spans = (size: number) =>
     r > 0
@@ -96,7 +84,6 @@ const fillOf = (style: CSSStyleDeclaration): string | null => {
   return TRANSPARENT.has(style.backgroundColor) ? "" : style.backgroundColor;
 };
 
-/** Backgrounds painted under and over the wallpaper under the glass, bottom first; null if any is an image. */
 function columnFills(from: HTMLElement | null, wallpaper: HTMLElement): { under: string[]; over: string[] } | null {
   const workspace = wallpaper.parentElement;
   if (!workspace) return null;
@@ -114,20 +101,18 @@ function columnFills(from: HTMLElement | null, wallpaper: HTMLElement): { under:
     if (fill === null) return null;
     if (fill) under.unshift(fill);
   }
-  // The canvas takes the root's background, or <body>'s when the root has none: either way it is opaque.
   if (!under.length) return null;
   return { under, over };
 }
 
-// Rules keyed on the wallpaper's place in the page (`> .chat-wallpaper::after` on pages) miss the copies, so each
-// copy takes the wallpaper's own pseudo-elements on or off.
+// Page rules on the wallpaper's pseudo-elements miss the copies, so each copy toggles its own.
 const PSEUDOS = ["::before", "::after"] as const;
 export const NO_PSEUDO_ATTR = { "::before": "data-static-no-before", "::after": "data-static-no-after" } as const;
 const pseudoOff = (el: HTMLElement) => PSEUDOS.filter((p) => getComputedStyle(el, p).content === "none");
 
 const layers = (fills: string[]) => fills.map((c) => `linear-gradient(${c}, ${c})`).reverse().join(", ");
 
-/** The style drawing a surface's glass, and its filter. Under a still copy the computed filter is none: read the attribute. */
+/** Under a still copy the computed filter is none, so read the attribute. */
 export function glassLayer(el: HTMLElement): { style: CSSStyleDeclaration; filter: string } | null {
   const still = el.getAttribute(STATIC_GLASS_ATTR);
   if (still) return { style: getComputedStyle(el, el.matches(FRAME) ? "::before" : null), filter: still };
@@ -139,7 +124,6 @@ export function glassLayer(el: HTMLElement): { style: CSSStyleDeclaration; filte
   return null;
 }
 
-/** The element whose glass the copy replaces: the frame (glass on its ::before) or the sidebar itself. */
 interface Target {
   host: HTMLElement;
   frame: boolean;
@@ -154,7 +138,6 @@ function findTarget(): Target | null {
 
 const glassStyle = (t: Target) => getComputedStyle(t.host, t.frame ? "::before" : null);
 
-/** The glass's box in viewport pixels: the frame's ::before resolves to pixels as an absolutely placed box. */
 function glassRect(t: Target): { left: number; top: number; width: number; height: number } {
   const r = t.host.getBoundingClientRect();
   if (!t.frame) return { left: r.left, top: r.top, width: r.width, height: r.height };
@@ -176,11 +159,10 @@ function blocked(t: Target, wallpaper: HTMLElement): boolean {
     !wallpaper.parentElement?.contains(host) ||
     (t.frame
       ? glassStyle(t).content === "none" ||
-        // The docked Run settings panel sits under the frame's column on the right: its text is in the backdrop.
+        // The docked Run settings panel puts its text in the backdrop.
         parseFloat(getComputedStyle(host).getPropertyValue("--studio-chat-settings-docked-width")) > 0
       : host.closest('[data-windows-glass-frame]') !== null) ||
     host.closest('[data-mobile="true"]') !== null ||
-    // An unpinned Desktop sidebar slides out over the chat, whose text is then in the backdrop.
     host.closest('[data-collapsible="zero"]') !== null ||
     host.closest('[data-slot="sidebar"]')?.getAttribute("data-variant") !== "sidebar" ||
     document.querySelector('[data-slot="page-wallpaper-blur"]') !== null ||
@@ -188,7 +170,6 @@ function blocked(t: Target, wallpaper: HTMLElement): boolean {
   );
 }
 
-/** Paint the sidebar's glass from a still copy of its backdrop while that backdrop is still; returns stop(). */
 export function startStaticGlass(wallpaper: HTMLElement): () => void {
   if (!chromiumEngine() || disabledByUser()) return () => undefined;
   let engaged: { host: HTMLElement; layer: HTMLElement; key: string; filter: string } | null = null;
@@ -204,7 +185,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     resumeStandingGlass();
   };
 
-  // glass-motion.ts holds the blur off while things move; the backdrop is still, so the copy uses the last blur seen.
+  // glass-motion.ts holds the blur off while things move, so reuse the last blur seen.
   const liveFilter = (t: Target): string => {
     const style = glassStyle(t);
     const filter = style.backdropFilter || style.getPropertyValue("-webkit-backdrop-filter");
@@ -231,7 +212,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
       height: `${hr.height}px`,
     });
     if (t.frame) {
-      // Under the frame's ::before (z-index 1), which keeps its fill and sheen, and cut to the same shape.
+      // Below the frame's ::before (z-index 1), which keeps its fill and sheen.
       layer.style.zIndex = "0";
       const cs = glassStyle(t);
       for (const p of MASK_PROPS) layer.style.setProperty(p, cs.getPropertyValue(p));
@@ -281,7 +262,7 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
   };
 
   const sync = () => {
-    // In a scaled window only Chromium's software compositor samples the backdrop's edges by another rule.
+    // Chromium's software compositor samples backdrop edges differently in scaled windows.
     const t = window.devicePixelRatio === 1 || !softwareCompositing() ? findTarget() : null;
     const host = t?.host;
     if (engaged && engaged.host !== host) disengage();
@@ -327,7 +308,6 @@ export function startStaticGlass(wallpaper: HTMLElement): () => void {
     engaged = { host, layer, key, filter };
   };
 
-  // Something changed what the copy shows: the live blur takes over at once and the copy is rebuilt once it settles.
   let settle: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
     version++;

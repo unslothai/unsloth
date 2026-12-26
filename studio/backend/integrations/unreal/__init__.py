@@ -9,14 +9,11 @@ TOOLSET_MODULE = "unsloth_level_tools"
 GAME_TOOLSET_MODULE = "unsloth_game_tools"
 _SOURCE = Path(__file__).with_name(f"{TOOLSET_MODULE}.py")
 _GAME_SOURCE = Path(__file__).with_name(f"{GAME_TOOLSET_MODULE}.py")
-# PythonScriptPlugin runs init_unreal.py from every Content/Python folder at editor startup.
 _HOOK_MARKER = "# Unsloth level tools (installed by Unsloth Studio)"
 _GAME_HOOK_MARKER = "# Unsloth game tools (installed by Unsloth Studio)"
 
 
 def _hook(marker: str, module: str, label: str) -> str:
-    # Guarded: with the Unreal MCP plugin off, toolset_registry is missing and an unguarded import would
-    # also skip anything the user adds to init_unreal.py after this block.
     return f"""{marker}
 try:
     import {module}
@@ -33,7 +30,6 @@ _HOOK = _hook(_HOOK_MARKER, TOOLSET_MODULE, "level tools")
 _GAME_HOOK = _hook(_GAME_HOOK_MARKER, GAME_TOOLSET_MODULE, "game tools")
 _TOOLSETS = ((_SOURCE, _HOOK_MARKER, _HOOK), (_GAME_SOURCE, _GAME_HOOK_MARKER, _GAME_HOOK))
 
-# Appended to the Unreal built-in's call_tool description, so every chat with Unreal enabled sees it.
 CALL_GUIDE = """
 Unreal tips: call tools by their short name with toolset_name (describe_toolset lists them); pass every parameter in
 the schema, null for optional objects. For a playable game start from Epic's templates:
@@ -47,7 +43,6 @@ existing /Game folders unless the user asks."""
 
 def project_root(project_path: str) -> Path:
     """The folder holding the .uproject, from that folder or the .uproject file itself."""
-    # Windows Explorer's "Copy as path" wraps the path in double quotes.
     raw = project_path.strip().strip('"').strip()
     if not raw:
         raise ValueError("Enter the folder that holds your .uproject file.")

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inside a GGUF load, metadata is read with large arrays in bulk, and every reader returns what the stock one does."""
 
 import copy
 from pathlib import Path

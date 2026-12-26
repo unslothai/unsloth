@@ -54,7 +54,7 @@ export function modelThinking(caps: {
   const effortOnly = caps.reasoningStyle === "reasoning_effort";
   return {
     thinks: caps.supportsReasoning,
-    // Effort-only templates turn off only by naming "none" (scheduler._reasoning_fields).
+    // Effort-only templates turn off only by naming "none".
     canTurnOff:
       caps.supportsReasoning &&
       !caps.reasoningAlwaysOn &&

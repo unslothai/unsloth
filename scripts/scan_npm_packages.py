@@ -3,15 +3,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 # security-audit.yml's npm-scan-packages job depends on this path.
 
-"""Scans npm lockfile tarballs for IOCs without running them; downloads only from
-registry.npmjs.org; SHA-512 checked before opening, mismatch aborts; safe_extract guards; stdlib
-only; exit 1 on HIGH+."""
+"""Scans npm lockfile tarballs for IOCs without executing them; stdlib only, exit 1 on HIGH+."""
 
 from __future__ import annotations
 
 import argparse
 import atexit
-import base64 as _b64  # imported only so the IOC string-scan can detect it
+import base64 as _b64
 import bisect
 import hashlib
 import io
@@ -30,16 +28,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# ─────────────────────────────────────────────────────────────────────
-# Calibrated against the real frontend closure. Native binaries get a larger cap and skip
-# pattern scanning; text keeps a tight cap (typescript.js at 9.1 MB is the ceiling).
-# ─────────────────────────────────────────────────────────────────────
-HARD_MAX_TARBALL_BYTES = 256 * 1024 * 1024  # 256 MiB compressed
-HARD_MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024  # 16 MiB per text file
-HARD_MAX_BINARY_FILE_BYTES = 256 * 1024 * 1024  # 256 MiB per .node etc
-HARD_MAX_TOTAL_BYTES = 512 * 1024 * 1024  # 512 MiB cumulative
-HARD_MAX_MEMBERS = 50_000  # entries per tarball
-HARD_HTTP_TIMEOUT_S = 60  # per request
+# Caps fit the real frontend closure.
+HARD_MAX_TARBALL_BYTES = 256 * 1024 * 1024
+HARD_MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024
+HARD_MAX_BINARY_FILE_BYTES = 256 * 1024 * 1024
+HARD_MAX_TOTAL_BYTES = 512 * 1024 * 1024
+HARD_MAX_MEMBERS = 50_000
+HARD_HTTP_TIMEOUT_S = 60
 
 # Suffix shortlist; the content-magic check covers extensionless and versioned binaries.
 _BINARY_SUFFIXES = (
@@ -82,7 +77,6 @@ _VERSIONED_LIB = re.compile(
     re.IGNORECASE,
 )
 
-# Sniffed from the first bytes to catch extensionless binaries.
 _BINARY_MAGICS = (
     b"\x7fELF",  # ELF (Linux executable / .so)
     b"MZ",  # PE / .exe / .dll (DOS header prefix)
@@ -100,16 +94,15 @@ _BINARY_MAGICS = (
     b"7z\xbc\xaf\x27\x1c",  # 7zip
     b"\x89PNG",  # PNG
     b"\xff\xd8\xff",  # JPEG
-    b"GIF8",  # GIF
+    b"GIF8",
     b"RIFF",  # WAV / WEBP / AVI container
     b"\x00\x00\x01\x00",  # ICO
-    b"OggS",  # Ogg
+    b"OggS",
     b"\x1aE\xdf\xa3",  # Matroska / WebM
 )
 
 
 def _looks_binary(name: str, header: bytes) -> bool:
-    """True if `name` or first bytes suggest a non-text file."""
     lower = name.lower()
     if lower.endswith(_BINARY_SUFFIXES):
         return True
@@ -125,9 +118,7 @@ def _looks_binary(name: str, header: bytes) -> bool:
 
 ALLOWED_DOWNLOAD_HOST = "registry.npmjs.org"
 
-# ─────────────────────────────────────────────────────────────────────
-# Severities and Finding shape mirror scripts/scan_packages.py.
-# ─────────────────────────────────────────────────────────────────────
+# Mirrors scripts/scan_packages.py.
 
 CRITICAL = "CRITICAL"
 HIGH = "HIGH"
@@ -141,9 +132,9 @@ class Finding:
     severity: str
     package: str  # name@version
     filename: str  # relative path inside the tarball
-    pattern: str  # what matched
-    evidence: str = ""  # short surrounding snippet
-    detail: str = ""  # human-readable description
+    pattern: str
+    evidence: str = ""
+    detail: str = ""
 
     def __str__(self) -> str:
         head = f"  [{self.severity}] {self.package} :: {self.filename}"
@@ -171,11 +162,8 @@ class PackageEntry:
         return f"{self.name}@{self.version}"
 
 
-# ─────────────────────────────────────────────────────────────────────
-# ─────────────────────────────────────────────────────────────────────
-# Keep IOC patterns short and factual: speculative patterns dull the signal.
+# Keep IOC patterns short and factual.
 KNOWN_IOC_STRINGS: dict[str, tuple[str, str]] = {
-    # Shai-Hulud TanStack wave (2026-05-11).
     "router_init.js": (HIGH, "filename associated with TanStack worm"),
     "tanstack_runner.js": (HIGH, "filename associated with TanStack worm"),
     "router_runtime.js": (HIGH, "filename associated with TanStack worm"),
@@ -189,13 +177,11 @@ KNOWN_IOC_STRINGS: dict[str, tuple[str, str]] = {
     ),
     "filev2.getsession.org": (CRITICAL, "exfiltration C2 host"),
     "getsession.org/file/": (CRITICAL, "exfiltration C2 endpoint"),
-    # Mini Shai-Hulud May-12 2026 wave additions.
     "git-tanstack.com": (CRITICAL, "May-12 dropper host"),
     "transformers.pyz": (HIGH, "May-12 PyPI dropper artifact"),
     "/tmp/transformers.pyz": (CRITICAL, "May-12 dropper drop path"),
     "With Love TeamPCP": (CRITICAL, "May-12 campaign signature"),
     "We've been online over 2 hours": (CRITICAL, "May-12 campaign signature"),
-    # Aikido (May-12 wave): payload SHA-256 hashes published in IOCs.
     "ab4fcadaec49c03278063dd269ea5eef82d24f2124a8e15d7b90f2fa8601266c": (
         HIGH,
         "router_init.js payload SHA-256",
@@ -204,7 +190,6 @@ KNOWN_IOC_STRINGS: dict[str, tuple[str, str]] = {
         HIGH,
         "tanstack_runner.js payload SHA-256",
     ),
-    # The new dependency vector: optional dep -> Bun-executed prepare script.
     "bun run tanstack_runner.js": (
         CRITICAL,
         "TanStack-wave Bun prepare-script dropper invocation",
@@ -215,10 +200,8 @@ KNOWN_IOC_STRINGS: dict[str, tuple[str, str]] = {
     ),
 }
 
-# Confirmed malicious versions; matched at the lockfile walk, so no tarball is fetched.
-# Keep in sync with scripts/lockfile_supply_chain_audit.py.
+# Keep in sync with scripts/lockfile_supply_chain_audit.py; matched before any tarball is fetched.
 BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
-    # TanStack May-11 2026 (84 versions).
     "@tanstack/arktype-adapter": {"1.166.12", "1.166.15"},
     "@tanstack/eslint-plugin-router": {"1.161.9", "1.161.12"},
     "@tanstack/eslint-plugin-start": {"0.0.4", "0.0.7"},
@@ -261,9 +244,8 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
     "@tanstack/vue-start-client": {"1.166.46", "1.166.49"},
     "@tanstack/vue-start-server": {"1.166.50", "1.166.53"},
     "@tanstack/zod-adapter": {"1.166.12", "1.166.15"},
-    # Mini Shai-Hulud May-12 wave: OpenSearch JS client.
     "@opensearch-project/opensearch": {"3.5.3", "3.6.2", "3.7.0", "3.8.0"},
-    # Mini Shai-Hulud May-12 wave: @squawk/* (22 packages, 5 versions each; https://safedep.io/mass-npm-supply-chain-attack-tanstack-mistral/).
+    # Source: https://safedep.io/mass-npm-supply-chain-attack-tanstack-mistral/
     "@squawk/airport-data": {"0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.8"},
     "@squawk/airports": {"0.6.2", "0.6.3", "0.6.4", "0.6.5", "0.6.6"},
     "@squawk/airspace": {"0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5"},
@@ -286,7 +268,7 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
     "@squawk/types": {"0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5"},
     "@squawk/units": {"0.4.3", "0.4.4", "0.4.5", "0.4.6", "0.4.7"},
     "@squawk/weather": {"0.5.6", "0.5.7", "0.5.8", "0.5.9", "0.5.10"},
-    # Mini Shai-Hulud May-12 wave: @uipath/* (64 packages, single version each; https://www.aikido.dev/blog/mini-shai-hulud-is-back-tanstack-compromised).
+    # Source: https://www.aikido.dev/blog/mini-shai-hulud-is-back-tanstack-compromised
     "@uipath/apollo-react": {"4.24.5"},
     "@uipath/apollo-wind": {"2.16.2"},
     "@uipath/cli": {"1.0.1"},
@@ -353,11 +335,10 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
     "@uipath/functions-tool": {"1.0.1"},
     "@uipath/access-policy-sdk": {"0.3.1"},
     "@uipath/platform-tool": {"1.0.1"},
-    # Mini Shai-Hulud May-12 wave: @mistralai/* (npm, not PyPI mistralai).
+    # These are the npm packages, not PyPI mistralai.
     "@mistralai/mistralai": {"2.2.2", "2.2.3", "2.2.4"},
     "@mistralai/mistralai-gcp": {"1.7.1", "1.7.2", "1.7.3"},
     "@mistralai/mistralai-azure": {"1.7.1", "1.7.2", "1.7.3"},
-    # Mini Shai-Hulud May-12 wave: @tallyui/*.
     "@tallyui/components": {"1.0.1", "1.0.2", "1.0.3"},
     "@tallyui/connector-medusa": {"1.0.1", "1.0.2", "1.0.3"},
     "@tallyui/connector-shopify": {"1.0.1", "1.0.2", "1.0.3"},
@@ -368,7 +349,6 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
     "@tallyui/pos": {"0.1.1", "0.1.2", "0.1.3"},
     "@tallyui/storage-sqlite": {"0.2.1", "0.2.2", "0.2.3"},
     "@tallyui/theme": {"0.2.1", "0.2.2", "0.2.3"},
-    # Mini Shai-Hulud May-12 wave.
     "@beproduct/nestjs-auth": {
         "0.1.2",
         "0.1.3",
@@ -389,16 +369,13 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
         "0.1.18",
         "0.1.19",
     },
-    # Mini Shai-Hulud May-12 wave: @draftlab/*, @draftauth/*.
     "@draftauth/client": {"0.2.1", "0.2.2"},
     "@draftauth/core": {"0.13.1", "0.13.2"},
     "@draftlab/auth": {"0.24.1", "0.24.2"},
     "@draftlab/auth-router": {"0.5.1", "0.5.2"},
     "@draftlab/db": {"0.16.1"},
-    # Mini Shai-Hulud May-12 wave.
     "@taskflow-corp/cli": {"0.1.24", "0.1.25", "0.1.26", "0.1.27", "0.1.28", "0.1.29"},
     "@tolka/cli": {"1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"},
-    # Mini Shai-Hulud May-12 wave: @ml-toolkit-ts/* + @mesadev/* + @dirigible-ai/sdk + @supersurkhet/*.
     "@dirigible-ai/sdk": {"0.6.2", "0.6.3"},
     "@mesadev/rest": {"0.28.3"},
     "@mesadev/saguaro": {"0.4.22"},
@@ -407,7 +384,6 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
     "@ml-toolkit-ts/xgboost": {"1.0.3", "1.0.4"},
     "@supersurkhet/cli": {"0.0.2", "0.0.3", "0.0.4", "0.0.5", "0.0.6", "0.0.7"},
     "@supersurkhet/sdk": {"0.0.2", "0.0.3", "0.0.4", "0.0.5", "0.0.6", "0.0.7"},
-    # Mini Shai-Hulud May-12 wave: unscoped packages.
     "safe-action": {"0.8.3", "0.8.4"},
     "ts-dna": {"3.0.1", "3.0.2", "3.0.3", "3.0.4"},
     "cross-stitch": {"1.1.3", "1.1.4", "1.1.5", "1.1.6"},
@@ -418,12 +394,11 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
     "git-git-git": {"1.0.8", "1.0.9", "1.0.10", "1.0.11", "1.0.12"},
     "nextmove-mcp": {"0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"},
     "ml-toolkit-ts": {"1.0.4", "1.0.5"},
-    # Mini Shai-Hulud Apr-30 wave (npm side of PyPI lightning 2.6.2/2.6.3); 7.0.3 is safe.
+    # intercom-client 7.0.3 is safe.
     "intercom-client": {"7.0.4"},
 }
 
-# Two tiers: ALWAYS_BAD has no legitimate use; NEEDS_CONTEXT also appears in defensive code
-# (SSRF blocklists), so it fires only with a fetch verb or inside a URL.
+# CRED_HOST_NEEDS_CONTEXT hosts also appear in SSRF blocklists, so they need a fetch verb or URL.
 CRED_HOST_ALWAYS_BAD: tuple[tuple[str, str], ...] = (
     ("registry.npmjs.org/-/npm/v1/tokens", "npm publish-token enumeration endpoint"),
     ("ACTIONS_ID_TOKEN_REQUEST_URL", "GitHub Actions OIDC token-exchange endpoint env"),
@@ -441,8 +416,7 @@ CRED_HOST_NEEDS_CONTEXT: tuple[tuple[str, str], ...] = (
     ),
 )
 
-# Flagged only inside lifecycle scripts (auto-run on npm ci). Joined from pieces at import, as
-# in scan_packages.py, so the file does not look like a credential stealer.
+# Joined from pieces so this file does not look like a credential stealer; used only on lifecycle scripts.
 CRED_PATH_SUBSTRINGS: tuple[tuple[str, str], ...] = (
     ("".join(("/.n", "pmrc")), "npm credentials file"),
     ("".join(("/.a", "ws/cred", "entials")), "AWS shared credentials file"),
@@ -495,7 +469,7 @@ _LIFECYCLE_FETCH_EXEC = re.compile(
     """,
 )
 
-# Large base64-ish blob passed to Function() or eval(); tuned on the router_init.js shape.
+# Tuned on the router_init.js payload shape.
 _OBFUSC_BLOB = re.compile(
     r"""(?xs)
     (?:Function|eval)\s*\(\s*['"`]?
@@ -506,7 +480,7 @@ _OBFUSC_BLOB = re.compile(
 
 
 def parse_lockfile(path: Path) -> tuple[list[PackageEntry], list[Finding]]:
-    """Return (entries, structural_findings). Structural findings are HIGH-severity refusals that short-circuit the scan (e.g. non-registry resolved URLs), surfaced here so this scanner is standalone-runnable."""
+    """Return (entries, structural findings that short-circuit the scan)."""
     entries: list[PackageEntry] = []
     findings: list[Finding] = []
 
@@ -595,7 +569,6 @@ def parse_lockfile(path: Path) -> tuple[list[PackageEntry], list[Finding]]:
 # ─────────────────────────────────────────────────────────────────────
 # ─────────────────────────────────────────────────────────────────────
 def _decode_integrity(integrity: str) -> tuple[str, bytes] | None:
-    """Parse SRI integrity 'sha512-<base64>' -> (algo, digest_bytes)."""
     if "-" not in integrity:
         return None
     algo, b64 = integrity.split("-", 1)
@@ -616,7 +589,7 @@ def download_tarball(
     timeout: float = HARD_HTTP_TIMEOUT_S,
     max_bytes: int = HARD_MAX_TARBALL_BYTES,
 ) -> tuple[Path, str | None]:
-    """Stream-download entry.resolved to dest and verify SRI integrity. Returns (downloaded_path, error_or_none); on error the path may not exist. Network access is restricted to ALLOWED_DOWNLOAD_HOST."""
+    """Returns (path, error); on error the path may not exist."""
     # Re-assert the hostname as defence in depth against a future refactor.
     parsed = urllib.parse.urlparse(entry.resolved)
     if parsed.scheme != "https" or parsed.hostname != ALLOWED_DOWNLOAD_HOST:
@@ -691,7 +664,7 @@ def safe_extract(
     max_total_bytes: int = HARD_MAX_TOTAL_BYTES,
     max_members: int = HARD_MAX_MEMBERS,
 ) -> str | None:
-    """Extract tarball_path under extract_root with policed members, returning None on success or a string describing the refusal. Streams via `r|gz` so we can abort mid-extraction without having materialised the rest of the archive."""
+    """Returns None or the refusal reason; `r|gz` streaming lets it abort mid-extraction."""
     extract_root.mkdir(parents = True, exist_ok = True)
     total = 0
     count = 0
@@ -764,7 +737,6 @@ _MAX_CONT_LINES = 200
 # Forward cap measured from the match, so the tail is always reachable.
 _MAX_GROUP_LINES = 200
 
-# Blank strings before counting brackets.
 _RE_JS_STR = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`")
 
 
@@ -773,7 +745,7 @@ _OPENERS = frozenset("([{")
 
 
 def _bracket_lr(line: str) -> tuple[int, int]:
-    """Order-aware bracket reduction of one already-string-blanked line: ``(L, R)``, where ``L`` counts closers with no opener earlier on the line and ``R`` counts openers with no closer later. A plain net count collapses order and masks a trailing opener that follows leading closers (``}); const opts = {`` nets -1 and hides the ``{`` that opens the host-config object), so tracking the running minimum keeps that opener visible. Only bracket characters are walked so a long minified line stays cheap."""
+    """Order-aware (closers, openers) counts: a net count hides the trailing opener in ``}); const opts = {``."""
     depth = 0
     low = 0
     for ch in _RE_BRACKETS.findall(line):
@@ -787,7 +759,6 @@ def _bracket_lr(line: str) -> tuple[int, int]:
 
 
 def _find_unescaped(line: str, quote: str, start: int) -> int:
-    """Index of the next ``quote`` at or after ``start`` not escaped by a backslash, or -1. Skips ``\\x`` pairs so an escaped quote inside the string is ignored."""
     i, n = start, len(line)
     while i < n:
         if line[i] == "\\":
@@ -804,9 +775,9 @@ _JS_REGEX_PRECEDERS = frozenset("([{,;:?=&|!+-*/%^~<>")
 
 
 def _blank_js_strings(lines: list[str]) -> list[str]:
-    """Replace string contents (single, double, multi-line backtick template literals) AND regex literal bodies with spaces across ``lines``, keeping the line count and every bracket OUTSIDE a string/regex intact, so bracket counting never miscounts a ``)`` inside a string, including a template literal spanning several lines or a ``/)/`` regex, which a per-line regex cannot blank. Escapes are honoured."""
+    """Blank string and regex bodies across lines, keeping line count and outside brackets intact."""
     out: list[str] = []
-    in_back = False  # inside a multi-line `template` literal
+    in_back = False
     prev_sig = ""  # last significant non-space char (for regex-vs-division)
     for line in lines:
         buf: list[str] = []
@@ -833,7 +804,7 @@ def _blank_js_strings(lines: list[str]) -> list[str]:
                 if end == -1:
                     buf.append(" " * (n - i))
                     i = n
-                    if ch == "`":  # opens a template literal that runs past this line
+                    if ch == "`":
                         in_back = True
                 else:
                     buf.append(" " * (end - i + 1))
@@ -860,7 +831,7 @@ def _blank_js_strings(lines: list[str]) -> list[str]:
                 if closed:
                     buf.append(" " * (j - i))
                     i = j
-                    prev_sig = "v"  # a regex is a value
+                    prev_sig = "v"
                     continue
                 buf.append(ch)
                 i += 1
@@ -874,7 +845,7 @@ def _blank_js_strings(lines: list[str]) -> list[str]:
 
 
 def _index_text(text: str) -> tuple[list[str], list[str], list[str], list[int]]:
-    """Precompute once per evidence call: raw lines for display, two string-blanked views for bracket counting (single-line via regex, and multi-line aware so a template literal spanning lines is blanked), and newline offsets for O(log n) offset-to-line mapping. Avoids re-splitting and re-counting the whole file on every match, which was O(matches x file size)."""
+    """Index once per evidence call: re-splitting per match would be O(matches x file size)."""
     lines = text.split("\n")
     sl_blanked = [_RE_JS_STR.sub("", ln) for ln in lines]
     ml_blanked = _blank_js_strings(lines)
@@ -887,8 +858,8 @@ _MAX_EVIDENCE_MATCHES = 64
 
 
 def _scan_group(blanked: list[str], idx: int) -> tuple[int, int]:
-    """(start, end) line indices of the bracket group enclosing line ``idx`` in one blanked view: scan back to the still-open opener, then forward to its close."""
-    # Order-aware reduction keeps a trailing opener visible; net counts would hide changed headers.
+    """(start, end) line indices of the bracket group enclosing line ``idx`` in one blanked view."""
+    # Order-aware reduction keeps a trailing opener visible, which a net count would hide.
     start = idx
     depth = 0
     for j in range(max(0, idx - _MAX_CONT_LINES), idx):
@@ -903,7 +874,7 @@ def _scan_group(blanked: list[str], idx: int) -> tuple[int, int]:
                 start = j  # outermost still-open opener begins here
             depth += right
 
-    # Same order-aware reduction forward; the cap is measured from the match.
+    # The forward cap is measured from the match.
     depth = 0
     end = start
     for j in range(start, min(len(blanked), idx + _MAX_GROUP_LINES)):
@@ -916,7 +887,7 @@ def _scan_group(blanked: list[str], idx: int) -> tuple[int, int]:
 
 
 def _canon_preserve_strings(text: str) -> str:
-    """Whitespace canon that collapses runs OUTSIDE string literals to a single space (so a reindent stays stable) while preserving whitespace INSIDE single/double/backtick literals (so a changed payload body reopens). A plain ``" ".join(text.split())`` erases both, suppressing an intra-literal payload edit along with harmless indentation. Used for the evidence hash and the logical-line digests so the two stay consistent."""
+    """Collapse whitespace only outside string literals, so payload edits reopen but reindents do not."""
     out: list[str] = []
     i, n = 0, len(text)
     quote: str | None = None
@@ -950,7 +921,7 @@ def _canon_preserve_strings(text: str) -> str:
 def _logical_line_text(
     lines: list[str], sl_blanked: list[str], ml_blanked: list[str], idx: int
 ) -> str:
-    """The matched line plus the bracket group it belongs to, so a changed ``path``/``headers``/body on another line binds. Returns the UNION of the groups found in the single-line-blanked view (a payload embedded inside a template still counts) and the multi-line-blanked view (a bracket inside a multi-line template no longer closes the group early); unioning never shrinks the span below either view."""
+    """Union of both views' groups, so the span is never smaller than either view gives."""
     s1, e1 = _scan_group(sl_blanked, idx)
     s2, e2 = _scan_group(ml_blanked, idx)
     start, end = min(s1, s2), max(e1, e2)
@@ -967,7 +938,7 @@ def _format_match(
     max_chars: int,
 ) -> str:
     # Append a digest of the full logical line when the snippet does not show it all.
-    idx = bisect.bisect_left(nl, m.start())  # 0-based line index of the match
+    idx = bisect.bisect_left(nl, m.start())
     line_start = nl[idx - 1] + 1 if idx > 0 else 0
     ke = bisect.bisect_left(nl, m.end())
     line_end = nl[ke] if ke < len(nl) else len(text)
@@ -988,7 +959,7 @@ def _format_match(
 def _stream_overflow_digest(
     matches, lines: list[str], sl_blanked: list[str], ml_blanked: list[str], nl: list[int]
 ) -> tuple[int, str]:
-    """A single digest binding the LOGICAL line (the bound bracket-group context, not just the regex match text) of every overflow match in the iterable, plus the count folded. Streams the matches so a huge overflow never materializes a list. Whitespace-normalized to match _evidence_hash so a reindent does not reopen."""
+    """Stream overflow matches into one digest of their logical lines, without materializing a list."""
     h = hashlib.sha256()
     count = 0
     for m in matches:
@@ -1000,7 +971,7 @@ def _stream_overflow_digest(
 def _fold_overflow_match(
     h, m: re.Match, lines: list[str], sl_blanked: list[str], ml_blanked: list[str], nl: list[int]
 ) -> None:
-    """Fold one overflow match's whitespace-normalized logical-line context into the running hash ``h``. Shared by _stream_overflow_digest and the inline overflow fold in _outbound_host_evidence so both produce the identical digest."""
+    """Shared with _outbound_host_evidence so both produce the identical digest."""
     idx = bisect.bisect_left(nl, m.start())
     ll = _logical_line_text(lines, sl_blanked, ml_blanked, idx)
     h.update(b"\x00")
@@ -1029,17 +1000,14 @@ def _evidence(
 
 
 def _ioc_evidence(text: str, needle: str) -> str:
-    """Matched-line context (with bracket-group continuation) for a literal IOC needle, so a changed adjacent fetch/exfil body reopens the key instead of riding the bare constant. Falls back to the needle itself if, defensively, nothing matches."""
+    """Include surrounding context so a changed adjacent payload reopens the finding."""
     return _evidence(text, re.compile(re.escape(needle))) or needle
 
 
 LIFECYCLE_HOOKS = ("preinstall", "install", "postinstall", "prepare")
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Blank JS comments (top false-positive source) but not strings, where droppers hide payloads.
-# JS sibling of scan_packages.py::_strip_noncode.
-# ─────────────────────────────────────────────────────────────────────
+# Strings stay: droppers hide payloads there.
 
 _JS_FAMILY_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
 
@@ -1065,9 +1033,9 @@ _IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01
 
 
 def _slash_is_regex(prev_tok: str) -> bool:
-    """Disambiguate a lone ``/``: regex literal vs division operator. Biased toward regex when ambiguous, since regex state never blanks, so a wrong guess only costs FP reduction (or a fail-open), never a missed detection."""
+    """Biased toward regex: regex state never blanks, so a wrong guess cannot hide a detection."""
     if prev_tok == "":
-        return True  # start of file -> expression position
+        return True
     if prev_tok in _REGEX_PRECEDING_KEYWORDS:
         return True
     last = prev_tok[-1]
@@ -1321,7 +1289,7 @@ def scan_package_json(pkg: PackageEntry, rel: str, text: str) -> list[Finding]:
 
 
 def _host_in_outbound_context(text: str, host: str) -> bool:
-    """True if `host` appears consistent with an outbound call. A bare array literal (defensive blocklist) is safe; co-occurrence with an HTTP URL scheme or a fetch verb in a short window is not."""
+    """A bare host in a defensive blocklist does not count; a URL or nearby fetch verb does."""
     host_re = re.escape(host)
     url_form = re.compile(
         rf"(?:https?:)?//{host_re}(?:[:/\"'?#]|$)",
@@ -1345,7 +1313,7 @@ def _host_in_outbound_context(text: str, host: str) -> bool:
 
 
 def _outbound_host_evidence(text: str, host: str) -> str:
-    """Evidence capturing the host WITH its outbound context (URL path, fetch call, host config), so a changed path/headers/body reopens the key instead of riding the bare host literal. Falls back to the host if none matches."""
+    """Include the outbound context so a changed path, headers or body reopens the finding."""
     host_re = re.escape(host)
     patterns = (
         re.compile(rf"(?:https?:)?//{host_re}(?:[:/\"'?#][^\n]*)?", re.IGNORECASE),
@@ -1357,7 +1325,6 @@ def _outbound_host_evidence(text: str, host: str) -> str:
         # Capture the whole line so a changed payload on the same host line reopens.
         re.compile(rf"[^\n]*(?:host|hostname)\s*:\s*['\"`]{host_re}['\"`][^\n]*", re.IGNORECASE),
     )
-    # Record every outbound context for the host, capped and folded into a digest past the cap.
     lines, sl_blanked, ml_blanked, nl = _index_text(text)
     claimed: list[tuple[int, int]] = []
     chosen: list[re.Match] = []
@@ -1388,7 +1355,6 @@ def scan_text_blob(pkg: PackageEntry, rel: str, text: str) -> list[Finding]:
     if rel.lower().endswith(_JS_FAMILY_SUFFIXES):
         text = _strip_js_noncode(text)
 
-    # Evidence includes the bracket-group context so a changed adjacent payload reopens.
     for needle, (sev, why) in KNOWN_IOC_STRINGS.items():
         if needle in text:
             findings.append(
@@ -1540,7 +1506,7 @@ def scan_extracted_tree(pkg: PackageEntry, root: Path) -> list[Finding]:
 
 # ─────────────────────────────────────────────────────────────────────
 def scan_one(pkg: PackageEntry, workspace: Path) -> tuple[list[Finding], str | None]:
-    """Download, extract and scan a single package, cleaning up its dir. Returns (findings, error); `error` is non-None only on hard failures (download, integrity mismatch, malformed tarball), and on a clean run with findings the caller decides the exit code from severity."""
+    """Returns (findings, error); error is set only on hard failures."""
     # Opaque dir: lockfile names are untrusted path components and the dir is rmtree'd.
     pkg_dir = Path(tempfile.mkdtemp(prefix = "pkg-", dir = workspace))
     tarball = pkg_dir / "pkg.tgz"
@@ -1560,9 +1526,7 @@ def scan_one(pkg: PackageEntry, workspace: Path) -> tuple[list[Finding], str | N
             pass
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Matched on (package, relative path, pattern), not evidence text, so version bumps do not reopen.
-# ─────────────────────────────────────────────────────────────────────
+# Baseline keys include an evidence hash.
 
 _DEFAULT_BASELINE_PATH = str(Path(__file__).resolve().parent / "scan_npm_packages_baseline.json")
 
@@ -1571,7 +1535,7 @@ _BASELINE_SCHEMA_VERSION = 3
 
 
 def _norm_pkg_name(display: str) -> str:
-    """``@scope/pkg@1.2.3`` / ``pkg@1.2.3`` -> name without the version. The version is the LAST ``@``-separated field; a leading ``@`` (scope) is preserved. Lower-cased, since npm names are case-insensitive. Sentinels like ``<root>`` pass through unchanged."""
+    """Strip the version and lower-case the name; sentinels like ``<root>`` pass through."""
     s = (display or "").strip()
     at = s.rfind("@")
     if at > 0:  # >0 so a leading @scope is not treated as the version sep
@@ -1583,19 +1547,19 @@ _NPM_TARBALL_ROOT = "package/"
 
 
 def _relpath_in_package(filename: str) -> str:
-    """Path within the published package, stable across version bumps. npm tarballs root every file at ``package/``; strip it so the key is the real source path and a new file with the same basename in a different directory is not silently suppressed."""
+    """Strip only ``package/`` so a same-named file in another directory is not suppressed."""
     f = (filename or "").replace("\\", "/")
     return f[len(_NPM_TARBALL_ROOT) :] if f.startswith(_NPM_TARBALL_ROOT) else f
 
 
 def _evidence_hash(evidence: str) -> str:
-    """Stable digest of the matched evidence. The npm snippet carries no line markers, so it is already version-stable; whitespace outside string literals is collapsed (reindent-stable) while whitespace inside literals is preserved, so a changed payload body reopens but a formatter reindent does not."""
+    """Reindents keep the hash stable; whitespace changes inside string literals alter it."""
     canon = _canon_preserve_strings(evidence or "")
     return hashlib.sha256(canon.encode("utf-8", "replace")).hexdigest()
 
 
 def _finding_key(f: Finding) -> tuple[str, str, str, str]:
-    """Allowlist key: normalized package, package-relative path, pattern, and a hash of the matched evidence, so changed flagged code under an already-listed package/path/pattern reopens instead of riding the reviewed entry."""
+    """Hash the evidence so changed code under a reviewed path and pattern reopens."""
     return (
         _norm_pkg_name(f.package),
         _relpath_in_package(f.filename),
@@ -1605,7 +1569,6 @@ def _finding_key(f: Finding) -> tuple[str, str, str, str]:
 
 
 def _load_baseline(path: str) -> set[tuple[str, str, str, str]]:
-    """Load an allowlist JSON into a set of match keys. Missing file -> empty."""
     try:
         with open(path, "r", encoding = "utf-8") as fh:
             data = json.load(fh)
@@ -1658,7 +1621,6 @@ def _load_baseline(path: str) -> set[tuple[str, str, str, str]]:
 
 
 def _write_baseline(path: str, findings: list[Finding], threshold_rank: int) -> int:
-    """Persist at-or-above-threshold findings as an allowlist for triage."""
     entries = []
     seen: set[tuple[str, str, str, str]] = set()
     for f in sorted(findings, key = lambda f: (_SEVERITY_RANK[f.severity], f.package)):
@@ -1700,7 +1662,6 @@ def _write_baseline(path: str, findings: list[Finding], threshold_rank: int) -> 
 def _partition_baseline(
     findings: list[Finding], baseline: set[tuple[str, str, str, str]]
 ) -> tuple[list[Finding], list[Finding]]:
-    """Split findings into (active, suppressed) by allowlist membership."""
     if not baseline:
         return list(findings), []
     active, suppressed = [], []
@@ -1838,7 +1799,6 @@ def main(argv: list[str] | None = None) -> int:
     }[args.fail_on]
     threshold_rank = _SEVERITY_RANK[threshold]
 
-    # A hard error means the scan was incomplete, so a baseline from it would allow failures.
     if args.write_baseline:
         if hard_errors:
             print(

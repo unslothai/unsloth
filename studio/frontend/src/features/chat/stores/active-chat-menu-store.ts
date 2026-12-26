@@ -27,7 +27,7 @@ export interface ActiveChatMenu {
   copySessionId: () => void;
   archive: () => void;
   remove: () => void;
-  /** Null where this install cannot put chats to sleep. */
+  /** Null if this install cannot sleep chats. */
   sleep: {
     generating: boolean;
     until: (at: number) => void;

@@ -24,6 +24,7 @@ _NAMES = {
     "_lora_gguf_split_kv_b_adapter",
     "_GGUF_LORA_PER_EXPERT_LEAVES",
     "_GGUF_LORA_STACKED_EXPERT_NAMES",
+    "_GGUF_LORA_INPUT_FIRST_EXPERTS",
     "_GGUF_LORA_ORIGINAL_EXPERT_STACKS",
     "_GGUF_LORA_FUSED_EXPERT_STACKS",
     "_LORA_FACTOR_KEY",
@@ -484,8 +485,6 @@ _GPT_OSS_KEY = re.compile(
 )
 
 
-# The released gpt-oss has hidden_size == intermediate_size (2880), so down_proj is square: its orientation cannot
-# come from the shapes. H != I covers the non-square case.
 @pytest.mark.parametrize("ffn", [H, I], ids = ["square", "non_square"])
 @pytest.mark.parametrize(
     "stacks",
@@ -919,8 +918,7 @@ def _cap_expert_lora_rank(monkeypatch):
     "ranks", ["uniform", "rank_pattern_down_proj", "rank_pattern_gate_up_proj", "lower_rank_cap"]
 )
 def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkeypatch, ranks):
-    # rank_pattern keys of an expert stack name its parameter (`...experts.down_proj`), not the saved module prefix
-    # (`...experts` / `...experts.base_layer`): the export must fold B with the stack's own rank, not the global r.
+    # rank_pattern may name an expert parameter, not the saved prefix; fold B with that rank.
     torch.manual_seed(0)
     base = _model("qwen3_moe")
     if not any(n.endswith("mlp.experts.gate_up_proj") for n, _ in base.named_parameters()):
@@ -977,8 +975,7 @@ def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkey
 
 
 def test_gguf_converted_residual_lora_keeps_the_saved_rank(tmp_path, monkeypatch):
-    # A residual init (PiSSA, OLoRA, LoftQ, LoRA-GA) saves `[B, -B0] @ [A; A0]` at rank 2r with r and alpha doubled:
-    # its factors already carry the configured scale, so the live rank r must not halve them.
+    # Residual inits save rank 2r with alpha doubled, so the live rank r must not halve them.
     torch.manual_seed(0)
     model = get_peft_model(
         _model("qwen3_moe"), LoraConfig(r = R, lora_alpha = ALPHA, target_modules = ["q_proj"])
@@ -1190,3 +1187,261 @@ def test_kv_b_proj_lora_is_split_like_the_base_weight_on_every_transformers(tmp_
     whole = (b @ a).view(heads, nope + v_dim, latent)
     torch.testing.assert_close(torch.cat([k_b.transpose(1, 2), v_b], dim = 1), whole)
     assert len(got) == 4
+
+
+def _stacked_moe(family, ffn):
+    """(model, expert block, names the converter maps for gate, up and down) with one dense layer where they exist."""
+    import transformers
+
+    common = dict(
+        vocab_size = 128,
+        hidden_size = H,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        num_experts_per_tok = 2,
+        pad_token_id = 0,
+    )
+    layers = ["dense", "sparse"]
+    vision = dict(hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2)
+    leaves = tuple(f"experts.{leaf}_proj" for leaf in ("gate", "up", "down"))
+    if family == "llama4":
+        from transformers import Llama4ForCausalLM, Llama4TextConfig
+        config = Llama4TextConfig(
+            intermediate_size = ffn,
+            intermediate_size_mlp = 80,
+            head_dim = 32,
+            num_local_experts = E,
+            interleave_moe_layer_step = 2,
+            **common,
+        )
+        return Llama4ForCausalLM(config), "feed_forward", leaves
+    if family == "granite_swa":
+        if not hasattr(transformers, "GraniteMoeSWAConfig"):
+            pytest.skip("this transformers has no Granite SWA MoE")
+        config = transformers.GraniteMoeSWAConfig(
+            intermediate_size = ffn,
+            num_local_experts = E,
+            layer_types = ["full_attention", "sliding_attention"],
+            **common,
+        )
+        names = ("input_linear", "output_linear")
+        return transformers.GraniteMoeSWAForCausalLM(config), "block_sparse_moe", names
+    if family == "hy_v4":
+        if not hasattr(transformers, "HYV4Config"):
+            pytest.skip("this transformers has no Hy4")
+        config = transformers.HYV4Config(
+            intermediate_size = 80,
+            moe_intermediate_size = ffn,
+            head_dim = 32,
+            n_routed_experts = E,
+            q_lora_rank = 16,
+            kv_lora_rank = 16,
+            qk_nope_head_dim = 16,
+            qk_rope_head_dim = 16,
+            v_head_dim = 16,
+            mlp_layer_types = layers,
+            layer_types = ["full_attention"] * LAYERS,
+            **common,
+        )
+        return transformers.HYV4ForCausalLM(config), "mlp", leaves
+    if family == "step3p7":
+        if not hasattr(transformers, "Step3p7Config"):
+            pytest.skip("this transformers has no Step-3.7")
+        text = dict(
+            intermediate_size = 80,
+            moe_intermediate_size = ffn,
+            share_expert_dim = 32,
+            head_dim = 32,
+            n_routed_experts = E,
+            layer_types = ["full_attention"] * LAYERS,
+            mlp_layer_types = layers,
+            **common,
+        )
+        config = transformers.Step3p7Config(
+            text_config = text, vision_config = {**vision, "mlp_ratio": 1.0}
+        )
+        return transformers.Step3p7ForConditionalGeneration(config), "mlp", leaves
+    assert family == "muse_spark"
+    if not hasattr(transformers, "MuseSparkConfig"):
+        pytest.skip("this transformers has no Muse Spark")
+    text = dict(
+        intermediate_size = 80,
+        moe_intermediate_size = ffn,
+        # The experts work on 40 features here, not on hidden_size.
+        moe_hidden_size = 40 if ffn == I else H,
+        head_dim = 32,
+        num_local_experts = E,
+        layer_types = ["sliding_attention", "full_attention"],
+        layer_rope_theta = [10000.0, 0],
+        mlp_layer_types = ["sparse"] * LAYERS,
+        **common,
+    )
+    config = transformers.MuseSparkConfig(
+        text_config = text,
+        audio_config = dict(out_hidden_size = H, hidden_sizes = [16] * 4, depths = [1] * 4),
+        vision_config = {**vision, "layer_types": ["full_attention"]},
+    )
+    return transformers.MuseSparkForConditionalGeneration(config), "mlp", leaves
+
+
+# A square stack fits both ways round, so only the values show a wrong orientation.
+@pytest.mark.parametrize("ffn", [I, H // 2, H], ids = ["plain", "square_gate_up", "square_down"])
+@pytest.mark.parametrize("family", ["llama4", "granite_swa", "hy_v4", "step3p7", "muse_spark"])
+def test_stacked_experts_are_written_under_names_the_converter_maps(tmp_path, family, ffn):
+    torch.manual_seed(0)
+    base, block, names = _stacked_moe(family, ffn)
+    parameters = [f"{block}.experts.{stack}" for stack in ("gate_up_proj", "down_proj")]
+    model, adapter = _expert_peft(base, tmp_path, parameters, ["q_proj", "o_proj"])
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    assert not [key for key in tensors if "base_layer" in key]
+    stem = next(key for key in tensors if ".layers." in key).split(".layers.")[0]
+    deltas = _peft_deltas(model)
+    assert {parameter for _, parameter in deltas} == {"gate_up_proj", "down_proj"}
+    for (layer, parameter), want in deltas.items():
+        parts = []
+        for name in names[:-1] if parameter == "gate_up_proj" else names[-1:]:
+            a, b = (
+                tensors[f"{stem}.layers.{layer}.{block}.{name}.lora_{x}.weight"].double()
+                for x in "AB"
+            )
+            parts.append(_llama_cpp_delta(a, b, float(config["lora_alpha"])))
+        got = torch.cat(parts, dim = 1)
+        if family == "llama4":
+            got = got.transpose(1, 2)
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+@pytest.mark.parametrize(
+    "ffn, experts",
+    [(I, True), (H // 2, True), (H, True), (I, False)],
+    ids = ["plain", "square_gate_up", "square_down", "mlps_only"],
+)
+def test_minimax_m3_experts_and_fused_mlps_get_the_checkpoint_names(tmp_path, ffn, experts):
+    import transformers
+
+    if not hasattr(transformers, "MiniMaxM3VLConfig"):
+        pytest.skip("this transformers has no MiniMax-M3")
+    torch.manual_seed(0)
+    config = transformers.MiniMaxM3VLConfig(
+        text_config = dict(
+            vocab_size = 128,
+            hidden_size = H,
+            intermediate_size = ffn,
+            dense_intermediate_size = 80,
+            shared_intermediate_size = 32,
+            num_hidden_layers = LAYERS,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            rotary_dim = 16,
+            num_local_experts = E,
+            num_experts_per_tok = 2,
+            mlp_layer_types = ["dense", "sparse"],
+            layer_types = ["full_attention"] * LAYERS,
+        ),
+        vision_config = dict(
+            hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2
+        ),
+        projector_hidden_size = H,
+    )
+    base = transformers.MiniMaxM3SparseForConditionalGeneration(config)
+    stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    targets = ["mlp.gate_up_proj", "shared_experts.gate_up_proj"]
+    if experts:
+        model, adapter = _expert_peft(base, tmp_path, stacks, targets)
+    else:
+        model = get_peft_model(base, LoraConfig(r = R, lora_alpha = ALPHA, target_modules = targets))
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if "lora_" in name:
+                    p.normal_(0, 0.5)
+        adapter = tmp_path / "adapter"
+        model.save_pretrained(adapter)
+    tensors, adapter_config = _rewrite(model, adapter, tmp_path)
+    assert not [key for key in tensors if "gate_up_proj" in key]
+    stem = next(key for key in tensors if ".layers." in key).split(".layers.")[0]
+
+    def delta(name):
+        a, b = (tensors[f"{name}.lora_{x}.weight"].double() for x in "AB")
+        return _llama_cpp_delta(a, b, float(adapter_config["lora_alpha"]))
+
+    for (layer, parameter), want in _peft_deltas(model).items():
+        experts = f"{stem}.layers.{layer}.block_sparse_moe.experts"
+        leaves = ("w1", "w3") if parameter == "gate_up_proj" else ("w2",)
+        got = torch.cat(
+            [torch.stack([delta(f"{experts}.{e}.{leaf}") for e in range(E)]) for leaf in leaves],
+            dim = 1,
+        )
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+    # One dense and one shared MLP.
+    linears = {
+        name: module.get_delta_weight("default").detach().double()
+        for name, module in model.named_modules()
+        if name.endswith("gate_up_proj") and hasattr(module, "get_delta_weight")
+    }
+    assert len(linears) == 2
+    for name, want in linears.items():
+        if experts:
+            name = name.replace(".mlp.shared", ".block_sparse_moe.shared")
+        got = torch.cat([delta(name.replace("gate_up", leaf)) for leaf in ("gate", "up")])
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+def test_a_saved_phi_moe_gets_the_class_name_llama_cpp_knows(tmp_path):
+    import tempfile
+    from contextlib import contextmanager
+
+    names = {
+        "_converter_text_only_config",
+        "_converter_base_config",
+        "_gguf_converter_text_only_config",
+    }
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {"os": os, "json": json, "contextmanager": contextmanager}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    path = tmp_path / "config.json"
+    saved = {"architectures": ["PhimoeForCausalLM"], "model_type": "phimoe", "hidden_size": H}
+    path.write_text(json.dumps(saved))
+    wanted = {**saved, "architectures": ["PhiMoEForCausalLM"]}
+    # The LoRA export reads a copy, the merged export swaps the file for its run.
+    with tempfile.TemporaryDirectory() as scratch:
+        base, _ = namespace["_converter_base_config"](str(tmp_path), scratch)
+        assert base == scratch
+        assert json.loads(pathlib.Path(base, "config.json").read_text()) == wanted
+    with namespace["_gguf_converter_text_only_config"](tmp_path):
+        assert json.loads(path.read_text()) == wanted
+    assert json.loads(path.read_text()) == saved
+
+
+def test_hy4_base_config_reaches_the_converter_without_an_indexer(tmp_path):
+    import tempfile
+
+    from transformers import AutoConfig
+
+    names = {"_converter_text_only_config", "_converter_base_config"}
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {"os": os}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    saved = {
+        "architectures": ["HYV4ForCausalLM"],
+        "model_type": "hy_v4",
+        "num_hidden_layers": LAYERS,
+        "indexer_types": ["full", "shared"],
+        "layer_types": ["deepseek_sparse_attention"] * LAYERS,
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(saved))
+    with tempfile.TemporaryDirectory() as scratch:
+        base, _ = namespace["_converter_base_config"](str(tmp_path), scratch)
+        # As the converter loads it: AutoConfig, else the plain file.
+        try:
+            config = AutoConfig.from_pretrained(base).to_dict()
+        except Exception:
+            config = json.loads(pathlib.Path(base, "config.json").read_text())
+    assert config["architectures"] == ["HYV4ForCausalLM"]
+    assert config["num_hidden_layers"] == LAYERS
+    assert not config.get("indexer_types") and not config.get("layer_types")
+    assert json.loads(path.read_text()) == saved

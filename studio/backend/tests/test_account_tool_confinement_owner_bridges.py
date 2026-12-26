@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's tools cannot reach the owner's Blender MCP bridge, which runs any Python it is sent."""
+"""The owner's Blender MCP bridge runs any Python it is sent."""
 
 import socket
 import subprocess
@@ -64,7 +64,6 @@ def test_a_confined_child_cannot_connect_to_the_blender_bridge(monkeypatch):
             timeout = 60,
         ).stdout.split("\n")
         assert out[0].startswith(f"{_BLENDER_BRIDGE_PORT} refused"), out
-        # Every other port, loopback included, stays reachable.
         assert out[1].endswith("CONNECTED"), out
     finally:
         bridge.close()

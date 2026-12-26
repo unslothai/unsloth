@@ -1,44 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete Radeon cards: PyTorch leaves room on the card for the kernels a render loads. Ryzen AI PCs with an offloaded
-image model: it leaves RAM for the system (``shared_ram_room``).
-
-hipBLASLt, Triton and MIOpen load each kernel onto the card at its first use, outside PyTorch: about 390 MiB at Krea-2's
-first picture on an R9700, 70 MiB at its third, which turns on TF32 and the compiled blocks. PyTorch keeps freed memory
-in its cache and gives nothing back for them, and on a card full to the last MiB hipBLASLt ends the process
-(``Hip error: 'out of memory'``). At its limit PyTorch gives the cache back and tries once more, then the allocation
-fails, as on a full card."""
+"""hipBLASLt ends the process (Hip error: 'out of memory') when its kernels find no room on the card."""
 
 from __future__ import annotations
 
 import contextlib
 import logging
 import os
+import sys
 import threading
 import time
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
-# "0": PyTorch may fill the card, as before.
 ROOM_ENV = "UNSLOTH_ROCM_CARD_ROOM"
 NEW_KERNELS_MIB = 768
-# A load's renders that leave room. Krea-2 on an R9700: kernels came at pictures 1, 2 and 3 (205, 187 and 62 MiB; the
-# third turns on the deferred speed profile), none at 4 to 15 with new sizes, more steps and a long prompt.
 _FIRST_RENDERS = 4
 _DONE_ATTR = "_unsloth_card_room_done"
 _LOCK = threading.Lock()
-# card -> [renders inside, limit still set, lifted for a clip's decode]
+# card -> [renders inside, limit still set, lifted for a clip's decode, the limit]
 _LIMITED: dict[int, list] = {}
-# Pictures inside ``shared_ram_room`` with its limit set.
 _RAM_LIMITED: list = []
-# The driver counts memory PyTorch gave back as used for about 10 ms more (R9700, up to 8 GB at once): a limit from such
-# a reading refuses requests on a card with room. So a jump over the last settled reading is read again until it falls.
+# The driver briefly counts memory PyTorch gave back as used, so a jump is read again until it falls.
 _OUTSIDE: dict[int, int] = {}  # card -> bytes in use outside this PyTorch, last settled reading
 _JUMP = 128 << 20
 _SETTLE_S = 0.2
-# A clip waits at most this long after this module's own empty_cache: its size check reads the card next, and on an
-# RX 9060 XT it refused LTX-2.5's second clip while that memory still counted as used.
 _GIVEN_BACK_S = 1.0
+DECODE_ROOM_MIB = 192
 
 
 def _off() -> bool:
@@ -46,10 +34,14 @@ def _off() -> bool:
 
 
 def _card(device: Any) -> Optional[int]:
-    """The index of a card known to be a discrete ROCm one, else None. Not on Windows and WSL2: a full card spills to
-    system memory there, and a limit older PyTorch cannot take off again would end that."""
+    """discrete_rocm_card, or None when the room is switched off."""
     if _off():
         return None
+    return discrete_rocm_card(device)
+
+
+def discrete_rocm_card(device: Any) -> Optional[int]:
+    """Discrete ROCm card index or None; None on Windows and WSL2, where a full card spills to system memory."""
     try:
         import torch
 
@@ -71,7 +63,6 @@ def _card(device: Any) -> Optional[int]:
 
 
 def _outside(index: int, settle_s: float = _SETTLE_S) -> int:
-    """Bytes of the card in use outside this PyTorch: kernels, HIP itself, other programs."""
     import torch
     from utils.hardware import trusted_mem_get_info
 
@@ -89,15 +80,25 @@ def _outside(index: int, settle_s: float = _SETTLE_S) -> int:
     return low
 
 
+def ask_again(
+    device: Any, answer: Any, check: Callable[[], Any], refused: Callable[[Any], bool]
+) -> Any:
+    if not refused(answer) or discrete_rocm_card(device) is None:
+        return answer
+    until = time.monotonic() + _GIVEN_BACK_S
+    while refused(answer) and time.monotonic() < until:
+        time.sleep(0.01)
+        answer = check()
+    return answer
+
+
 def _set(
     index: int,
     room: int,
     clip: bool = False,
 ) -> bool:
-    """PyTorch may hold the card less ``room`` and less what others use. False: a limit set elsewhere stays."""
     import torch
     from utils.hardware import trusted_mem_get_info
-
     with _LOCK:
         entry = _LIMITED.get(index)
         if entry is not None:
@@ -113,10 +114,9 @@ def _set(
             if clip:
                 _outside(index, _GIVEN_BACK_S)
         held = int(torch.cuda.memory_reserved(index))
-        torch.cuda.set_per_process_memory_fraction(
-            min(1.0, max(held, int(total) - outside - (room << 20)) / int(total)), index
-        )
-        _LIMITED[index] = [1, True, False]
+        fraction = min(1.0, max(held, int(total) - outside - (room << 20)) / int(total))
+        torch.cuda.set_per_process_memory_fraction(fraction, index)
+        _LIMITED[index] = [1, True, False, fraction]
         return True
 
 
@@ -132,8 +132,7 @@ def _leave(index: int) -> None:
 
 
 def give_up(device: Any) -> bool:
-    """A render ran out of memory: PyTorch gets the whole card until it ends. True when that is new, so one more try is
-    worth it before a slower route."""
+    """After a render ran out of memory; True means a retry is worth it."""
     if not _LIMITED:
         return False
     index = _card(device)
@@ -148,16 +147,58 @@ def give_up(device: Any) -> bool:
     return True
 
 
+def over_limit_bytes(device: Any = None) -> int:
+    if not _LIMITED:
+        return 0
+    import torch
+
+    dev = torch.device(f"cuda:{device}" if isinstance(device, int) else device or "cuda")
+    if dev.type != "cuda":
+        return 0
+    index = torch.cuda.current_device() if dev.index is None else dev.index
+    entry = _LIMITED.get(index)
+    if entry is None or not entry[1]:
+        return 0
+    free, total = torch.cuda.mem_get_info(device)
+    left = int(entry[3] * int(total)) - int(torch.cuda.memory_reserved(index))
+    return max(0, int(free) - left)
+
+
+def mem_get_info(device: Any = None) -> tuple[int, int]:
+    """Free is capped by the limit here and by a Windows APU's own memory."""
+    import torch
+
+    from utils.hardware import rocm_windows_apu_own_memory
+
+    free, total = torch.cuda.mem_get_info(device)
+    free -= over_limit_bytes(device)
+    own = rocm_windows_apu_own_memory(device)
+    return (free, total) if own is None else (min(free, own[0]), own[1])
+
+
+def _follow(index: int, entry: list) -> None:
+    import torch
+    from utils.hardware import trusted_mem_get_info
+
+    total = int(trusted_mem_get_info(index)[1])
+    left = total - _outside(index, _GIVEN_BACK_S) - (DECODE_ROOM_MIB << 20)
+    if max(0, left) / total < entry[3]:
+        entry[3] = max(0, left) / total
+        torch.cuda.set_per_process_memory_fraction(entry[3], index)
+
+
 def lift_for_decode(state: Any) -> bool:
-    """A clip's decode may use the whole card. Over the limit an allocation fails, and PyTorch's MIOpen convolution then
-    silently takes a slower solution. A load's first clip keeps the limit, its decode loads kernels; the next clip is
-    limited again."""
-    if not _LIMITED or not _done(state)["renders"]:
+    """Lets a decode use the whole card, as over the limit MIOpen runs slower; a load's first clip keeps a limit."""
+    if not _LIMITED:
         return False
+    first = not _done(state)["renders"]
     index = _state_card(state)
     with _LOCK:
         entry = _LIMITED.get(index)
         if entry is None or not entry[1]:
+            return False
+        if first:
+            _follow(index, entry)
             return False
         import torch
 
@@ -173,7 +214,6 @@ def card_room(
     logger: Any = None,
     clip: bool = False,
 ) -> Iterator[None]:
-    """Around work that loads kernels. Other devices: nothing."""
     index = None if device is None else _card(device)
     limited = False
     if index is not None:
@@ -190,7 +230,6 @@ def card_room(
 
 
 def _done(state: Any) -> dict:
-    """This load's finished renders, the LoRAs of the last one, and whether one needed the whole card."""
     new = {"renders": 0, "loras": (), "whole": False}
     try:
         return state.pipe.__dict__.setdefault(_DONE_ATTR, new)
@@ -199,7 +238,7 @@ def _done(state: Any) -> dict:
 
 
 def _state_device(state: Any) -> Any:
-    """The model's device: ``state.device`` has no index, and a pooled thread may still be on another card."""
+    """``state.device`` has no index, and a pooled thread may still be on another card."""
     device = getattr(state, "device", None)
     placed = getattr(state, "placed_ordinal", None)
     if placed is None:
@@ -212,18 +251,68 @@ def _state_card(state: Any) -> Optional[int]:
     return None if device is None else _card(device)
 
 
+def _offloaded_parts_mib(state: Any) -> tuple[int, int]:
+    pipe = getattr(state, "pipe", None)
+    held = largest = 0
+    for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
+        module = getattr(pipe, name, None)
+        if callable(getattr(module, "parameters", None)):
+            sizes = [(p.numel() * p.element_size(), p.device.type) for p in module.parameters()]
+            held += sum(size for size, device in sizes if device == "cpu")
+            largest = max(largest, sum(size for size, _device in sizes))
+    return held >> 20, largest >> 20
+
+
+def _windows_room_mib(state: Any, index: int, available: int) -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    import torch
+    from utils.hardware import rocm_windows_apu_own_free_bytes
+
+    from .diffusion_memory import (
+        OFFLOAD_MODEL,
+        _available_system_memory_mib,
+        _server_ram_mib,
+        system_ram_reserve_mib,
+        windows_apu_share_mib,
+    )
+
+    share = windows_apu_share_mib(index)
+    if share is None:
+        return 0  # unreadable, so add no room: past the limit Windows ends the process
+    if available < system_ram_reserve_mib(available):
+        torch.cuda.empty_cache()
+        available = _available_system_memory_mib() or available
+        share = windows_apu_share_mib(index) or share
+    held, largest = _offloaded_parts_mib(state)
+    if held:
+        # Windows counts RAM for weights still to be read from files as free.
+        available -= max(0, held + 1024 - _server_ram_mib())
+    reserve = system_ram_reserve_mib(available)
+    # Memory that the firmware set aside for the GPU is no RAM: a picture may fill it.
+    available += (rocm_windows_apu_own_free_bytes(f"cuda:{index}") or 0) >> 20
+    room = available - reserve
+    if getattr(state, "offload_policy", None) == OFFLOAD_MODEL:
+        # A part goes to the GPU whole, so leave less RAM rather than fail.
+        part = largest + 1024 - (torch.cuda.memory_reserved(index) >> 20)
+        room = max(room, min(part, available - 3072))
+    return max(0, min(room, share[0]))
+
+
 def ram_is_limited() -> bool:
     return bool(_RAM_LIMITED)
 
 
 @contextlib.contextmanager
 def shared_ram_room(state: Any) -> Iterator[None]:
-    """Around one picture of a model that an integrated GPU keeps in the RAM beside its pool (``apu_pool_offload_fits``).
-    The pool is RAM too, and PyTorch's cache would fill it: Z-Image-Turbo held 14 GB for a need of 10 GB. At this limit
-    PyTorch gives the cache back first, then the decode tiles, instead of the PC swapping."""
+    """Limits a render on an integrated GPU so PyTorch frees its cache before swapping or exceeding GPU memory."""
     before = index = None
     try:
-        if getattr(state, "offload_policy", None) not in (None, "none") and not _off():
+        from utils.hardware import rocm_windows_apu_own_memory
+
+        own = None if _off() else rocm_windows_apu_own_memory(_state_device(state))
+        offloaded = getattr(state, "offload_policy", None) not in (None, "none")
+        if (offloaded or own is not None) and not _off():
             import torch
 
             from .diffusion_memory import _available_system_memory_mib, system_ram_reserve_mib
@@ -234,11 +323,17 @@ def shared_ram_room(state: Any) -> Iterator[None]:
             if available is not None and rocm_is_integrated(device):
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
-                room = max(0, available - system_ram_reserve_mib(available)) << 20
+                room = own[0] >> 20 if own else _windows_room_mib(state, index, available)
+                held = int(torch.cuda.memory_reserved(index))
+                if room is None:
+                    room = available - system_ram_reserve_mib(available)
+                    if room < 0:
+                        torch.cuda.empty_cache()
+                room <<= 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
                 old = float(read(index)) if callable(read) else 1.0
                 total = torch.cuda.get_device_properties(index).total_memory
-                limit = (torch.cuda.memory_reserved(index) + room) / int(total)
+                limit = max(0, held + room) / int(total)
                 torch.cuda.set_per_process_memory_fraction(min(old, limit), index)
                 before = old
                 _RAM_LIMITED.append(1)
@@ -261,9 +356,6 @@ def render_room(
     counts: bool = True,
     clip: bool = False,
 ) -> Iterator[None]:
-    """Around one picture request or clip: room while a load still brings new kernels (its first renders, and the first
-    one with other LoRAs), after that, or once a render needed the whole card, PyTorch may fill it. ``counts`` False:
-    a pass inside a picture (Hires fix, Detailer). ``clip``: wait until the driver has an emptied cache back."""
     index = _state_card(state)
     if index is None:
         with shared_ram_room(state):

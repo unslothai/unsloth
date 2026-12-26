@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Low-RAM load route, used only when a dense load would not fit RAM; UNSLOTH_DIFFUSION_SMALL_HOST=0|1."""
+"""Low-RAM load route, used when a dense load would not fit RAM; UNSLOTH_DIFFUSION_SMALL_HOST=0|1 overrides."""
 
 from __future__ import annotations
 
@@ -27,13 +27,12 @@ _MIB = 1024 * 1024
 _STREAM_MIN_MIB = 512
 _HOST_RESERVE_MIN_MIB = 3072
 _HOST_RESERVE_FRACTION = 0.10
-# Host RAM the fp8-storage rule (``diffusion_comfy_quant.fp8_storage_wanted``) keeps free when it lets a single file
-# widen. The single-file refusal reserves at most this much, so it never refuses a widened load that rule chose.
+# Shared with fp8_storage_wanted, so the single-file refusal never refuses a widened load that rule chose.
 FP8_STORAGE_HOST_RESERVE_MIB = 4096
-# fp16 T5 keeps ``wo`` in fp32 (``_keep_in_fp32_modules``): 9.5 GB stored, 11.0 GB loaded.
+# fp16 T5 keeps wo in fp32 (_keep_in_fp32_modules), so it loads larger than stored.
 _CONVERT_MARGIN = 1.15
 _INT8_MIN_ELEMENTS = 1 << 22
-# DiT denoisers the route stores as int8; a UNet (mostly convs) converts dense like any other non-encoder component
+# DiT denoisers the route stores as int8; a UNet (mostly convs) converts dense.
 INT8_DENOISER_NAMES = ("transformer", "transformer_2", "unconditional_transformer")
 
 
@@ -53,7 +52,7 @@ def host_ram_check_disabled() -> bool:
     return _env(HOST_RAM_CHECK_ENV) in ("0", "off", "false", "no")
 
 
-# "0": explicit transformer_quant none / off on a small host falls back to int8; default keeps it memory-mapped, cast per call.
+# "0": an explicit transformer_quant none / off on a small host falls back to int8.
 DENSE_DENOISER_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_DENSE"
 
 
@@ -61,14 +60,13 @@ def dense_denoiser_enabled() -> bool:
     return _env(DENSE_DENOISER_ENV) not in ("0", "off", "false", "no")
 
 
-# Int8 spill: the route's int8 DiT weights live in a memory-mapped scratch file, not anonymous host RAM.
-# Auto only when the in-RAM route does not fit; 0 = off, 1 = always.
+# Int8 DiT weights in a memory-mapped scratch file; auto only when RAM is short, 0 = off, 1 = always.
 SPILL_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL"
 SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
-# Same-width dense encoder: room for its mapped pages beside the int8 DiT; the cast keeps them mapped (no anon growth).
+# Same-width dense encoder: room for its mapped pages beside the int8 DiT.
 _DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
@@ -165,8 +163,6 @@ def _sweep_stale_spills(directory: Path) -> None:
 
 
 class Int8Spill:
-    """Preallocated, unlinked scratch file mapped MAP_SHARED; ``store`` returns a file-backed copy of an int8 tensor."""
-
     def __init__(self, directory: Any, nbytes: int):
         import torch
 
@@ -219,7 +215,7 @@ def _header_sizes(path: Path, keep: tuple[str, ...] = ()) -> tuple[dict[str, int
     out: dict[str, int] = {}
     embed = 0
     header = read_safetensors_header(path, max_bytes = 256 * _MIB)
-    if header is None:  # unreadable header: no claim about this file
+    if header is None:
         return out, embed
     for name, meta in header.items():
         if name == "__metadata__":
@@ -246,8 +242,8 @@ def _is_embedding_name(name: str) -> bool:
 class StoredComponent:
     name: str
     mib: int
-    dtype: str  # dominant stored float dtype ("bfloat16", "float16", "float32", ...)
-    # stored MiB of ``_keep_in_fp32_modules`` tensors: they convert to fp32 on the host even on the route
+    dtype: str
+    # Stored MiB of _keep_in_fp32_modules tensors, which convert to fp32 on the host even on the route.
     kept_fp32_mib: int = 0
     library: str = ""
     # largest embedding (text encoders), converted on the host
@@ -271,7 +267,7 @@ def _keep_fp32_from_config(sub: Path) -> tuple[str, ...]:
 
 def _weight_files(sub: Path) -> list[Path]:
     files = sorted(sub.glob("*.safetensors"))
-    # ``model.fp16.safetensors`` next to ``model.safetensors`` is a variant from_pretrained does not read
+    # from_pretrained does not read a model.fp16.safetensors variant next to model.safetensors.
     plain = [f for f in files if "." not in f.name[: -len(".safetensors")]]
     return plain or files
 
@@ -281,7 +277,6 @@ def snapshot_weights_complete(
     skip: Any = (),
     variant: Optional[str] = None,
 ) -> bool:
-    """Check pipeline weights for the requested variant, excluding caller-supplied components."""
     try:
         root = Path(snapshot)
         index = json.loads((root / "model_index.json").read_text(encoding = "utf-8"))
@@ -318,7 +313,7 @@ def snapshot_weights_complete(
             if any(not (sub / shard).is_file() for shard in shards):
                 return False
             indexed_shards.update(shards)
-        # All numbered shards still need the index the loader opens.
+        # Numbered shards still need the index the loader opens.
         if any(
             re.search(r"-\d{5}-of-\d{5}(?:\.[^.]+)?\.(?:safetensors|bin)$", f.name)
             and f.name not in indexed_shards
@@ -329,7 +324,6 @@ def snapshot_weights_complete(
 
 
 def stored_components(snapshot: Any) -> dict[str, StoredComponent]:
-    """Per component: stored MiB and dominant dtype, from safetensors headers only."""
     out: dict[str, StoredComponent] = {}
     try:
         root = Path(snapshot)
@@ -370,16 +364,12 @@ def stored_components(snapshot: Any) -> dict[str, StoredComponent]:
 def small_host_components(
     stored: dict[str, StoredComponent], supplied: Any = ()
 ) -> dict[str, StoredComponent]:
-    """The components a pipeline load prices for host RAM: the snapshot's stored components (``stored_components``)
-    minus the ones the load supplies from elsewhere (pre-built pipe kwargs: a GGUF / pre-quantized denoiser, a hosted
-    encoder or VAE). The loader's small-host decision and the float16 encoder pick both call this, so they price the
-    same set."""
+    """The small-host decision and the float16 encoder pick must both call this, to price the same set."""
     skip = set(supplied or ())
     return {name: comp for name, comp in stored.items() if name not in skip}
 
 
 def resolve_snapshot_dir(repo_or_dir: Any, cache_dir: Any = None) -> Optional[Path]:
-    """Local diffusers dir for a repo id (cache only) or path."""
     try:
         p = Path(str(repo_or_dir)).expanduser()
         if p.is_dir():
@@ -408,15 +398,13 @@ def _capped(value: Optional[int], limit: int) -> Optional[int]:
 
 
 def host_ram_mib() -> tuple[Optional[int], Optional[int]]:
-    """(total, available) host MiB, both capped by an enforcing cgroup and the ``HOST_RAM_LIMIT_ENV`` test hook."""
     from .diffusion_memory import _available_system_memory_mib, _host_ram_capacity_mib
-
     limit = _host_ram_limit_mib()
     return _capped(_host_ram_capacity_mib(), limit), _capped(_available_system_memory_mib(), limit)
 
 
 def host_commit_mib() -> Optional[int]:
-    """Windows commit headroom MiB (None elsewhere or unreadable), capped by the ``HOST_RAM_LIMIT_ENV`` test hook."""
+    """Windows commit headroom MiB (None elsewhere or unreadable), capped by the HOST_RAM_LIMIT_ENV test hook."""
     from .diffusion_memory import _windows_commit_headroom_mib
 
     headroom = _windows_commit_headroom_mib()
@@ -428,8 +416,7 @@ def host_reserve_mib(total_mib: Optional[int]) -> int:
 
 
 def single_file_host_reserve_mib(total_mib: Optional[int]) -> int:
-    """Reserve of the single-file host RAM refusal: the small-host reserve, capped at the fp8-storage rule's. Hosts
-    up to 40 GB are unchanged; above, 10% would refuse loads the fp8-storage rule widens because they fit."""
+    """Capped at the fp8-storage rule's reserve: above 40 GB, 10% would refuse loads that rule widens."""
     return min(host_reserve_mib(total_mib), FP8_STORAGE_HOST_RESERVE_MIB)
 
 
@@ -458,7 +445,7 @@ class SmallHostDecision:
     refuse: Optional[str] = None
     int8_spill: bool = False
     spill_route_host_mib: int = 0
-    # the denoiser stays memory-mapped at its stored dtype, cast per call (an explicit transformer_quant none / off)
+    # True: the denoiser stays memory-mapped at its stored dtype, cast per call, instead of int8.
     dense_denoiser: bool = False
 
 
@@ -477,14 +464,12 @@ def small_host_ineligible(compute_dtype: Any, *, device: str) -> Optional[str]:
 def _converted_components(
     components: dict[str, StoredComponent], compute: str = "float16"
 ) -> dict[str, StoredComponent]:
-    """The components a dense load converts on the host: large bf16 ones, and a large float32 DiT when the compute
-    dtype is narrower (Z-Image Turbo)."""
     return {
         name: comp
         for name, comp in components.items()
         if comp.mib >= _STREAM_MIN_MIB
         and (
-            # a bfloat16 load reads bfloat16 weights as stored (only a discrete ROCm refusal prices one)
+            # A bfloat16 load reads bfloat16 weights as stored.
             (comp.dtype == "bfloat16" and compute != "bfloat16")
             or (
                 comp.dtype == "float32"
@@ -505,9 +490,7 @@ def _dense_mib(converted: dict[str, StoredComponent], compute: str) -> int:
 def _dense_commit_mib(
     converted: dict[str, StoredComponent], dense: int, pread_libraries: tuple[str, ...]
 ) -> int:
-    # Windows charges each copy-on-write safetensors view to commit until the load ends: stored bytes plus the
-    # converted copy; a component read through ``pread`` (``pread_libraries``) holds no view. Linux / macOS do not
-    # enforce commit.
+    # Windows charges copy-on-write safetensors views to commit until the load ends; pread holds no view.
     return dense + int(
         sum(c.mib for c in converted.values() if c.library not in pread_libraries) * _CONVERT_MARGIN
     )
@@ -537,9 +520,7 @@ def dense_load_fits(
     host_commit_mib: Optional[int] = None,
     pread_libraries: tuple[str, ...] = (),
 ) -> tuple[Optional[bool], int]:
-    """(fits, dense MiB): whether a dense load of ``components`` at ``compute_dtype`` fits host RAM, priced exactly as
-    ``decide_small_host`` prices it (same conversion margin, reserve and commit rule). fits is None when host RAM is
-    unreadable; True when nothing converts."""
+    """(fits, dense MiB), priced as decide_small_host does; fits is None when host RAM is unreadable."""
     compute = _dtype_name(compute_dtype)
     converted = _converted_components(components, compute)
     if not converted:
@@ -573,14 +554,7 @@ def decide_small_host(
     force: bool = False,
     refuse_when_ineligible: bool = False,
 ) -> SmallHostDecision:
-    """Whether this pipeline load takes the small-host route. Only CUDA loads converting large bf16 components
-    (fp16 / fp32 compute) change; same-dtype loads already stay memory-mapped. ``host_commit_mib`` (Windows)
-    also routes a dense load whose commit need does not fit: on Windows commit exhaustion is an access
-    violation in native code, not a Python error (#13432, #14513). ``spill_free_mib``: ``spill_capacity_mib``, None = no spill.
-    ``dense_denoiser``: the caller asked for the unquantised denoiser, so the route keeps it memory-mapped at its
-    stored dtype (cast per call) instead of storing it as int8.
-    ``refuse_when_ineligible``: a load the route cannot take (a discrete ROCm GPU) still gets the host-RAM refusal
-    when its dense load does not fit, instead of converting on the host until the OOM killer ends the server."""
+    """Same-dtype loads already stay memory-mapped; Windows commit exhaustion crashes natively (#13432, #14513)."""
     skip = small_host_ineligible(compute_dtype, device = device)
     if skip:
         if refuse_when_ineligible and not small_host_disabled():
@@ -599,9 +573,7 @@ def decide_small_host(
     if not converted:
         return SmallHostDecision(False, "no large bf16 component to convert")
     dense = _dense_mib(converted, compute)
-    # encoders stay memory-mapped except fp32-kept layers and a token embedding widened to float32
-    # (``prepare_streamed_encoder_`` converts the first parameter's owner on the host: 3.8 GB for Qwen3.5-9B); a DiT
-    # lands as int8, or memory-mapped like an encoder
+    # Encoders stay memory-mapped except fp32-kept layers and a token embedding widened to float32.
     route = sum(
         c.mib // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES and not dense_denoiser
@@ -697,7 +669,6 @@ def _ineligible_decision(
     host_commit_mib: Optional[int],
     pread_libraries: tuple[str, ...],
 ) -> SmallHostDecision:
-    """Not engaged; refuses when the dense load, priced as ``dense_load_fits`` prices it, does not fit host RAM."""
     fits, dense = dense_load_fits(
         components,
         compute_dtype,
@@ -748,7 +719,6 @@ def _spill_choice(
 
 
 def _widened_embed_mib(comp: StoredComponent, compute: str) -> int:
-    """Host MiB of an encoder token embedding, past the reserve when widened; 0 at same width."""
     if _itemsize(compute) <= _itemsize(comp.dtype):
         return 0
     return comp.embed_mib * _itemsize(compute) // _itemsize(comp.dtype)
@@ -763,7 +733,6 @@ def _refusal(need: int, reserve: int, available: Optional[int], what: str) -> st
 
 
 def torch_dtype_map(decision: SmallHostDecision, compute_dtype: Any) -> Any:
-    """``torch_dtype`` for ``DiffusionPipeline.from_pretrained``: stored dtype for the routed components."""
     if not decision.engaged or not decision.storage_dtypes:
         return compute_dtype
     import torch
@@ -775,12 +744,11 @@ def torch_dtype_map(decision: SmallHostDecision, compute_dtype: Any) -> Any:
 
 
 INT8_ACT_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_INT8_ACT"
-# Measured on a T4 (LPIPS inside the fp32-vs-bf16 spread). qwen-image-edit shares the DiT: 2.03x per step, same
-# LPIPS distance to the bf16 reference as weight-only int8.
+# Families whose W8A8 quality was checked by LPIPS against a bf16 reference.
 INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit", "krea-2"})
 # Activations too outlier-heavy for a plain W8A8: ConvRot (block Hadamard) on weights and inputs.
 INT8_ACT_ROTATED_FAMILIES = frozenset({"krea-2"})
-# Prompt layers that stay weight-only: they run once per image, and int8 inputs there added most of the error.
+# Prompt layers that stay weight-only: int8 inputs there added most of the error.
 INT8_ACT_WEIGHT_ONLY: dict[str, tuple[str, ...]] = {"krea-2": ("text_fusion.", "txt_in.")}
 # torch._int_mm: rows M > 16, K and N multiples of 8.
 _INT8_ACT_MIN_ROWS = 17
@@ -794,7 +762,6 @@ def int8_act_disabled() -> bool:
 
 
 def int8_act_family(fam: Any) -> bool:
-    """Whether ``fam``'s int8-stored denoiser may run W8A8 (still gated per device and per call)."""
     if int8_act_disabled():
         return False
     name = str(getattr(fam, "name", fam) or "").strip().lower()
@@ -802,7 +769,7 @@ def int8_act_family(fam: Any) -> bool:
 
 
 def int8_act_rot_group(fam: Any) -> int:
-    """ConvRot group for ``fam``'s small-host W8A8 build, 0 = unrotated."""
+    """ConvRot group size; 0 = unrotated."""
     from .diffusion_convrot import DEFAULT_CONVROT_GROUPSIZE
 
     name = str(getattr(fam, "name", fam) or "").strip().lower()
@@ -810,13 +777,11 @@ def int8_act_rot_group(fam: Any) -> int:
 
 
 def int8_act_weight_only(fam: Any) -> tuple[str, ...]:
-    """Name prefixes of the Linears ``fam``'s W8A8 build keeps weight-only."""
     return INT8_ACT_WEIGHT_ONLY.get(str(getattr(fam, "name", fam) or "").strip().lower(), ())
 
 
 def _rotate_rows(x2: Any, group: int) -> Any:
-    """``rotate_convrot_activation`` for ``[M, K]`` rows. H is a Kronecker power of H4, so group 256 goes through two
-    16x16 products."""
+    """H is a Kronecker power of H4, so group 256 goes through two 16x16 products."""
     from .diffusion_convrot import (
         build_convrot_hadamard,
         is_power_of_four,
@@ -866,9 +831,7 @@ def int8_act_device_ok(device: Any) -> bool:
 
 
 def enable_int8_act_(module: Any) -> int:
-    """Let every int8-stored Linear of ``module`` run W8A8 (an explicit int8 request on an fp16-only card); returns
-    how many. The per-call gate is unchanged: float32 CUDA input on sm_75 with an exact ``_int_mm``, else dequantise.
-    ``UNSLOTH_DIFFUSION_SMALL_HOST_INT8_ACT=0`` keeps them dequantised."""
+    """Enables W8A8, but the per-call gate still applies; returns the count."""
     if int8_act_disabled() or _INT8_CLS is None:
         return 0
     count = 0
@@ -888,10 +851,7 @@ def _int8_linear_class():
     import torch.nn.functional as F
 
     class Int8WeightLinear(torch.nn.Module):
-        """Linear with int8 per-output-channel weights, dequantised to the input dtype for each forward.
-
-        ``act_int8``: eligible float32 CUDA calls quantise activations per row and run ``torch._int_mm`` instead.
-        ``rot_group``: the codes are ConvRot-rotated, so every call rotates its input first."""
+        """Int8 per-output-channel weights; with rot_group the codes are ConvRot-rotated, so inputs rotate first."""
 
         def __init__(
             self,
@@ -953,7 +913,7 @@ def _int8_linear_class():
                 x = _rotate_rows(x.reshape(-1, self.in_features), self.rot_group).reshape(x.shape)
             scale = self.scale
             if scale.dtype == x.dtype:
-                # int8 * float promotes: cast + scale in one pass, bit-identical (int8 -> fp16/fp32 is exact).
+                # int8 * float promotes: cast and scale in one pass, bit-identical.
                 w = torch.mul(self.qweight, scale)
             else:
                 w = self.qweight.to(x.dtype) * scale.to(x.dtype)
@@ -970,7 +930,7 @@ _INT8_CLS = None
 
 
 def shared_int8_linears(x: Any, linears: tuple) -> Optional[list]:
-    """``[m(x) for m in linears]``, bit for bit, with ``x`` rotated and quantised once; None when it does not apply."""
+    """``[m(x) for m in linears]`` bit for bit, ``x`` rotated and quantised once; None when it does not apply."""
     first = linears[0]
     if _INT8_CLS is None or any(type(m) is not _INT8_CLS for m in linears) or not first.rot_group:
         return None
@@ -1011,12 +971,7 @@ def quantize_int8_weight_(
     rot_group: int = 0,
     weight_only: tuple[str, ...] = (),
 ) -> dict[str, int]:
-    """Replace every large ``nn.Linear`` with per-row int8 weights in place, one Linear at a time (quantised on
-    ``work_device``, stored on ``keep_device``); everything else casts to ``compute_dtype``. ``act_int8`` lets the
-    new Linears run W8A8 where ``Int8WeightLinear`` allows it. ``rot_group``: with ``act_int8``, Linears the group
-    tiles are ConvRot-rotated and the others stay weight-only, as do names that start with a ``weight_only`` prefix.
-    ``spill_dir``: int8 weights go to an ``Int8Spill`` there (same bytes, file-backed). ``stored_dtype`` float32:
-    float32 parameters convert too."""
+    """Replace large nn.Linear with per-row int8 weights in place; names with a weight_only prefix skip W8A8."""
     import torch
 
     sources = _source_dtypes(stored_dtype)
@@ -1084,7 +1039,6 @@ def quantize_int8_weight_(
 
 
 def _source_dtypes(stored_dtype: Any) -> tuple:
-    """Dtypes a routed component converts from: bf16, plus float32 for a float32-stored component."""
     import torch
     return (torch.bfloat16, torch.float32) if stored_dtype is torch.float32 else (torch.bfloat16,)
 
@@ -1101,7 +1055,6 @@ def cast_resident_(
     compute_dtype: Any,
     stored_dtype: Any = None,
 ) -> None:
-    """Move ``module`` to ``device`` one tensor at a time, cast as the dense load would (fp32 for kept modules)."""
     import torch
 
     sources = _source_dtypes(stored_dtype)
@@ -1121,7 +1074,7 @@ def cast_resident_(
 
 
 def _mapped_cast_hook_class() -> Any:
-    """Layerwise cast that keeps the mapping: the stock hook's ``module.to(storage)`` swaps in anonymous copies."""
+    """The stock hook's ``module.to(storage)`` would replace the mapping with anonymous copies."""
     import torch
     from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
 
@@ -1176,9 +1129,7 @@ def prepare_streamed_encoder_(
     keep_mapping: bool = True,
     stored_dtype: Any = None,
 ) -> int:
-    """Layerwise-cast a memory-mapped bf16 encoder (or a denoiser kept dense, ``dense_denoiser``): Linear / Embedding
-    weights keep their stored dtype, everything else converts now, including the owner of the first float parameter
-    (``module.dtype`` sets the prompt-embedding dtype). Returns MiB left mapped."""
+    """The first float parameter's owner converts now: ``module.dtype`` sets the prompt-embedding dtype."""
     import torch
     from diffusers.hooks import HookRegistry, apply_layerwise_casting
 
@@ -1287,7 +1238,6 @@ def _host_table_owner(module: Any) -> Optional[tuple[str, Any]]:
 
 
 def _host_token_table_(module: Any) -> int:
-    """Take a streamed token table out of the parameter set so offload never streams it."""
     import torch
 
     try:
@@ -1336,14 +1286,13 @@ def _host_resident_first_layer_(module: Any) -> int:
     return copied // _MIB
 
 
-# Small hosts drop mmapped encoder pages between prompts (FLUX.1 T5 on a 31 GB T4: ~7 GB re-read, 18-24 s/prompt).
+# Small hosts drop mmapped encoder pages between prompts, so each prompt re-reads the file.
 ENCODER_RESIDENT_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_TE_RESIDENT"
 # Host RAM still taken after the route: pinned DiT staging (~2 GB on FLUX.1) + encoder prefetch ring.
 _ENCODER_RESIDENT_RUNTIME_MIB = 2560
 
 
 def _mmap_streamed_tensors(module: Any) -> list:
-    """(owner, name, tensor) of every CPU parameter / buffer left in storage dtype by ``prepare_streamed_encoder_``."""
     out: list = []
     seen: set = set()
     for sub in module.modules():
@@ -1390,7 +1339,6 @@ def encoder_resident_share_mib(
     host_commit_mib: Optional[int] = None,
     min_share_mib: int = 0,
 ) -> tuple[int, str]:
-    """MiB of ``streamed_mib`` that fit under ``decide_encoder_resident``'s reserve; ``host_available_mib`` read after placement."""
     if streamed_mib <= 0:
         return 0, "no memory-mapped encoder weights"
     if host_available_mib is None:
@@ -1472,13 +1420,6 @@ def materialize_streamed_encoder_(module: Any, cancel_check: Any = None) -> int:
     return -(-copied // _MIB)
 
 
-def module_dtype_ok(module: Any, compute_dtype: Any) -> bool:
-    try:
-        return getattr(module, "dtype", compute_dtype) == compute_dtype
-    except Exception:  # noqa: BLE001
-        return True
-
-
 def mark(pipe: Any, info: dict) -> None:
     try:
         setattr(pipe, SMALL_HOST_ATTR, dict(info))
@@ -1494,7 +1435,6 @@ MAPPED_DENOISER_PREFIX = "memory-mapped"
 
 
 def mapped_denoiser(pipe: Any) -> bool:
-    """Whether the route kept a denoiser memory-mapped at its stored dtype (cast per call)."""
     info = engaged_on(pipe) or {}
     return any(
         name in INT8_DENOISER_NAMES and str(value).startswith(MAPPED_DENOISER_PREFIX)
@@ -1504,10 +1444,8 @@ def mapped_denoiser(pipe: Any) -> bool:
 
 ENCODER_PREFETCH_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_PREFETCH"
 ENCODER_PREFETCH_ATTR = "_unsloth_encoder_prefetch"
-# Pinned staging ring: the only host bytes this adds.
 _STAGE_SLOT_BYTES = 32 * _MIB
 _STAGE_SLOTS = 4
-# Device bytes copied ahead: a few groups (T5-XXL MLP weight 80 MiB, Qwen2.5-VL 130 MiB).
 _PREFETCH_MAX_BYTES = 384 * _MIB
 _PREFETCH_MIN_BYTES = 128 * _MIB
 
@@ -1517,7 +1455,6 @@ def encoder_prefetch_disabled() -> bool:
 
 
 def _group_tensors(group: Any) -> list:
-    """(tensor, host source) pairs of a diffusers offload group, in the order diffusers onloads them."""
     out: list = []
     seen: set[int] = set()
     cpu = getattr(group, "cpu_param_dict", None) or {}
@@ -1535,7 +1472,6 @@ def _group_tensors(group: Any) -> list:
 
 
 def _prefetch_budget_bytes(device: Any) -> int:
-    """Bytes of encoder groups the prefetcher may hold on ``device`` ahead of compute."""
     try:
         import torch
 
@@ -1552,7 +1488,6 @@ def _prefetch_budget_bytes(device: Any) -> int:
 
 
 def _prefetch_budget_lowered(device: Any) -> bool:
-    """True when the user's VRAM Budget keeps a reserve on ``device``."""
     try:
         import torch
 
@@ -1565,9 +1500,7 @@ def _prefetch_budget_lowered(device: Any) -> bool:
 
 
 class _EncoderPrefetcher:
-    """Copies a memory-mapped encoder's offload groups ahead of its forward, in the previous forward's order, on a
-    worker thread through a pinned ring (diffusers pins each group on the calling thread). Off-order groups and worker
-    errors fall back to a synchronous copy."""
+    """Copies offload groups ahead on a worker thread, in the previous forward's order."""
 
     def __init__(self, module: Any, groups: list, device: Any):
         import threading
@@ -1580,8 +1513,8 @@ class _EncoderPrefetcher:
         if dev.type == "cuda" and dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
         self.device = dev
-        self.stream = None  # side stream, created on the first copy
-        self.compute = None  # the stream the encoder runs on, read when a forward begins
+        self.stream = None
+        self.compute = None
         self.order: list = []  # group ids in the last forward's onload order
         self.seen: list = []
         self.active = False
@@ -1590,7 +1523,7 @@ class _EncoderPrefetcher:
         self.inflight = 0
         self.budget = _PREFETCH_MIN_BYTES
         self.strict = False  # lowered Budget: an ahead group must fit the window, else it copies synchronously
-        self.skipped: dict = {}  # group id -> times the worker left to a synchronous copy
+        self.skipped: dict = {}
         self.pos = 0
         self.stop = False
         self.worker = None
@@ -1598,7 +1531,7 @@ class _EncoderPrefetcher:
         self.stage: list = []
         self.stage_events: list = []
         self.slot = 0
-        # The worker and a synchronous onload copy (a group skipped under a lowered Budget) share the staging ring.
+        # The worker and a synchronous onload copy share the staging ring.
         self.copy_lock = threading.Lock()
         self.stats = {"prefetched": 0, "sync": 0, "passes": 0}
         self.by_id = {id(g): g for g in groups}
@@ -1621,8 +1554,7 @@ class _EncoderPrefetcher:
             self.stage_events = [None] * _STAGE_SLOTS
 
     def _copy_group(self, group: Any) -> tuple:
-        """Device copies of ``group``'s host tensors, issued on the side stream. Returns (tensors, event, bytes)."""
-        # Held across staging write, H2D enqueue and slot event so the other thread cannot reuse a slot in between.
+        # Held through the slot event so the other thread cannot reuse a slot in between.
         with self.copy_lock:
             return self._copy_group_locked(group)
 
@@ -1678,7 +1610,6 @@ class _EncoderPrefetcher:
         return moved, done, nbytes
 
     def _group_bytes(self, group: Any) -> int:
-        """Host bytes :meth:`_copy_group` would stage for ``group``."""
         n = 0
         for _t, src in _group_tensors(group):
             if src.device.type == "cpu" and src.is_contiguous() and not src.is_pinned():
@@ -1767,7 +1698,7 @@ class _EncoderPrefetcher:
             return  # first forward: synchronous copies, and it records the order
         self.budget = _prefetch_budget_bytes(self.device)
         if self.budget <= 0:
-            return  # no budgeted room: every group copies synchronously, as on the first forward
+            return
         self.strict = _prefetch_budget_lowered(self.device)
         self._order_after_compute()
         self.worker = threading.Thread(
@@ -1776,7 +1707,7 @@ class _EncoderPrefetcher:
         self.worker.start()
 
     def _order_after_compute(self) -> None:
-        """The worker's copies must not overtake work the compute stream already queued (the prompt's input ids)."""
+        """The worker's copies must not overtake work the compute stream already queued."""
         import torch
         self._side_stream().wait_stream(torch.cuda.current_stream(self.device))
 
@@ -1813,7 +1744,6 @@ class _EncoderPrefetcher:
                         self.inflight -= entry[2]
                         self.cond.notify_all()
             else:
-                # Off the recorded order: stop prefetching for this forward; the next one re-records the order.
                 self._halt()
         if entry is None:
             moved, done, _n = self._copy_group(group)
@@ -1829,7 +1759,6 @@ def install_encoder_prefetch(
     device: Any,
     logger: Any = None,
 ) -> int:
-    """Swaps streamed onload_ for prefetch copies; returns count, 0 if disabled or no CUDA."""
     if encoder_prefetch_disabled():
         return 0
     try:

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text-encoder residency re-decided per render (diffusion_te_residency): the fit decision after each prompt encode,
-the re-check before the next encode, the lend path for other loads, and the wiring in the load, the generate path,
-dictation loads and the GPU residency free steps. CPU only: live free memory is faked, and the streaming mechanics run
-with a CPU onload device."""
-
 import ast
 import importlib.util
 import sys
@@ -24,7 +19,6 @@ if str(_BACKEND) not in sys.path:
 
 from core.inference import diffusion_te_residency as tr  # noqa: E402
 
-# Streaming goes through diffusers' group offloading; a lane without diffusers cannot release.
 _needs_diffusers = pytest.mark.skipif(
     importlib.util.find_spec("diffusers") is None, reason = "streaming needs diffusers"
 )
@@ -71,8 +65,6 @@ def _live(free_mib, total_mib = 24_000):
 
 
 class _Recorder(tr.EncoderResidency):
-    """Moves recorded instead of performed: the decision logic alone."""
-
     def __init__(
         self,
         mib = 4_600,
@@ -141,14 +133,14 @@ def test_unknown_peak_or_free_memory_keeps_the_placement():
 def test_streamed_encoders_return_only_when_they_and_the_render_fit():
     r = _Recorder(mib = 4_600)
     with _live(free_mib = 1_000):
-        r.after_encode(6_000)  # a 2048 px render: streamed
+        r.after_encode(6_000)
     assert r.streamed
     slack = tr.slack_mib(24_000)
     with _live(free_mib = 4_600 + 2_400 + slack - 1):
         assert r.before_encode(2_400)["action"] == "stay_streamed"
     assert r.streamed
     with _live(free_mib = 4_600 + 2_400 + slack):
-        r.before_encode(2_400)  # back to 1024 px
+        r.before_encode(2_400)
     assert not r.streamed and r.moves == [("release", 6_000 + slack - 1_000), ("restore",)]
 
 
@@ -288,7 +280,7 @@ def test_a_restore_that_runs_out_of_memory_keeps_streaming():
     assert r.streamed and _hooked(pipe.text_encoder) and r.last["action"] == "stay_streamed"
     ids = torch.randint(0, 64, (1, 3))
     with torch.no_grad():
-        pipe.text_encoder(ids)  # still runs, streamed
+        pipe.text_encoder(ids)
 
 
 def test_resident_groups_stream_the_encoders_only():
@@ -323,7 +315,7 @@ def test_resident_groups_stream_the_encoders_only():
 
 
 def test_a_partial_group_release_does_not_block_a_later_one_or_a_lend():
-    # Qwen-Image-2.1 on an L4: a near-steady render streamed 81 MiB, which then blocked the 8 GiB lend
+    # A partial release must not block a later release or lend.
     pipe = _pipe()
     order = []
     resident = {"mib": 5_265}
@@ -354,7 +346,7 @@ def test_a_partial_group_release_does_not_block_a_later_one_or_a_lend():
     ):
         r = tr.EncoderResidency(pipe, "cpu", tr.KIND_GROUPS)
         with _live(free_mib = 7_106):
-            r.after_encode(6_912)  # short by 62 MiB
+            r.after_encode(6_912)
         assert r.streamed and r.released_mib == 62
         assert r.lend("an 8 GiB load") == 5_203
         assert resident["mib"] == 0 and r.released_mib == 5_265
@@ -385,7 +377,6 @@ def test_resident_groups_with_a_decode_lend_are_priced_by_the_denoise_phase():
 
 
 def test_streamed_groups_come_back_at_the_placements_own_fit():
-    # Qwen-Image-2.1 on an L4: 12384 MiB free, 5265 MiB released, 5376 MiB denoise; the planner slack never fit
     from core.inference.diffusion_memory import _DECODE_SLACK_MIB
 
     r = _Recorder(kind = tr.KIND_GROUPS)
@@ -398,6 +389,22 @@ def test_streamed_groups_come_back_at_the_placements_own_fit():
     assert r.moves == [("restore",)]
     plain = _Recorder(kind = tr.KIND_PLAIN)
     assert plain.restore_slack_mib(24_000) == tr.slack_mib(24_000)
+
+
+def test_resident_groups_leave_before_an_encode_that_has_no_room():
+    from core.inference.diffusion_memory import _DECODE_SLACK_MIB, _ENCODE_SLACK_MIB
+
+    r = _Recorder(kind = tr.KIND_GROUPS)
+    with _live(free_mib = _ENCODE_SLACK_MIB):
+        assert r.before_encode(3_072) is None
+    with _live(free_mib = 100):
+        r.before_encode(None)
+        assert not r.moves
+        r.before_encode(3_072)
+    assert r.moves == [("release", 3_072 + _DECODE_SLACK_MIB - 100)]
+    plain = _Recorder(kind = tr.KIND_PLAIN)
+    with _live(free_mib = 100):
+        assert plain.before_encode(3_072) is None and not plain.moves
 
 
 def test_release_resident_groups_can_leave_the_denoiser_alone():
@@ -464,7 +471,7 @@ def test_an_idle_engine_lends_its_encoders():
     r = _Recorder(mib = 4_600)
     engine, lend = _engine(r)
     assert lend("dictation model load") == 4_600 and r.streamed
-    assert lend("again") == 0  # already streamed
+    assert lend("again") == 0
 
 
 def test_a_busy_engine_lends_nothing():
@@ -502,7 +509,7 @@ def test_dictation_load_asks_the_image_engine_first(tmp_path):
             == 4_600
         )
         assert stt_sidecar._lend_image_text_encoder_vram("cpu", "dictation model load") == 0
-    # priced by its weight files plus the worker's context, so a card with room keeps the encoders
+    # The lend is priced at weight files plus worker context, so a roomy card keeps encoders.
     lend.assert_called_once_with(
         "dictation model load", need_mib = 3 + stt_sidecar._DICTATION_OVERHEAD_MIB
     )
@@ -545,7 +552,7 @@ def test_lend_from_loaded_engine_passes_the_load_size(monkeypatch):
 
 
 def test_a_group_lend_hands_the_freed_memory_back_to_the_driver():
-    """Another load (often a separate process) cannot use blocks left in this allocator cache."""
+    """Another process cannot use blocks left in this allocator cache."""
     r = _Recorder(mib = 4_600, kind = tr.KIND_GROUPS)
     with (
         patch.object(tr.EncoderResidency, "resident_mib", return_value = 4_600),
@@ -653,7 +660,6 @@ def test_generate_rechecks_before_and_after_every_encode():
     after = source.index("te_residency.after_encode(state.pipe, te_residency_need")
     assert guard < denoise_hook < after
     assert source.index("te_residency_need = te_residency.render_need_mib(") < guard
-    # inside the per-chunk denoise hook, so every chunk's encode is followed by a check
     block = source[denoise_hook:after]
     assert 'gen.phase = "denoise"' in block
 
@@ -666,8 +672,7 @@ def test_load_installs_the_check_when_no_unified_releaser_runs():
 
 
 def test_live_free_memory_uses_the_planners_trusted_reading():
-    """Windows ROCm over-reports driver free (a fresh process sees the card near empty): the residency check reads
-    the same capped figure the load planner does, so a streamed encoder is not brought back over a full card."""
+    """Windows ROCm over-reports driver free, so the check must use the planner's capped reading."""
     from core.inference import diffusion_memory as dm
     from utils.hardware import hardware
 
@@ -687,16 +692,15 @@ def test_live_free_memory_uses_the_planners_trusted_reading():
 
 
 def test_a_resident_load_whose_quantized_encoder_can_stream_renders_under_no_grad():
-    """torchao encoder weights cannot move under inference_mode; a resident load that may stream or restore them per
-    render takes the no_grad render mode, as offloaded quant loads already do. Plain encoders keep inference_mode."""
+    """torchao weights cannot move under inference_mode, so a streamable quantized encoder needs no_grad."""
     from core.inference import diffusion as d
 
     quant = pytest.importorskip("torchao.quantization")
     plain = _pipe()
     state = SimpleNamespace(offload_policy = d.OFFLOAD_NONE, pipe = plain, transformer_quant = "int8")
-    assert d._torchao_render_needs_no_grad(state) is False  # no residency check installed
+    assert d._torchao_render_needs_no_grad(state) is False
     setattr(plain, tr.ATTR, tr.EncoderResidency(plain, "cpu", tr.KIND_PLAIN))
-    assert d._torchao_render_needs_no_grad(state) is False  # plain encoder weights
+    assert d._torchao_render_needs_no_grad(state) is False
 
     encoder = torch.nn.Sequential(torch.nn.Linear(32, 32))
     quant.quantize_(encoder, quant.Int8WeightOnlyConfig())
@@ -706,7 +710,6 @@ def test_a_resident_load_whose_quantized_encoder_can_stream_renders_under_no_gra
     assert d._torchao_render_needs_no_grad(state) is True
 
 
-# Z-Image int8 measured on an RTX 5090 (Windows): 1482 MiB per image at 1024x1024.
 _ZIMAGE_ID = ("z-image", "torchao:Int8Tensor#t|te:dense|graphs:step", "default")
 _ZIMAGE_TE_MIB = 7_479
 _MEASURED_PER_IMAGE = 1_482
@@ -751,7 +754,7 @@ def test_a_batch_is_priced_from_this_cards_measured_rows():
     with _learned_store():
         assert _need(1) == 3_072
         assert _need(4) == 6_912  # 4 x 1482 MiB measured, 15% margin, 256 MiB steps
-        assert _need(4, cfg = None) == 12_288  # unknown guidance: no guidance-off peak is read
+        assert _need(4, cfg = None) == 12_288  # Unknown guidance reads no guidance-off peak.
         assert _need(4, cfg = True) == 12_288
     assert _need(4) == 12_288
 
@@ -805,7 +808,7 @@ def test_a_workflow_reads_its_own_learned_key():
     assert not any(q.endswith("|cfg:off") for q in seen)
 
 
-# Fake cards: (total MiB, free MiB with the encoders resident, free MiB once they stream).
+# Fake cards: (total MiB, free with encoders resident, free once they stream).
 _CARDS = {
     "32GB": (32_607, 11_450, 18_988),
     "16GB": (16_303, 1_900, 1_900 + _ZIMAGE_TE_MIB),

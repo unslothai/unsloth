@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2, on a gloo CPU world of 2 where a process group is needed:
-
-* TrainingArguments(fsdp = ...) is refused under an explicit UNSLOTH_FSDP2_BACKEND=native and wins
-  (nothing sharded natively) without one;
-* native_clip_grad_norm_ matches torch.nn.utils.clip_grad_norm_ for norm types 0, 1, 2 and inf;
-* Mllama (vision tower run inline, cross-attention layers skipped without images) raises on every
-  rank when images are on some ranks only, instead of hanging; all-image and all-text batches train;
-* TrainingArguments(use_cpu = True) keeps a CPU mesh on a CUDA host."""
-
 import multiprocessing
 import os
 
@@ -46,8 +37,7 @@ def _case_trainer_fsdp(native, tmp):
     res = {}
     for backend in ("", "native"):
         os.environ["UNSLOTH_FSDP2_BACKEND"] = backend
-        # Accelerator(fsdp_plugin = ...) exports ACCELERATE_USE_FSDP=true for the process
-        # (accelerate/accelerator.py): each case starts from a plain torchrun env.
+        # Accelerator(fsdp_plugin=...) exports ACCELERATE_USE_FSDP=true; each case must start without it.
         os.environ.pop("ACCELERATE_USE_FSDP", None)
         model = _lora(1)
         try:
@@ -116,7 +106,6 @@ def _case_clip(native):
 
 
 def _case_trainer_clip(native):
-    """Trainer._clip_grad_norm with sharded bfloat16 and replicated float32 grads."""
     from accelerate import Accelerator
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import fully_shard
@@ -327,7 +316,7 @@ def test_native_clip_matches_torch_for_every_norm_type(tmp_path):
 
 
 def test_trainer_clip_with_replicated_and_sharded_grads_uses_native_clip(tmp_path):
-    # Trainer._mixed_mesh_grad_norm combined bf16 norms in bf16, off by up to 2e-3.
+    # Trainer._mixed_mesh_grad_norm combines bf16 norms in bf16, losing precision.
     transformers = pytest.importorskip("transformers")
     pytest.importorskip("accelerate")
     if not hasattr(transformers.Trainer, "_has_mixed_mesh_grads"):
@@ -349,9 +338,6 @@ def test_mllama_mixed_image_batch_raises_instead_of_hanging(tmp_path):
         assert r["mixed"].startswith("RuntimeError") and "1 of 2 ranks" in r["mixed"], (rank, r)
 
 
-# ---- CPU unit checks (no process group) -------------------------------------------------------
-
-
 @pytest.mark.parametrize("flag", ["use_cpu", "no_cuda"])
 def test_use_cpu_keeps_a_cpu_mesh_on_a_cuda_host(flag, monkeypatch):
     pytest.importorskip("transformers")
@@ -370,14 +356,13 @@ def test_use_cpu_keeps_a_cpu_mesh_on_a_cuda_host(flag, monkeypatch):
         raise _Stop
 
     monkeypatch.setattr(native, "_ensure_process_group", _record)
-    # 4.57's `no_cuda` alone (its __post_init__ copies it to use_cpu; a namespace does not).
+    # Covers 4.57's `no_cuda` alone: a namespace does not copy it to use_cpu.
     args = types.SimpleNamespace(
         **{flag: True}, optim = "adamw_torch", save_on_each_node = False, fsdp = None
     )
     with pytest.raises(_Stop):
         native.native_fsdp2_trainer_setup(model = model, phase = "pre", training_args = args)
     assert seen["device"] == torch.device("cpu"), seen
-    # Without it, the CUDA host shards onto the local GPU.
     args = types.SimpleNamespace(optim = "adamw_torch", save_on_each_node = False, fsdp = None)
     with pytest.raises(_Stop):
         native.native_fsdp2_trainer_setup(model = _tiny_llama(), phase = "pre", training_args = args)

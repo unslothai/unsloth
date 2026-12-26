@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shared-KV Gemma 4 assistant launches with --spec-draft-n-ubatch = slots, so --fit sizes its
-compute buffer at the rows it drafts instead of the target's prompt ubatch."""
-
 from __future__ import annotations
 
 import os
@@ -129,7 +126,6 @@ def test_kill_switch_restores_the_stock_launch(plans, plans_off, cell):
         argv = [x for x in argv if "llama_api_key" not in x]
         return [x for j, x in enumerate(argv) if j == 0 or argv[j - 1] != "--port"]
 
-    # Only the draft ubatch differs: the target's -c, -ub and MoE cache are planned as before.
     assert [os.path.basename(x) for x in strip(on)] == [os.path.basename(x) for x in norm(off)]
 
 
@@ -142,7 +138,7 @@ def test_text_only_retry_keeps_it(plans_retry, cell):
 
 
 def test_existing_draft_ubatch_rules_win(plans):
-    # The resident 24 GB plan is priced at one row per slot (64 with UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX=0).
+    # The resident 24 GB plan is priced at one row per slot.
     assert _dnub(plans["resident"]["argv"]) == "1"
     assert _dnub(plans["pair"]["argv"]) == "1"
     user = plans["user"]["argv"]

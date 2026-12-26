@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""parallel_plan.py follows Core on Automatic expert parallel and one expert per rank."""
-
 from __future__ import annotations
 
 import os
@@ -103,11 +101,8 @@ def _moe(
     )
 
 
-# ------------------------------------------------------------------ (b) Automatic expert parallel
-
-
 def test_auto_picks_expert_parallel_when_only_an_expert_shard_fits():
-    # 20 GB does not fit a T4 whole nor as FSDP2's 15 GB shard; ep=2 leaves 20 - 16 / 2 = 12 GB per rank.
+    # 20 GB exceeds a T4 and FSDP2's 15 GB shard; ep=2 leaves 20 - 16 / 2 = 12 GB per rank.
     plan = pp.plan({"parallel_mode": "auto"}, _host(), _moe(20.0, shard = 15.0))
     assert plan["mode"] == "ep" and plan["spec"] == "ep=2", plan
     assert (
@@ -131,7 +126,7 @@ def test_auto_expert_parallel_on_eight_gpus_uses_every_rank():
         (_host(), _moe(6.0), None),  # fits every GPU: DDP
         (_host(ep = False), _moe(20.0, shard = 11.0), None),  # no expert parallel in Core
         (_host(transformers = (4, 57)), _moe(20.0, shard = 11.0), None),  # per-expert modules
-        (_host(), _moe(20.0, shard = 11.0, family = "qwen2_moe"), None),  # no parity run
+        (_host(), _moe(20.0, shard = 11.0, family = "jetmoe"), None),  # no parity run
         (_host(), _moe(20.0, shard = 11.0, mode = "full"), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = None), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = 4.0), None),  # 18 GB per rank does not fit
@@ -159,9 +154,6 @@ def test_auto_with_offload_never_picks_expert_parallel():
     # Expert parallel refuses block swap (Core's "ep x memory" rule).
     plan = pp.plan({"parallel_mode": "auto", "offload_layers": 4}, _host(), _moe(20.0, shard = 15.0))
     assert plan["mode"] != "ep", plan
-
-
-# ------------------------------------------------------------------ (c) one expert per rank
 
 
 def test_ep_size_takes_one_expert_per_rank_when_core_shards_it():
@@ -255,10 +247,45 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     assert fp8["prequantized"] and fp8["quant_method"] == "fp8", fp8
     config.quantization_config = {"quant_method": "bitsandbytes", "load_in_4bit": True}
     bnb = pp.model_facts("unsloth/Qwen3-30B-A3B-bnb-4bit", load_in_4bit = False)
-    # A 4-bit checkpoint's experts are charged at their 4-bit size even on a 16-bit request.
     assert (
         bnb["quant_method"] == "bitsandbytes" and 0 < bnb["expert_gb"] < lora["expert_gb"] / 3
     ), bnb
+
+
+@pytest.mark.parametrize("model_type", ["gemma4", "qwen4_moe"])
+def test_automatic_reads_the_expert_count_of_a_multimodal_moe(monkeypatch, model_type):
+    from utils.hardware import hardware as hw
+
+    text = types.SimpleNamespace(
+        model_type = f"{model_type}_text",
+        hidden_size = 2816,
+        intermediate_size = 2112,
+        moe_intermediate_size = 704,
+        num_experts = 128,
+        num_hidden_layers = 30,
+        num_attention_heads = 16,
+        num_key_value_heads = 8,
+        vocab_size = 262144,
+    )
+    config = types.SimpleNamespace(
+        model_type = model_type, text_config = text, vision_config = types.SimpleNamespace()
+    )
+    monkeypatch.setattr(
+        hw,
+        "estimate_required_model_memory_gb",
+        lambda *a, **k: (
+            24.4,
+            {"vram_breakdown": {"model_weights_gb": 16.7, "min_per_gpu_2": 13.0}},
+        ),
+    )
+    monkeypatch.setattr(hw, "_resolve_model_identifier_for_gpu_estimate", lambda name, **k: name)
+    monkeypatch.setattr(hw, "_load_config_for_gpu_estimate", lambda name, **k: config)
+    monkeypatch.setattr(pp, "_has_safetensors", lambda name, token: True)
+    facts = pp.model_facts("me/moe", load_in_4bit = True)
+    assert facts["num_experts"] == 128 and facts["is_moe"] and facts["family"] == model_type, facts
+    cards = [{"index": i, "name": "RTX 3090", "total_gb": 23.6, "free_gb": 23.2} for i in range(2)]
+    plan = pp.plan({"parallel_mode": "auto", "load_in_4bit": True}, _host(gpus = cards), facts)
+    assert plan["mode"] == "ep", plan
 
 
 def test_model_facts_flag_an_adapter_resolved_to_its_base(monkeypatch):
@@ -285,9 +312,6 @@ def test_has_safetensors_reads_a_local_checkpoint(tmp_path):
     assert pp._has_safetensors(str(tmp_path), None) is True
 
 
-# ------------------------------------------------------------------ custom ep spec vs the GPU count
-
-
 @pytest.mark.parametrize("spec, gpus", [("ep=4", 2), ("ep=2", 3), ("ep=4", 6)])
 def test_custom_ep_that_does_not_divide_the_ranks_is_refused_before_launch(spec, gpus):
     with pytest.raises(pp.ParallelPlanError) as err:
@@ -297,17 +321,23 @@ def test_custom_ep_that_does_not_divide_the_ranks_is_refused_before_launch(spec,
     assert f"ep={spec.split(',')[0].split('=')[1]}" in payload["message"]
 
 
-@pytest.mark.parametrize("spec, gpus", [("ep=2", 2), ("ep=2", 4), ("ep=2,cp=2", 4), ("ep=4", 4)])
+@pytest.mark.parametrize(
+    "spec, gpus",
+    [("ep=2", 2), ("ep=2", 4), ("ep=2,cp=2", 4), ("ep=2,tp=2", 4), ("ep=4", 4), ("ep=2,fsdp=1", 2)],
+)
 def test_custom_ep_that_divides_the_ranks_still_plans(spec, gpus):
     plan = pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
     assert plan["launcher"] == "multi_process"
 
 
-@pytest.mark.parametrize("spec, gpus", [("ep=2,tp=2", 4), ("ep=2,pp=2", 4), ("ep=2,fsdp=1", 2)])
+@pytest.mark.parametrize(
+    "spec, gpus", [("ep=2,tp=2,fsdp=1", 4), ("ep=2,tp=2,cp=2", 8), ("ep=2,pp=2", 4)]
+)
 def test_custom_ep_with_another_axis_keeps_the_unsupported_refusal(spec, gpus):
     with pytest.raises(pp.ParallelPlanError) as err:
         pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload
+    assert err.value.payload["message"].startswith("Expert parallel"), err.value.payload
 
 
 @pytest.mark.parametrize("optim", ["muon", "adafactor", "adamw_8bit", "otherlib.muon"])

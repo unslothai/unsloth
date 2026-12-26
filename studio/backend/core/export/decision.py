@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decision-model GGUF export; server must not import unsloth; worker's gguf_eligibility is the gate."""
+"""Decision-model GGUF export. The server must not import unsloth; the worker's gguf_eligibility is the gate."""
 
 import json
 from pathlib import Path
 from typing import Optional
 
-# Mirrors unsloth.models.decision_gguf.DECISION_GGUF_QUANTIZATIONS (first = default); a test pins it.
+# Mirrors unsloth.models.decision_gguf.DECISION_GGUF_QUANTIZATIONS; first is the default.
 DECISION_GGUF_QUANTIZATIONS = ("q8_0", "f16", "bf16", "q6_k", "q5_k_m", "q4_k_m")
 _CLEF_ARCHITECTURES = ("Qwen3_5ForConditionalGeneration", "Qwen3_5ForCausalLM")
 _CLEF_HEAD_FILES = ("joint_head.safetensors", "joint_head_config.json")
@@ -16,7 +16,7 @@ _LAYA_DIRS = ("encoder", "tokenizer")
 
 
 class DecisionExportError(ValueError):
-    """A decision checkpoint that cannot be exported to GGUF; the message is shown to the user."""
+    """The message is shown to the user."""
 
 
 def _read_json(path: Path) -> Optional[dict]:
@@ -38,7 +38,6 @@ def _local_dir(checkpoint_path) -> Optional[Path]:
 
 
 def decision_kind(checkpoint_path) -> Optional[tuple]:
-    """(layout, adapter_only) for a local decision checkpoint folder, else None. File checks only."""
     folder = _local_dir(checkpoint_path)
     if folder is None:
         return None
@@ -68,7 +67,7 @@ def _cached_base_config(base: str) -> Optional[dict]:
 
 
 def _preview_eligibility(folder: Path, layout: str) -> tuple:
-    """(eligible, reason); eligible None when only the worker can tell (base config not on disk)."""
+    """eligible is None when only the worker can tell (base config not on disk)."""
     if layout == "laya":
         encoder = _read_json(folder / "encoder" / "config.json") or {}
         model_type = encoder.get("model_type")
@@ -108,8 +107,7 @@ def read_existing_export(folder) -> Optional[dict]:
 
 
 def current_export(folder, layout: str) -> Optional[dict]:
-    """export.json when it was made from the folder as it is now, listing only quantizations
-    whose files exist; None for a missing, stale or empty export."""
+    """None for a missing, stale or empty export; lists only quantizations whose files exist."""
     try:
         from core.systemone.gguf_export_contract import EXPORT_DIR, fingerprint
     except Exception:
@@ -135,7 +133,6 @@ def current_export(folder, layout: str) -> Optional[dict]:
 
 
 def decision_preview(checkpoint_path) -> Optional[dict]:
-    """The Export page's decision block for a local folder, or None for a non-decision model."""
     kind = decision_kind(checkpoint_path)
     if kind is None:
         return None
@@ -177,8 +174,7 @@ def normalize_decision_quants(quantization_method) -> list:
 
 
 def adapter_load_bases(folder) -> list[str]:
-    """Every base a local adapter folder's loaders follow: the decision config's ``base_model``
-    (preferred by the decision loader) and adapter_config.json's ``base_model_name_or_path``."""
+    """Every base the loaders follow; the decision loader prefers the decision config's base_model."""
     folder = Path(str(folder)).expanduser()
     if not (folder / "adapter_config.json").is_file():
         return []
@@ -197,12 +193,11 @@ def adapter_load_bases(folder) -> list[str]:
 
 
 def adapter_base_changed(folder, pinned: str) -> bool:
-    """Whether the folder now names a base other than the one authorized for it."""
     return any(base != pinned for base in adapter_load_bases(folder))
 
 
 def adapter_base(checkpoint_path) -> str:
-    """The base an adapter-only decision folder loads; both configs must name the same one."""
+    """Both configs must name the same base."""
     folder = Path(str(checkpoint_path)).expanduser()
     names = []
     for name, key in (
@@ -230,7 +225,6 @@ def check_decision_eligibility(
     token = None,
     local_files_only = False,
 ) -> dict:
-    """gguf_eligibility from the library; raises DecisionExportError with its reason when ineligible."""
     from unsloth.models.decision_gguf import gguf_eligibility
 
     eligibility = gguf_eligibility(
@@ -250,8 +244,7 @@ def run_decision_gguf_export(
     print_output: bool = False,
     token = None,
 ) -> dict:
-    """Writes <checkpoint_path>/gguf/ and returns its export.json content. ``token`` reaches the
-    base model download of an adapter folder (False = anonymous, None = ambient)."""
+    """token reaches an adapter's base model download: False is anonymous, None is ambient."""
     folder = Path(str(checkpoint_path)).expanduser()
     quants = normalize_decision_quants(quantization_method)
     kind = decision_kind(folder)
@@ -260,7 +253,7 @@ def run_decision_gguf_export(
     check_decision_eligibility(folder, token, local_files_only)
     _, adapter_only = kind
     if adapter_only:
-        # Adapters only: FastDecisionModel keeps the head and calibration, save_pretrained_gguf merges.
+        # Adapters only: FastDecisionModel keeps head and calibration; save_pretrained_gguf merges.
         from unsloth import FastDecisionModel
         model, processor = FastDecisionModel.from_pretrained(
             str(folder),

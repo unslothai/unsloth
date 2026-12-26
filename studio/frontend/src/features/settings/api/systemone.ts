@@ -12,7 +12,6 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 export type SystemOneDevice = "cpu" | "gpu";
 export type SystemOneBackend = "auto" | "llama.cpp" | "mlx" | "pytorch";
 
-/** The runtime name as the settings page shows it. */
 export function decisionRuntimeLabel(backend: string): string {
   return backend === "mlx" ? "MLX" : backend;
 }

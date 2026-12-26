@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Background compile of a denoiser whose call carries a state object (Qwen-Image-2.1's prefix KV cache) or is
-offloaded: the recording keeps such calls, and a planned CUDA-graph step replays the way the render captures it.
-CPU only."""
-
 from __future__ import annotations
 
 import logging
@@ -24,7 +20,7 @@ class _LayerCache:
 
 
 class _KVCache:
-    """Shaped like diffusers' ``QwenImage21KVCache``: a list of per-layer holders, filled by the prefill."""
+    """Shaped like diffusers' QwenImage21KVCache: per-layer holders filled by prefill."""
 
     def __init__(self, layers: int) -> None:
         self.layer_caches = [_LayerCache() for _ in range(layers)]
@@ -77,7 +73,7 @@ def test_a_state_object_in_the_call_is_recorded_as_a_fresh_copy(monkeypatch):
     assert rebuilt.layer_caches[0] is not cache.layer_caches[0]
     assert torch.equal(rebuilt.get_layer(0).k, cache.get_layer(0).k)
     assert rebuilt.get_layer(0).k.data_ptr() != cache.get_layer(0).k.data_ptr()
-    # the prefill sample holds the cache as the prefill saw it: empty, so its replay fills its own copy
+    # The prefill sample holds the cache empty, so its replay fills its own copy.
     spec0, clones0, *_ = job.samples[0]
     assert bg._rebuild_sample(spec0, clones0)[1]["kv_cache"].get_layer(0).k is None
     assert job.kick()
@@ -94,7 +90,7 @@ def test_the_object_kill_switch_restores_the_old_refusal(monkeypatch, caplog):
         _prefill_and_decode(net)
     assert job.state == "failed" and "_KVCache" in (job.error or "")
     assert not job.samples and not job.pending()
-    # the silent failure hid a 47-77 s inline compile: it is logged now
+    # Failures must be logged: a silent one hid a long inline compile.
     assert any("cannot be recorded" in r.getMessage() for r in caplog.records)
     job.close()
 
@@ -206,7 +202,7 @@ def test_a_background_replay_takes_the_planned_step_on_fresh_statics(monkeypatch
             bg._NO_CAPTURE.reset(token)
         assert graphed.stats["captures"] == 0
         if planned_replay:
-            # a fresh offset-0 copy, as the capture's warm-up steps on: not the caller's strided view
+            # A fresh offset-0 contiguous copy, not the caller's strided view.
             assert len(seen) == 1 and seen[0].storage_offset() == 0 and seen[0].is_contiguous()
             assert torch.equal(seen[0], x[:, :4])
         else:
@@ -233,7 +229,6 @@ def test_nested_state_objects_charge_each_tensor_once(monkeypatch):
 
 
 def test_the_background_kick_waits_for_the_resident_restore():
-    """An offloaded denoiser's groups go back on the card before its background compile can start."""
     import inspect
 
     from core.inference import diffusion as D

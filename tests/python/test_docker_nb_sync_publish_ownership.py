@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""rename(2) swaps the dir entry, so a staged root-owned copy would take over a host-owned notebook."""
+"""rename(2) swaps the dir entry, so a staged root-owned copy takes over a host-owned notebook."""
 
 from __future__ import annotations
 
@@ -157,9 +157,7 @@ def test_the_owner_half_is_applied_too(tmp_path: Path):
     reason = "needs POSIX mode bits, and root holds CAP_DAC_OVERRIDE, so chmod 0500 does not stop the write",
 )
 def test_a_failed_publish_does_not_claim_the_commit_is_synced(tmp_path: Path):
-    """A publish that cannot be written must stay retryable: stamping $SYNCED anyway
-    short-circuits the next boot on `remote == last`. Skipped under root, which
-    bypasses the chmod (CAP_DAC_OVERRIDE)."""
+    """Skipped under root, which bypasses the chmod (CAP_DAC_OVERRIDE)."""
     template, dest, remote = _world(tmp_path)
     nb_dir = dest / "nb"
     os.chmod(nb_dir, 0o500)
@@ -191,8 +189,7 @@ def test_a_failed_publish_does_not_claim_the_commit_is_synced(tmp_path: Path):
     reason = "needs POSIX mode bits, and root holds CAP_DAC_OVERRIDE, so a read-only marker does not stop the write",
 )
 def test_a_marker_the_user_cannot_truncate_is_still_advanced(tmp_path: Path):
-    """A root-owned marker that a --user boot cannot truncate must still be advanced, or every start
-    re-syncs every notebook; modelled with a read-only marker, which fails open(O_TRUNC)."""
+    """A read-only marker models a root-owned one that a --user boot fails to open with O_TRUNC."""
     template, dest, remote = _world(tmp_path)
     synced = dest / ".unsloth_sync_commit"
     synced.write_text("stale\n", encoding = "utf-8")
@@ -286,7 +283,7 @@ def test_an_existing_notebook_directory_is_left_alone(tmp_path: Path):
 
 
 def test_every_directory_creating_site_routes_through_the_helper():
-    """Four sites create $DEST or a directory inside it; none may call bare mkdir."""
+    """Three sites create $DEST or a directory inside it; none may call bare mkdir."""
     source = SYNC_SH.read_text(encoding = "utf-8")
     # Scan the whole file: the root `mkdir -p "$DEST"` sits above the helper.
     stray = [
@@ -295,18 +292,15 @@ def test_every_directory_creating_site_routes_through_the_helper():
     assert not stray, f"these still create a directory as root inside $DEST: {stray}"
     body = source[source.index("mkdir_keep_owner() {") :]
     body = body[body.index("\n}\n") :]
-    # Real invocations only, so prose mentioning the helper does not count.
     calls = [
         line.strip() for line in body.splitlines() if line.strip().startswith("mkdir_keep_owner ")
     ]
-    assert len(calls) == 4, (
-        "expected the notebook root, populate, restore and publish to route "
-        f"through the helper: {calls}"
+    assert len(calls) == 3, (
+        "expected the notebook root, restore and publish to route " f"through the helper: {calls}"
     )
 
 
 def _drive_sh(tmp_path: Path, snippet: str, *funcs: str) -> list:
-    """Run shipped shell functions with `chown` replaced by a recorder on PATH."""
     source = SYNC_SH.read_text(encoding = "utf-8")
     blocks = "\n".join(_function_block(source, name) for name in funcs)
 
@@ -383,16 +377,13 @@ def test_an_existing_notebook_still_inherits_from_the_file_not_the_directory(tmp
     )
 
 
-def test_both_template_copies_hand_the_file_to_the_host_user():
-    """Populate and restore both cp -a from the template, preserving its root:root 0644, so each
-    needs the ownership fix; fixing only the publish path lets this bug recur."""
+def test_the_restore_copy_hands_the_file_to_the_host_user():
+    """cp -a keeps root:root 0644: needs the ownership fix."""
     source = SYNC_SH.read_text(encoding = "utf-8")
     copies = [
-        i
-        for i, line in enumerate(source.splitlines())
-        if 'cp -a "$TEMPLATE/$rel" "$DEST/$rel"' in line
+        i for i, line in enumerate(source.splitlines()) if 'cp -a "$TEMPLATE/$rel" "$new"' in line
     ]
-    assert len(copies) == 2, f"expected the populate and restore copies, got {copies}"
+    assert len(copies) == 1, f"expected the restore copy, got {copies}"
     lines = source.splitlines()
     for i in copies:
         window = "\n".join(lines[i : i + 4])

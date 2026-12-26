@@ -68,16 +68,13 @@ if [[ $# -gt 0 && "$1" == "--rocm" ]]; then
     shift
 fi
 
-# UNSLOTH_DEV_ROOT prefixes host probes for the regression tests; unset in normal use.
 DEV_ROOT="${UNSLOTH_DEV_ROOT:-}"
 
-# WSL2 has no /dev/kfd: the card is reached over /dev/dxg and librocdxg, with no groups.
 wsl_dxg_host() {
     [[ ! -e "$DEV_ROOT/dev/kfd" && -e "$DEV_ROOT/dev/dxg" ]]
 }
 amd_dxg_flags() {
     printf '%s\n' --device /dev/dxg
-    # librocdxg cannot be built into the image (needs Windows SDK headers); mount the host's.
     local _so=""
     for _c in "$DEV_ROOT"/opt/rocm/lib/librocdxg.so.1* "$DEV_ROOT"/opt/rocm-*/lib/librocdxg.so.1* \
               "$DEV_ROOT"/opt/rocm/lib64/librocdxg.so.1* ; do
@@ -89,22 +86,18 @@ amd_dxg_flags() {
         return 0
     fi
     printf '%s\n' -v "${_so}:/usr/lib/x86_64-linux-gnu/librocdxg.so:ro"
-    # librocdxg dlopens libdxcore from WSL's lib dir.
     if [[ -d "$DEV_ROOT/usr/lib/wsl/lib" ]]; then
         printf '%s\n' -v /usr/lib/wsl/lib:/usr/lib/wsl/lib:ro -e LD_LIBRARY_PATH=/usr/lib/wsl/lib
     else
         printf "\033[1;33mWARN:\033[0m /usr/lib/wsl/lib is missing, so librocdxg cannot load libdxcore.\n" >&2
     fi
-    # The standard HSA runtime only looks for the bridge when this is set.
     printf '%s\n' -e HSA_ENABLE_DXG_DETECTION=1
     return 0
 }
 TOOLKIT_URL="${UNSLOTH_TOOLKIT_URL:-https://raw.githubusercontent.com/unslothai/unsloth/main/docker/install_nvidia_toolkit.sh}"
 
-# --group-add needs NUMERIC gids: names resolve inside the container.
 amd_device_flags() {
     printf '%s\n' --device /dev/kfd
-    # docker refuses to start over a missing host device.
     if [[ -e "$DEV_ROOT/dev/dri" ]]; then
         printf '%s\n' --device /dev/dri
     else
@@ -113,13 +106,11 @@ amd_device_flags() {
     command -v getent >/dev/null 2>&1 || return 0
     local _grp _gid
     for _grp in video render; do
-        # getent fails for an unknown group, which would kill the assignment under set -e.
         _gid="$(getent group "$_grp" | cut -d: -f3)" || _gid=""
         [[ -n "$_gid" ]] && printf '%s\n' --group-add "$_gid"
     done
     return 0
 }
-# Read loop, not mapfile: macOS ships bash 3.2.
 collect_amd_device_flags() {
     local _flag
     GPU_FLAG=()
@@ -153,23 +144,20 @@ if [[ $ROCM -eq 1 ]]; then
 else
 IMAGE="${UNSLOTH_IMAGE:-unsloth/unsloth:latest}"
 GPUS="${UNSLOTH_GPUS:-all}"
-# A bare integer is a COUNT to --gpus, so translate indexes to `device=`.
 GPU_FLAG=(--gpus "$GPUS")
 case "$GPUS" in
     none)       GPU_FLAG=()              ;;
     all|"")                              ;;
     \"device=*)                          ;;
-    device=*,*) GPU_FLAG=(--gpus "\"${GPUS}\"") ;;  # docker needs the quotes
-    device=*)                            ;;  # single device, fine unquoted
-    *[!0-9]*) GPU_FLAG=(--gpus "\"device=${GPUS}\"") ;;  # comma list / UUID
-    *)        GPU_FLAG=(--gpus "\"device=${GPUS}\"") ;;  # bare integer index
+    device=*,*) GPU_FLAG=(--gpus "\"${GPUS}\"") ;;
+    device=*)                            ;;
+    *[!0-9]*) GPU_FLAG=(--gpus "\"device=${GPUS}\"") ;;
+    *)        GPU_FLAG=(--gpus "\"device=${GPUS}\"") ;;
 esac
 fi
-# Like Studio's _host_path: expand ~, and map a Windows path to its WSL mount.
 host_path() {
     local path="$1"
     case "$path" in
-        # Escaped ~ matches the literal character (a quoted one trips SC2088).
         \~ | \~/*) path="$HOME${path:1}" ;;
         [A-Za-z]:\\* | [A-Za-z]:/*) path="$(wslpath -u "$path" 2>/dev/null)" || path="" ;;
     esac
@@ -177,7 +165,6 @@ host_path() {
     printf '%s' "$path"
 }
 
-# Collapsed // and no trailing /, so a hub spelled differently from $HF_CACHE/hub is not mounted twice
 hf_path() {
     local path
     path="$(host_path "$1")"
@@ -191,7 +178,6 @@ HF_HUB="$(hf_path "${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-$HF_CACHE/hub}}")"
 HF_HUB_MOUNT=()
 if [ "$HF_HUB" != "$HF_CACHE/hub" ]; then
     HF_HUB_MOUNT=(-v "$HF_HUB":/workspace/.cache/huggingface/hub)
-    # The default hub is left for the container to create, group root writable; one made here is opened likewise.
     if [ ! -d "$HF_HUB" ]; then
         mkdir -p "$HF_HUB"
         HF_HUB_MOUNT+=(-e UNSLOTH_HF_HUB_CREATED=1)
@@ -199,13 +185,11 @@ if [ "$HF_HUB" != "$HF_CACHE/hub" ]; then
 fi
 TRITON_CACHE="$(hf_path "${TRITON_CACHE_DIR:-$HOME/.cache/unsloth-triton}")"
 WORK_DIR="$(hf_path "${UNSLOTH_WORKDIR:-$PWD}")"
-# Image relinks code into the volume each start; use - not :-, so an empty value disables it.
 STUDIO_VOLUME="${UNSLOTH_STUDIO_VOLUME-unsloth-studio}"
 STUDIO_MOUNT=()
 if [ -n "$STUDIO_VOLUME" ]; then
     STUDIO_MOUNT=(-v "$STUDIO_VOLUME":/opt/unsloth-studio)
 fi
-# per image family: a new volume keeps the files of the first image that mounts it
 WORKSPACE_DEFAULT=unsloth-workspace
 [[ $ROCM -eq 1 ]] && WORKSPACE_DEFAULT=unsloth-workspace-rocm
 WORKSPACE_VOLUME="${UNSLOTH_WORKSPACE_VOLUME-$WORKSPACE_DEFAULT}"
@@ -230,15 +214,12 @@ lmstudio_dir() {
     local settings="$HOME/.lmstudio/settings.json" custom=""
     local re='"downloadsFolder"[[:space:]]*:[[:space:]]*"([^"]*)"'
     if [[ -f "$settings" && "$(<"$settings")" =~ $re ]]; then
-        # JSON doubles any backslash in the path
         custom="$(printf '%s' "${BASH_REMATCH[1]}" | sed 's/\\\\/\\/g')"
         custom="$(host_path "$custom")"
     fi
     first_dir "$custom" "$HOME/.lmstudio/models" "$HOME/.cache/lm-studio/models"
 }
 
-# Mirrors Studio's _hermes_root: a HERMES_HOME outside ~/.hermes is the root, or
-# <root>/profiles/<name> for a profile; downloads land in <root>/models.
 hermes_dir() {
     local native="$HOME/.hermes" root
     root="$(host_path "${HERMES_HOME:-}")"
@@ -251,7 +232,6 @@ hermes_dir() {
     first_dir "$root/models" "$native/models"
 }
 
-# As in Ollama, OLLAMA_MODELS replaces ~/.ollama/models; mounting both lets a stale copy shadow its tags.
 ollama_dirs() {
     local dir store
     store="$(host_path "${OLLAMA_MODELS:-}")"
@@ -276,7 +256,6 @@ mount_models() {
 }
 
 mount_models "LM Studio" "${UNSLOTH_LMSTUDIO_DIR:-$(lmstudio_dir)}" /root/.lmstudio/models
-# Studio scans every Ollama store; the first keeps /root/.ollama/models so saved model paths still match.
 if [[ -n "${UNSLOTH_OLLAMA_DIR:-}" ]]; then
     mount_models Ollama "$UNSLOTH_OLLAMA_DIR" /root/.ollama/models
 else
@@ -295,7 +274,6 @@ fi
 mount_models Hermes "${UNSLOTH_HERMES_DIR:-$(hermes_dir)}" /root/.hermes/models
 mount_models local "${UNSLOTH_MODELS_DIR:-}" /workspace/models
 
-# Without NVIDIA, --gpus fails in the daemon (exit 125) before entrypoint can explain; drop it.
 host_has_nvidia() {
     local listing
     [[ -e "$DEV_ROOT/dev/nvidiactl" ]] && return 0
@@ -310,11 +288,9 @@ if [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && ! host_has_nvidia; then
     printf "      'docker run --gpus' would fail at the daemon (exit 125) before the\n" >&2
     printf "      container starts. Set UNSLOTH_GPUS=none to silence this.\n" >&2
     GPU_FLAG=()
-    # Render nodes help llama.cpp only; torch here is cu128. Use --rocm for torch on AMD.
     if [[ -e "$DEV_ROOT/dev/kfd" && -d "$DEV_ROOT/dev/dri" ]]; then
         collect_amd_device_flags
         printf "      AMD devices found: passing /dev/kfd and /dev/dri through.\n" >&2
-        # published images only (untagged is :latest); a custom image may carry a HIP or Vulkan build
         if [[ "$IMAGE" == unsloth/unsloth || "$IMAGE" == unsloth/unsloth:* ]]; then
             printf "      Nothing in the image uses them yet: torch is cu128 and the bundled\n" >&2
             printf "      llama.cpp has no HIP or Vulkan backend, so this container runs on the CPU.\n" >&2
@@ -329,13 +305,9 @@ if [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && ! host_has_nvidia; then
     printf "\n" >&2
 fi
 
-# A GPU host with no nvidia runtime would fail --gpus at the daemon with exit 125, so offer the installer.
-# UNSLOTH_INSTALL_TOOLKIT=1 says yes without a prompt, =0 never asks; with neither and no terminal, print the one-liner and continue.
 DOCKER_INFO=""
 DOCKER_ERR=""
-# Under --rocm the NVIDIA toolkit is irrelevant.
 if [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && host_has_nvidia; then
-    # stderr folded in: on failure the captured text IS the daemon's error
     DOCKER_INFO="$(docker info 2>&1)" || { DOCKER_ERR="$DOCKER_INFO"; DOCKER_INFO=""; }
 fi
 if [[ -n "$DOCKER_ERR" ]]; then
@@ -343,7 +315,6 @@ if [[ -n "$DOCKER_ERR" ]]; then
     printf "      Start the Docker daemon, or add yourself to the docker group (newgrp docker).\n\n" >&2
 elif [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && host_has_nvidia \
         && ! grep -qi 'Runtimes:.*nvidia' <<<"$DOCKER_INFO"; then
-    # run.sh is published standalone, so fetch the installer when it is not beside it.
     INSTALLER="$(dirname "${BASH_SOURCE[0]}")/install_nvidia_toolkit.sh"
     if [[ ! -f "$INSTALLER" ]]; then
         curl -fsSL "$TOOLKIT_URL" -o "$INSTALLER" 2>/dev/null || { rm -f "$INSTALLER"; INSTALLER=""; }
@@ -358,7 +329,6 @@ elif [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && host_has_nvidia \
     [[ -n "$INSTALLER" ]] || answer=n
     case "$answer" in
         1|[Yy]*)
-            # -E keeps UNSLOTH_TOOLKIT_VERIFY and the proxy settings through env_reset; a failed, cancelled or driver-too-old install (exit 3) must not stop the docker run below.
             if [[ "$(id -u)" = 0 ]]; then bash "$INSTALLER" || true; else sudo -E bash "$INSTALLER" || true; fi
             ;;
         *)
@@ -368,24 +338,21 @@ elif [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && host_has_nvidia \
     esac
 fi
 
-# Forward only if set (empty would shadow the image's); bare -e VAR keeps secrets out of argv.
-declare -a ENV_FORWARD=(-e HF_HUB_ENABLE_HF_TRANSFER=1)
+# Bare -e VAR keeps secrets out of argv; only when set, since empty would shadow the image's.
+declare -a ENV_FORWARD=()
 [[ -n "${HF_TOKEN:-}"          ]] && ENV_FORWARD+=(-e HF_TOKEN)
 [[ -n "${WANDB_API_KEY:-}"     ]] && ENV_FORWARD+=(-e WANDB_API_KEY)
 [[ -n "${UNSLOTH_LICENSE:-}"   ]] && ENV_FORWARD+=(-e UNSLOTH_LICENSE)
 [[ -n "${UNSLOTH_ALLOW_CPU:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_ALLOW_CPU)
 [[ -n "${UNSLOTH_SKIP_GPU_CHECK:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_SKIP_GPU_CHECK)
-# gfx overrides for cards the installed ROCm build has no kernels for
 [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]] && ENV_FORWARD+=(-e HSA_OVERRIDE_GFX_VERSION)
 [[ -n "${UNSLOTH_ROCM_GFX_ARCH:-}"    ]] && ENV_FORWARD+=(-e UNSLOTH_ROCM_GFX_ARCH)
-# studio_launch.sh generates passwords when unset and enables sshd only when a key is forwarded
 [[ -n "${JUPYTER_PASSWORD:-}"           ]] && ENV_FORWARD+=(-e JUPYTER_PASSWORD)
 [[ -n "${JUPYTER_PORT:-}"               ]] && ENV_FORWARD+=(-e JUPYTER_PORT)
 [[ -n "${UNSLOTH_STUDIO_PASSWORD:-}"    ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_PASSWORD)
 [[ -n "${UNSLOTH_STUDIO_PORT:-}"        ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_PORT)
 [[ -n "${UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT)
 [[ -n "${UNSLOTH_STUDIO_KEEP_LEGACY:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_KEEP_LEGACY)
-# raise both timeouts; otherwise the watchdog can kill a save before the shutdown budget expires
 [[ -n "${UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S)
 [[ -n "${UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S)
 [[ -n "${PUBLIC_KEY:-}"                 ]] && ENV_FORWARD+=(-e PUBLIC_KEY)
@@ -393,7 +360,6 @@ declare -a ENV_FORWARD=(-e HF_HUB_ENABLE_HF_TRANSFER=1)
 [[ -n "${UNSLOTH_JUPYTER_CLOUDFLARE:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_JUPYTER_CLOUDFLARE)
 [[ -n "${UNSLOTH_SKIP_NOTEBOOK_SYNC:-}"    ]] && ENV_FORWARD+=(-e UNSLOTH_SKIP_NOTEBOOK_SYNC)
 [[ -n "${UNSLOTH_SKIP_NOTEBOOK_REFRESH:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_SKIP_NOTEBOOK_REFRESH)
-# Studio exposure modes need explicit allowlisting or they remain inert in the documented helper
 [[ -n "${UNSLOTH_STUDIO_SECURE:-}" ]]     && ENV_FORWARD+=(-e UNSLOTH_STUDIO_SECURE)
 [[ -n "${UNSLOTH_STUDIO_CLOUDFLARE:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_CLOUDFLARE)
 [[ -n "${UNSLOTH_STUDIO_SSL_CERTFILE:-}" ]] && ENV_FORWARD+=(-e UNSLOTH_STUDIO_SSL_CERTFILE)
@@ -405,7 +371,6 @@ if ! [[ "$STOP_BUDGET" =~ ^[0-9]+$ ]]; then
     printf "\033[1;31mERROR:\033[0m UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S=%s is not a number of seconds.\n" "$STOP_BUDGET" >&2
     exit 1
 fi
-# matching studio_launch.sh, 10# prevents leading zeros from selecting octal
 STOP_TIMEOUT=$(( 10#$STOP_BUDGET + 30 ))
 
 declare -a PORT_FLAGS=()
@@ -414,8 +379,6 @@ if [[ -n "${UNSLOTH_PORTS:-}" ]]; then
     PORT_FLAGS=(${UNSLOTH_PORTS})
 fi
 
-# -t needs a terminal; -i forwards piped stdin, never a terminal one (`run.sh > log &` would
-# stop on SIGTTIN) or a closed one (docker could reuse fd 0)
 TTY_FLAG=()
 if [ -t 0 ] && [ -t 1 ]; then
     TTY_FLAG=(-it)
@@ -423,7 +386,6 @@ elif [ ! -t 0 ] && { : 9<&0; } 2>/dev/null; then
     TTY_FLAG=(-i)
 fi
 
-# a mounted script starts in its directory so relative saves survive --rm
 WORKDIR_FLAG=()
 RUN_USER_ENV=()
 if [[ $# -gt 0 ]]; then
@@ -565,7 +527,6 @@ if [[ $# -gt 0 && "$1" == "unsloth-run" ]]; then
     done
 fi
 
-# set -x leaks HF_TOKEN/WANDB_API_KEY; this array form is nounset-safe on macOS Bash 3.2
 exec docker run --rm ${TTY_FLAG[@]+"${TTY_FLAG[@]}"} \
     ${GPU_FLAG[@]+"${GPU_FLAG[@]}"} \
     --ipc=host \
@@ -581,6 +542,6 @@ exec docker run --rm ${TTY_FLAG[@]+"${TTY_FLAG[@]}"} \
     ${RUN_USER_ENV[@]+"${RUN_USER_ENV[@]}"} \
     ${STUDIO_MOUNT[@]+"${STUDIO_MOUNT[@]}"} \
     ${MODEL_MOUNTS[@]+"${MODEL_MOUNTS[@]}"} \
-    "${ENV_FORWARD[@]}" \
+    ${ENV_FORWARD[@]+"${ENV_FORWARD[@]}"} \
     ${PORT_FLAGS[@]+"${PORT_FLAGS[@]}"} \
     "$IMAGE" "$@"

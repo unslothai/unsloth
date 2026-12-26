@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel's FORCE_FLOAT32 scan (Qwen3-MoE, Qwen3.5, Gemma 3/4, gpt-oss, GLM-4 MoE) on a GPU without bfloat16
-(T4 / V100): dtype = torch.float32 asked explicitly for a 16-bit load used to take the bf16-load / fp16-weights path,
-so a T4 trained these models at float16 precision. Source-level: from_pretrained cannot run without a GPU."""
-
 import ast
 from pathlib import Path
 
@@ -15,7 +11,6 @@ LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py
 
 
 def _scan_condition():
-    """The dtype part of the `for disable_name in FORCE_FLOAT32:` test (everything after the name match)."""
     tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
         if (
@@ -64,10 +59,10 @@ def test_explicit_float32_stays_float32_without_bf16():
 @pytest.mark.parametrize(
     "dtype, bf16, kw, expected",
     [
-        (None, False, {}, True),  # auto dtype on a T4: the fp16-safe forced path, as before
+        (None, False, {}, True),
         (torch.float16, False, {}, True),
         (torch.float16, True, {}, True),
-        (torch.bfloat16, False, {}, False),  # explicit bf16 (XPU) stays bf16
+        (torch.bfloat16, False, {}, False),
         (torch.float32, True, {}, False),
         (None, True, {}, False),
         (
@@ -75,7 +70,7 @@ def test_explicit_float32_stays_float32_without_bf16():
             False,
             {"load_in_4bit": True},
             True,
-        ),  # quantized loads keep the forced path
+        ),
         (torch.float32, False, {"load_in_8bit": True}, True),
         (torch.float32, False, {"quantization_config": object()}, True),
         (
@@ -83,7 +78,7 @@ def test_explicit_float32_stays_float32_without_bf16():
             False,
             {"user_float32": False},
             True,
-        ),  # float32 derived from a 4bit compute dtype
+        ),
     ],
 )
 def test_forced_path_unchanged_elsewhere(dtype, bf16, kw, expected):

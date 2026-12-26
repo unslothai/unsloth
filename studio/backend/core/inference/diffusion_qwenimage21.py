@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 denoiser forward with per-step token layout built once, bit-identical; kill switch
-UNSLOTH_DIFFUSION_Q21_FAST_STEP=0. Mixed prompt lengths get per-row RoPE (stock uses row 0's), kill switch
-UNSLOTH_DIFFUSION_Q21_ROW_LAYOUT=0"""
+"""Q21 forward, layout built once; per-row RoPE for mixed lengths. UNSLOTH_DIFFUSION_Q21_{FAST_STEP,ROW_LAYOUT}=0"""
 
 from __future__ import annotations
 
@@ -17,6 +15,7 @@ import threading
 import weakref
 from typing import Any, Optional
 
+from . import diffusion_q21_host_prefix as host_prefix
 from .diffusion_autoopt.patches import source_digest
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -36,8 +35,7 @@ _CLASS = "QwenImage21Transformer2DModel"
 _FINGERPRINTS: dict[str, frozenset] = {
     # 0.42.1; 0.43.0 (#15089) changes only the return annotation.
     "forward": frozenset({"7c1fd48f75efbe41", "8788e29f4f074ce7"}),
-    # 0.41.0; main d42ebf9c builds the same int64 block ids from a Python list instead of a tensor-repeats
-    # repeat_interleave (Neuron lowering), so the ids are equal element for element.
+    # 0.41.0, and main d42ebf9c, which builds equal ids from a Python list.
     "build_token_metadata": frozenset({"51818c1674e0d406", "9282e4c4803957f8"}),
     "rope_forward": frozenset({"f9e064940341e3ee"}),
     "prefix_segments": frozenset({"27729cffc22b0aa5"}),
@@ -58,7 +56,7 @@ def row_layout_disabled() -> bool:
     return (os.environ.get(ROW_LAYOUT_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-# One fingerprint util for every patch module (diffusion_autoopt.patches); kept under this name for importers.
+# Kept under this name for importers.
 _digest = source_digest
 
 
@@ -111,7 +109,7 @@ class _Layout:
 
 
 class _Rows:
-    """Per-row RoPE ``(batch, total, dim / 2)``: each row's solo table at its valid positions."""
+    """Per-row RoPE (batch, total, dim / 2): each row's solo table at its valid positions."""
 
     __slots__ = ("rotary_emb", "tails", "__weakref__")
 
@@ -126,8 +124,7 @@ def _layout_rope(rope: Any, shapes: list, mask: Any, device: Any) -> Any:
     if positive <= 8192 and negative <= 1024:
         return rope(shapes, mask, device = device)
 
-    # Diffusers' table is [0, 8192) then [-1024, 0): 8192..9215 silently read the negative
-    # tail, 9216+ raise. A private table keeps the shared module stock.
+    # Diffusers' RoPE table misreads positions 8192..9215 and raises at 9216+; use a private copy, shared one stays stock.
     import copy
 
     import torch
@@ -209,7 +206,7 @@ def mixed_graph_warm(pipe_or_model: Any, rows: int) -> bool:
 
 @contextlib.contextmanager
 def warming_mixed_lengths():
-    """Off-request scope where mixed-length batches may compile, so later requests reuse the graph."""
+    """Use off-request: mixed-length batches may compile here, so later requests reuse the graph."""
     token = _MIXED_WARMING.set(True)
     try:
         yield
@@ -228,8 +225,7 @@ def _note_mixed_forward(model: Any, rows: int) -> None:
 
 
 def mixed_lengths_batch(pipe: Any, rows: Optional[int] = None) -> bool:
-    """Whether mixed prompt lengths share one call. The key mask keeps attention off the int8 kernel (A100-80,
-    batch 4: 0.75x of 4 solos resident, 2.12x streamed), so default only when streamed; MIXED_BATCH=1/0 forces."""
+    """Mixed batches default on only when streamed (key mask keeps attention off int8 kernel); MIXED_BATCH=1/0 forces."""
     if not row_layout_supported(pipe):
         return False
     forced = (os.environ.get(MIXED_BATCH_ENV) or "").strip().lower()
@@ -251,7 +247,7 @@ def mixed_lengths_batch(pipe: Any, rows: Optional[int] = None) -> bool:
 
 
 def _layout_keys(pipe: Any, jobs: list) -> Optional[list]:
-    """Per-job layout key (None key matches nothing); None when all jobs may share one call."""
+    """Per-job layout keys (a None key matches nothing), or None when all jobs may share one call."""
     if len(jobs) < 2 or type(getattr(pipe, "transformer", None)).__name__ != _CLASS:
         return None
     if all(job[0] == jobs[0][0] for job in jobs) or mixed_lengths_batch(pipe, len(jobs)):
@@ -268,7 +264,7 @@ def layout_key(
     prompt: str,
     rows: Optional[int] = None,
 ) -> Any:
-    """Batching key for a row: ``()`` when mixed lengths batch, else the prompt token length (None batches alone)."""
+    """Batching key: () when mixed lengths batch, else the prompt's token length (None batches alone)."""
     if type(getattr(pipe, "transformer", None)).__name__ != _CLASS or mixed_lengths_batch(
         pipe, rows
     ):
@@ -278,7 +274,6 @@ def layout_key(
 
 
 def layout_groups(pipe: Any, jobs: list) -> list:
-    """Job indices grouped by layout over the WHOLE list (not only neighbours), in first-appearance order."""
     keys = _layout_keys(pipe, jobs)
     if keys is None:
         return [list(range(len(jobs)))] if jobs else []
@@ -296,14 +291,12 @@ def layout_groups(pipe: Any, jobs: list) -> list:
 
 
 def text_length_runs(pipe: Any, chunk: list) -> list:
-    """Split ``(prompt, seed)`` jobs into runs of consecutive equal layout."""
     keys = _layout_keys(pipe, chunk)
     if keys is None:
         return [chunk]
     runs: list = []
     previous = object()
     for job, key in zip(chunk, keys):
-        # An unknown length matches nothing, not even another unknown one.
         if runs and key is not None and key == previous:
             runs[-1].append(job)
         else:
@@ -390,7 +383,7 @@ def _rows_for(
     *,
     reuse_identity: bool = False,
 ) -> Optional[_Rows]:
-    """Per-row RoPE when the rows' text masks differ, else None; cached steps match by mask identity (no sync)."""
+    """Cached steps match by mask identity, which avoids a host sync."""
     import torch
 
     mask = encoder_hidden_states_mask
@@ -439,8 +432,7 @@ def _eager_fast(model: Any) -> bool:
 
 
 def _tails(lay: _Layout) -> tuple:
-    """The decode rows of the RoPE table and modulation mask; one view per layout, so a graph replay can tell by
-    identity that its copy is current."""
+    """One view per layout, so a graph replay can tell by identity that its copy is current."""
     if lay._tails is None:
         lay._tails = (lay.rotary_emb[lay.prefix_len :], lay.target_token_mask[lay.prefix_len :])
     return lay._tails
@@ -461,15 +453,12 @@ def _cached_core(
     layer_cache: Any,
     broadcast_modulation: bool = False,
 ) -> Any:
-    """One decode step from the prefix KV cache. Reads no host value off the device, so it records as a CUDA graph;
-    the eager step and the graph run this same code. ``layer_cache(i)`` returns block ``i``'s cache entry.
-    ``broadcast_modulation``: every row is a target row, so the sampled-t row is read broadcast."""
+    """Reads no host value off the device, so it records as a CUDA graph."""
     import torch
 
     batch_size = hidden_states.shape[0]
     device = hidden_states.device
-    # Project only the target tokens (references live in the prefix K/V). Copy first: a strided slice (batch > 1 with
-    # references) takes another GEMM path that is slower and not bit-identical to the stock full projection.
+    # Copy first: a strided slice takes a slower GEMM path that is not bit-identical to stock.
     target = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :].contiguous()
     hidden_states = model.img_in(target)
     joint_hidden_states = hidden_states.to(text_dtype)
@@ -541,8 +530,7 @@ def _cached_step(
     )
 
 
-# graph_plan makes a decode step all-tensor inputs; step 0 stays eager.
-# K/V, RoPE and index inputs are sticky: copied only when a different tensor is passed.
+# Sticky inputs are copied into the graph only when a different tensor is passed.
 
 GRAPH_STICKY = ("text_positions", "vlm_text", "rotary_emb", "modulation_mask", "kv")
 
@@ -612,10 +600,7 @@ def _module() -> Any:
 
 
 def graph_plan(module: Any, args: tuple, kwargs: dict) -> Optional[tuple]:
-    """``(callable, kwargs)`` replaying this decode step from tensors only, or None to run the call eager.
-
-    Never syncs the host on a decode step of a render whose prefill went through the fast forward (the layout is
-    then found by identity). Never raises."""
+    """Never raises; never syncs the host when the prefill went through the fast forward."""
     try:
         return _graph_plan(module, args, kwargs)
     except Exception:  # noqa: BLE001 - an unplannable call simply runs eager
@@ -689,7 +674,7 @@ def _graph_plan(module: Any, args: tuple, kwargs: dict) -> Optional[tuple]:
         key, value = getattr(entry, "k", None), getattr(entry, "v", None)
         if not torch.is_tensor(key) or not torch.is_tensor(value):
             return None
-        if _is_shared(key) or _is_shared(value):
+        if _is_shared(key) or _is_shared(value) or host_prefix.on_host(entry):
             return None
         kv_bytes += key.numel() * key.element_size() + value.numel() * value.element_size()
         kv.append((key, value))
@@ -912,14 +897,13 @@ def _make_forward(mod: Any, stock: Any) -> Any:
                 segments = block_segments,
                 key_valid = block_key_valid,
             )
-            if layer_cache is not None and cache_write_slice is not None and compact_kv:
+            if layer_cache is None or cache_write_slice is None:
+                continue
+            if host_prefix.offload(self, layer_cache):
+                continue
+            if compact_kv:
                 _compact_layer_cache(layer_cache)
-            if (
-                layer_cache is not None
-                and cache_write_slice is not None
-                and share_kv
-                and _too_large_to_graph(layer_cache, len(self.transformer_blocks))
-            ):
+            if share_kv and _too_large_to_graph(layer_cache, len(self.transformer_blocks)):
                 # Per block, so the prefill never holds n copies of every layer at once.
                 share_prefix_rows((layer_cache,))
 
@@ -959,14 +943,13 @@ SHARED_PREFIX_STATS = {"shared": 0, "distinct": 0, "bytes": 0, "densified": 0}
 
 
 def _is_shared(t: Any) -> bool:
-    """A prefix entry ``share_prefix_rows`` stored as one row expanded to n (stock entries never have batch stride 0)."""
+    """Whether t is one prefix row expanded by share_prefix_rows (stock entries never have batch stride 0)."""
     import torch
     return torch.is_tensor(t) and t.dim() == 4 and t.shape[0] > 1 and t.stride(0) == 0
 
 
 def _too_large_to_graph(entry: Any, layers: int) -> bool:
-    """Only a prefix ``graph_plan`` refuses (all layers' K/V over GRAPH_KV_MAX_BYTES) is shared, so a shared entry
-    never reaches a CUDA graph key, which keys on strides; smaller prefixes keep the stock layout."""
+    """A shared entry must never reach a CUDA graph key, which keys on strides."""
     import torch
 
     k, v = getattr(entry, "k", None), getattr(entry, "v", None)
@@ -977,7 +960,7 @@ def _too_large_to_graph(entry: Any, layers: int) -> bool:
 
 
 def _plain_eager(block: Any) -> bool:
-    """No compiled call, per-block graph or hook wraps the block, so nothing guards on the K/V strides."""
+    """Whether no compiled call, per-block graph or hook wraps the block, so nothing guards on its K/V strides."""
     return (
         getattr(block, "_compiled_call_impl", None) is None
         and "forward" not in vars(block)
@@ -986,10 +969,8 @@ def _plain_eager(block: Any) -> bool:
 
 
 def block_layer_cache(block: Any, entry: Any) -> Any:
-    """The cache entry block ``block`` reads on a cached step. A shared entry goes to a compiled or graphed block as a
-    dense copy with the stock layout, so Dynamo guards and graph keys match a distinct-prompt batch of the same shape
-    (no recompile, no new key); the copy lives for this block's call only, so the cache keeps one row per layer. A plain
-    eager block reads the expanded view directly (``torch.cat`` copies it as it copies n rows)."""
+    """Compiled or graphed blocks get a dense copy, so Dynamo guards and graph keys match stock layout."""
+    entry = host_prefix.onload(entry)
     if entry is None or not (
         _is_shared(getattr(entry, "k", None)) or _is_shared(getattr(entry, "v", None))
     ):
@@ -1006,8 +987,7 @@ def block_layer_cache(block: Any, entry: Any) -> Any:
 
 
 def _capturing_on(device: Any) -> bool:
-    """Whether a CUDA graph records on the current stream of ``device``'s card (queried on that card, not the current
-    one). An unanswerable query counts as capturing: the caller then keeps every row."""
+    """An unanswerable query counts as capturing: the caller then keeps every row."""
     import torch
 
     if getattr(device, "type", None) != "cuda":
@@ -1024,13 +1004,7 @@ def _capturing_on(device: Any) -> bool:
 
 
 def share_prefix_rows(entries: Any) -> int:
-    """One prompt rendered n times stores n bit-identical copies of the prefix K/V; keep one, expanded back to n.
-
-    Every cached step reads an entry through ``torch.cat``, which copies an expanded view exactly as it copies the n
-    stored rows; compiled or graphed blocks get a dense copy instead (``block_layer_cache``). Rows are compared bitwise
-    (one host sync per entry, prefill only), so -0.0 / +0.0 or NaN payloads keep every copy. Both replacements are
-    built before either is stored, and an out-of-memory error propagates with the entry untouched. ``entries``: layer
-    caches holding ``k`` / ``v``. Returns bytes freed."""
+    """Keeps one expanded row for bitwise-identical prefix K/V rows (-0.0/+0.0 differ); returns bytes freed."""
     import torch
 
     oom = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
@@ -1083,9 +1057,7 @@ def share_prefix_rows(entries: Any) -> int:
 
 
 def _compact_layer_cache(layer_cache: Any) -> None:
-    """Copy a prefix K/V entry that is a view of a larger buffer. Under compile Inductor turns the extract step's
-    ``key[:, :prefix].clone()`` into a view of the full text + image K/V, pinning ~2 GiB across 32 blocks at 1 MP for
-    step 0. Bit-identical."""
+    """Under compile Inductor turns the prefix clone into a view that pins the full text + image K/V."""
     for name in ("k", "v"):
         tensor = getattr(layer_cache, name, None)
         try:

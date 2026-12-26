@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""install.sh's inline driver-library reader (_nvidia_library_inventory) against stub
-libraries: an NVML that raises or lacks the versioned entry points must not stop the
-CUDA driver API from answering."""
 
 from __future__ import annotations
 
@@ -25,8 +22,6 @@ def _reader_source() -> str:
 
 
 class _Ok:
-    """A C function stub: writes the values it was given to its byref arguments."""
-
     def __init__(self, *values):
         self.values = values
 
@@ -65,8 +60,7 @@ def _run(
     libraries: dict[str, object],
     reader: str = "",
 ) -> tuple[int, str]:
-    """Run the reader with ctypes.CDLL answering from `libraries`; (exit code, stdout).
-    `reader` is the argument install.sh passes to run one reader under its own deadline."""
+    """`reader` is the argument install.sh passes to run one reader under its own deadline."""
     import ctypes as real_ctypes
 
     monkeypatch.setattr(sys, "argv", ["-", reader] if reader else ["-"])
@@ -95,7 +89,6 @@ def _run(
 
 
 def test_the_cuda_driver_api_answers_when_nvml_lacks_the_versioned_symbols(monkeypatch):
-    # An older NVML: nvmlInit_v2 is missing, the unversioned nvmlInit exists but nothing else does.
     nvml = _lib(nvmlInit = _Ok(), nvmlShutdown = _Ok())
     code, out = _run(monkeypatch, {"libnvidia-ml.so.1": nvml, "libcuda.so.1": _cuda_lib()})
     assert (code, out) == (0, "13.1 8.9")
@@ -154,8 +147,7 @@ def _nvml_lib():
 
 
 def test_each_reader_runs_alone_under_its_own_deadline(monkeypatch):
-    """install.sh runs NVML and the CUDA driver API as separate bounded processes, so a slow
-    NVML no longer uses up the deadline the driver API needed (8x B200: NVML took ~23s)."""
+    """Separate bounded processes, so a slow NVML cannot use up the CUDA API's deadline."""
     libs = {"libnvidia-ml.so.1": _nvml_lib(), "libcuda.so.1": _cuda_lib(cap = (10, 0))}
     assert _run(monkeypatch, libs, "nvml") == (0, "12.8 10.0")
     assert _run(monkeypatch, libs, "cuda") == (0, "13.1 10.0")

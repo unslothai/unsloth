@@ -3,10 +3,12 @@
 
 import { isExternalModelId } from "./external-providers.ts";
 import type { McpServerConfig } from "./api/mcp-servers-api";
-import type {
-  CatalogGroup,
-  LoadKind,
-} from "../model-picker/components/model-selector/model-catalog";
+import {
+  type CatalogGroup,
+  type LoadKind,
+  pinnedGroupsFor,
+} from "../model-picker/components/model-selector/model-catalog.ts";
+import type { HostClass } from "../model-picker/components/model-selector/host-artifact-policy.ts";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
@@ -31,7 +33,7 @@ export type CreateImageMcpApi = {
   enable: (serverId: string) => Promise<McpServerConfig>;
 };
 
-// Single-flight: two compare panes sending at once would add the row twice.
+// Single-flight: two compare panes would add the row twice.
 let inFlight: Promise<string> | null = null;
 
 export function ensureUnslothToolsServer(
@@ -59,8 +61,7 @@ async function ensureOnce(api: CreateImageMcpApi): Promise<string> {
   return existing.id;
 }
 
-/** Fit mode can evict chat too, so it defers as well. A resident image is replaced
- * now: the tool refuses to switch an existing generator. */
+/** A resident image model is replaced now: the tool refuses to switch generators. */
 export function deferImageLoadToTurn(
   checkpoint: string | null | undefined,
   replacingImage: boolean,
@@ -79,7 +80,6 @@ export function deferImageLoadToTurn(
   );
 }
 
-/** The MCP path and a turn with no image model drop the built-in generate_image; the swap path adds it. */
 export function createImageTurnTools(
   resident: readonly string[],
   turn: { serverId: string | null; modelMissing: boolean; generator: string | null },
@@ -89,7 +89,6 @@ export function createImageTurnTools(
   return [...resident];
 }
 
-/** Names the picked generator for the swap; generate_image is offered, never forced. */
 export function withLocalCreateImage<
   T extends {
     enable_tools?: boolean | null;
@@ -141,14 +140,12 @@ export function imageModelChoices(
   catalog: readonly CatalogGroup[],
   offerable: ReadonlySet<string>,
   label: (repoId: string) => { name: string; tags: string[] } | null,
+  host: HostClass = "unknown",
 ): ImageModelChoice[] {
-  const groups = [
-    ...catalog.filter((g) => g.pinToTop),
-    ...catalog.filter((g) => !g.pinToTop),
-  ];
+  const pinned = pinnedGroupsFor(catalog, host);
+  const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
   const choices: ImageModelChoice[] = [];
   for (const group of groups) {
-    // Edit-only models need an input image a chat prompt never carries.
     if (
       group.scope !== "image" ||
       !group.description.startsWith("Text-to-image")
@@ -162,7 +159,7 @@ export function imageModelChoices(
         name: row?.name ?? group.displayName,
         tags: row?.tags ?? [],
         description: group.description,
-        // The artifact's own: a GGUF's quantized transformer is not its group's full pipeline.
+        // The artifact's own count: a GGUF's quantized transformer is not its group's full pipeline.
         totalParams: artifact.totalParams,
         format: artifact.format === "gguf" ? "gguf" : "checkpoint",
         kind: artifact.loadKind,

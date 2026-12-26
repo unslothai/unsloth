@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 per-layer inputs under pipeline parallel keep the one-GPU dtype on forced float32 (float16 weights).
-
-Unsloth Zoo's forced float32 patch makes every Gemma 4 scaled embedding return float32, so on one GPU the per-layer
-inputs are float32 and `project_per_layer_inputs` adds the float16 projection to them in float32. The pipeline
-stage used to return its table slice in the weight dtype and cast the per-layer inputs to the projection dtype,
-rounding every layer's input to float16 (~3e-4 relative); on T4 that moved Gemma-4-E2B's step-1 gradient norm from
-12.1 (one GPU) to 27. CPU only, no process group."""
+"""Forced float32 keeps per-layer inputs float32; rounding them to float16 breaks one-GPU parity."""
 
 import os
 import sys
@@ -29,7 +23,6 @@ WIDTH = 8
 
 
 def _forced_float32_decoder():
-    """float16 Gemma 4 E2B decoder; per-layer table is float32 under the forced float32 patch."""
     model = tiny.build("gemma4_e2b", layers = LAYERS, lora = False, causal_lm = True).to(torch.float16)
     decoder = model.model
     table = decoder.embed_tokens_per_layer
@@ -77,7 +70,6 @@ def test_first_stage_projection_matches_the_model(end):
 
 
 def test_weight_dtype_tables_are_unchanged():
-    """No forced float32: the slice returns the weight dtype, as the unpatched scaled embedding does."""
     model = tiny.build("gemma4_e2b", layers = LAYERS, lora = False, causal_lm = True).to(torch.float16)
     decoder = model.model
     ids, _ = tiny.batch()

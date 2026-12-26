@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE load-balancing aux loss from per-expert statistics (pp_native's), not transformers < 5.16's one_hot over all
-layers' router logits ([layers * tokens, top_k, E] int64: 1.5 GiB for Qwen3-30B-A3B at 4096 tokens). Sums are float32:
-transformers' padded path divides by an int64 count that is inf in float16 past 65504 rows, giving 0.
-UNSLOTH_MOE_AUX_STATISTICS=0 turns it off.
-
-Packed (padding-free) rows carry no attention_mask, so a pad_to_multiple_of filler tail after the last document
-would enter the load-balancing loss. install_packed_router_aux_mask hands the loss each layer's router logits cut
-to the real-token prefix (sum of packed_seq_lengths) when such a tail exists. UNSLOTH_MOE_AUX_PACKED_MASK=0 turns it off."""
-
 from __future__ import annotations
 
 import functools
@@ -53,6 +44,8 @@ def _statistics_load_balancing_loss(original):
         ):
             # Hybrid models hand a dict of masks, packed batches other shapes: keep transformers' handling.
             return original(gate_logits, num_experts, top_k, attention_mask)
+        if torch.compiler.is_compiling() or gate_logits[0].shape[-1] != num_experts:
+            return original(gate_logits, num_experts, top_k, attention_mask)
         stats = _router_statistics(gate_logits, num_experts, top_k, attention_mask)
         return _load_balancing_from_statistics(stats, num_experts)
 
@@ -65,15 +58,24 @@ def _statistics_match(reference, num_experts, top_k) -> bool:
     return _statistics_match_transformers(None, num_experts, top_k, reference = reference)
 
 
+def _expert_setting(inner, *names):
+    config = getattr(inner, "config", None)
+    for source in (inner, getattr(config, "text_config", None), config):
+        for name in names:
+            value = getattr(source, name, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
+
+
 def install_statistics_load_balancing_loss(model) -> bool:
-    """Swap the CausalLM forward's one_hot load_balancing_loss_func for the statistics form when it gives the
-    same loss on this model's num_experts / top_k. True when installed (or already installed)."""
+    """Swap in the statistics loss when it gives the same loss for this model's num_experts / top_k."""
     if not _enabled():
         return False
     try:
-        from ..context_parallel import _causal_lm, _forward_globals
+        from ..context_parallel import _forward_globals
 
-        inner = _causal_lm(model)
+        inner = _router_loss_owner(model)
         if inner is None:
             return False
         scope = _forward_globals(inner)
@@ -82,21 +84,21 @@ def install_statistics_load_balancing_loss(model) -> bool:
         current = scope.get("load_balancing_loss_func")
         if getattr(current, "_unsloth_cp_original", None) is not None:
             return False  # context parallel's reduction owns the chain
-        # Packing may have wrapped it already (another model of the class): swap underneath, keep the wrap.
+        # Packing may have wrapped it already: swap underneath, keep the wrap.
         packed = getattr(current, "_unsloth_packed_mask_original", None)
         if packed is not None:
             current = packed
         if getattr(current, "_unsloth_statistics_original", None) is not None:
             return True
-        code = getattr(getattr(current, "__func__", current), "__code__", None)
-        # transformers >= 5.16 already accumulates per layer; context parallel's wrapper owns its own path.
-        if code is None or "one_hot" not in code.co_names:
+        # Families with other arguments (Doge: num_keys) keep their own loss.
+        if not _takes_standard_arguments(current):
             return False
-        num_experts = getattr(inner, "num_experts", None)
-        top_k = getattr(inner, "num_experts_per_tok", None)
-        if not isinstance(num_experts, int) or not isinstance(top_k, int):
+        num_experts = _expert_setting(inner, "num_experts", "num_local_experts")
+        top_k = _expert_setting(inner, "num_experts_per_tok")
+        if num_experts is None or top_k is None:
             return False
-        if not _statistics_match(current, num_experts, top_k):
+        # Unwrapped: Zoo's module holds it in torch.compile, which a check at load would start.
+        if not _statistics_match(inspect.unwrap(current), num_experts, top_k):
             return False
         replacement = _statistics_load_balancing_loss(current)
         if packed is not None:
@@ -104,7 +106,7 @@ def install_statistics_load_balancing_loss(model) -> bool:
         scope["load_balancing_loss_func"] = replacement
         return True
     except Exception:
-        return False  # never block loading on a memory saving
+        return False
 
 
 def _packed_mask_enabled() -> bool:
@@ -122,7 +124,7 @@ def _packed_real_tokens(lengths):
         return sum(host)
     if lengths.device.type == "cpu":
         return int(lengths.sum())
-    return int(lengths.sum().item())  # one scalar read per forward, only with router logits on
+    return int(lengths.sum().item())
 
 
 def _cp_active() -> bool:
@@ -134,8 +136,7 @@ def _cp_active() -> bool:
 
 
 def _enter_packed_scope(inner, module, args, kwargs):
-    # The model / CausalLM forward (TRL's fused head included) opens the scope the decoder may record in; a
-    # bare decoder call outside it records nothing, so it can never hand a row to another model's loss.
+    # A bare decoder call outside this scope records nothing, so no row reaches another model's loss.
     depth = getattr(_PACKED_ROWS, "depth", 0)
     _PACKED_ROWS.depth = depth + 1
     if depth == 0:
@@ -178,8 +179,7 @@ def _tag_router_logits(inner, module, args, output):
 
 
 def _claim_packed_rows(inner, module, args, kwargs):
-    # The first decoder call of the model that recorded the row takes it; any later or nested call in the
-    # same forward (a reference pass, adapters disabled) and other models' decoders get none.
+    # Only the recording model's first decoder call takes the row; later or nested calls get none.
     if torch.compiler.is_compiling():
         return None
     rows = None
@@ -195,9 +195,7 @@ def _claim_packed_rows(inner, module, args, kwargs):
 
 
 def _record_packed_rows(inner, module, args, kwargs):
-    # Several modules record (the outer model, the CausalLM, its decoder): forwards that drop **kwargs before
-    # self.model (Qwen2-MoE, OLMoE on transformers 4.x) and PEFT's hook-less inner call each miss one of them.
-    # One without packed_seq_lengths keeps what an outer one recorded; the always-call post hooks clear it.
+    # Several modules record: forwards that drop **kwargs and PEFT's hook-less inner call each miss one.
     lengths = kwargs.get("packed_seq_lengths")
     mask = kwargs.pop("_unsloth_router_mask", None)
     real = kwargs.pop(ROUTER_REAL_KEY, None)
@@ -209,7 +207,7 @@ def _record_packed_rows(inner, module, args, kwargs):
     _PACKED_ROWS.decided = True
     _PACKED_ROWS.value = None
     if not _packed_mask_enabled():
-        return None  # read per forward: a later trainer's UNSLOTH_MOE_AUX_PACKED_MASK=0 reaches existing hooks
+        return None  # read per forward: a later change of the env variable reaches existing hooks
     if mask is None and _cp_active():
         return None  # shards hold global lengths: context parallel's own loss masks the tail
     if torch.compiler.is_compiling():
@@ -247,7 +245,6 @@ def _record_packed_rows(inner, module, args, kwargs):
 
 
 def packed_real_prefix(gate_logits):
-    """Real tokens of a tagged packed batch (prefix, or indices for ragged CPU rows); untagged logits pass through."""
     if not isinstance(gate_logits, (tuple, list)) or not gate_logits:
         return gate_logits
     rows = getattr(gate_logits[0], _TAG, None)
@@ -269,8 +266,7 @@ def _packed_mask_load_balancing_loss(original):
         attention_mask = None,
     ):
         if attention_mask is None:
-            # Slicing (not a mask) keeps transformers < 5.16's unmasked float32 reduction (its masked one
-            # divides by a float16-overflowing count).
+            # Slice, not mask: transformers < 5.16's masked reduction divides by a count that overflows float16.
             gate_logits = packed_real_prefix(gate_logits)
         return original(gate_logits, num_experts, top_k, attention_mask)
 
@@ -289,7 +285,7 @@ def _takes_standard_arguments(fn) -> bool:
 
 
 def _decoder_of(owner):
-    """The backbone the owner's forward calls: .model, else Hugging Face's base_model (DBRX: transformer)."""
+    """The backbone the owner's forward calls: .model, else base_model (DBRX: transformer)."""
     decoder = getattr(owner, "model", None)
     if not isinstance(decoder, torch.nn.Module):
         decoder = getattr(owner, "base_model", None)
@@ -297,8 +293,7 @@ def _decoder_of(owner):
 
 
 def _router_loss_owner(model):
-    """The module whose forward calls load_balancing_loss_func: the CausalLM, or one reading the coefficient
-    from its (text) config (Qwen3.5 MoE) or naming it aux_loss_coef (JetMoE)."""
+    """The module whose forward calls load_balancing_loss_func: the CausalLM, or one with an aux loss coefficient."""
     from ..context_parallel import _causal_lm, _forward_globals
 
     inner = _causal_lm(model)
@@ -344,7 +339,6 @@ def install_packed_router_aux_mask(model, *, cpu = False) -> bool:
             return False
         if scope is None:
             return False
-        # Families with other arguments (Doge: num_keys) keep their own loss.
         if not _wrap_packed_mask(scope):
             return False
         try:
@@ -354,7 +348,7 @@ def install_packed_router_aux_mask(model, *, cpu = False) -> bool:
         except Exception:
             pass
         for module, fn in ((model, _enter_packed_scope), (inner, _enter_packed_scope)):
-            # Own __dict__ (read and write): PeftModel / torch.compile wrappers delegate attributes to the wrapped model.
+            # Own __dict__: PeftModel / torch.compile wrappers delegate attributes to the wrapped model.
             if isinstance(module, torch.nn.Module) and not module.__dict__.get(
                 "_unsloth_packed_rows_hook", False
             ):

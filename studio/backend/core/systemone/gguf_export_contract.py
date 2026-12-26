@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF export contract: export.json maps quants to files; retrain or recalibrate makes it stale."""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,7 +37,7 @@ def _file_digest(path: str, size: int, mtime_ns: int) -> bytes:
 
 
 def fingerprint(folder: str | Path, layout: str) -> str:
-    """sha256 over each fingerprint file as name, NUL, then its sha256 (or ``missing``), in order."""
+    """sha256 over each file's name, NUL, then its sha256 (or ``missing``), in order."""
     if layout not in FINGERPRINT_FILES:
         raise ValueError(f"Unknown decision layout: {layout!r}")
     folder = Path(folder)
@@ -66,7 +64,7 @@ def _plain_name(value: Any) -> bool:
 
 
 def read_export(folder: str | Path) -> dict[str, Any] | None:
-    """The folder's ``gguf/export.json`` if it is well formed and names files that exist, else None."""
+    """None unless ``gguf/export.json`` is well formed and names files that exist."""
     directory = Path(folder) / EXPORT_DIR
     try:
         data = json.loads((directory / EXPORT_FILE).read_text(encoding = "utf-8"))
@@ -92,7 +90,7 @@ def read_export(folder: str | Path) -> dict[str, Any] | None:
 
 
 def served_files(folder: str | Path, layout: str) -> tuple[str, Path, Path | None] | None:
-    """Current export's (quantization, model, mmproj) or None; a stale fingerprint is ignored."""
+    """Current export's (quantization, model, mmproj), or None; a stale fingerprint also gives None."""
     folder = Path(folder)
     data = read_export(folder)
     if data is None or data["layout"] != layout:

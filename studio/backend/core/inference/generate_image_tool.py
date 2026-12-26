@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from .diffusion_conditioning import MAX_REQUEST_SIDE, omitted_txt2img_size
+from .diffusion_conditioning import MAX_REQUEST_SIDE, default_txt2img_size
 
 logger = logging.getLogger(__name__)
 
@@ -295,7 +295,7 @@ def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
 
 
 def _default_size(status: dict) -> tuple[int, int]:
-    return omitted_txt2img_size(status.get("family")) or (1024, 1024)
+    return default_txt2img_size(status) or (1024, 1024)
 
 
 def generate_image_schema(status: dict) -> dict:
@@ -420,8 +420,7 @@ async def _generate(
 
 
 def _stop(future, ticket) -> None:
-    """Stop this call's render on the GPU too, queued or running. Never the account-wide cancel:
-    that reaches whichever render is active, possibly another chat's or the Images page's."""
+    """Never use the account-wide cancel: it could stop another chat's or the Images page's render."""
     ticket.stop()
     concurrent.futures.wait([future], timeout = _STOP_WAIT_S)
     future.cancel()

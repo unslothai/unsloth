@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Memory only: unsaved text must survive closing Settings, never reach another account.
+// Memory only, for account privacy.
 
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_MARK_KEY } from "@/features/auth";
@@ -9,11 +9,14 @@ import type { SystemPromptEditorValue } from "@/features/chat";
 
 export type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
+// `base`: the saved text this started from, null once a newer one is shown beside it.
+export type InstructionsDraft = { text: string; base: string | null };
+
 interface PersonalizationDrafts {
-  instructions: string | null;
+  instructions: InstructionsDraft | null;
   systemPrompt: string | null;
   systemPromptEditor: Partial<SystemPromptEditorValue> | null;
-  // By project id ("" is Personal); the last draft is the one on screen.
+  // Key "" is Personal; last draft is shown.
   memories: Record<string, MemoryDraft[]>;
 }
 
@@ -42,7 +45,6 @@ export function updateMemoryDrafts(
 if (typeof window !== "undefined") {
   const clear = () => usePersonalizationDraftsStore.setState(NO_DRAFTS);
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clear);
-  // Another tab signing out reaches this one only as a storage event.
   window.addEventListener("storage", ({ key, newValue }) => {
     if ((key === AUTH_SESSION_MARK_KEY || key === null) && newValue === null) clear();
   });

@@ -7,7 +7,6 @@ export const SAVING_CHAT_CONTEXT = "saving_chat_context";
 
 export const WAITING_FOR_PREVIOUS_LOAD = "waiting_for_previous_load";
 
-/** onSaving fires per saving tick; stop() is idempotent and drops an in-flight read. */
 export function watchSavingPhase(
   read: (signal: AbortSignal) => Promise<{ phase: unknown }>,
   onSaving: () => void,
@@ -43,7 +42,6 @@ export function watchSavingPhase(
   };
 }
 
-/** Whether a load-progress phase is a load still running (every nonterminal phase, the chat-context save included). */
 export function isLoadInFlightPhase(phase: unknown): boolean {
   return (
     phase === "downloading" ||

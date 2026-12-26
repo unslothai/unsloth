@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""nvidia-smi is mocked (no GPU in CI); resolver, PATH builder and install layout run for real."""
-
 from __future__ import annotations
 
 import os
@@ -105,7 +103,6 @@ REAL_PIP_NVIDIA_WHEEL_LAYOUTS = {
 
 
 def _populate_studio_venv(prefix: Path) -> None:
-    """Lay out fake nvidia + torch wheels matching real win_amd64 layouts (stub bytes)."""
     site = prefix / "Lib" / "site-packages"
     for rel, dlls in REAL_PIP_NVIDIA_WHEEL_LAYOUTS.items():
         d = site / Path(rel)
@@ -118,7 +115,7 @@ def _populate_studio_venv(prefix: Path) -> None:
 
 
 def _populate_studio_install(install_dir: Path, runtime: str = "13.1") -> None:
-    """Lay out install_dir/build/bin/Release/ as #5322 leaves it: payload + cudart overlay."""
+    """The layout #5322 leaves: payload plus cudart overlay."""
     rel = install_dir / "build" / "bin" / "Release"
     rel.mkdir(parents = True, exist_ok = True)
     for fn in (
@@ -141,13 +138,10 @@ def _build_path_dirs_like_start_llama_server(
     prefix: Path,
     cuda_path: str = "",
 ) -> list[str]:
-    """Wrapper around the real _build_windows_path_dirs staticmethod."""
     return LlamaCppBackend._build_windows_path_dirs(str(binary_dir), str(prefix), cuda_path)
 
 
 def _mock_nvidia_smi_run(fake_output: str, returncode: int = 0) -> "mock._patch":
-    """Patch subprocess.run so the nvidia-smi probe returns fake_output;
-    other calls pass through."""
     real_run = subprocess.run
 
     def fake_run(cmd, *args, **kwargs):
@@ -161,10 +155,7 @@ def _mock_nvidia_smi_run(fake_output: str, returncode: int = 0) -> "mock._patch"
 
 
 class TestWindowsGpuDetectionAfter5106Fix:
-    """End-to-end #5106 fix on a synthetic Windows layout; only nvidia-smi is mocked."""
-
     def test_nvidia_smi_probe_reports_synthetic_gpu(self, monkeypatch):
-        """Probe parses CSV output and returns (index, free_mib)."""
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
         monkeypatch.delenv("NVIDIA_VISIBLE_DEVICES", raising = False)
         fake_csv = "0, 22805\n"
@@ -173,7 +164,6 @@ class TestWindowsGpuDetectionAfter5106Fix:
         assert gpus == [(0, 22805)], f"GPU probe failed to parse mocked nvidia-smi output: {gpus}"
 
     def test_nvidia_smi_probe_respects_cuda_visible_devices(self, monkeypatch):
-        """CUDA_VISIBLE_DEVICES=1 -> only GPU 1 visible."""
         fake_csv = "0, 22805\n1, 24576\n2, 16384\n"
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
         with _mock_nvidia_smi_run(fake_csv):
@@ -181,8 +171,7 @@ class TestWindowsGpuDetectionAfter5106Fix:
         assert gpus == [(1, 24576)], gpus
 
     def test_get_gpu_memory_parses_three_and_two_column(self, monkeypatch):
-        """Total is parsed when present; a legacy two-column line or non-integer total (N/A) gives
-        total 0 for back-compat instead of dropping the GPU, which would spill to CPU."""
+        """A two-column or N/A total gives total 0; dropping the GPU would spill to CPU."""
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
         with _mock_nvidia_smi_run("0, 22805, 24576\n"):
             assert LlamaCppBackend._get_gpu_memory() == [(0, 22805, 24576)]
@@ -194,7 +183,6 @@ class TestWindowsGpuDetectionAfter5106Fix:
             assert LlamaCppBackend._get_gpu_memory() == [(1, 22805, 24576)]
 
     def test_windows_install_dir_has_all_three_cudart_dlls(self, tmp_path):
-        """All three DLLs must be in install_dir/build/bin/Release, or ggml-cuda.dll breaks."""
         install = tmp_path / "studio_install"
         _populate_studio_install(install, runtime = "13.1")
         rel = install / "build" / "bin" / "Release"
@@ -204,7 +192,6 @@ class TestWindowsGpuDetectionAfter5106Fix:
         assert (rel / "ggml-cuda.dll").exists()
 
     def test_resolver_finds_real_pypi_wheel_layouts(self, tmp_path):
-        """Resolver must find nvidia/<pkg>/bin, nvidia/<pkg>/bin/x86_64 and torch/lib layouts."""
         prefix = tmp_path / "studio_venv"
         _populate_studio_venv(prefix)
         out = LlamaCppBackend._windows_pip_nvidia_dll_dirs(str(prefix))
@@ -219,8 +206,7 @@ class TestWindowsGpuDetectionAfter5106Fix:
             assert str(expected) in out, f"resolver missed {expected.relative_to(prefix)}: {out}"
 
     def test_path_assembly_makes_cudart_reachable_without_toolkit(self, tmp_path):
-        """The #5106 scenario (GPU detected, pip nvidia wheels, no system CUDA toolkit): cudart must
-        be reachable from PATH via both binary_dir (#5322) and a pip nvidia dir (#5324)."""
+        """cudart must be on PATH via binary_dir (#5322) and a pip nvidia dir (#5324)."""
         prefix = tmp_path / "studio_venv"
         install = tmp_path / "studio_install"
         _populate_studio_venv(prefix)
@@ -246,7 +232,7 @@ class TestWindowsGpuDetectionAfter5106Fix:
         ), f"#5324's pip nvidia dir not contributing cudart: {cudart_locations}"
 
     def test_cublas_and_cublasLt_also_reachable(self, tmp_path):
-        """ggml-cuda chains cublas64 to cublasLt64; all 3 must resolve or LoadLibrary fails."""
+        """ggml-cuda chains cublas64 to cublasLt64, so all three must resolve."""
         prefix = tmp_path / "studio_venv"
         install = tmp_path / "studio_install"
         _populate_studio_venv(prefix)
@@ -260,7 +246,6 @@ class TestWindowsGpuDetectionAfter5106Fix:
             )
 
     def test_no_pip_nvidia_wheels_still_works_via_install_dir(self, tmp_path):
-        """No pip nvidia wheels (CPU-only torch): cudart still resolves via #5322's binary_dir."""
         prefix = tmp_path / "bare_venv"
         prefix.mkdir()
         install = tmp_path / "studio_install"
@@ -274,7 +259,7 @@ class TestWindowsGpuDetectionAfter5106Fix:
             ).exists(), f"{required} missing from binary_dir on bare venv install"
 
     def test_no_install_dir_still_works_via_pip_wheels(self, tmp_path):
-        """Pre-#5322 binary_dir lacks cudart; #5324's pip wheel dirs on PATH still resolve it."""
+        """Pre-#5322 binary_dir lacks cudart; #5324's pip wheel dirs still resolve it."""
         prefix = tmp_path / "studio_venv"
         _populate_studio_venv(prefix)
         install = tmp_path / "studio_install_pre5322"
@@ -303,8 +288,7 @@ class TestWindowsGpuDetectionAfter5106Fix:
         assert cublas_reachable, "cublas unreachable on cudart-less install"
 
     def test_pre_pr_scenario_would_have_failed(self, tmp_path):
-        """Negative control: pre-#5322 and pre-#5324 leave cudart unreachable, the original failure
-        mode; confirms the test catches regressions."""
+        """Negative control: without #5322 and #5324, cudart is unreachable."""
         prefix = tmp_path / "studio_venv"
         _populate_studio_venv(prefix)
         install = tmp_path / "pre_pr_install"
@@ -324,9 +308,6 @@ class TestWindowsGpuDetectionAfter5106Fix:
 
 
 class TestWindowsSysPlatformMocked:
-    """Tests the win32 branch of start_llama_server, not the linux fallback, by patching
-    sys.platform and re-running the branch-selecting helper."""
-
     def test_sys_platform_win32_uses_pip_nvidia_resolver(self, monkeypatch, tmp_path):
         monkeypatch.setattr(sys, "platform", "win32")
         prefix = tmp_path / "studio_venv"

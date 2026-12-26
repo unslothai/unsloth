@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_qwenimage_rope.py``: the Qwen-Image RoPE swap, table entry (diffusers 0.41.0) or module
-global (main d42ebf9c, no table)."""
+"""The diffusers 0.41.0 table entry, or main d42ebf9c's module global."""
 
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ HAS_TABLE = hasattr(qmod, "ROPE_PER_DEVICE")
 
 
 def _rope():
-    """What the attention processor calls on CUDA, in either stock form."""
     return qmod.ROPE_PER_DEVICE["cuda"] if HAS_TABLE else qmod.apply_rotary_emb_qwen
 
 
@@ -86,7 +84,6 @@ def test_compiled_rope_bit_identical_to_complex_product():
     torch._dynamo.reset()
     out = torch.compile(lambda a, f: _call(_rope(), a, f))(x, freqs)
     assert torch.equal(out, ref)
-    # Eager calls keep the stock complex path.
     assert torch.equal(_call(patched, x, freqs), ref)
     qr.uninstall()
     assert _rope() is stock

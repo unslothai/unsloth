@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""`import unsloth` scans the installed distributions once, not once per library that asks."""
 
 import ast
 import importlib.metadata as metadata
@@ -43,7 +42,7 @@ def cache_module():
 
 @pytest.fixture
 def counted(monkeypatch):
-    """The real scan, counted; installed before the cache so the cache wraps it."""
+    """Must be installed before the cache so the cache wraps it."""
     real = metadata.packages_distributions
     calls = []
 
@@ -76,7 +75,7 @@ def test_repeat_call_reuses_the_scan_and_matches_it(cache_module, counted):
     cache_module.uninstall(token)
     reference = metadata.packages_distributions()
     assert first == second == reference
-    assert list(first) == list(second) == list(reference)  # key order too
+    assert list(first) == list(second) == list(reference)
 
 
 def test_callers_get_independent_copies(cache_module, counted):
@@ -166,7 +165,7 @@ def test_uninstall_restores_and_forgets(cache_module, counted):
     cache_module.uninstall(token)
     assert metadata.packages_distributions is before
     assert token._unsloth_metadata_cache[0] is None
-    cache_module.uninstall(None)  # a failed install is a no-op
+    cache_module.uninstall(None)
 
 
 def test_uninstall_leaves_a_later_wrapper_in_place(cache_module, counted):
@@ -185,7 +184,7 @@ def test_uninstall_leaves_a_later_wrapper_in_place(cache_module, counted):
 
 def test_a_reference_kept_past_the_window_reaches_the_original(cache_module, counted):
     token = cache_module.install()
-    bound = metadata.packages_distributions  # e.g. `from importlib.metadata import ...` meanwhile
+    bound = metadata.packages_distributions
     bound()
     cache_module.uninstall(token)
     bound()
@@ -203,7 +202,7 @@ def _fake_owner(monkeypatch, name = "_unsloth_metadata_owner_under_test"):
 
 
 def test_a_failed_import_does_not_leave_the_wrapper(cache_module, counted, monkeypatch):
-    # `import unsloth` raised midway: uninstall never ran and the module left sys.modules.
+    # Simulates a failed `import unsloth`: no uninstall, and the module left sys.modules.
     real = metadata.packages_distributions
     owner = _fake_owner(monkeypatch)
     token = cache_module.install(owner)
@@ -212,10 +211,10 @@ def test_a_failed_import_does_not_leave_the_wrapper(cache_module, counted, monke
     assert len(counted) == 1
     del sys.modules[owner.__name__]
     assert metadata.packages_distributions is token
-    metadata.packages_distributions()  # the first call after the failure restores the original
+    metadata.packages_distributions()  # first call after the failure restores the original
     assert metadata.packages_distributions is real
     assert len(counted) == 2
-    token()  # a kept reference passes through
+    token()
     assert len(counted) == 3
 
 
@@ -223,7 +222,7 @@ def test_retrying_a_failed_import_does_not_stack(cache_module, counted, monkeypa
     real = metadata.packages_distributions
     first = _fake_owner(monkeypatch)
     cache_module.install(first)
-    del sys.modules[first.__name__]  # failed, nobody called the wrapper since
+    del sys.modules[first.__name__]
     second = _fake_owner(monkeypatch)
     token = cache_module.install(second)
     assert token.__wrapped__ is real
@@ -235,7 +234,7 @@ def test_retrying_a_failed_import_does_not_stack(cache_module, counted, monkeypa
 
 
 def test_inner_failure_inside_an_outer_window(cache_module, counted, monkeypatch):
-    # Studio's worker window is open; unsloth's import inside it raises; the worker's finally runs.
+    # Studio's worker window is open; unsloth's import inside it raises.
     real = metadata.packages_distributions
     outer = cache_module.install()
     inner_module = _load("_unsloth_import_metadata_cache_inner_fail")
@@ -243,19 +242,19 @@ def test_inner_failure_inside_an_outer_window(cache_module, counted, monkeypatch
     inner = inner_module.install(owner)
     assert inner.__wrapped__ is outer
     del sys.modules[owner.__name__]
-    cache_module.uninstall(outer)  # inner is still on top: left in place
+    cache_module.uninstall(outer)  # inner is still on top
     assert metadata.packages_distributions is inner
-    metadata.packages_distributions()  # inner closes, finds outer closed too, unwraps both
+    metadata.packages_distributions()
     assert metadata.packages_distributions is real
     assert len(counted) == 1
 
 
 def test_nested_scopes_share_the_outer_scan(cache_module, counted):
     outer = cache_module.install()
-    metadata.packages_distributions()  # transformers
+    metadata.packages_distributions()
     inner_module = _load("_unsloth_import_metadata_cache_inner")
     inner = inner_module.install()
-    metadata.packages_distributions()  # TRL, during import unsloth
+    metadata.packages_distributions()
     inner_module.uninstall(inner)
     assert metadata.packages_distributions is outer
     cache_module.uninstall(outer)
@@ -326,8 +325,7 @@ def test_init_installs_first_and_removes_last():
         and not l.startswith("import os")
     )
     assert install < first_import, "must be in place before transformers / TRL can be imported"
-    # Every import the package runs at import time, nested in if / try blocks too, comes before the
-    # uninstall; only the gc threshold restore (stdlib only) may follow it.
+    # Only the gc threshold restore (stdlib only) may be imported after the uninstall.
     later = [
         node.lineno
         for node in ast.walk(tree)
@@ -401,7 +399,6 @@ def test_import_unsloth_that_raises_gives_the_function_back():
 
 
 def _scan_callers_at_import():
-    """How many of transformers / TRL call packages_distributions() at import (versions differ)."""
     found = 0
     for name in ("transformers.utils.import_utils", "trl.import_utils"):
         try:
@@ -434,7 +431,7 @@ def test_import_unsloth_scans_distributions_at_most_once():
             reason = "transformers < 5 / TRL < 1 do not call packages_distributions() at import"
         )
     env = dict(os.environ, PYTHONWARNINGS = "ignore", UNSLOTH_DISABLE_AUTO_UPDATES = "1")
-    # tests/conftest.py sets this for in-process tests; a GPU-less child still imports through the CPU path.
+    # conftest.py disables CPU fallback; a GPU-less child needs it to import.
     if not _has_accelerator():
         env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_REPO), env.get("PYTHONPATH")]))
@@ -454,4 +451,4 @@ def test_import_unsloth_scans_distributions_at_most_once():
     report = json.loads(lines[-1].split(" ", 1)[1])
     assert report["transformers"] and report["trl"], report
     assert report["scans"] == 1, report
-    assert report["restored"], report  # the caller's function is back after the import
+    assert report["restored"], report

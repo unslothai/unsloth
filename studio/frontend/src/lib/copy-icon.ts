@@ -3,7 +3,6 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Two equal squares a short step apart; the back one only where it shows.
 export const Copy01Icon: IconSvgElement = [
   [
     "path",
