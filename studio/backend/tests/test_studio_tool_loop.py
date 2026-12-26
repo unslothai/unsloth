@@ -1795,6 +1795,57 @@ def test_a_stall_after_a_tool_is_replayed_too(executed):
     assert last[3]["content"] == stall
 
 
+def test_a_tool_waiting_on_the_user_is_not_nudged_again(executed, monkeypatch):
+    """A result blocked until the user acts ends the turn: no reprompt-to-act after it."""
+    monkeypatch.setattr(
+        loop_mod,
+        "execute_tool",
+        lambda *a, **k: "[needs_user_load] Ask the user to load a model first.",
+    )
+    transport = FakeTransport(
+        [
+            _shared_setup_1().turns[0],
+            [_sse({"content": "Let me check the second page."}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "SECOND ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, tools = [PY], nudge_tool_calls = True)
+
+    assert len(transport.requests) == 2
+    assert "SECOND ANSWER" not in _visible_text(lines)
+
+
+def test_a_failed_ask_user_still_ends_the_turn(executed, monkeypatch):
+    """ask_user errors end the turn too: no follow-up pass, no nudge."""
+    monkeypatch.setattr(
+        loop_mod, "execute_tool", lambda *a, **k: "Error: ask_user needs a short question."
+    )
+    transport = FakeTransport(
+        [
+            [
+                _sse(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c1",
+                                "function": {"name": "ask_user", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"content": "SECOND ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, tools = [_tool("ask_user")], nudge_tool_calls = True)
+
+    assert len(transport.requests) == 1
+    assert "SECOND ANSWER" not in _visible_text(lines)
+
+
 @pytest.mark.parametrize(
     "reply",
     [
