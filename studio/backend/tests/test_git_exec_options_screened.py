@@ -20,6 +20,7 @@ _CARRIERS = [
     "git -c alias.x='!{}' x",
     "git -c core.sshCommand='{}' ls-remote ssh://a/b",
     "git -c core.pager='{}' log",
+    "git clone -c core.sshCommand='{}' ssh://a/b dst",
     "git -c protocol.ext.allow=always ls-remote 'ext::{}'",
     "cd repo && /usr/bin/git fetch --upload-pack='{}'",
 ]
@@ -41,6 +42,7 @@ def test_a_command_inside_a_git_option_is_screened(carrier):
         "git push -u origin rm",
         "git fetch -u origin main",
         "git switch -c kill",
+        "git grep -c core.pager=chmod",
         "git -c user.name='Kill Bill' commit -m 'chmod the script'",
         "git -c core.pager=cat log --oneline",
         "git -c core.editor=true rebase --continue",

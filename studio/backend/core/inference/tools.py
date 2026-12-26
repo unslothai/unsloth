@@ -2422,7 +2422,9 @@ def _git_exec_payloads(tokens: "list[str]") -> "list[str]":
         value = None
         if pending:
             option, pending, value = pending, "", token
-        elif token == "-c" or (not subcommand and token in _GIT_GLOBAL_VALUE_FLAGS):
+        elif (not subcommand and token in _GIT_GLOBAL_VALUE_FLAGS) or (
+            subcommand == "clone" and token == "-c"
+        ):
             pending = token
         elif token.startswith("--"):
             option, attached, text = token.partition("=")
