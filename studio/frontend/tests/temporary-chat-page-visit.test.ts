@@ -20,7 +20,7 @@ const shown = stripTypeScriptTypes(
   [
     between("const newChatIdentityBlankedRef", "const modelOperationInProgress"),
     `useEffect(() => {\n    ${between("const onFreshSingleChat", "const browserOpen = useBrowserStore")}`,
-    `useEffect(() => {\n    ${between("if (!active || !search.live", "// The tour hold is never persisted")}`,
+    `useEffect(() => {\n    ${between("if (search.new) addressPendingRef", "// The tour hold is never persisted")}`,
   ].join("\n"),
 );
 const root = readSrc("app/routes/__root.tsx");
@@ -294,5 +294,7 @@ test("an address that opens the editor preview opens it once, in the chat that s
   const temporary = openChat({ live: true }, [], true);
   assert.ok(temporary.address().new);
   assert.deepEqual(temporary.previews, [temporary.address().new]);
+  temporary.show("saved", { thread: "saved", live: true });
+  assert.equal(temporary.previews.length, 2, "a saved chat opens its preview too");
   assert.deepEqual(openChat({ live: true }, []).previews, [undefined]);
 });

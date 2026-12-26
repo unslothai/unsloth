@@ -5195,7 +5195,8 @@ export function ChatPage({
     : researchTabShown;
   // After the chat key effect, so the tab lands in the chat on screen.
   useEffect(() => {
-    if (!active || !search.live || (addressPendingRef.current && !search.new)) return;
+    if (search.new) addressPendingRef.current = false;
+    if (!active || !search.live || addressPendingRef.current) return;
     if (isMobile) setEditorPreviewOpen(true);
     else useBrowserStore.getState().openInternal("editor");
   }, [active, search.live, search.new, isMobile]);
