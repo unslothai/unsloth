@@ -44,7 +44,6 @@ if kind == "grpo":
         rollouts.append(getattr(out, "sequences", out)[:, ids.shape[1]:].tolist())
         return out
     model.__dict__["generate"] = generate
-trainer.train()
 """
 
 
@@ -76,13 +75,14 @@ def _compare(
     args = None,
     **kw,
 ):
-    monkeypatch.setattr(
-        pp_gloo_train,
-        "RUN",
-        pp_gloo_train.RUN.replace("trainer.train()\n", _ROLLOUTS, 1).replace(
-            "times = times,", "times = times, rollouts = rollouts,", 1
-        ),
-    )
+    run = pp_gloo_train.RUN
+    for anchor, code in (
+        ("trainer.train(", _ROLLOUTS),
+        ("times = times,", "rollouts = rollouts, "),
+    ):
+        assert run.count(anchor) == 1, anchor
+        run = run.replace(anchor, code + anchor)
+    monkeypatch.setattr(pp_gloo_train, "RUN", run)
     path = _model(family, tmp_path)
     kw = dict(trainer = trainer, save = True, rows = 24, **kw)
     args = args or {}
