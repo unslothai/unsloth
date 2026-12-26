@@ -577,12 +577,18 @@ def _windows_kernel32():
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
     kernel32.CreateFileW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
     ]
     kernel32.CreateFileW.restype = wintypes.HANDLE
     kernel32.GetFileInformationByHandle.argtypes = [
-        wintypes.HANDLE, ctypes.POINTER(_ByHandleFileInformation),
+        wintypes.HANDLE,
+        ctypes.POINTER(_ByHandleFileInformation),
     ]
     kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -611,7 +617,9 @@ def _windows_file_identity(path: str) -> Optional[str]:
         if not info.dwVolumeSerialNumber or not (info.nFileIndexHigh or info.nFileIndexLow):
             return None
         return "win\x00%d\x00%d\x00%d" % (
-            info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
         )
     finally:
         kernel32.CloseHandle(handle)
