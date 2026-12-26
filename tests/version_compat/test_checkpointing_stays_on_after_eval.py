@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Generating text during a training run (an evaluation, or samples from a callback) must not switch gradient
-checkpointing off for the training steps that follow: memory would jump in the middle of the run."""
 
 import importlib.util
 import sys
@@ -34,7 +32,6 @@ def _keep_the_trainer_class(monkeypatch):
 
 
 def _load(checkpointing = True):
-    """A tiny Llama with the training and inference modes that FastLanguageModel gives a loaded model."""
     import functools
 
     import peft
@@ -52,7 +49,6 @@ def _load(checkpointing = True):
 
 
 def _watch(trainer):
-    """(step, checkpointing layers, left in generation mode) of every training step, read where the loss is computed."""
     layer = next(m for n, m in trainer.model.named_modules() if n.endswith("layers.0"))
     import torch
 

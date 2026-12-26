@@ -1512,8 +1512,8 @@ def _wrap_grpo_generate_and_score(trainer_cls):
         finally:
             _end_rollout_parking(parking)
             if was_training is False:
-                # Keeps the evaluation out of the training buffer. Not for_inference(): it also switches gradient
-                # checkpointing off, and a step that reuses a rollout would train without it.
+                # Not for_inference(): it also switches gradient checkpointing off, and a step that
+                # reuses a rollout would train without it.
                 self.model.eval()
 
     wrapped._unsloth_restore_training_wrapped = True

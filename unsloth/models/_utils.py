@@ -7836,8 +7836,7 @@ def _with_pad_target_masking(trainer, args, kwargs):
 
 
 def _leave_generation_mode(trainer):
-    """for_inference() in a callback (samples during training) switches gradient checkpointing off, and the Trainer's
-    own model.train() does not switch it on again: memory would jump for the rest of the run."""
+    """Undo a callback's for_inference(): Trainer's model.train() does not turn gradient checkpointing back on."""
     model = getattr(trainer, "model", None)
     if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
         # The mode train() started with; None (a plain Trainer) keeps the one chosen at load.
