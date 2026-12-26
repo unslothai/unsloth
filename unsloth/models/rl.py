@@ -5306,10 +5306,7 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
 
 
 def _patch_base_reference_resume(cls):
-    """A run that starts with a fresh LoRA scores against the base, so its checkpoints hold no "ref" adapter. If such
-    a checkpoint is loaded as the model and then resumed, TRL copies its trained weights into "ref" and the reference
-    moves. A marker file in the checkpoint says that the base is the reference."""
-    # Native FSDP2 replaces Trainer._load_from_checkpoint after this runs.
+    """Resuming a fresh-LoRA checkpoint loaded as the model must keep the base as reference, not its trained copy."""
     save = method_to_wrap(cls, "_save")
     load = method_to_wrap(cls, "_load_from_checkpoint")
     if save is None or load is None or getattr(load, "_unsloth_base_resume", False):
@@ -5327,7 +5324,6 @@ def _patch_base_reference_resume(cls):
     ):
         result = save(self, output_dir, *args, **kwargs)
         folder = str(output_dir or self.args.output_dir)
-        # Only checkpoints can be resumed: exports and Hub uploads stay free of the marker.
         if os.path.basename(os.path.normpath(folder)).startswith("checkpoint-"):
             path = os.path.join(folder, marker)
             if getattr(self, "_unsloth_base_reference", False):
@@ -5345,7 +5341,7 @@ def _patch_base_reference_resume(cls):
         **kwargs,
     ):
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
-        # An adapter cannot be removed from a sharded model: FSDP passes its own, native FSDP2 shards self.model.
+        # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
         if (
             model is None
             and not is_native_fsdp2(self.model)
@@ -5369,16 +5365,13 @@ def _patch_base_reference_resume(cls):
 
 
 def _rescore_base_reference(trainer):
-    """precompute_ref_log_probs scored the datasets with the trained copy when the trainer was built: score again."""
     args = trainer.args
     if not getattr(args, "precompute_ref_log_probs", False):
         return
-    # Older TRL hashes the model at every call, so its cache needs no new key.
     if getattr(trainer, "_precompute_model_hash", None) is not None:
         trainer._precompute_model_hash += "-unsloth-base"
 
     def rescore(dataset, name, batch_size):
-        # ref_*_logps, or reference_*logps in KTO before TRL 1.7.
         columns = [c for c in dataset.column_names if re.fullmatch(r"ref(erence)?_(\w+_)?logps", c)]
         if not columns:
             return dataset

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DPO / KTO from a fresh LoRA score against the base model. Loading a checkpoint of such a run as the model and
-then resuming must keep that reference, not freeze a copy of the half trained adapter."""
 
 import importlib.util
 import sys
@@ -136,16 +134,13 @@ def test_resume_from_a_loaded_checkpoint_keeps_the_base_reference(
         resume = checkpoint,
         precompute = precompute,
     )
-    # A moved reference shows in the rewards at once; tiny KTO steps can still round to the same weights.
     assert len(first.logged) == len(trainer.logged) == 4
-    # TRL before 1.15 computes scores made during training from hidden states, those made at the start from logits:
-    # one float32 rounding step apart. A moved reference is over 1000 times larger.
+    # Pre-1.15 TRL: precomputed and in-training scores differ by float32 rounding; a moved reference is over 1000x.
     exact = not precompute or hasattr(first, "_precompute_model_hash")
     for a, b in zip(first.logged, trainer.logged):
         assert a == b if exact else a == pytest.approx(b, abs = 2e-6)
     assert _largest_change(whole, resumed) <= (0.0 if exact else 1e-5)
     assert "ref" not in trainer.model.peft_config
-    # The next checkpoint can be resumed the same way; a saved model for sharing has no marker.
     assert (Path(checkpoint) / MARKER).is_file()
     assert (tmp_path / "again" / "checkpoint-4" / MARKER).is_file()
     assert not (tmp_path / "run" / "final" / MARKER).exists()
@@ -168,7 +163,6 @@ def test_a_new_run_from_a_trained_adapter_still_gets_its_own_reference(tmp_path)
 
 
 def _stand_in():
-    """A trainer that resumes a marked checkpoint with a trained "ref" copy in its model."""
     from types import SimpleNamespace
 
     from unsloth.models import rl
@@ -197,7 +191,6 @@ def _stand_in():
 
 
 def test_trainer_hooks_installed_later_still_run(tmp_path, monkeypatch):
-    # Native FSDP2 replaces Trainer._load_from_checkpoint only when it shards a model, long after the trainers exist.
     base, trainer = _stand_in()
     monkeypatch.setattr(base, "_save", lambda self, output_dir = None: self.calls.append("late save"))
     monkeypatch.setattr(
