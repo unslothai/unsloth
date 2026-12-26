@@ -289,6 +289,7 @@ def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path):
         device_map = {"": "cpu"},
         dtype = torch.bfloat16,
         local_files_only = True,
+        use_gradient_checkpointing = False,
         attn_implementation = "eager",
     )
     model, tokenizer = FastModel.from_pretrained(model_name = base, **options)
@@ -297,6 +298,7 @@ def test_fastmodel_reload_keeps_grpo_lora_methods(tmp_path):
         r = 8,
         target_modules = ["q_proj", "v_proj"],
         finetune_vision_layers = False,
+        use_gradient_checkpointing = False,
     )
     model.save_pretrained(adapter)
     tokenizer.save_pretrained(adapter)
