@@ -140,18 +140,20 @@ export function keepDraftMemoryOff(key: string, off: boolean): void {
 function storeMemoryOff(key: string): void {
   const off = memoryOff.get(key);
   const stored = MEMORY_OFF_PREFIX + slotId(key);
-  if (off === undefined || off === (readComposerDraft(stored) !== null)) return;
+  if (off === undefined) return;
   const textIsOurs = () => (readComposerDraft(key) ?? "") === latestDraft(key);
   const pasteKey = LEGACY_PASTE_DRAFT_PREFIX + slotId(key);
   const pastesAreOurs = () => JSON.stringify(readPasteDraft(pasteKey)) === JSON.stringify(latestPasteDraft(pasteKey));
   try {
-    if (off) storageFor(stored).setItem(stored, "1");
+    // A new value each time, so a tab that is about to clear it sees that off was chosen again.
+    if (off) storageFor(stored).setItem(stored, String(Math.random()));
   } catch {
     // This tab still has it.
   }
-  if (off) return;
+  const seen = readComposerDraft(stored);
+  if (off || seen === null) return;
   void savedFilesAreOurs(key).then((filesAreOurs) => {
-    if (filesAreOurs && memoryOff.get(key) === false && textIsOurs() && pastesAreOurs()) storageFor(stored).removeItem(stored);
+    if (filesAreOurs && readComposerDraft(stored) === seen && memoryOff.get(key) === false && textIsOurs() && pastesAreOurs()) storageFor(stored).removeItem(stored);
   });
 }
 

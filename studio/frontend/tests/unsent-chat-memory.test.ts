@@ -44,7 +44,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
         react,
         "../stores/chat-runtime-store": { useChatRuntimeStore: Object.assign((select: (state: object) => unknown) => select(chat.getState()), chat) },
         "../utils/composer-draft": drafts,
-        "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles), draftFilesRead: () => !reading },
+        "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles) },
       })
     : {};
   const box = { incognito: false, threadListItemRemoteId: undefined as string | undefined, draftThreadId: "", composerText: "", composerAttachmentSignature: "" };
@@ -700,4 +700,60 @@ test("dictated words that arrive after the chat was left keep its choice", async
   await tab.fillSlot("__new__", "Something private");
   await tab.show();
   assert.deepEqual([tab.text(), tab.isOff()], ["Something private", true]);
+});
+
+test("a file left with Memory off has it off before it is read, and a choice made meanwhile stays", async () => {
+  for (const chosen of [null, false, true]) {
+    installLocalStorageFake();
+    const first = await openTab();
+    await first.switchMemory(true);
+    await first.write({ file: "lease.pdf" });
+    const read = holdFiles();
+    const tab = await openTab();
+    assert.equal(tab.isOff(), true, "before the files are read");
+    if (chosen !== null) await tab.switchMemory(false);
+    if (chosen) await tab.switchMemory(true);
+    await read();
+    await tab.settle();
+    const off = chosen ?? true;
+    assert.equal(tab.isOff(), off);
+    await tab.show({ thread: "another chat" });
+    await tab.show();
+    assert.equal(tab.isOff(), off);
+    assert.equal((await openTab()).isOff(), off);
+  }
+});
+
+test("with no file left, Memory goes back on after the read unless it was switched off meanwhile", async () => {
+  for (const chosen of [false, true]) {
+    const tab = await openTab();
+    await tab.switchMemory(true);
+    await tab.write({ text: "Something private" });
+    await tab.write({});
+    await tab.show({ thread: "the sent chat" });
+    const read = holdFiles();
+    await tab.show();
+    if (chosen) for (const off of [false, true]) await tab.switchMemory(off);
+    await read();
+    await tab.settle();
+    assert.equal(tab.isOff(), chosen);
+    await tab.switchMemory(false);
+  }
+});
+
+test("Memory switched off in one tab stays, while another one is clearing its own choice", async () => {
+  const drafts = [];
+  for (const tab of ["a", "b"]) drafts.push((await import(`${CHAT}utils/composer-draft.ts?clearing=${tab}`)) as Drafts);
+  const [a, b] = drafts;
+  const key = "chat-draft:__new__";
+  a.writeComposerDraft(key, "Something private");
+  assert.deepEqual([b.latestDraft(key), b.draftMemoryIsOff(key)], ["Something private", false]);
+  a.keepDraftMemoryOff(key, true);
+  a.keepDraftMemoryOff(key, false);
+  b.keepDraftMemoryOff(key, true);
+  await new Promise((done) => later(done, 5));
+  assert.notEqual(localStorage.getItem("chat-draft-memory-off:__new__"), null);
+  a.keepDraftMemoryOff(key, false);
+  await new Promise((done) => later(done, 5));
+  assert.equal(localStorage.getItem("chat-draft-memory-off:__new__"), null);
 });
