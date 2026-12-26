@@ -410,6 +410,9 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
         ("The area is 36 cm^2.", "36", "2"),
         ("36cm^2", "36", "2"),
         ("36 m**3", "36", "3"),
+        ("36 $m^2$", "36", "2"),
+        (r"36 \(m^2\)", "36", "2"),
+        (r"36 \[m^{2}\]", "36", "2"),
         ("9.8 m/s^2", "9.8", "2"),
         ("7.9 g/cm^3", "7.9", "3"),
         ("5 kg·m^2", "5", "2"),
@@ -433,6 +436,7 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
     assert _score(spec, [r"9\pi", r"16\pi \text{ cm}^2"], [area, area]) == [1, 0]
     assert _score(spec, ["9", "28.27433388"], [area, area]) == [0, 1]
     assert _score(spec, ["9", "28.27433388"], [r"$9\pi$ cm$^2$"] * 2) == [0, 1]
+    assert _score(spec, ["9", "28.27433388"], [r"9\pi $\mathrm{cm}^{2}$"] * 2) == [0, 1]
     assert _score(spec, [r"1\pi \text{ cm}^2", "3.14159265"], [r"\pi \text{ cm}^2"] * 2) == [1, 1]
     assert _score(spec, [r"\sqrt{9} cm^2"], ["3"]) == [1]
     for root in (r"\sqrt{9\mathrm{cm}^2}", "sqrt(9 cm^2)"):
@@ -478,6 +482,8 @@ def test_numeric_match_distinguishes_secant_from_seconds(mode):
     [
         ("x^2", 2),
         ("3x^2", 2),
+        ("3 $x^2$", 2),
+        ("3 + $m^2$", 2),
         ("3m^2", 2),
         ("3*m^2", 2),
         ("3 / m^2", 2),
