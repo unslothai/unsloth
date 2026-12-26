@@ -741,17 +741,22 @@ def dpo_trainer_vision_process_row(
         chosen_input_ids = chosen_input_ids + [tokenizer.eos_token_id]
         rejected_input_ids = rejected_input_ids + [tokenizer.eos_token_id]
 
+    picture = getattr(processor, "image_token_id", None) if images else None
+    if images and picture is None and getattr(processor, "image_token", None):
+        picture = tokenizer.convert_tokens_to_ids(processor.image_token)
+    if picture is not None and picture not in list(prompt_input_ids):
+        if str(getattr(processor, "image_token", None)) not in str(text):
+            raise ValueError(
+                "Unsloth: a row has pictures in `images`, but its prompt does not say where they belong, so the model "
+                'would not see them. Put {"type": "image"} into the content of the user message, once per picture.'
+            )
     if max_prompt_length is not None:
-        if images:
-            picture = getattr(processor, "image_token_id", None)
-            if picture is None and getattr(processor, "image_token", None):
-                picture = tokenizer.convert_tokens_to_ids(processor.image_token)
-            if picture is not None and picture in list(prompt_input_ids[:-max_prompt_length]):
-                raise ValueError(
-                    f"Unsloth: `max_prompt_length = {max_prompt_length}` cuts into the picture of a row whose prompt "
-                    f"has {len(prompt_input_ids)} tokens. Set `max_prompt_length = None` in DPOConfig, and "
-                    "`max_length` to at least the longest prompt plus its answer."
-                )
+        if picture is not None and picture in list(prompt_input_ids[:-max_prompt_length]):
+            raise ValueError(
+                f"Unsloth: `max_prompt_length = {max_prompt_length}` cuts into the picture of a row whose prompt "
+                f"has {len(prompt_input_ids)} tokens. Set `max_prompt_length = None` in DPOConfig, and "
+                "`max_length` to at least the longest prompt plus its answer."
+            )
         prompt_input_ids = prompt_input_ids[-max_prompt_length:]
     if max_completion_length is not None:
         chosen_input_ids = chosen_input_ids[:max_completion_length]

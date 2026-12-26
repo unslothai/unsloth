@@ -80,6 +80,28 @@ def test_a_prompt_limit_inside_the_picture_is_an_error():
     ] == [1, 1, 1, 1]
 
 
+def test_pictures_the_prompt_does_not_place_are_an_error():
+    class Tokenizer:
+        bos_token_id = eos_token_id = None
+
+        def __call__(self, text, **kwargs):
+            return {"input_ids": [1, 2]}
+
+    class Processor:
+        tokenizer, image_token, image_token_id = Tokenizer(), "<image>", 7
+
+        def __call__(self, text, **kwargs):
+            return {"input_ids": [[7, 1] if "<image>" in text else [1, 1]], "pixel_values": [[0.0]]}
+
+    row = {"prompt": "what is this", "chosen": "a", "rejected": "b", "images": ["picture"]}
+    with pytest.raises(ValueError, match = "does not say where they belong"):
+        rl.dpo_trainer_vision_process_row(row, Processor())
+    for kept in ({"prompt": "<image> what is this"}, {"images": []}, {"images": None}):
+        assert rl.dpo_trainer_vision_process_row({**row, **kept}, Processor())[
+            "chosen_input_ids"
+        ] == [1, 2]
+
+
 @pytest.mark.parametrize("cells", [[[1]], [None, [], [None], [1]], [[]] * 250 + [[1, 1]]])
 def test_pictures_nobody_reads_are_an_error(cells):
     with pytest.raises(ValueError, match = "ORPOTrainer reads text only.*`images` column"):
