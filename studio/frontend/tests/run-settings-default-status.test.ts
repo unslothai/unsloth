@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as gpuTensorSplit from "../src/hooks/gpu-tensor-split.ts";
+import * as gpuSelection from "../src/hooks/gpu-selection.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -33,6 +34,7 @@ const { perModelConfigsEqual } = loadWithStubs<{
     },
     "@/features/chat/presets/preset-policy": {},
     "@/hooks/gpu-tensor-split": gpuTensorSplit,
+    "@/hooks/gpu-selection": gpuSelection,
     "./config-signature": { gpuFieldsSignature: () => "" },
     "./per-model-config": {
       normalizeMaxSeqLength: (value: number | null | undefined) =>

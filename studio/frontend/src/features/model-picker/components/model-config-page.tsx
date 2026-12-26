@@ -22,7 +22,7 @@ import {
   type StagedDims,
 } from "../model-config/staged-dims-cache";
 import { type RunSettingsNaming, RunSettingsPicker } from "./saved-run-settings-row";
-import { LlamaRuntimeChoice } from "./llama-runtime-choice";
+import { LlamaRuntimeChoice, NamedRuntimeGpuChoice } from "./llama-runtime-choice";
 import {
   adoptRememberedRunSettings,
   deleteSavedRunSettings,
@@ -840,8 +840,10 @@ function GpuMemorySettings({
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
   // Hidden only for Studio's llama.cpp; the load drops a saved pick of it once the runtime is known.
+  const namedRuntime = !isDiffusion && !ggufOnManagedEngine(true, config.engine) &&
+    config.llamaRuntimeId && config.llamaRuntimeId !== "default" ? config.llamaRuntimeId : null;
   const gpuContext = pinnableGpuContext(
-    gpuDevices,
+    namedRuntime ? [] : gpuDevices,
     isDiffusion,
     !ggufOnManagedEngine(true, config.engine),
   );
@@ -1073,6 +1075,11 @@ function GpuMemorySettings({
           )}
         </>
       )}
+      {namedRuntime ? (
+        <NamedRuntimeGpuChoice key={namedRuntime} runtimeId={namedRuntime}
+          ids={config.selectedGpuIds} kind={config.selectedGpuIndexKind}
+          onChange={(ids) => update({selectedGpuIds: ids, selectedGpuIndexKind: ids ? "vulkan" : null, tensorSplit: null})} />
+      ) : null}
       {showGpuPicker && (
         <div className="space-y-2">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -3939,7 +3946,9 @@ export function ModelConfigPage({
       config.selectedGpuIds != null ||
       config.nBatch != null ||
       config.nUbatch != null);
-  const gpuSelectionContext = pinnableGpuContext(gpuDevices, resolvedIsDiffusion);
+  const namedRuntimeSelected = Boolean(target.isGguf && !resolvedIsDiffusion && !audioRuntimeGguf &&
+    (config.engine ?? "auto") === "auto" && config.llamaRuntimeId && config.llamaRuntimeId !== "default");
+  const gpuSelectionContext = pinnableGpuContext(namedRuntimeSelected ? [] : gpuDevices, resolvedIsDiffusion);
   const gpuIndexKind = gpuSelectionContext.indexKind ?? null;
   const handleSharedConfigEdit = () => {
     cancelRunConfigImportForEdit(draftKey);
@@ -4063,7 +4072,7 @@ export function ModelConfigPage({
   // Read the classification as a tri-state: an unclassified GGUF may be DiffusionGemma.
   const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
   const memoryEstimateRequest =
-    shouldRequestMemoryEstimate({
+    !namedRuntimeSelected && shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
       isAppleUnifiedMemory,
       classifiedIsDiffusion:
@@ -4126,7 +4135,7 @@ export function ModelConfigPage({
   });
   // The header probe gates the request; hold the row's place while it runs.
   const estimateAwaitingProbe =
-    memoryEstimateRequest == null &&
+    !namedRuntimeSelected && memoryEstimateRequest == null &&
     contextFetchKey != null &&
     stagedDims == null &&
     !isDiffusion &&
@@ -5023,6 +5032,7 @@ export function ModelConfigPage({
             {t("modelConfigPage.audioRuntimeNote")}
           </p>
         ) : null}
+        {namedRuntimeSelected ? <p className="text-ui-11 text-muted-foreground">{t("settings.resources.llamaBackend.runtimes.runtimeMemoryEstimateUnavailable")}</p> : null}
         {!onManagedEngine && (memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
           <MemoryEstimateRow
             estimate={memoryEstimate.estimate}

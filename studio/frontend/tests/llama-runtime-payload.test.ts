@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   parseRuntimeOptions,
   parseRuntimeDeviceInventory,
+  selectedRuntimePinForInventory,
   runtimeChoicesForSelection,
   catalogRowCanInstall,
   runtimeJobCanApprove,
@@ -136,4 +137,16 @@ test("selected inventory accepts only exact revision and bounded selected ordina
   ]) assert.throws(() => parseRuntimeDeviceInventory({...valid, ...change}, alternate, revision));
   assert.deepEqual(parseRuntimeDeviceInventory({...valid, availability: "mapping_unverified", index_kind: null, ordinals: []}, alternate, revision),
     {id: alternate, revision, indexKind: null, ordinals: [], availability: "mapping_unverified"});
+});
+
+test("a saved pin is only displayed as verified in its own enumerated namespace", () => {
+  const inv = { id: alternate, revision: "a".repeat(64), indexKind: "vulkan", ordinals: [0, 2], availability: "verified" } as const;
+  const inventory = {...inv, ordinals: [...inv.ordinals]};
+  assert.deepEqual(selectedRuntimePinForInventory(inventory, [2, 0], "vulkan"), [2, 0]);
+  for (const kind of ["physical", "cuda_device", null, undefined]) {
+    assert.equal(selectedRuntimePinForInventory(inventory, [0], kind), null);
+  }
+  assert.equal(selectedRuntimePinForInventory(inventory, [3], "vulkan"), null);
+  assert.equal(selectedRuntimePinForInventory(inventory, [0, 0], "vulkan"), null);
+  assert.equal(selectedRuntimePinForInventory(null, [0], "vulkan"), null);
 });

@@ -365,3 +365,15 @@ export function parseRuntimeDeviceInventory(
   }
   throw new Error("Invalid selected runtime device inventory");
 }
+
+/** A saved pin remains untouched until the user explicitly chooses another one. */
+export function selectedRuntimePinForInventory(
+  inventory: RuntimeDeviceInventory | null,
+  ids: number[] | null | undefined,
+  kind: string | null | undefined,
+): number[] | null {
+  if (!inventory || inventory.availability !== "verified" || kind !== inventory.indexKind ||
+      !ids?.length || new Set(ids).size !== ids.length ||
+      ids.some((ordinal) => !inventory.ordinals.includes(ordinal))) return null;
+  return ids;
+}
