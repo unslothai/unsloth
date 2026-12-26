@@ -131,6 +131,11 @@ def run_without_native_path_secret(
         allow_child_processes()
     except Exception:
         pass
+    try:
+        from utils.windows_power import full_speed_without_window
+        full_speed_without_window()
+    except Exception:
+        pass
 
     global _CACHED_LEASE_SECRET, _SCRUB_SAVED_SECRET
     os.environ.pop(LEASE_SECRET_ENV, None)

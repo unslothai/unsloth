@@ -117,6 +117,11 @@ if sys.platform == "win32":
     from utils.mcp_without_pywin32 import let_mcp_run_without_pywin32
 
     let_mcp_run_without_pywin32()
+
+    # Pictures, search and tokenizing run in this process, and Studio often has no visible window.
+    from utils.windows_power import full_speed_without_window
+
+    full_speed_without_window()
 else:
     from utils.subprocess_compat import run_without_science_packages
     run_without_science_packages()
