@@ -114,7 +114,7 @@ def start_checks(
         )
         attention.start()
         # The other checks leave about 0.75 GB of the card in use, even when no model is loaded.
-        if not _shares_the_pc_memory(index):
+        if not _shares_the_pc_memory(index) or page_read_ahead.last_needed_no_checks():
             return None
         if stop():
             return None

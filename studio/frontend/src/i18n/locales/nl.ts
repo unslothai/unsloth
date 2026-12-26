@@ -4127,6 +4127,7 @@ export const nl = {
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
             mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
+            unslothFp8: "Naar FP8 omgezette modellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",

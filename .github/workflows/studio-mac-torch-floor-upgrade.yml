@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# An existing Apple Silicon home on torch 2.10, re-run with the merge base's install.sh (it must end on the
-# torch its own log names) and with this checkout's: a plain re-run and studio update keep its torch, only
-# UNSLOTH_TORCH_UPGRADE=1 moves it; a 2.14 home is kept too.
+# With this checkout's install.sh, only UNSLOTH_TORCH_UPGRADE=1 moves an existing torch 2.10 or 2.14 home.
 
 name: Studio macOS existing-home torch
 
-# Opt-in: never runs on unslothai/unsloth pull requests (the job is skipped there); runs on
-# staging repos, which take inherited workflows on pull_request, and by dispatch anywhere.
+# Opt-in: the job is skipped on unslothai/unsloth pull requests and runs on staging repos or by dispatch.
 on:
   workflow_dispatch:
     inputs:
@@ -82,8 +79,7 @@ jobs:
           bash "$HELPER" seed 2.10.0 0.25.0 2.10.0 | tee "$LOGS/0_seed.log"
           grep -q "^PROBE [0-9.]* 2\.10\.0 " "$LOGS/0_seed.log"
 
-      # The merge base keeps 2.10 if it predates the 2.13 route and moves it once that route has landed
-      # (#20038), so this arm checks the base against its own log, not against a fixed answer.
+      # The merge base may keep or move torch 2.10, so check it against its own log, not a fixed answer.
       - name: "A (merge base): a re-run ends on the torch it names"
         working-directory: ${{ runner.temp }}/base
         run: |
@@ -112,8 +108,7 @@ jobs:
           UNSLOTH_TORCH_UPGRADE=1 bash install.sh --local 2>&1 | tee "$LOGS/C_forced.log"
           bash "$HELPER" probe | tee "$LOGS/C_probe.log"
           if grep -q "existing install has torch 2.10.0 -- keeping it" "$LOGS/C_forced.log"; then exit 1; fi
-          # Hosted macos-15 runners expose a paravirtual Metal device without MPS: the versions are checked always,
-          # MPS (and the helper's SDPA check) only where it is available.
+          # Hosted macos-15 runners lack MPS: versions are always checked, MPS only where it is available.
           grep -Eq "^PROBE [0-9.]+ 2\.14\.[1-9][0-9]* 0\.29\.[0-9]+ [0-9.]+ mps (True|False)" "$LOGS/C_probe.log"
 
       - name: "D (head): a 2.14.1 home is kept"

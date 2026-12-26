@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# The Repo tests (CPU) shards for unsloth itself. Root tests that read studio/ or scan the whole repository belong
-# in studio-cross-tests-ci.yml (tests/test_core_repo_tests_scope.py). The nightly run catches unsloth_zoo drift no path can see.
+# Root tests that read studio/ or scan the whole repo belong in studio-cross-tests-ci.yml.
 
-# A pull request runs only the test files it can affect: the nightly records what every test file runs, and
-# .github/scripts/distributed_ci_plan.py compares the change with that. Each of those files gets a process of its own
-# (tests/_shared/file_processes.py), so its result does not depend on which others the change selects.
+# A PR runs only the test files it can affect, using the nightly's record of what each runs.
 
 name: Core repo tests CI
 
@@ -27,7 +24,6 @@ on:
       - '.gitattributes'
       - '.gitignore'
       - '.pre-commit-config.yaml'
-      # The install's requirements, and the few files of the installers and of studio/ that tests here read.
       - 'studio/backend/requirements/**'
       - 'install.sh'
       - 'install.ps1'
@@ -38,6 +34,7 @@ on:
       - 'studio/launchd/**'
       - 'studio/systemd/**'
       - 'studio/backend/vendor/laya/**'
+      - 'studio/backend/utils/bnb_stand_in.py'
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
       - 'studio/backend/utils/subprocess_compat.py'
@@ -60,7 +57,6 @@ on:
       - '.gitattributes'
       - '.gitignore'
       - '.pre-commit-config.yaml'
-      # The install's requirements, and the few files of the installers and of studio/ that tests here read.
       - 'studio/backend/requirements/**'
       - 'install.sh'
       - 'install.ps1'
@@ -71,6 +67,7 @@ on:
       - 'studio/launchd/**'
       - 'studio/systemd/**'
       - 'studio/backend/vendor/laya/**'
+      - 'studio/backend/utils/bnb_stand_in.py'
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
       - 'studio/backend/utils/subprocess_compat.py'
@@ -102,7 +99,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # The merge commit and its parent on the base branch.
+          # The merge commit and its base parent.
           fetch-depth: 2
           persist-credentials: false
 
@@ -118,7 +115,6 @@ jobs:
         run: python3 .github/scripts/distributed_ci_plan.py plan "$GITHUB_EVENT_NAME" core-ran.json.gz core >> "$GITHUB_OUTPUT"
 
   core-repo-tests:
-    # tests/conftest.py mocks torch.cuda.is_available for the import chain.
     name: Repo tests (CPU, ${{ matrix.shard }})
     needs: core-plan
     # Also when the plan was skipped (not a pull request) or failed.
@@ -128,13 +124,11 @@ jobs:
     env: &shard_env
       PYTEST_ADDOPTS: ${{ startsWith(matrix.shard, 'record-') && '-p ran_record' || '' }}
     strategy:
-      # `rest` is "tests/ minus the other roots" so new files land in exactly one shard
-      # (tests/test_ci_repo_cpu_shards.py). fail-fast off to show every red shard.
+      # `rest` is tests/ minus the other roots, so new files land in exactly one shard.
       fail-fast: false
       matrix:
         include:
-          # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py. The ignored folders hold scripts that
-          # train real models, the two files need a GPU (tests/test_ci_repo_cpu_shards.py names them).
+          # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
           - shard: saving
             selection: >-
               tests/test_ggu*[!o].py
@@ -310,9 +304,8 @@ jobs:
               --deselect tests/test_managed_tools_master_root.py
               --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
-          # Gloo files starting with d, i, m, s or u run here, in rest-3 or (test_mu*) rest-4, not in distributed-cpu-ci.yml;
-          # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
-          # The slow multi-process gloo files go first, so the light files fill the other workers meanwhile.
+          # Gloo files starting with d, i, m, s or u run here, the rest in distributed-cpu-ci.yml (tests/test_ci_repo_cpu_shards.py).
+          # The slow multi-process gloo files go first, so light files fill the other workers meanwhile.
           - shard: rest-2
             selection: >-
               tests/test_[iu]*.py
@@ -339,8 +332,7 @@ jobs:
               --deselect tests/test_studio_root_resilience.py
               --deselect tests/test_studio_shutdown_thread_wait.py
               --deselect tests/test_unsloth_home_root_agreement.py
-          # File roots only: pytest merges a file root into an overlapping directory root, where --ignore-glob
-          # drops it. test_lor*[!o] and test_off*[!o] skip their *_gloo.py files, which distributed-cpu-ci.yml runs.
+          # File roots only: pytest merges a file root into an overlapping directory root and may ignore it.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
@@ -362,7 +354,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # node is optional; dependent suites self-skip without it. No pip cache: uv installs without reading it.
+      # No pip cache: uv installs without reading it.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
@@ -372,7 +364,7 @@ jobs:
 
       - name: Install deps (shared shape with backend pytest job)
         env:
-          # unsafe-best-match picks across both indexes the way pip's --extra-index-url does.
+          # unsafe-best-match picks across both indexes as pip's --extra-index-url does.
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
@@ -405,8 +397,7 @@ jobs:
           done
           uv pip install --system -e . --no-deps
 
-      # ruff-unsloth wheels read from .pre-commit-config.yaml so test_run_ruff_format_jobs.py
-      # does not skip. pip keeps the one whose marker matches this runner and checks its sha256.
+      # ruff-unsloth is read from .pre-commit-config.yaml so test_run_ruff_format_jobs.py does not skip.
       - name: Install the pinned ruff-unsloth (formatter fixed-point guard)
         run: |
           python -c 'import sys; sys.path.insert(0, "scripts"); import run_ruff_format as r; print("\n".join(r.pinned_requirements(r.CONFIG.read_text(encoding = "utf-8"))))' > "$RUNNER_TEMP/ruff-unsloth.txt"
@@ -414,8 +405,7 @@ jobs:
             echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
             exit 1
           fi
-          # The wheel is a GitHub release asset; a 504 there is not retried by pip, so retry here.
-          # Those 504s come in bursts lasting minutes, so back off for about five minutes in total.
+          # pip does not retry the release asset's 504s, which come in bursts lasting minutes.
           for attempt in 1 2 3 4 5 6; do
             if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
               break
@@ -434,7 +424,7 @@ jobs:
       - name: Repo tests (CPU, auto-discovered)
         if: ${{ !matrix.files }}
         env:
-          # As in Backend CI: some tests import modules from studio/.
+          # Some tests import modules from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
@@ -443,11 +433,11 @@ jobs:
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
-      # A few files have other neighbours than in the full shards, and some tests depend on theirs.
+      # Some tests depend on their neighbours, which differ here from the full shards.
       - name: Repo tests (CPU, each file in a process of its own)
         if: matrix.files
         env:
-          # As in Backend CI: some tests import modules from studio/.
+          # Some tests import modules from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
@@ -471,11 +461,9 @@ jobs:
           retention-days: 1
 
       - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
 
-  # The same steps for the test files a pull request can affect, packed into as few jobs as their time allows.
   affected-core-repo-tests:
     name: Repo tests (CPU, ${{ matrix.shard }})
     needs: core-plan
@@ -489,8 +477,7 @@ jobs:
         include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
     steps: *shard_steps
 
-  # Every test file in a process of its own, as a pull request runs it. Beside other files in one process, a function
-  # that runs once per process is seen for the first file only.
+  # One process per file: in a shared one, a once-per-process function is seen for the first file only.
   record-core-repo-tests:
     name: Repo tests (CPU, ${{ matrix.shard }})
     needs: core-plan

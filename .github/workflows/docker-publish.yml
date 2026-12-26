@@ -1,11 +1,10 @@
 # No GPU runner needed: cu128 wheels are fat binaries and UNSLOTH_COMPILE_DISABLE=1 blocks GPU JIT.
-# DOCKER_API_KEY is an org access token. HAS_GPU_RUNNER='true' gates the smoke test.
 
 name: Publish Blackwell Docker image
 
 on:
   push:
-    # Not on main merges (too costly); the daily cron publishes main. Tags publish immediately.
+    # Not on main merges (too costly); the daily cron publishes main.
     tags: ['v*']
   schedule:
     # Off the hour: on-the-hour cron runs queue behind the global peak and can be dropped.
@@ -97,7 +96,6 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "llama.cpp prebuilt tag: ${TAG}"
 
-      # Precedence: dispatch input, else pushed tag, else trigger sha, else main.
       - name: Resolve unsloth ref
         id: unsloth_ref
         env:
@@ -112,7 +110,6 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              # ls-remote exits 0 even with no match, so non-zero means the remote was unreachable.
               # Prefer the peeled ^{} line: an annotated tag's own sha is not a commit.
               if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$REF" "${REF}^{}")"; then
                   echo "::error::unslothai/unsloth unreachable; cannot freeze ref '${REF}' to a sha"
@@ -132,7 +129,7 @@ jobs:
         run: |
           REF="$INPUT_ZOO_REF"
           if [ -z "$REF" ] && [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
-              # Status 2 means no matching ref; any other non-zero is a transport failure, not a fallback.
+              # Status 2 means no matching ref; any other non-zero is a transport failure.
               _rc=0
               git ls-remote --exit-code --tags https://github.com/unslothai/unsloth-zoo \
                   "refs/tags/${{ github.ref_name }}" >/dev/null 2>&1 || _rc=$?
@@ -233,8 +230,7 @@ jobs:
           file: ./docker/Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          # No registry cache: the frozen refs move most nights, so the install layer is invalidated anyway
-          # and the cache cost ~20 GB per arch.
+          # No registry cache: the frozen refs move most nights, so the install layer is invalidated anyway.
           outputs:    type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           # Keep comments OUT of build-args: every non-empty line becomes a --build-arg.
           build-args: |
@@ -360,7 +356,6 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "base manifest: ${TAG} @ ${DIGEST}"
 
-  # Full image (:latest). The arm64 leg builds Studio's vite frontend natively.
   build-studio:
     needs: [prepare, merge]
     strategy:
@@ -404,7 +399,6 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # The action copies the repo's Apache-2.0, but both images ship Studio (AGPL-3.0) too.
           labels: |
             org.opencontainers.image.licenses=Apache-2.0 AND AGPL-3.0-only
 
@@ -416,17 +410,14 @@ jobs:
           file: ./docker/Dockerfile.studio
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          # No cache-from / cache-to, for the same reason as the core build above.
           outputs:    type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
-          # Same values the base build baked (build-args must be KEY=VALUE only).
           build-args: |
             BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.merge.outputs.digest }}
             UNSLOTH_STUDIO_REF=${{ needs.prepare.outputs.unsloth_ref }}
             UNSLOTH_STUDIO_ZOO_REF=${{ needs.prepare.outputs.zoo_ref }}
             LLAMA_PREBUILT_TAG=${{ needs.prepare.outputs.llama_tag }}
 
-      # An image-wide UNSLOTH_ALLOW_CPU would disable Unsloth's TRL patches on GPU hosts; check the
-      # pushed image. The image opts in via UNSLOTH_IMAGE_ALLOW_CPU=1, translated by entrypoint.sh.
+      # An image-wide UNSLOTH_ALLOW_CPU would disable TRL patches on GPUs; the image uses UNSLOTH_IMAGE_ALLOW_CPU=1.
       - name: Assert the Studio image env cannot disable training
         run: |
           REF='${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}'
@@ -481,7 +472,7 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # Disables implicit latest=auto, which would tag :latest on a v* push and bypass the gate below.
+          # latest=auto would tag :latest on a v* push and bypass the gate below.
           flavor: latest=false
           tags: |
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event.inputs.unsloth_ref == '' && (github.event.inputs.unsloth_zoo_ref == '' || github.event.inputs.unsloth_zoo_ref == 'main') && (github.event.inputs.notebooks_ref == '' || github.event.inputs.notebooks_ref == 'main') && github.event.inputs.llama_prebuilt_tag == '' }}
@@ -549,8 +540,6 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "studio manifest: ${TAG} @ ${DIGEST}"
 
-  # Syncs docker/DOCKERHUB.md to the Hub page (no push writes it) when :latest moved, read back,
-  # failing on a token that cannot edit. Namespace-scoped route: the legacy one 403s org tokens.
   hub-readme:
     needs: merge-studio
     if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event.inputs.unsloth_ref == '' && (github.event.inputs.unsloth_zoo_ref == '' || github.event.inputs.unsloth_zoo_ref == 'main') && (github.event.inputs.notebooks_ref == '' || github.event.inputs.notebooks_ref == 'main') && github.event.inputs.llama_prebuilt_tag == '' }}
@@ -562,7 +551,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Sync docker/DOCKERHUB.md to the Docker Hub page
-        # Via env, not ${{ secrets.* }} in the script, so the key never lands in the script file or argv.
+        # Via env, so the key never lands in the script file or argv.
         env:
           DOCKER_API_KEY: ${{ secrets.DOCKER_API_KEY }}
         run: |
@@ -570,7 +559,7 @@ jobs:
           test -s "$README"
           # Org tokens work only on namespace-scoped routes and need repository edit permission.
           HUB="https://hub.docker.com/v2/namespaces/${IMAGE_NAME%%/*}/repositories/${IMAGE_NAME#*/}"
-          # Body built from env and passed on stdin, so the key is never a command-line argument.
+          # Passed on stdin, so the key is never a command-line argument.
           TOKEN="$(python3 -c 'import json,os,sys; sys.stdout.write(json.dumps({"identifier": os.environ["REGISTRY_USERNAME"], "secret": os.environ["DOCKER_API_KEY"]}))' \
             | curl -sS -X POST https://hub.docker.com/v2/auth/token \
               -H 'Content-Type: application/json' --data-binary @- \
@@ -602,7 +591,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # Pulled by the digest the merge job verified, so no tag gates to keep in sync here.
       - name: Pull and smoke-test the base image
         run: |
           # By digest: the handle tag is gone once cleanup ran.
@@ -630,7 +618,7 @@ jobs:
           [ "$ok_jupyter" = 1 ] || { echo "Jupyter /login never responded"; exit 1; }
           echo "Studio + Jupyter healthy"
 
-  # Namespace-scoped route: the legacy one rejects org tokens. Overridden dispatches keep their handles.
+  # Dispatches with overridden inputs keep their handle tags.
   cleanup:
     needs: [merge, merge-studio, hub-readme, smoke-test]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event.inputs.unsloth_ref == '' && (github.event.inputs.unsloth_zoo_ref == '' || github.event.inputs.unsloth_zoo_ref == 'main') && (github.event.inputs.notebooks_ref == '' || github.event.inputs.notebooks_ref == 'main') && github.event.inputs.llama_prebuilt_tag == '')) }}
@@ -645,7 +633,7 @@ jobs:
           DOCKER_API_KEY: ${{ secrets.DOCKER_API_KEY }}
         run: |
           HUB="https://hub.docker.com/v2/namespaces/${IMAGE_NAME%%/*}/repositories/${IMAGE_NAME#*/}"
-          # Body built from env and passed on stdin, so the key is never a command-line argument.
+          # Passed on stdin, so the key is never a command-line argument.
           TOKEN="$(python3 -c 'import json,os,sys; sys.stdout.write(json.dumps({"identifier": os.environ["REGISTRY_USERNAME"], "secret": os.environ["DOCKER_API_KEY"]}))' \
             | curl -sS -X POST https://hub.docker.com/v2/auth/token \
               -H 'Content-Type: application/json' --data-binary @- \

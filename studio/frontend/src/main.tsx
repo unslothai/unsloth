@@ -36,6 +36,7 @@ import { startStartupCredentialBootstrap } from "./features/credentials/bootstra
 import { loadChatPage, prefetchChatPage } from "./features/chat/load-chat-page";
 import { loadGpuRendering } from "./features/settings/api/gpu-rendering";
 import {
+  INTERFACE_SCALE_FIRST_PAINT_TIMEOUT_MS,
   applyInterfaceScaleBeforeFirstPaint,
   useInterfaceScaleStore,
 } from "./features/settings/stores/interface-scale-store";
@@ -111,8 +112,9 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
 }
 
 // Explicit yes only: older shells don't answer and keep shadows.
+let renderingKnown: Promise<void> | undefined;
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
-  loadGpuRendering().then(
+  renderingKnown = loadGpuRendering().then(
     (status) => {
       if (status.cpuPainting) {
         document.documentElement.classList.add("webkit-cpu-paint");
@@ -186,6 +188,16 @@ function renderApp(): void {
   }
 }
 
+// A PDF reopened at launch picks its worker by the class above; a hung shell must not hold the app.
+const renderingWait =
+  renderingKnown &&
+  Promise.race([
+    renderingKnown,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, INTERFACE_SCALE_FIRST_PAINT_TIMEOUT_MS);
+    }),
+  ]);
+
 const localeInitialization = initializeLocale();
 const interfaceScaleInitialization = applyInterfaceScaleBeforeFirstPaint(
   useInterfaceScaleStore.getState().scale,
@@ -195,6 +207,7 @@ if (typeof localeInitialization !== "string" || isTauri || chatPageAtStart) {
     localeInitialization,
     interfaceScaleInitialization,
     chatPageAtStart,
+    renderingWait,
   ]).then(renderApp);
 } else {
   renderApp();
