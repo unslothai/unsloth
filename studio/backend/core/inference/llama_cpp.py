@@ -15564,8 +15564,8 @@ def _vk_pin_env(
     iq3: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
-    inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
-    build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
+    other Vulkan control in ``env`` (not device visibility or the shader folder) leaves the whole group to
+    the user, and a build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
     measured MTP2 launch only, keeps to the five measured switches and has its own kill switch."""
     name = str(_vk_launch_card(cmd, devices).get("name") or "").upper()
     if (
@@ -15581,7 +15581,11 @@ def _vk_pin_env(
         # Server options inherited outside argv can change KV, placement or speculation.
         or any(k.startswith("LLAMA_ARG_") for k in env)
         or "GGML_BACKEND_PATH" in env
-        or any(k.startswith("GGML_VK_") and k != "GGML_VK_VISIBLE_DEVICES" for k in env)
+        or any(
+            k.startswith("GGML_VK_")
+            and k not in ("GGML_VK_VISIBLE_DEVICES", _VULKAN_KERNEL_CACHE_DIR_ENV)
+            for k in env
+        )
     ):
         return None
     kinds = _accumulated_spec_types(cmd, env)
@@ -76419,6 +76423,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
+_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _env_marker(_VULKAN_KERNEL_CACHE_DIR_ENV))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(
