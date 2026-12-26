@@ -105,8 +105,10 @@ def _init(
 
 @pytest.fixture
 def kernels(monkeypatch):
-    """A card whose kernels multiply up to 8 rows with the blocks: a CPU has none."""
-    monkeypatch.setattr(gph, "_rows_read_packed", lambda *args: 8)
+    """A card with room that multiplies up to 8 rows as fast with the blocks, and up to 32 at all: a CPU has no kernels."""
+    monkeypatch.setattr(gph, "_rows_read_packed", lambda *args: 32)
+    monkeypatch.setattr(gph, "_rows_as_fast_packed", lambda *args: 8)
+    monkeypatch.setattr(gph, "_card_is_short", lambda *args: False)
 
 
 def test_grpo_scores_the_packed_head_without_decoding_it(packed, kernels, monkeypatch):
@@ -184,6 +186,31 @@ def test_grpo_decodes_the_head_once_when_every_token_would_decode_it(
     assert isinstance(packed.lm_head, gph.UnslothGGUFOutputHead) == stays_packed
 
 
+@pytest.mark.parametrize("rows, stays_packed", [(16, True), (64, False)])
+def test_a_card_short_of_memory_takes_the_slower_product(
+    packed, kernels, rows, stays_packed, monkeypatch
+):
+    monkeypatch.setattr(gph, "_card_is_short", lambda *args: True)
+    _init(packed, args = SimpleNamespace(per_device_train_batch_size = rows))
+    assert isinstance(packed.lm_head, gph.UnslothGGUFOutputHead) == stays_packed
+
+
+@pytest.mark.parametrize("free, short", [(4 << 30, False), (1 << 20, True)])
+def test_a_card_is_short_when_the_16_bit_head_leaves_too_little_for_a_step(
+    packed, free, short, monkeypatch
+):
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(
+        _utils, "_offload_free_bytes", lambda model, devices: dict.fromkeys(devices, free)
+    )
+    for param in packed.parameters():
+        param.requires_grad_(False)
+    assert gph._card_is_short(packed, packed.lm_head, 1) == short
+    packed._unsloth_block_swap = SimpleNamespace(indices = [0])  # layers already left the card
+    assert gph._card_is_short(packed, packed.lm_head, 1)
+
+
 def test_without_kernels_for_the_blocks_grpo_decodes_the_head_once(packed):
     _init(packed)
     assert type(packed.lm_head) is nn.Linear
@@ -202,6 +229,6 @@ def test_a_rollout_step_reads_the_packed_head_in_one_product(packed, kernels, mo
     with torch.no_grad():
         got = packed.lm_head(x)
         assert products == [(packed.lm_head.out_features, packed.lm_head.in_features)]
-        packed.lm_head(x.expand(4, 3, -1))
+        packed.lm_head(x.expand(4, 9, -1))
     assert len(products) > 2  # more rows than the kernels take: by vocabulary chunk
     torch.testing.assert_close(got, want)

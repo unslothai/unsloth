@@ -46,8 +46,10 @@ def _vocab_step(in_features):
     return max(256, step // 256 * 256)
 
 
-# Up to here a token's product with the blocks was as fast as with the 16-bit head; from 32 rows Q6_K is slower.
-_ROWS_READ_PACKED = 16
+# ggml types whose blocks one token of up to 16 rows multiplies as fast as the 16-bit head, per compute capability:
+# Q4_K, Q6_K, Q8_0. RTX 30 loses 30% with Q6_K; what is not listed was not timed.
+_FAST_BLOCKS = {(8, 6): (12, 8), (12, 0): (12, 14, 8)}
+_FAST_ROWS = 16
 
 
 def _rows_read_packed(packed, ggml_type, shape, dtype):
@@ -56,13 +58,34 @@ def _rows_read_packed(packed, ggml_type, shape, dtype):
         return 0
     try:
         from unsloth_zoo.gguf_kernels import ops
-
         x = torch.empty((0,), dtype = dtype, device = packed.device)
-        if not ops._fused_ok(x, int(ggml_type)):
-            return 0
-        return min(ops._linear_fused_rows(x, int(ggml_type), shape), _ROWS_READ_PACKED)
+        if ops._fused_ok(x, int(ggml_type)):
+            return ops._linear_fused_rows(x, int(ggml_type), shape)
     except (ImportError, AttributeError, TypeError):
+        pass
+    return 0
+
+
+def _rows_as_fast_packed(packed, ggml_type):
+    if not packed.is_cuda or _ON_ROCM:
         return 0
+    fast = _FAST_BLOCKS.get(tuple(torch.cuda.get_device_capability(packed.device)), ())
+    return _FAST_ROWS if int(ggml_type) in fast else 0
+
+
+def _card_is_short(model, head, rows):
+    """The 16-bit head would push layers off the card: then the packed one is worth a slower product."""
+    from . import _utils
+
+    if any(
+        getattr(getattr(m, "_unsloth_block_swap", None), "indices", None)
+        for m in _utils._wrapper_chain(model)
+    ):
+        return True
+    packed = head._parameters["weight_packed"]
+    free = _utils._offload_free_bytes(model, [packed.device])[packed.device]
+    grows = head.out_features * head.in_features * head.compute_dtype.itemsize - packed.nbytes
+    return free - grows < _utils._training_reserve_bytes(model, batch_size = rows)[0]
 
 
 def _chunked_logits(head, x):
@@ -188,6 +211,7 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 
 
 _SHARED_DECODE = "_unsloth_shared_decode"
+_ON_ROCM = _gp._ON_ROCM
 
 
 def _scores_by_vocabulary_chunk(args):
@@ -207,7 +231,7 @@ def _scores_by_vocabulary_chunk(args):
 
 def share_packed_output_head(model, args = None):
     """GRPO keeps the head packed for the whole run: rollouts multiply the blocks and the loss decodes them by vocabulary
-    chunk. False: decode it once, also where a rollout has more rows than the kernels read from the blocks."""
+    chunk. False: decode it once, also where a rollout token would take longer and the card has room for the 16-bit head."""
     flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
     if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
         return False
@@ -226,6 +250,10 @@ def share_packed_output_head(model, args = None):
     shape = (head.out_features, head.in_features)
     packed = head._parameters["weight_packed"]
     if rows > _rows_read_packed(packed, head.ggml_type, shape, head.compute_dtype):
+        return False
+    if rows > _rows_as_fast_packed(packed, head.ggml_type) and not _card_is_short(
+        model, head, rows
+    ):
         return False
     head.__dict__.setdefault(_SHARED_DECODE, [None])
     return True
