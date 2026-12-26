@@ -59,11 +59,16 @@ AT_LEAST = """{%- for message in messages %}
 NO_CHECK = EXACT.replace("!= 9", "== 0").replace("not tool_call.id is defined", "false")
 
 
-def _render(template, turns):
+def _tokenizer(template):
     core = Tokenizer(models.WordLevel({"<unk>": 0}, unk_token = "<unk>"))
     core.pre_tokenizer = pre_tokenizers.Whitespace()
     tokenizer = PreTrainedTokenizerFast(tokenizer_object = core, unk_token = "<unk>")
     tokenizer.chat_template = template
+    return tokenizer
+
+
+def _render(template, turns):
+    tokenizer = _tokenizer(template)
     before = copy.deepcopy(turns)
     text = tokenizer.apply_chat_template(turns, tokenize = False)
     assert turns == before, "the caller's rows are not changed"
@@ -152,6 +157,19 @@ def test_a_call_without_content_renders(content):
     call = {"role": "assistant", "tool_calls": [_call("f", "abcdefghi")], **content}
     row = [USER, call, _result("A", "abcdefghi")]
     assert _render(AT_LEAST, row) == "Q|[abcdefghi]|A=abcdefghi|"
+
+
+@pytest.mark.parametrize("template", [EXACT, NO_CHECK])
+@pytest.mark.parametrize("count", [1, 2])
+def test_calls_in_a_numpy_array_still_render(template, count):
+    np = pytest.importorskip("numpy")
+    calls = np.empty(count, dtype = object)
+    for i in range(count):
+        calls[i] = _call("f", f"abcdefgh{i}")
+    text = "".join(f"[abcdefgh{i}]" for i in range(count))
+    tokenizer = _tokenizer(template)
+    row = [USER, {"role": "assistant", "content": "", "tool_calls": calls}]
+    assert tokenizer.apply_chat_template(row, tokenize = False) == f"Q|{text}|"
 
 
 def test_other_templates_get_the_ids_of_the_data():

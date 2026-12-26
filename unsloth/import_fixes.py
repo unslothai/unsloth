@@ -2196,7 +2196,8 @@ def _without_null_tool_fields(conversations):
         nulls = isinstance(message, dict) and [
             key
             for key in ("tool_calls", "tool_call_id")
-            if key in message and (message[key] is None or message[key] == [])
+            if key in message
+            and (message[key] is None or (isinstance(message[key], list) and not message[key]))
         ]
         return {k: v for k, v in message.items() if k not in nulls} if nulls else message
 
@@ -2223,7 +2224,9 @@ def _with_nine_character_call_ids(turns, exact):
     if not isinstance(turns, (list, tuple)) or not all(isinstance(turn, dict) for turn in turns):
         return turns
     turns = [
-        {**turn, "content": ""} if turn.get("tool_calls") and turn.get("content") is None else turn
+        {**turn, "content": ""}
+        if turn.get("tool_calls") is not None and turn.get("content") is None
+        else turn
         for turn in turns
     ]
     calls_of = [turn.get("tool_calls") for turn in turns]
