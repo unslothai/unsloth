@@ -172,10 +172,11 @@ test("while its text loads a note keeps the focus off the toolbar, where a space
   const { MediaViewer } = loadWithStubs<any>(
     new URL("../src/components/media-viewer.tsx", import.meta.url),
     new Proxy({
-      react,
+      react: { ...react, lazy: () => names },
       "react/jsx-runtime": jsxRuntime,
       "@/i18n": { useT: () => (key: string) => key, useLocale: () => "en" },
       "@/lib/utils": { cn: () => "" },
+      "@/features/images/edit-bar/edit-session": { useEditSession: (pick: any) => pick({ mode: null, shrink: 1 }) },
       "./project-submenu": { useProjectSubmenu: () => ({ submenu: null, dialog: null }) },
     } as Props, { has: () => true, get: (known, path: string) => known[path] ?? names }),
   );
