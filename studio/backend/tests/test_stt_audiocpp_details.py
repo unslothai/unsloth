@@ -40,6 +40,12 @@ FAKE_SERVER = textwrap.dedent(
     entry = cfg["models"][0]
     with open(os.path.join(here, "starts.jsonl"), "a", encoding="utf-8") as log:
         log.write(json.dumps({"backend": cfg["backend"], "entry": entry}) + "\n")
+    fits = os.path.join(here, "gpu_fits.txt")
+    if cfg["backend"] != "cpu" and os.path.exists(fits):
+        offloaded = "moe_cpu_expert_layers" in (entry.get("session_options") or {})
+        if open(fits).read() != "offloaded" or not offloaded:
+            print("alloc_tensor_range: failed to allocate CUDA0 buffer of size 20798916608", flush=True)
+            sys.exit(1)
 
     SPANS = [(1920, 16000, "Hello there.", "S01"), (17600, 32000, "General Kenobi.", "S02")]
     MOSS = {
@@ -744,3 +750,81 @@ def test_a_start_again_after_a_lost_port_counts_as_one_load(fake, side, monkeypa
         for blocker in blockers:
             blocker.close()
     assert len(fake.log("starts.jsonl")) >= 2 and len(fake.starts) == 1
+
+
+def _placements(fake):
+    return [
+        (s["backend"], (s["entry"].get("session_options") or {}).get("moe_cpu_expert_layers"))
+        for s in fake.starts
+    ]
+
+
+def _moe(monkeypatch):
+    monkeypatch.setattr(stt, "offload_options", lambda model: ["disk_experts"])
+    monkeypatch.setattr(stt, "_moe_layers", lambda entry, path: 24)
+
+
+def test_a_moe_model_too_big_for_the_gpu_keeps_only_its_experts_in_ram(
+    fake, side, source, monkeypatch
+):
+    _moe(monkeypatch)
+    (fake.root / "gpu_fits.txt").write_text("offloaded")
+    for _ in range(2):
+        side.transcribe_path(source, TRANSCRIBE, "en")
+    assert _placements(fake) == [("cuda", None), ("cuda", 24)]
+    assert side.device == "cuda"
+
+
+def test_a_model_the_gpu_cannot_hold_falls_back_to_the_cpu_and_stays_loaded(
+    fake, side, source, monkeypatch
+):
+    _moe(monkeypatch)
+    (fake.root / "gpu_fits.txt").write_text("nothing")
+    for _ in range(2):
+        side.transcribe_path(source, TRANSCRIBE, "en")
+    assert _placements(fake) == [("cuda", None), ("cuda", 24), ("cpu", None)]
+    assert side.device == "cpu"
+
+
+def test_a_dense_model_goes_straight_to_the_cpu(fake, side, source):
+    (fake.root / "gpu_fits.txt").write_text("nothing")
+    side.transcribe_path(source, QWEN3, "en")
+    assert _placements(fake) == [("cuda", None), ("cpu", None)]
+
+
+def test_a_start_that_fails_for_another_reason_is_not_retried(fake, side, source, monkeypatch):
+    starts = []
+
+    def start(
+        model,
+        path,
+        *,
+        force_cpu = False,
+        **_kwargs,
+    ):
+        starts.append(force_cpu)
+        raise srv.AudioCppUnavailableError("The audio runtime did not start in time.")
+
+    monkeypatch.setattr(srv.AudioCppServer, "start", start)
+    with pytest.raises(stt.SttEngineUnavailableError, match = "did not start in time"):
+        side.transcribe_path(source, QWEN3, "en")
+    assert starts == [False]
+
+
+def test_moe_layers_counts_only_blocks_with_routed_experts(fake, tmp_path):
+    import numpy as np
+    from gguf import GGUFWriter
+
+    writer = GGUFWriter(tmp_path / "decoder.gguf", "nemotron_h_moe")
+    names = ["output.weight", "blk.0.ssm_a", "blk.1.ffn_up_shexp.weight"]
+    names += [f"blk.{i}.ffn_{k}_exps.weight" for i in (1, 3, 52) for k in ("up", "down")]
+    for name in names:
+        writer.add_tensor(name, np.zeros((2, 2), dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    entry = stt.resolve_audio_cpp_stt_model(TRANSCRIBE)
+    entry = replace(entry, variant = replace(entry.variant, primary = "decoder.gguf"))
+    assert stt._moe_layers(entry, str(tmp_path / "decoder.gguf")) == 3
+    assert stt._moe_layers(entry, str(tmp_path)) == 3
