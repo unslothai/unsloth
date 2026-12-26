@@ -14208,12 +14208,30 @@ async def _maybe_auto_switch_model(
         "audio" if require_audio_workflow == "music" else "tts" if require_speech else "llm"
     )
     runtime_plan = None
-    if isinstance(named_model, str) and named_model and not _auto_switch_opted_out(fastapi_request):
+    scope = getattr(fastapi_request, "scope", None)
+    exact_restore = scope.get("_exact_named_runtime_restore") if isinstance(scope, dict) else None
+    if exact_restore is not None:
+        # Only an internal maintenance/media restore may carry this constraint.
+        # Its saved model row is not authority to substitute a different build.
+        from core.inference.llama_keepwarm import get_last_unloaded_model
+
+        identity, runtime_id, revision = exact_restore
+        if (requested_model != _RELOAD_ONLY_MODEL or get_last_unloaded_model() != identity
+            or model_slots.slots or get_llama_cpp_backend().is_loaded):
+            raise HTTPException(status_code = 409, detail = "Original chat restore target changed")
+        _deny_unintegrated_runtime(runtime_id)
+        restore_request = LoadRequest(model_path = identity[0], llama_runtime_id = runtime_id,
+            expected_llama_runtime_revision = revision)
+        runtime = await _capture_request_runtime(restore_request)
+        runtime_plan = _ApiRuntimeSelection(runtime_id, runtime, continuation = True)
+    elif isinstance(named_model, str) and named_model and not _auto_switch_opted_out(fastapi_request):
         runtime_plan = await _preselect_api_runtime(named_model, fastapi_request, cancel_id)
         if runtime_plan is not None:
             await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
     held = routed_slot.get()
-    if (
+    if exact_restore is not None:
+        routed = None
+    elif (
         requested_model == _RELOAD_ONLY_MODEL
         and held in model_slots.visible()
         and not _auto_switch_opted_out(fastapi_request)
@@ -14516,6 +14534,8 @@ async def _maybe_auto_switch_model(
                 )
             # Reload exactly what idle-unload freed (path, quant, advertised id), keying the override by advertised id so an alias stays servable.
             last = get_last_unloaded_model()
+            if exact_restore is not None and last != exact_restore[0]:
+                raise HTTPException(status_code = 409, detail = "Original chat restore target changed")
             # Do not resurrect a stale GGUF over a live non-GGUF model.
             if (
                 not last
@@ -15125,6 +15145,13 @@ async def _maybe_auto_switch_model(
                                     replay.pop(name, None)
                             load_kwargs.update(replay)
                         load_kwargs.update(override_kwargs)
+                        if exact_restore is not None:
+                            # Preserve normal saved settings, but never replace the exact
+                            # captured runtime with the current saved runtime preference.
+                            load_kwargs["llama_runtime_id"] = exact_restore[1]
+                            load_kwargs["expected_llama_runtime_revision"] = exact_restore[2]
+                            if not target_is_gguf or (target_id, variant, override_id) != tuple(exact_restore[0][:3]):
+                                raise HTTPException(status_code = 409, detail = "Original chat restore target changed")
                         effective_id = load_kwargs.get("llama_runtime_id") or "default"
                         if runtime_plan is not None and runtime_plan.runtime_id != effective_id:
                             raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime changed during selection; try again")

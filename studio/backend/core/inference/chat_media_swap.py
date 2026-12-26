@@ -134,6 +134,7 @@ class ChatSnapshot:
     context_length: Optional[int] = None
     extra: dict = field(default_factory = dict)
     credential: Optional[tuple[str, SecretStr]] = field(default = None, repr = False)
+    exact_runtime: Optional[tuple[str, str]] = None
 
 
 _transformers_load: Optional[ChatSnapshot] = None
@@ -418,6 +419,7 @@ class StudioChat:
     async def snapshot(self) -> Optional[ChatSnapshot]:
         from core.inference import model_slots
         from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+        from utils.llama_runtime_resolution import named_runtime_restore_key
 
         llama = self._llama()
         if llama.is_loaded and (
@@ -449,6 +451,7 @@ class StudioChat:
             launch = launch,
             model = getattr(llama, "model_identifier", None),
             context_length = getattr(llama, "_effective_context_length", None),
+            exact_runtime = named_runtime_restore_key(llama),
             # The reload path marks it an API load; a UI-picked chat keeps its idle-unload exemption.
             extra = {
                 "user_loaded": bool(getattr(llama, "_loaded_by_user_action", False)),
@@ -550,6 +553,9 @@ class StudioChat:
             stash_unload_kv(kv)
         request = _in_process_request()
         allow_model_switch_for_request(request.scope)
+        if snap.exact_runtime is not None:
+            # Private ASGI scope constraint; never write this into saved model settings.
+            request.scope["_exact_named_runtime_restore"] = (snap.identity, *snap.exact_runtime)
         answered = False
         try:
             await _maybe_auto_switch_model(_RELOAD_ONLY_MODEL, request, self.subject)
@@ -558,6 +564,11 @@ class StudioChat:
             end_in_process_request(request.scope, answered = answered)
         if loaded_identity() != snap.identity:
             raise RuntimeError(f"reloaded {loaded_identity()!r}, expected {snap.identity!r}")
+        if snap.exact_runtime is not None:
+            from utils.llama_runtime_resolution import named_runtime_restore_key
+
+            if named_runtime_restore_key(self._llama()) != snap.exact_runtime:
+                raise RuntimeError("The original llama.cpp runtime was not restored")
         self._llama()._loaded_by_user_action = bool(snap.extra.get("user_loaded", False))
 
     async def discard_kv(self, kv: Optional[dict]) -> None:

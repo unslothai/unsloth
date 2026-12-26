@@ -1210,6 +1210,7 @@ def _capture_reload_snapshot(backend):
         from core.inference import model_slots
         from core.inference.chat_media_swap import ChatSnapshot
         from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+        from utils.llama_runtime_resolution import named_runtime_restore_key
 
         if not getattr(backend, "is_loaded", False):
             return None
@@ -1235,6 +1236,7 @@ def _capture_reload_snapshot(backend):
             launch = launch,
             model = getattr(backend, "model_identifier", None),
             context_length = getattr(backend, "_effective_context_length", None),
+            exact_runtime = named_runtime_restore_key(backend),
             extra = {"user_loaded": bool(getattr(backend, "_loaded_by_user_action", False))},
         )
     except Exception as exc:
@@ -1291,7 +1293,7 @@ def _run_reload_phase(set_progress) -> dict:
         logger.info("llama update: model reloaded", model = name)
         return {
             "reload_required": True,
-            "message": f"Reloaded {name} on the new build.",
+            "message": (f"Reloaded {name} on its original runtime." if snap.exact_runtime is not None else f"Reloaded {name} on the new build."),
         }
     logger.warning("llama update: automatic reload failed", model = name, error = error)
     return {

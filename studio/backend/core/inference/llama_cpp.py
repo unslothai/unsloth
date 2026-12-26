@@ -66624,6 +66624,15 @@ class LlamaCppBackend:
             "launch": launch,
             "long_rope": self._slot_long_rope,
         }
+        from utils.llama_runtime_resolution import named_runtime_restore_key
+
+        named = named_runtime_restore_key(self)
+        if named is not None:
+            try:
+                self._assert_selected_runtime_current(self.last_load_intent.runtime)
+            except (ValueError, OSError, RuntimeError):
+                return None
+            manifest["llama_runtime_revision"] = named[1]
         # GGUF or sidecar swapped on disk: live KV belongs to old weights, don't persist.
         if self._slot_loaded_identity is not None and self._slot_loaded_identity != (
             gguf_stat,

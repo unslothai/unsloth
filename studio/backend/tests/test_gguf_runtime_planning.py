@@ -812,3 +812,87 @@ def test_fresh_api_saved_runtime_change_during_selection_refuses_before_claim(tm
     with pytest.raises(HTTPException) as exc:
         _run_hook("org/A-GGUF")
     assert exc.value.status_code==409 and rec.calls==[] and claims==[]
+
+
+@pytest.mark.parametrize("revision_kind", ["same", "changed", "missing", "stock"] )
+def test_named_kv_resume_requires_original_runtime_revision(tmp_path,registry_db,signed_owner,revision_kind):
+    from core.inference import llama_keepwarm as kw
+    from core.inference.llama_cpp import GgufLoadIntent,LlamaCppBackend
+    from test_openai_auto_switch import _seed_kv_manifest,_FakeBackend
+    pid,_ = _register(tmp_path / "runtime")
+    runtime=LlamaCppBackend.resolve_selected_runtime(pid)
+    state_file,manifest=_seed_kv_manifest(tmp_path)
+    backend=_FakeBackend("org/model","Q4_K_M")
+    backend._gguf_path=manifest["gguf"]
+    backend._slot_save_binary=manifest["binary"]
+    backend.last_load_intent=GgufLoadIntent(model_identifier="org/model",runtime=runtime)
+    if revision_kind == "same":
+        manifest["llama_runtime_revision"]=runtime.public_revision
+    elif revision_kind == "changed":
+        manifest["llama_runtime_revision"]="0"*64
+    elif revision_kind == "stock":
+        backend.last_load_intent=None
+        manifest["llama_runtime_revision"]=runtime.public_revision
+    restored=[]
+    backend.restore_slots_for_resume=lambda m:restored.append(m)
+    kw.restore_kv_resume(backend,manifest)
+    assert bool(restored)==(revision_kind=="same")
+    assert not state_file.exists()
+
+
+def test_stock_update_snapshot_keeps_actual_named_revision_not_saved_choice(tmp_path,registry_db,signed_owner,monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import llama_keepwarm as kw,model_slots,gpu_arbiter
+    from core.inference.llama_cpp import LlamaCppBackend,GgufLoadIntent
+    from utils import llama_cpp_update as update
+    pid,_=_register(tmp_path)
+    runtime=LlamaCppBackend.resolve_selected_runtime(pid)
+    backend=SimpleNamespace(is_loaded=True,model_identifier="org/model",last_load_intent=GgufLoadIntent(model_identifier="org/model",runtime=runtime),replay_launch={"max_seq_length":4096})
+    monkeypatch.setattr(model_slots,"slots",[])
+    monkeypatch.setattr(gpu_arbiter,"owner_account",lambda _:None)
+    monkeypatch.setattr(kw,"loaded_identity",lambda:("org/model",None,"org/model"))
+    snap=update._capture_reload_snapshot(backend)
+    assert snap.exact_runtime==(pid,runtime.public_revision)
+    assert "llama_runtime_id" not in snap.launch["kwargs"]
+    assert str(runtime.executable) not in repr(snap)
+
+
+@pytest.mark.parametrize("revoked",[False,True])
+def test_exact_named_restore_keeps_original_runtime_over_saved_choice(tmp_path,registry_db,signed_owner,monkeypatch,revoked):
+    import asyncio
+    from fastapi import HTTPException
+    from core.inference import llama_keepwarm as kw,model_slots
+    from core.inference.chat_media_swap import StudioChat,ChatSnapshot
+    from core.inference.llama_cpp import LlamaCppBackend,GgufLoadIntent
+    from routes import inference as ri
+    from utils import openai_auto_switch_settings as settings
+    from test_openai_auto_switch import _wired,_FakeBackend
+    a,_=_register(tmp_path,"A")
+    b,_=_register(tmp_path,"B")
+    original=LlamaCppBackend.resolve_selected_runtime(a)
+    backend,rec=_wired(monkeypatch,_FakeBackend(),None)
+    monkeypatch.setattr(model_slots,"slots",[])
+    monkeypatch.setattr(ri,"_deny_unintegrated_runtime",lambda _:None)
+    row={"llama_runtime_id":b}
+    monkeypatch.setattr(settings,"resolve_override_for_load",lambda *args,**kw:("org/model-GGUF",row))
+    async def record(request,*args,load_cancel_event=None,**kwargs):
+        value=await rec(request,*args,**kwargs)
+        backend.last_load_intent=GgufLoadIntent(model_identifier=request.model_path,runtime=request._resolved_llama_runtime)
+        return value
+    monkeypatch.setattr(ri,"_load_model_impl",record)
+    snap=ChatSnapshot(identity=("org/model-GGUF","Q4_K_M","org/model-GGUF"),launch={"kwargs":{},"cpu_fallback":False},exact_runtime=(a,original.public_revision))
+    if revoked:
+        profiles.LocalRuntimeApprovals().unregister(a,profiles.read_registry()["revision"])
+    try:
+        if revoked:
+            with pytest.raises(HTTPException) as exc:
+                asyncio.run(StudioChat("owner").reload(snap,None))
+            assert exc.value.status_code==409 and not rec.calls
+        else:
+            asyncio.run(StudioChat("owner").reload(snap,None))
+            assert len(rec.calls)==1
+            assert rec.calls[0].llama_runtime_id==a
+            assert rec.calls[0].expected_llama_runtime_revision==original.public_revision
+            assert row["llama_runtime_id"]==b
+    finally:
+        kw.note_model_unloaded()

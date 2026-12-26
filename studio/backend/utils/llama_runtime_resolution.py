@@ -130,6 +130,14 @@ def resolve_runtime(selected, *, find_default, launch_path, binary_revision, lib
     return result
 
 
+def named_runtime_restore_key(backend):
+    """Capture the successful named launch, without storing its private path."""
+    runtime = getattr(getattr(backend, "last_load_intent", None), "runtime", None)
+    if runtime is None or runtime.allows_stock_recovery:
+        return None
+    return (runtime.key.profile_id, runtime.public_revision)
+
+
 def resident_runtime_metadata(runtime: ResolvedRuntime | None, *, loaded: bool) -> dict:
     """Sanitized successful identity; authority check is cheap and never probes."""
     if not loaded:

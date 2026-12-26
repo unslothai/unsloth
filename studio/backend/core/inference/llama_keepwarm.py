@@ -729,6 +729,17 @@ def restore_kv_resume(backend, manifest) -> None:
             if callable(restore) and restore(manifest):
                 logger.info("Restored the saved MLX prompt cache onto the reloaded model")
             return
+        from utils.llama_runtime_resolution import named_runtime_restore_key
+
+        named = named_runtime_restore_key(backend)
+        if manifest.get("llama_runtime_revision") != (named[1] if named else None):
+            return
+        if named is not None:
+            # A DLL-only repair or revoked approval invalidates old native KV, even
+            # when the executable metadata and launch fingerprint are unchanged.
+            from core.inference.llama_cpp import LlamaCppBackend
+
+            LlamaCppBackend._assert_selected_runtime_current(backend.last_load_intent.runtime)
         gguf = manifest.get("gguf")
         binary = manifest.get("binary")
         current = getattr(backend, "_gguf_path", None)
