@@ -1795,7 +1795,7 @@ async function readQueuedPromptFiles(item: PromptQueueItem) {
   try {
     item.attachments = await item.read();
   } catch (error) {
-    if (removePromptQueueItem(item.id)) item.unsent?.(error);
+    if (removePromptQueueItem(item.id)) item.unsent?.(item.editDraft || item.prompt, error);
     return;
   }
   syncPromptQueueUI();
@@ -4476,7 +4476,7 @@ const Composer: FC<{
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
-  useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring);
+  const restoreDraftFiles = useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring);
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -5183,9 +5183,9 @@ const Composer: FC<{
       draftKey: draftKeyRef.current,
       temporary: draftScopeRef.current === INCOGNITO_DRAFT_SCOPE,
     };
-    const aboveTyped = (text: string) =>
-      [unsentText, text === unsentText ? "" : text].filter((part) => part.trim()).join("\n\n");
-    return () => {
+    return (message = unsentText) => {
+      const aboveTyped = (text: string) =>
+        [message, text === message ? "" : text].filter((part) => part.trim()).join("\n\n");
       justSentRef.current = null;
       if (!stillOnScreen(unsentFrom.composer)) {
         const { draftKey } = unsentFrom;
@@ -5197,11 +5197,9 @@ const Composer: FC<{
       }
       const composer = aui.composer();
       composer.setText(aboveTyped(composer.getState().text));
-      for (const { file } of unsentFiles) {
-        if (file) void composer.addAttachment(file).catch(() => undefined);
-      }
+      restoreDraftFiles(unsentFiles.flatMap(({ file }) => file ?? []));
     };
-  }, [aui, composerIdentity, stillOnScreen]);
+  }, [aui, composerIdentity, restoreDraftFiles, stillOnScreen]);
 
   // preserve pure pastes as editable text while snapshotting uploaded files
   const queueTextAttachmentsPrompt = useCallback(
@@ -5223,8 +5221,8 @@ const Composer: FC<{
                 attachments: attachments.map((file) => ({ ...file, content: [], status: { type: "complete" } })),
                 attachmentFiles: attachments.map(({ file }) => file),
                 read: () => Promise.all(attachments.map(readAttachment)),
-                unsent: (error) => {
-                  putBack();
+                unsent: (prompt, error) => {
+                  putBack(prompt);
                   toast.info(translate("chatComposer.toast.messageNotQueued"), {
                     description: error instanceof Error ? error.message : undefined,
                   });

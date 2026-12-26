@@ -61,3 +61,39 @@ test("Send waits for a slow restored file until it shows in the composer", async
   render();
   assert.equal(gate.at(-1), false, "removing the chip does not lock Send again");
 });
+
+test("a file the composer refuses when it is put back stays in the draft", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  const [photo, lease] = [file("cat.jpg"), file("lease.pdf")];
+  const attachments: { file: File }[] = [];
+  const composer = {
+    getState: () => ({ isEditing: true, attachments }),
+    addAttachment: async (added: File) => {
+      if (added === photo) throw new Error("MCP settings");
+      attachments.push({ file: added });
+    },
+  };
+  const refs: { current: unknown }[] = [];
+  let at = 0;
+  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
+    "../utils/draft-files": store,
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  const render = (key: string | null) => {
+    at = 0;
+    return useDraftFiles(key, "scope", String(attachments.length), () => {});
+  };
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const putBack = render("new chat");
+  await settled();
+  render("saved chat");
+  putBack([photo, lease]);
+  await settled();
+  render("saved chat");
+  assert.deepEqual([await draftFiles("saved chat"), await draftFiles("new chat")], [[lease, photo], []]);
+  attachments.pop();
+  render("saved chat");
+  assert.deepEqual(await draftFiles("saved chat"), [photo], "removing the other file's chip removes only that one");
+});

@@ -501,7 +501,6 @@ test("a message whose file fails while sending comes back, above what was typed 
       composer: () => ({
         getState: () => draft,
         setText: (text: string) => (draft = { ...draft, text }),
-        addAttachment: async (next: File) => added.push(next),
         send: () => (draft = { text: "", attachments: [] }),
       }),
     };
@@ -529,6 +528,7 @@ test("a message whose file fails while sending comes back, above what was typed 
         draftKeyRef: { current: "draft" },
         draftScopeRef: { current: scope },
         INCOGNITO_DRAFT_SCOPE: "temporary",
+        restoreDraftFiles: (files: File[]) => added.push(...files),
         pastedTextOf: () => undefined,
         draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
         keepDraftFiles: (...entry: unknown[]) => stored.push(entry),

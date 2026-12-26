@@ -79,6 +79,7 @@ const names = [
   "removePromptQueueItem",
   "clearPromptQueue",
   "setPromptQueueItemEditDraft",
+  "editPromptQueueItem",
   "handleQueuedPromptAppendFailure",
 ];
 const js = productionFunctions("components/assistant-ui/thread.tsx", names);
@@ -186,7 +187,7 @@ function world() {
   };
   const engine = new Function(
     ...Object.keys(deps),
-    `${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, handleQueuedPromptAppendFailure, clearPromptQueue};`,
+    `${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, editPromptQueueItem, handleQueuedPromptAppendFailure, clearPromptQueue};`,
   )(...Object.values(deps)) as {
     handlePromptQueueRunFailed: (
       threadId?: string,
@@ -202,6 +203,7 @@ function world() {
     promptQueueRunIsHeld: (run: Run) => boolean;
     clearPromptQueue: (runId: string) => void;
     setPromptQueueItemEditDraft: (id: string, draft: string | null) => boolean;
+    editPromptQueueItem: (id: string, prompt: string) => boolean;
     handleQueuedPromptAppendFailure: (
       run: Run,
       item: Item,
@@ -1624,7 +1626,7 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
     },
     captureUnsent: () => {
       const before = { ...draft };
-      return () => Object.assign(draft, before);
+      return (text = before.text) => Object.assign(draft, before, { text });
     },
     flushResourcesSync: (run: () => void) => run(),
     clearStoredDraft: () => assert.equal(w.runs.size, 1, "the queue holds the message before its draft goes"),
@@ -1681,8 +1683,23 @@ for (const [how, read] of [
   });
 }
 
+for (const edit of ["editPromptQueueItem", "setPromptQueueItemEditDraft"] as const) {
+  test(`a file that fails to read brings back the text as edited in the queue: ${edit}`, async () => {
+    let fail: (error: Error) => void = () => undefined;
+    const { w, draft, submit } = await composerWith(
+      "image", new File(["pixels"], "cat.jpg"), () => new Promise((_resolve, reject) => (fail = reject)),
+    );
+    submit(true, "queue");
+    await settle();
+    w[edit](w.run().items[0].id, "Which breed is this?");
+    fail(new Error("unreadable"));
+    await settle();
+    assert.deepEqual([draft.text, draft.attachments.length], ["Which breed is this?", 1]);
+  });
+}
+
 test("a photo removed from the queue while it is read does not come back", async () => {
-  let fail = (_error: Error) => undefined as void;
+  let fail: (error: Error) => void = () => undefined;
   const { w, draft, notes, submit } = await composerWith(
     "image", new File(["pixels"], "cat.jpg"), () => new Promise((_resolve, reject) => (fail = reject)),
   );
@@ -1696,7 +1713,7 @@ test("a photo removed from the queue while it is read does not come back", async
 
 for (const ending of ["finished", "stopped", "failed"] as const) {
   test(`a photo still being read and the text after it wait in the queue: reply ${ending}`, async () => {
-    let read = (_content: object[]) => undefined as void;
+    let read: (content: object[]) => void = () => undefined;
     const { w, start, submit, replyEnds } = await composerWith(
       "image", new File(["pixels"], "cat.jpg"), () => new Promise((resolve) => (read = resolve)),
     );

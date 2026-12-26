@@ -8,10 +8,11 @@ import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
 
-export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void): void {
+export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void): (files: readonly File[]) => void {
   const aui = useAui();
   const latestScope = useRef(scope);
   latestScope.current = scope;
+  const latestKey = useRef(key);
   const restored = useRef<string | null>(null);
   const restoring = useRef<{ scope: string; adding: File[] } | null>(null);
   const refused = useRef<File[]>([]);
@@ -38,6 +39,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ids say when the attachments changed
   useEffect(() => {
+    latestKey.current = key;
     const composer = aui.composer();
     if (key === null) {
       restored.current = null;
@@ -91,4 +93,20 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         save(key);
       });
   }, [key, scope, attachmentIds, aui, shown, save, onRestoring]);
+  // Puts files back in the composer; one it refuses stays in the draft for the next visit.
+  return useCallback(
+    (files) => {
+      const key = latestKey.current;
+      const unsent = files.filter((file) => draftPasteOf(file) === undefined);
+      refused.current.push(...unsent);
+      if (key !== null) void draftFiles(key).then((saved) => keepDraftFiles(key, [...new Set([...saved, ...unsent])]));
+      for (const file of files) {
+        void aui.composer().addAttachment(file).then(
+          () => void (refused.current = refused.current.filter((other) => other !== file)),
+          () => undefined,
+        );
+      }
+    },
+    [aui],
+  );
 }

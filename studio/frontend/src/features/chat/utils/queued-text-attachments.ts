@@ -19,7 +19,7 @@ export type QueuedPrompt = {
   lostFiles?: string[];
   /** Fills in the files once the prompt is in the queue, which sends it only then. */
   read?: () => Promise<CompleteAttachment[]>;
-  unsent?: (error: unknown) => void;
+  unsent?: (prompt: string, error: unknown) => void;
 };
 
 export function queuedPromptUnread({ attachments }: QueuedPrompt): boolean {
