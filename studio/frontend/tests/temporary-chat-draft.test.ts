@@ -537,6 +537,29 @@ test("turning Temporary off keeps a file another tab saved without any text", as
   assert.deepEqual(stored().filter((value) => value.endsWith(".pdf")).sort(), ["other.pdf", "private.pdf"]);
 });
 
+test("turning Temporary off restores a file shared by both tabs just once", async () => {
+  const mine = await openTab();
+  await mine.attach(file("first.pdf"));
+  const other = await openTab();
+  await other.update();
+  assert.deepEqual(other.shown(), ["", "first.pdf"]);
+  await other.attach(file("second.pdf"));
+  await mine.press();
+  await mine.press();
+  mine.save();
+  assert.deepEqual([mine.shown(), stored()], [["", "first.pdf", "second.pdf"], ["first.pdf", "second.pdf"]]);
+});
+
+test("two different files with the same name, size and modification time survive the merge", async () => {
+  const [mine, other] = [await openTab(), await openTab()];
+  await mine.attach(file("scan.pdf"));
+  await mine.press();
+  await other.attach(new File(["y"], "scan.pdf", { lastModified: 1 }));
+  await mine.press();
+  const files = mine.props.attachments.map(({ file }) => file.text());
+  assert.deepEqual((await Promise.all(files)).sort(), ["x", "y"]);
+});
+
 test("turning Temporary off shows a file another tab saved when this one had none", async () => {
   const [other, mine] = [await openTab(), await openTab()];
   await mine.type("private question");

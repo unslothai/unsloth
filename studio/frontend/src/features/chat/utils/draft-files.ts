@@ -9,7 +9,7 @@ import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } fr
 import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 
 type SavedFiles = { key: string; savedAt: number; revision?: string; files: SavedFile[] };
-type SavedFile = { pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations; projectPlace?: ProjectPlace };
+type SavedFile = { origin?: string; pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations; projectPlace?: ProjectPlace };
 
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_DRAFTS = 20;
@@ -29,6 +29,8 @@ function drafts(): Database["drafts"] {
 }
 
 const kept = new Map<string, readonly File[]>();
+// IndexedDB returns copies. A name, size and timestamp can also match a different file.
+const origins = new WeakMap<File, string>();
 let writes: Promise<unknown> = Promise.resolve();
 const revisions = new Map<string, string | number | undefined>();
 const revisionOf = (row?: SavedFiles) => row?.revision ?? row?.savedAt;
@@ -50,7 +52,9 @@ async function readDraftRecord(key: string) {
         return withProjectPlace(new File([body], name, { type, lastModified }), projectPlace);
       }),
     );
-    return { files, revision: revisionOf(saved) };
+    const revision = revisionOf(saved);
+    files.forEach((file, i) => origins.set(file, saved!.files[i]!.origin ?? `${key}:${revision}:${i}`));
+    return { files, revision };
   } catch {
     return { files: [], revision: undefined };
   }
@@ -102,11 +106,13 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
         savedAt,
         revision,
         files: await Promise.all(
-          fitting.map(async (file) => {
+          fitting.map(async (file, i) => {
             const { name, type, lastModified } = file;
+            const origin = origins.get(file) ?? `${key}:${revision}:${i}`;
+            origins.set(file, origin);
             const pasted = pastedTextOf(file);
-            if (pasted !== undefined) return { name, type, lastModified, pasted };
-            return { name, type, lastModified, annotations: annotationsOfFile(file), projectPlace: projectPlaceOf(file), ...(await body(file)) };
+            if (pasted !== undefined) return { origin, name, type, lastModified, pasted };
+            return { origin, name, type, lastModified, annotations: annotationsOfFile(file), projectPlace: projectPlaceOf(file), ...(await body(file)) };
           }),
         ),
       });
@@ -167,8 +173,10 @@ export function returnDraftFiles(key: string, files: Promise<readonly File[]>): 
     files.then(async (mine) => {
       const { files, revision } = await readDraftRecord(key);
       const theirs = revision === revisions.get(key) ? [] : files;
-      if (mine.length > 0) void keepDraftFiles(key, [...theirs, ...mine]);
-      else {
+      if (mine.length > 0) {
+        const restored = new Set(theirs.map((file) => origins.get(file)));
+        void keepDraftFiles(key, [...theirs, ...mine.filter((file) => !restored.has(origins.get(file)))]);
+      } else {
         kept.set(key, theirs);
         revisions.set(key, revision);
       }
