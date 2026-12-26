@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch / torchcodec ABI guardrails (unslothai/unsloth#7225)."""
-
 from __future__ import annotations
+import ast
 import importlib.util
 import re
 import sys
@@ -31,7 +30,6 @@ def _tomllib():
 
 @pytest.fixture(autouse = True)
 def _no_inherited_index_config(monkeypatch):
-    """A developer's own UNSLOTH_TORCH_INDEX_URL must not decide what the suite asserts."""
     for name in (
         "UNSLOTH_TORCH_INDEX_URL",
         "UNSLOTH_TORCH_INDEX_FAMILY",
@@ -39,6 +37,8 @@ def _no_inherited_index_config(monkeypatch):
         "UNSLOTH_PYTORCH_MIRROR",
     ):
         monkeypatch.delenv(name, raising = False)
+    if sys.platform.startswith("linux"):
+        monkeypatch.setattr("platform.machine", lambda: "x86_64")
 
 
 def _load_import_fixes_module():
@@ -92,7 +92,7 @@ def test_torchcodec_exclusive_upper_bound():
     assert fixes._torchcodec_exclusive_upper("0.9") == "<0.10.0"
 
 
-# (torch, torchcodec, substrings the warning must carry or None for silent, forbidden substrings)
+# (torch, torchcodec, required warning substrings or None for silent, forbidden substrings)
 _GUARD_CASES = [
     ("2.9.0+cu128", "0.7.0", (), ("audio-torch210",)),
     ("2.8.0+cu128", "0.7.0", None, ()),
@@ -100,7 +100,7 @@ _GUARD_CASES = [
     (
         "2.10.0+cu128",
         "0.11.0",
-        ("--index-url https://download.pytorch.org/whl/cu128", "<0.11.0"),
+        ("--index-url https://download.pytorch.org/whl/cpu", "<0.11.0"),
         ("audio-torch210",),
     ),
     ("2.10.0+cu128", "0.10.0+cu128", None, ()),
@@ -125,6 +125,8 @@ _GUARD_CASES += [
     (torch_version, codec_version, ("torchcodec>=0.12.0",), ("unsloth[audio-torch",))
     for torch_version in ("2.12.1+cu130", "2.13.0")
     for codec_version in ("0.11.1", "0.10.0")
+] + [
+    ("2.16.0+cu135", "0.11.1", ("whl/cpu ", "torchcodec>=0.12.0"), ("whl/cu135",)),
 ]
 
 
@@ -154,7 +156,7 @@ def test_the_runtime_guard_reports_exactly_the_pairs_the_matrix_forbids(
 
 
 def test_import_fixes_loads_on_python39_syntax():
-    """Regression: module must import on 3.9 (postponed annotations for str | None)."""
+    """Python 3.9 needs postponed annotations for str | None."""
     fixes = _load_import_fixes_module()
     assert callable(fixes._torchcodec_version_mismatch_hint)
 
@@ -169,7 +171,7 @@ def _load_install_python_stack():
 
 
 def _reload_install_python_stack():
-    """A fresh private module, since _PYTORCH_WHL_BASE is read from the environment at import."""
+    """A fresh module, since _PYTORCH_WHL_BASE is read from the environment at import."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
@@ -189,7 +191,6 @@ def test_pyproject_declares_torch211_audio_extra_with_python_gate():
 
 
 def test_security_audit_covers_every_installable_torchcodec_line():
-    """Every torchcodec line needs its own audit input, since the per-torch ranges are disjoint."""
     text = SECURITY_AUDIT_YML.read_text(encoding = "utf-8")
     ips = _load_install_python_stack()
     tomllib = _tomllib()
@@ -225,7 +226,6 @@ def test_security_audit_covers_every_installable_torchcodec_line():
 
 
 def test_extras_no_deps_has_no_unconditional_torchcodec_pin():
-    """A flat pin cannot serve both torch lines, so the installer picks the spec."""
     lines = [
         line.strip()
         for line in EXTRAS_NO_DEPS_TXT.read_text(encoding = "utf-8").splitlines()
@@ -266,7 +266,7 @@ def test_shell_torch_floors_below_codec_table_skip_torchcodec():
     floors = {int(m) for m in re.findall(r'TORCH_CONSTRAINT="torch>=2\.(\d+)', source)}
     assert floors, "install.sh torch constraints were not found"
     codec_floor = min(ips._TORCHCODEC_TORCH_SPECS)
-    # Moving either floor means the torch 2.4 notes in both files are stale (#10598).
+    # Moving either floor makes the torch 2.4 notes in both files stale (#10598).
     assert (min(floors), codec_floor) == (4, 5)
     for minor in floors:
         spec = ips._select_torchcodec_spec(f"2.{minor}.0")
@@ -290,6 +290,7 @@ def test_torchcodec_step_skips_older_torch(version):
     namespace.update(
         NO_TORCH = False,
         PLATFORM_LACKS_TORCHCODEC_WHEEL = False,
+        _torchcodec_blocker = lambda: None,
         _probe_installed_torch_version = lambda: version,
         _progress = Mock(),
         _note = Mock(),
@@ -308,8 +309,140 @@ def test_torchcodec_step_skips_older_torch(version):
     )
 
 
+def _run_codec_step(ips, installed, **fakes):
+    from textwrap import dedent
+
+    labels, installs = [], []
+
+    def install(label, *args, **_kwargs):
+        installs.append(args[-1])
+        installed["torchcodec"] = "0.17.0+cpu"
+        return True
+
+    namespace = vars(ips).copy()
+    namespace.update(
+        NO_TORCH = False,
+        PLATFORM_LACKS_TORCHCODEC_WHEEL = False,
+        _probe_installed_torch_version = lambda: "2.14.0+cu130",
+        _installed_distribution_version = installed.get,
+        _uninstall_distribution = lambda name: installed.pop(name) is not None,
+        _torchcodec_spec_is_installable = lambda spec: True,
+        _may_skip_on_evidence = lambda: False,
+        _progress = labels.append,
+        _note = lambda text: None,
+        _safe_print = lambda *a: None,
+        pip_install_try = install,
+    )
+    namespace.update(fakes)
+    source = Path(ips.__file__).read_text(encoding = "utf-8")
+    step = source.split("# 13b. torchcodec", 1)[1].split("# 14.", 1)[0]
+    exec(dedent(step[step.index("    _codec_torch_ver = None") :]), namespace)
+    return labels, installs, "torchcodec" in installed
+
+
+@pytest.mark.parametrize(
+    "system, ffmpeg, policy, blocker",
+    [
+        ("win32", True, False, None),
+        ("win32", False, False, "no FFmpeg"),
+        ("win32", True, True, "Smart App Control"),
+        ("win32", False, True, "Smart App Control"),
+        ("linux", True, False, None),
+        ("linux", False, False, "no FFmpeg"),
+        ("darwin", False, False, None),
+    ],
+)
+def test_torchcodec_is_installed_only_where_it_can_load(
+    monkeypatch, system, ffmpeg, policy, blocker
+):
+    ips = _load_install_python_stack()
+    monkeypatch.setattr(ips, "IS_MACOS", system == "darwin")
+    monkeypatch.setattr(ips, "_ffmpeg_on_loader_path", lambda: ffmpeg)
+    monkeypatch.setattr(ips, "_smart_app_control_on", lambda: policy)
+    monkeypatch.setattr(ips, "_installed_torchcodec_loads", lambda: False)
+    installed = {}
+    monkeypatch.setattr(ips, "_installed_distribution_version", installed.get)
+    assert ips._torchcodec_blocker() == blocker
+    labels, installs, present = _run_codec_step(ips, installed)
+    if blocker is None:
+        assert labels == ["torchcodec"] and present
+        assert len(installs) == 1, "the cpu build needs nothing beside it"
+        return
+    assert (labels, installs) == ([f"torchcodec (skipped, {blocker})"], [])
+    installed["torchcodec"] = "0.12.0"
+    removed = []
+    for _ in range(2):
+        _run_codec_step(
+            ips,
+            installed,
+            _uninstall_distribution = lambda name: removed.append(installed.pop(name)) or True,
+        )
+    assert removed == ["0.12.0"] and not installed
+
+
+def test_the_arm_wheelhouse_copy_follows_the_same_rule():
+    ips = _load_install_python_stack()
+    arm = dict(
+        PLATFORM_LACKS_TORCHCODEC_WHEEL = True,
+        _wheelhouse_hosts = lambda name: True,
+        _wheelhouse_torchcodec_version = lambda version: "0.17.0",
+    )
+    assert _run_codec_step(ips, {}, _torchcodec_blocker = lambda: "no FFmpeg", **arm) == (
+        ["torchcodec (skipped, no FFmpeg)"],
+        [],
+        False,
+    )
+    assert _run_codec_step(ips, {}, _torchcodec_blocker = lambda: None, **arm)[1:] == (
+        ["torchcodec==0.17.0"],
+        True,
+    )
+
+
+def test_a_torchcodec_that_loads_is_kept(monkeypatch):
+    ips = _load_install_python_stack()
+    monkeypatch.setattr(ips, "IS_MACOS", False)
+    monkeypatch.setattr(ips, "_ffmpeg_on_loader_path", lambda: False)
+    monkeypatch.setattr(ips, "_smart_app_control_on", lambda: False)
+    monkeypatch.setattr(ips, "_installed_distribution_version", lambda name: "0.17.0")
+    for loads, blocker in ((True, None), (False, "no FFmpeg")):
+        monkeypatch.setattr(ips, "_installed_torchcodec_loads", lambda loads = loads: loads)
+        assert ips._torchcodec_blocker() == blocker
+
+
+@pytest.mark.parametrize("state, blocked", [(1, True), (0, False), (2, False), (None, False)])
+def test_smart_app_control_is_read_from_the_registry(monkeypatch, state, blocked):
+    import contextlib
+    import types
+
+    def query(key, name):
+        if state is None:
+            raise FileNotFoundError(name)
+        return state, 4
+
+    ips = _load_install_python_stack()
+    winreg = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0,
+        OpenKey = lambda *a: contextlib.nullcontext(),
+        QueryValueEx = query,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(ips, "IS_WINDOWS", True)
+    assert ips._smart_app_control_on() is blocked
+    monkeypatch.setattr(ips, "IS_WINDOWS", False)
+    assert ips._smart_app_control_on() is False
+
+
+def test_both_ffmpeg_checks_are_the_same():
+    def body(path):
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
+        check = next(n for n in tree.body if getattr(n, "name", "") == "_ffmpeg_on_loader_path")
+        return [ast.dump(node) for node in check.body[1:]]
+
+    installer = REPO_ROOT / "studio" / "install_python_stack.py"
+    assert body(installer) == body(IMPORT_FIXES_PATH)
+
+
 def test_select_torchcodec_spec_matches_pyproject_audio_extras():
-    """The installer's specs and the pip extras must not drift apart."""
     ips = _load_install_python_stack()
     text = PYPROJECT.read_text(encoding = "utf-8")
     for torch_version, extra in (
@@ -323,8 +456,7 @@ def test_select_torchcodec_spec_matches_pyproject_audio_extras():
         assert ips._select_torchcodec_spec(torch_version) in match.group(1), extra
 
 
-# Upstream torchcodec table, kept literal so our tables cannot all be wrong together.
-# Source: meta-pytorch/torchcodec README; torch 2.4 omitted (installer floor is 2.5).
+# Upstream table (meta-pytorch/torchcodec README), literal so our tables cannot all be wrong together.
 _UPSTREAM_TORCH_TO_TORCHCODEC_MINORS = {
     "2.11": {"0.11"},
     "2.10": {"0.10"},
@@ -336,7 +468,7 @@ _UPSTREAM_TORCH_TO_TORCHCODEC_MINORS = {
 }
 
 
-# Live per-index inventory; not contiguous (cu129 skips 0.8, 0.9, 0.12-0.14).
+# Live per-index inventory, not contiguous on purpose.
 _INDEX_INVENTORY = {
     "cpu": {"torch": range(5, 15), "codec": {3, 4, *range(6, 17)}},
     "cu118": {"torch": range(5, 8), "codec": {3, 4}},
@@ -349,13 +481,13 @@ _INDEX_INVENTORY = {
 
 
 def test_torchcodec_index_follows_the_resident_torch_build():
-    """torchcodec has one wheel per accelerator, so a version from the wrong index fails to dlopen;
-    the index must match the torch build."""
     ips = _load_install_python_stack()
     base = "https://download.pytorch.org/whl/"
-    assert ips._torchcodec_index_url("2.11.0+cu128") == base + "cu128"
-    assert ips._torchcodec_index_url("2.11.0+cu126") == base + "cu126"
-    assert ips._torchcodec_index_url("2.14.0+cu130") == base + "cu130"
+    assert ips._torchcodec_index_url("2.11.0+cu128") == base + "cpu"
+    assert ips._torchcodec_index_url("2.11.0+cu126") == base + "cpu"
+    assert ips._torchcodec_index_url("2.14.0+cu130") == base + "cpu"
+    assert ips._torchcodec_index_url("2.16.0+cu135") == base + "cpu"
+    assert ips._torchcodec_index_tag("2.16.0+cu135") == "cpu"
     assert ips._torchcodec_index_url("2.11.0+cpu") == base + "cpu"
 
     assert ips._torchcodec_index_url("2.14.0+xpu") == base + "cpu"
@@ -371,7 +503,6 @@ def test_torchcodec_index_follows_the_resident_torch_build():
 
 
 def _starved_index_cells():
-    """Every (tag, torch minor) whose pinned index publishes nothing in the window."""
     from packaging.specifiers import SpecifierSet
 
     ips = _load_install_python_stack()
@@ -383,21 +514,19 @@ def _starved_index_cells():
             index = ips._torchcodec_index_url(version, spec)
             if index is None:
                 continue
-            assert index.endswith("/" + tag), index
+            assert index.endswith("/cpu"), index
             specifier = SpecifierSet(spec.split("torchcodec", 1)[1])
-            if not any(specifier.contains(f"0.{m}.0") for m in inv["codec"]):
+            if not any(specifier.contains(f"0.{m}.0") for m in _INDEX_INVENTORY["cpu"]["codec"]):
                 starved.append((tag, minor, spec))
     return starved
 
 
 def test_pinning_the_index_starves_only_where_the_retry_covers_it():
-    """Only cells the unpinned retry covers may starve from the pin; a new starved cell fails."""
     starved = {(tag, minor) for tag, minor, _ in _starved_index_cells()}
-    assert starved == {("cu129", 9)}, sorted(starved)
+    assert starved == set(), sorted(starved)
 
 
 def test_the_installer_retries_without_the_index_when_the_pin_finds_nothing():
-    """The starved cells above are only survivable because the step falls back."""
     source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
     step = source.split("# 13b. torchcodec", 1)[1].split("# 14.", 1)[0]
     assert "retrying from the default index" in step
@@ -409,23 +538,18 @@ def test_the_installer_retries_without_the_index_when_the_pin_finds_nothing():
 
 
 def test_an_accelerator_with_no_codec_build_of_its_own_takes_the_cpu_one():
-    """torchcodec has no XPU build, so every XPU torch is served the `+cpu` wheel."""
+    """torchcodec has no XPU build, so XPU torch is served the +cpu wheel."""
     ips = _load_install_python_stack()
-    assert ips._TORCHCODEC_INDEX_TAGS == {"xpu": "cpu"}
     for minor in (7, 8, 9, 10, 11, 12, 13, 14):
         version = f"2.{minor}.0+xpu"
         spec = ips._select_torchcodec_spec(version)
         assert ips._torchcodec_index_url(version, spec) == (
             "https://download.pytorch.org/whl/cpu"
         ), spec
-    assert ips._torchcodec_index_url("2.9.0+cu126", ips._select_torchcodec_spec("2.9.0")) == (
-        "https://download.pytorch.org/whl/cu126"
-    )
     assert ips._torch_accelerator_index_url("2.14.0+xpu") == "https://download.pytorch.org/whl/xpu"
 
 
 def test_an_explicit_family_override_still_gets_the_substituted_leaf(monkeypatch):
-    """UNSLOTH_TORCH_INDEX_FAMILY gets the xpu-to-cpu leaf substitution; a full URL is used verbatim."""
     ips = _load_install_python_stack()
     base = "https://download.pytorch.org/whl/"
 
@@ -437,7 +561,7 @@ def test_an_explicit_family_override_still_gets_the_substituted_leaf(monkeypatch
     assert ips._torch_accelerator_index_url("2.14.0+xpu") == base + "xpu"
 
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", "cu126")
-    assert ips._torchcodec_index_url("2.11.0+cu128", "torchcodec>=0.11.0,<0.12.0") == base + "cu126"
+    assert ips._torchcodec_index_url("2.11.0+cu128", "torchcodec>=0.11.0,<0.12.0") == base + "cpu"
 
     # An explicit URL is opaque, so provenance is unknown, not absent.
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_FAMILY")
@@ -467,33 +591,29 @@ def test_no_cuda_13_index_relies_on_the_unpinned_torchao_fallback():
 
 
 def test_the_provenance_check_compares_against_the_tag_the_pin_will_fetch():
-    """Compare the codec tag with the one the pin fetches, since an xpu torch is served a +cpu wheel."""
     ips = _load_install_python_stack()
     assert ips._torchcodec_index_tag("2.14.0+xpu") == "cpu"
-    assert ips._torchcodec_index_tag("2.14.0+cu130") == "cu130"
+    assert ips._torchcodec_index_tag("2.14.0+cu130") == "cpu"
     assert ips._torchcodec_index_tag("2.14.0") == ""
 
     source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
     step = source.split("# 13b. torchcodec", 1)[1].split("# 14.", 1)[0]
     assert "_codec_want = _torchcodec_index_tag(_codec_torch_ver)" in step
     assert '_codec_want = str(_codec_torch_ver).partition("+")' not in step
-    assert "_codec_want is None" in step
+    assert "not _codec_build_is(_codec_want, _codec_have)" in step
 
 
 def test_an_opaque_mirror_replaces_a_codec_it_cannot_vouch_for(monkeypatch):
-    """An opaque `UNSLOTH_TORCH_INDEX_URL` mirror cannot be vouched for, so its codec is always replaced."""
     ips = _load_install_python_stack()
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_URL", "https://mirror.corp.example/whl/cu130")
     want = ips._torchcodec_index_tag("2.14.0+cu130")
     assert want is None
     for have in ("0.16.0", "0.16.0+cu126", "0.16.0+cu130"):
-        forced = bool(have) and (want is None or have.partition("+")[2].strip().lower() != want)
-        assert forced, have
+        assert not ips._codec_build_is(want, have), have
 
 
 def test_the_two_pypi_only_rows_stay_unpinned():
-    """torchcodec 0.1 and 0.2 were never published to download.pytorch.org, so pinning torch
-    2.5 / 2.6 would guarantee a skip on the oldest venvs instead of leaving them as they are."""
+    """torchcodec 0.1 and 0.2 were never published to download.pytorch.org."""
     ips = _load_install_python_stack()
     for minor in (5, 6):
         version = f"2.{minor}.0+cu126"
@@ -503,9 +623,7 @@ def test_the_two_pypi_only_rows_stay_unpinned():
     )
 
 
-# torchcodec has no sdist, so extras need markers matching install_python_stack.py.
-# aarch64 wheels start at 0.11.0, so only audio-torch211 allows it.
-# extra -> (first Python that must NOT select it, one that must, aarch64 wheel shipped?)
+# No sdist, so markers must match install_python_stack.py; aarch64 wheels start at 0.11.0.
 _AUDIO_EXTRA_GATES = {
     "audio-torch211": ("3.15", "3.14", True),
     "audio-torch210": ("3.15", "3.14", False),
@@ -532,7 +650,6 @@ def _audio_extras():
 
 
 def test_every_audio_extra_has_a_gate_of_its_own():
-    """A new extra added without a row here would go through the gates below untested."""
     assert set(_audio_extras()) == set(_AUDIO_EXTRA_GATES)
 
 
@@ -571,13 +688,11 @@ def test_an_audio_extra_is_gated_to_the_hosts_and_pythons_its_wheels_cover(extra
 
 
 def test_compat_matrix_matches_the_published_upstream_table():
-    """Pin the runtime guard to upstream, not merely to our own other copies of it."""
     fixes = _load_import_fixes_module()
     assert fixes._TORCH_TORCHCODEC_MINORS == _UPSTREAM_TORCH_TO_TORCHCODEC_MINORS
 
 
 def test_installer_never_selects_a_torchcodec_built_against_another_torch():
-    """Pip's window must skip torchcodec builds for other torch, since pip takes the highest."""
     from packaging.specifiers import SpecifierSet
 
     ips = _load_install_python_stack()
@@ -600,7 +715,6 @@ def test_installer_never_selects_a_torchcodec_built_against_another_torch():
 
 
 def test_validator_and_runtime_guard_agree_on_the_whole_matrix(monkeypatch):
-    """Validator and runtime guard must agree on every pair; a half-ported ABI rule is how they drift."""
     from scripts import notebook_validator as nv
 
     fixes = _load_import_fixes_module()
@@ -631,7 +745,6 @@ def test_validator_and_runtime_guard_agree_on_the_whole_matrix(monkeypatch):
 
 
 def _guard_reports(fixes, monkeypatch, torch_version: str, codec_version: str) -> bool:
-    """Run the runtime guard against one pair, stubbed the way the cases above stub it."""
     import importlib.metadata
 
     _stub_torch(monkeypatch, torch_version)
@@ -640,7 +753,6 @@ def _guard_reports(fixes, monkeypatch, torch_version: str, codec_version: str) -
 
 
 def test_the_installer_never_installs_what_the_guard_rejects(monkeypatch):
-    """Every codec the installer's spec admits must pass the runtime guard, even past the matrix table."""
     from packaging.specifiers import SpecifierSet
 
     fixes = _load_import_fixes_module()
@@ -659,7 +771,6 @@ def test_the_installer_never_installs_what_the_guard_rejects(monkeypatch):
             )
 
 
-# From pypi.org: win_amd64 from 0.7.0, aarch64 from 0.11.0, macOS 14 minimum from 0.12.0.
 _TORCHCODEC_WHEEL_HISTORY = {
     "0.1.0": {"linux_x86_64", "macos_arm64_11"},
     "0.2.0": {"linux_x86_64", "macos_arm64_11"},
@@ -671,13 +782,13 @@ _TORCHCODEC_WHEEL_HISTORY = {
     "0.8.0": {"linux_x86_64", "macos_arm64_11", "win_amd64"},
     "0.9.0": {"linux_x86_64", "macos_arm64_11", "win_amd64"},
     "0.10.0": {"linux_x86_64", "macos_arm64_11", "win_amd64"},
-    "0.11.0": {"linux_x86_64", "linux_aarch64", "macos_arm64_11", "win_amd64"},
-    "0.11.1": {"linux_x86_64", "linux_aarch64", "macos_arm64_11", "win_amd64"},
-    "0.12.0": {"linux_x86_64", "linux_aarch64", "macos_arm64_14", "win_amd64"},
+    "0.11.0": {"linux_x86_64", "macos_arm64_11", "win_amd64"},
+    "0.11.1": {"linux_x86_64", "macos_arm64_11", "win_amd64"},
+    "0.12.0": {"linux_x86_64", "macos_arm64_14", "win_amd64"},
+    "0.13.0": {"linux_x86_64", "linux_aarch64", "macos_arm64_14", "win_amd64"},
     "0.15.0": {"linux_x86_64", "linux_aarch64", "macos_arm64_14", "win_amd64"},
 }
 
-# label -> (IS_LINUX, IS_WINDOWS, IS_MACOS, IS_MAC_ARM, IS_MAC_INTEL), machine, macos major
 _SIM_HOSTS = {
     "linux-x86_64": ((True, False, False, False, False), "x86_64", None),
     "linux-aarch64": ((True, False, False, False, False), "aarch64", None),
@@ -702,7 +813,6 @@ def _host_key(label):
 
 
 def _release_python_window(vt):
-    """Upstream's published Python range for a release, independent of architecture."""
     if vt < (0, 2, 0):
         return (3, 9), (3, 12)
     if vt < (0, 8, 0):
@@ -713,7 +823,6 @@ def _release_python_window(vt):
 
 
 def _wheel_exists_in_window(label, floor, ceiling, python):
-    """Does any release the window admits publish a wheel for this host AND interpreter?"""
     key = _host_key(label)
     if key is None:
         return False
@@ -752,7 +861,6 @@ def _patch_host(ips, monkeypatch, label):
 
 
 def test_the_installer_never_selects_a_spec_with_no_wheel_here(monkeypatch):
-    """Skip torchcodec specs with no wheel on this platform, e.g. win_amd64 on cu118 or macOS below 14."""
     ips = _load_install_python_stack()
     for label in _SIM_HOSTS:
         for python in ((3, 9), (3, 10), (3, 12), (3, 13), (3, 14)):
@@ -772,6 +880,7 @@ def test_the_installer_never_selects_a_spec_with_no_wheel_here(monkeypatch):
 
 # Hand-written; the sweep checks only the history table. Columns: host, python, minor, install.
 _WHEEL_GATE_ANCHORS = [
+    ("linux-aarch64", (3, 12), 12, True),
     ("linux-aarch64", (3, 12), 11, True),
     ("linux-aarch64", (3, 12), 10, False),
     # torchcodec 0.12+ is macosx_14_0 only.
@@ -805,7 +914,7 @@ def test_the_wheel_gate_answers_the_transitions_it_was_written_for(
 
 
 def test_python_windows_match_the_published_upstream_table():
-    """Same reason as the compat-matrix pin: transcribed from upstream, not from ourselves."""
+    """Transcribed from upstream, not from our own tables."""
     ips = _load_install_python_stack()
     assert ips._TORCHCODEC_PYTHON_WINDOWS == (
         ((0, 1, 0), (3, 9), (3, 12)),
@@ -816,7 +925,6 @@ def test_python_windows_match_the_published_upstream_table():
 
 
 def test_the_torchcodec_step_cannot_end_the_install():
-    """Audio is optional, so the torchcodec step uses non-fatal `pip_install_try`, not `pip_install`."""
     source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
     step = source.split("# 13b. torchcodec", 1)[1].split("# 14.", 1)[0]
     assert "pip_install_try(" in step, "the torchcodec step must use the non-fatal install"
@@ -824,7 +932,6 @@ def test_the_torchcodec_step_cannot_end_the_install():
 
 
 def test_the_runtime_hint_pins_the_index_it_tells_you_to_install_from(monkeypatch):
-    """The remedy must pin the torch index, or it hands back the wrong accelerator build."""
     import importlib.metadata
 
     fixes = _load_import_fixes_module()
@@ -832,12 +939,12 @@ def test_the_runtime_hint_pins_the_index_it_tells_you_to_install_from(monkeypatc
     _stub_torch(monkeypatch, "2.11.0+cu128")
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "0.10.0")
     hint = fixes._torchcodec_version_mismatch_hint()
-    assert "--index-url https://download.pytorch.org/whl/cu128 'torchcodec>=0.11" in hint
+    assert "--index-url https://download.pytorch.org/whl/cpu 'torchcodec>=0.11" in hint
 
     _stub_torch(monkeypatch, "2.12.0+cu130")
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "0.11.1")
     assert (
-        "--index-url https://download.pytorch.org/whl/cu130 'torchcodec>=0.12.0'"
+        "--index-url https://download.pytorch.org/whl/cpu 'torchcodec>=0.12.0'"
         in fixes._torchcodec_version_mismatch_hint()
     )
 
@@ -852,8 +959,7 @@ def test_the_runtime_hint_pins_the_index_it_tells_you_to_install_from(monkeypatc
 
 
 def test_the_remedy_drops_the_extra_when_an_index_pin_is_needed(monkeypatch):
-    """An extra cannot carry an index, and --index-url on the whole command would resolve unsloth
-    from the torch index; on a tagged venv the extra gives the unloadable wheel"""
+    """An extra cannot carry an index, and a global --index-url would resolve unsloth from it."""
     import importlib.metadata
 
     fixes = _load_import_fixes_module()
@@ -871,34 +977,29 @@ def test_the_remedy_drops_the_extra_when_an_index_pin_is_needed(monkeypatch):
 
 
 def test_the_codec_index_honours_an_explicitly_pinned_torch_mirror(monkeypatch):
-    """An explicit `UNSLOTH_TORCH_INDEX_URL` is reused for the codec, not rebuilt from public
-    PyTorch URLs."""
     from studio import install_python_stack as ips
 
-    assert ips._torchcodec_index_url("2.11.0+cu128") == "https://download.pytorch.org/whl/cu128"
+    assert ips._torchcodec_index_url("2.11.0+cu128") == "https://download.pytorch.org/whl/cpu"
 
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_URL", "https://mirror.corp.example/pytorch/cu128/")
     assert ips._torchcodec_index_url("2.11.0+cu128") == "https://mirror.corp.example/pytorch/cu128"
 
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL")
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", "cu126")
-    assert ips._torchcodec_index_url("2.11.0+cu128") == "https://download.pytorch.org/whl/cu126"
+    assert ips._torchcodec_index_url("2.11.0+cu128") == "https://download.pytorch.org/whl/cpu"
 
-    assert ips._torchcodec_index_url("2.11.0") == "https://download.pytorch.org/whl/cu126"
+    assert ips._torchcodec_index_url("2.11.0") == "https://download.pytorch.org/whl/cpu"
     assert ips._torchcodec_index_url("2.11.0+rocm7.0") is None
 
 
 def test_the_runtime_remedy_honours_a_configured_torch_index(monkeypatch):
-    """A warning that tells an air-gapped or authenticated host to install from
-    download.pytorch.org either fails or bypasses the artifact source the install was
-    configured with. The mirror is where the matching build is."""
     import importlib.metadata
 
     fixes = _load_import_fixes_module()
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "0.11.0")
     _stub_torch(monkeypatch, "2.10.0+cu128")
 
-    assert "--index-url https://download.pytorch.org/whl/cu128" in (
+    assert "--index-url https://download.pytorch.org/whl/cpu" in (
         fixes._torchcodec_version_mismatch_hint() or ""
     )
 
@@ -914,13 +1015,12 @@ def test_the_runtime_remedy_honours_a_configured_torch_index(monkeypatch):
 
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL")
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", "cu126")
-    assert "--index-url https://download.pytorch.org/whl/cu126" in (
+    assert "--index-url https://download.pytorch.org/whl/cpu" in (
         fixes._torchcodec_version_mismatch_hint() or ""
     )
 
 
 def test_a_mismatched_accelerator_build_is_named_when_the_codec_cannot_load(monkeypatch):
-    """Name an accelerator mismatch only once the codec fails to load; a working pairing must never warn."""
     import sys
     import types
 
@@ -939,18 +1039,23 @@ def test_a_mismatched_accelerator_build_is_named_when_the_codec_cannot_load(monk
     monkeypatch.setitem(sys.modules, "torchcodec", codec)
     hint = fixes._torchcodec_provenance_hint()
     assert hint is not None
-    assert "https://download.pytorch.org/whl/cu128" in hint
+    assert "https://download.pytorch.org/whl/cpu" in hint
     assert "audio is disabled" in hint
 
     codec.__version__ = "0.11.0+cu128"
     assert fixes._torchcodec_provenance_hint() is None
+    _stub_torch(monkeypatch, "2.16.0+cu135")
+    codec.__version__ = "1.0.0+cpu"
+    assert fixes._torchcodec_provenance_hint() is None
+    codec.__version__ = "1.0.0+cu132"
+    assert "https://download.pytorch.org/whl/cpu" in fixes._torchcodec_provenance_hint()
     codec.__version__ = "0.11.0"
     _stub_torch(monkeypatch, "2.11.0+rocm7.0")
     assert fixes._torchcodec_provenance_hint() is None
 
 
 def test_the_printed_codec_index_is_redacted(monkeypatch):
-    """The printed codec index must be redacted: the status line bypasses `_redact_install_output`."""
+    """The status line bypasses `_redact_install_output`."""
     from studio import install_python_stack as ips
 
     monkeypatch.setenv(
@@ -973,9 +1078,6 @@ def test_the_printed_codec_index_is_redacted(monkeypatch):
 
 
 def test_the_codec_index_follows_a_configured_pytorch_mirror(monkeypatch):
-    """UNSLOTH_PYTORCH_MIRROR replaces the base every other index in install_python_stack is
-    built from, so a codec pinned to the public site cannot be fetched on an air-gapped host
-    and bypasses the artifact source on a corporate one."""
     import importlib
 
     monkeypatch.setenv("UNSLOTH_PYTORCH_MIRROR", "https://mirror.corp.example/whl")
@@ -983,7 +1085,7 @@ def test_the_codec_index_follows_a_configured_pytorch_mirror(monkeypatch):
 
     ips = importlib.reload(ips)  # _PYTORCH_WHL_BASE is read at import time
     try:
-        assert ips._torchcodec_index_url("2.11.0+cu128") == "https://mirror.corp.example/whl/cu128"
+        assert ips._torchcodec_index_url("2.11.0+cu128") == "https://mirror.corp.example/whl/cpu"
         monkeypatch.setenv("UNSLOTH_TORCH_INDEX_URL", "https://other.example/pytorch/cu128")
         assert ips._torchcodec_index_url("2.11.0+cu128") == "https://other.example/pytorch/cu128"
     finally:
@@ -992,8 +1094,6 @@ def test_the_codec_index_follows_a_configured_pytorch_mirror(monkeypatch):
 
 
 def test_the_runtime_remedy_follows_a_configured_pytorch_mirror(monkeypatch):
-    """Same for the runtime warning, and by naming the variable rather than its value the
-    command still works without disclosing a mirror that may carry credentials."""
     import importlib.metadata
 
     fixes = _load_import_fixes_module()
@@ -1002,27 +1102,27 @@ def test_the_runtime_remedy_follows_a_configured_pytorch_mirror(monkeypatch):
 
     monkeypatch.setenv("UNSLOTH_PYTORCH_MIRROR", "https://user:secret@mirror.corp.example/whl")
     hint = fixes._torchcodec_version_mismatch_hint()
-    assert f'--index-url {fixes._shell_env_ref("UNSLOTH_PYTORCH_MIRROR")}/cu128' in hint
+    assert f'--index-url {fixes._shell_env_ref("UNSLOTH_PYTORCH_MIRROR")}/cpu' in hint
     assert "secret" not in hint
     assert "download.pytorch.org" not in hint
 
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", "cu126")
-    assert f'--index-url {fixes._shell_env_ref("UNSLOTH_PYTORCH_MIRROR")}/cu126' in (
+    assert f'--index-url {fixes._shell_env_ref("UNSLOTH_PYTORCH_MIRROR")}/cpu' in (
         fixes._torchcodec_version_mismatch_hint() or ""
     )
 
     monkeypatch.delenv("UNSLOTH_PYTORCH_MIRROR")
-    assert "--index-url https://download.pytorch.org/whl/cu126" in (
+    assert "--index-url https://download.pytorch.org/whl/cpu" in (
         fixes._torchcodec_version_mismatch_hint() or ""
     )
 
 
 def test_the_provenance_hint_does_not_assert_a_cause_it_has_not_established(monkeypatch):
-    """A tag mismatch does not establish the cause of a load failure, so the hint must not claim one."""
     import sys
     import types
 
     fixes = _load_import_fixes_module()
+    monkeypatch.setattr(fixes, "_installed_torchcodec_version", lambda: codec.__version__)
     _stub_torch(monkeypatch, "2.12.0+cu128")
 
     codec = types.ModuleType("torchcodec")
@@ -1036,7 +1136,7 @@ def test_the_provenance_hint_does_not_assert_a_cause_it_has_not_established(monk
 
 
 def test_the_remedy_uses_the_shell_of_the_host_it_prints_on(monkeypatch):
-    """PowerShell does not expand `$NAME`, so the pasted POSIX form left --index-url empty."""
+    """PowerShell does not expand `$NAME`, so a POSIX form leaves --index-url empty."""
     import importlib.metadata
 
     fixes = _load_import_fixes_module()
@@ -1056,148 +1156,34 @@ def test_the_remedy_uses_the_shell_of_the_host_it_prints_on(monkeypatch):
 
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL")
     monkeypatch.setenv("UNSLOTH_PYTORCH_MIRROR", "https://mirror.corp.example/whl")
-    assert "--index-url $env:UNSLOTH_PYTORCH_MIRROR/cu128" in (
+    assert "--index-url $env:UNSLOTH_PYTORCH_MIRROR/cpu" in (
         fixes._torchcodec_version_mismatch_hint() or ""
     )
 
 
 def test_the_provenance_remedy_pins_the_compatible_window(monkeypatch):
-    """The accelerator indexes carry the whole codec line, so a bare `torchcodec` on torch 2.9 gets
-    a wrong-version wheel and audio stays off; pin the compatible window."""
     import sys
     import types
 
     fixes = _load_import_fixes_module()
+    monkeypatch.setattr(fixes, "_installed_torchcodec_version", lambda: codec.__version__)
 
     codec = types.ModuleType("torchcodec")
-    codec.__version__ = "0.8.0"
+    codec.__version__ = "0.8.0+cu126"
     monkeypatch.setitem(sys.modules, "torchcodec", codec)
 
     _stub_torch(monkeypatch, "2.9.0+cu128")
     hint = fixes._torchcodec_provenance_hint()
     assert "'torchcodec>=0.9,<0.10.0'" in hint, hint
-    assert "--index-url https://download.pytorch.org/whl/cu128 torchcodec`" not in hint
+    assert "--index-url https://download.pytorch.org/whl/cpu torchcodec`" not in hint
 
     _stub_torch(monkeypatch, "2.12.0+cu128")
     codec.__version__ = "0.11.0"
     assert "'torchcodec>=0.12.0'" in (fixes._torchcodec_provenance_hint() or "")
 
 
-def test_a_cuda_index_codec_also_installs_npp():
-    """torchcodec's CUDA build dlopens libnppicc and libnppc, and NPP is not in torch's own
-    dependency set, so a --no-deps install from a cuNNN index reports success and then fails
-    to import. docker/Dockerfile installs nvidia-npp-cu12 beside the same wheel."""
-    source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
-    assert '_npp_spec = _npp_requirement(_npp_major) if _npp_major else ""' in source
-    assert "Installing torchcodec CUDA runtime (NPP)" in source
-
-    import re
-
-    for url, want in (
-        ("https://download.pytorch.org/whl/cu128", "12"),
-        ("https://download.pytorch.org/whl/cu130", "13"),
-        ("https://mirror.corp.example/whl/cu128/", "12"),
-        ("https://download.pytorch.org/whl/cpu", None),
-        ("https://download.pytorch.org/whl/rocm6.3", None),
-    ):
-        match = re.search(r"/cu(\d+)/?$", url)
-        assert (match.group(1)[:2] if match else None) == want, url
-
-    dockerfile = (REPO_ROOT / "docker" / "Dockerfile").read_text(encoding = "utf-8")
-    assert "nvidia-npp-cu12" in dockerfile
-
-
-def test_cuda_13_asks_for_the_unsuffixed_npp():
-    """`nvidia-npp-cu13` is a wheel-less stub, so asking for it builds from source (or takes a
-    1.1 kB placeholder under --only-binary); plain `nvidia-npp` is the 13.x runtime."""
-    from studio.install_python_stack import _npp_requirement
-
-    assert _npp_requirement("11") == "nvidia-npp-cu11"
-    assert _npp_requirement("12") == "nvidia-npp-cu12"
-    assert _npp_requirement("13") == "nvidia-npp>=13,<14"
-    assert _npp_requirement("14") == "nvidia-npp>=14,<15"
-    assert not any(
-        _npp_requirement(str(major)).startswith("nvidia-npp-cu13") for major in range(11, 20)
-    )
-    assert _npp_requirement("not-a-major") == "nvidia-npp-cunot-a-major"
-
-
-def test_the_npp_rename_is_per_package_not_a_rule_about_13():
-    """ "13 means no suffix" is WRONG: NCCL and cuDNN kept theirs, and their unsuffixed names
-    resolve to "A fake package to warn the user they are not installing the correct package".
-    Hence a named constant with the counterexamples beside it, not a bare 13."""
-    source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
-    assert "_NPP_SUFFIXED_THROUGH_CUDA_MAJOR = 12" in source
-    assert "nvidia-cudnn" in source and "nvidia-nccl" in source
-
-
-def test_the_unsuffixed_request_is_bounded_to_the_major():
-    """`nvidia-npp` carries the same 0.0.0a0 junk the stub is made of, which an unbounded
-    resolve behind an exclude-newer cutoff or a partial mirror can select."""
-    from studio.install_python_stack import _npp_requirement
-    for major in ("13", "14", "15"):
-        spec = _npp_requirement(major)
-        assert spec.startswith(f"nvidia-npp>={major}"), spec
-        assert spec != "nvidia-npp", "a bare name can resolve to the 0.0.0a0 placeholder"
-        assert f",<{int(major) + 1}" in spec, spec
-
-
-def test_no_major_can_kill_the_install_or_emit_an_unparseable_requirement():
-    """`isdigit` accepts superscripts that crash `int()`, and non-ASCII digits make invalid requirements."""
-    from studio.install_python_stack import _npp_requirement
-
-    source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
-    assert (
-        'if not re.fullmatch(r"[0-9]+", cuda_major):' in source
-    ), "the major check must be an explicit ASCII digit match, not str.isdigit()"
-
-    for major in ("²", "³", "⁵"):
-        assert major.isdigit(), "fixture is only meaningful if isdigit() accepts it"
-        assert _npp_requirement(major) == f"nvidia-npp-cu{major}"
-
-    # int()-able but not PEP 440; only an ASCII check keeps them out.
-    for major in ("١٣", "۱۳", "१३"):
-        assert major.isdigit() and int(major) == 13
-        spec = _npp_requirement(major)
-        assert not spec.startswith(
-            "nvidia-npp>="
-        ), f"{major!r} reached a PEP 440 version bound as {spec!r}"
-        assert spec == f"nvidia-npp-cu{major}"
-
-    packaging_req = pytest.importorskip("packaging.requirements").Requirement
-    for major in [str(n) for n in range(0, 100)]:
-        packaging_req(_npp_requirement(major))
-
-    for major in ("", " ", "12.0", "-1", "+13", "13a", "1" * 64, "\U0001d7d9\U0001d7db"):
-        assert isinstance(_npp_requirement(major), str)
-
-
-def test_the_npp_major_comes_from_the_resident_torch_not_the_index_url():
-    """Matching `/cuNNN$` against an authenticated mirror ending `/simple?token=...` skipped
-    NPP on a `+cu128` host, so the codec then failed to import without a CUDA toolkit."""
-    import re as _re
-
-    source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
-    namespace: dict = {"re": _re}
-    exec(
-        _re.search(r"def _cuda_major_for_npp.*?\n(?=\n\ndef )", source, _re.S).group(0),
-        namespace,
-    )
-    npp_major = namespace["_cuda_major_for_npp"]
-
-    opaque = "https://mirror.example/simple?token=abc"
-    assert npp_major("2.11.0+cu128", opaque) == "12"
-    assert npp_major("2.11.0+cu130", opaque) == "13"
-    assert npp_major("2.11.0+cpu", "https://download.pytorch.org/whl/cpu") == ""
-    assert npp_major("2.11.0+rocm6.4", "https://download.pytorch.org/whl/rocm6.4") == ""
-    assert npp_major("2.11.0", "https://download.pytorch.org/whl/cu126") == "12"
-    assert npp_major("2.11.0", opaque) == ""
-
-    assert "_cuda_major_for_npp(_codec_torch_ver, _codec_index)" in source
-
-
 def test_the_provenance_hint_reads_a_codec_it_cannot_import(monkeypatch):
-    """Read the version from metadata, since a codec that failed to import is dropped and re-raises."""
+    """A codec that failed to import is dropped and re-raises, so read its version from metadata."""
     import importlib.metadata
     import sys
 
@@ -1215,7 +1201,7 @@ def test_the_provenance_hint_reads_a_codec_it_cannot_import(monkeypatch):
     hint = fixes._torchcodec_provenance_hint()
     assert hint is not None
     assert "torchcodec 0.11.0 came from the default index" in hint
-    assert "https://download.pytorch.org/whl/cu128" in hint
+    assert "https://download.pytorch.org/whl/cpu" in hint
 
     def _absent(name):
         raise importlib.metadata.PackageNotFoundError(name)
@@ -1225,8 +1211,7 @@ def test_the_provenance_hint_reads_a_codec_it_cannot_import(monkeypatch):
 
 
 def test_an_explicit_index_wins_even_when_torch_carries_no_tag(monkeypatch):
-    """Only download.pytorch.org stamps +cuNNN, so a private mirror ships torch bare, and
-    requiring a tag first sent that host to PyPI for both companions."""
+    """Only download.pytorch.org stamps +cuNNN; private mirrors ship torch bare."""
     mod = _load_install_python_stack()
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_URL", "https://mirror.corp/simple?token=abc")
     for version in ("2.14.0", "2.13.0+cu130", "2.11.0+rocm7.2", "2.10.0+weird"):
@@ -1239,53 +1224,14 @@ def test_an_explicit_index_wins_even_when_torch_carries_no_tag(monkeypatch):
 
 
 def test_an_untagged_torch_without_an_explicit_index_stays_unpinned(monkeypatch):
-    """With no override an untagged torch is PyPI's own build, already the right pairing."""
     mod = _load_install_python_stack()
     assert mod._torch_accelerator_index_url("2.14.0") is None
     assert mod._torchcodec_index_url("2.14.0") is None
     assert mod._torch_index_tag("2.14.0") == ""
 
 
-def test_the_installed_codec_reports_the_cuda_major_it_actually_links(monkeypatch, tmp_path):
-    """0.16.0 links libcudart.so.13 on PyPI, .12 on cu126; read the wheel, not the torch tag."""
-    mod = _load_install_python_stack()
-
-    class _Dist:
-        def __init__(self, files):
-            self.files = files
-
-    def _probe(blobs):
-        files = []
-        for name, payload in blobs.items():
-            target = tmp_path / name
-            target.write_bytes(payload)
-
-            class _Entry(str):
-                def locate(self, _t = target):
-                    return str(_t)
-
-            files.append(_Entry(f"torchcodec/{name}"))
-        monkeypatch.setattr(mod, "_torchcodec_distribution_for_probe", lambda: _Dist(files))
-        return mod._installed_torchcodec_cuda_major()
-
-    assert _probe({"libtorchcodec_cuda.so": b"\x00pad\x00libcudart.so.13\x00more"}) == "13"
-    assert _probe({"libtorchcodec_cuda.so": b"\x00libcudart.so.12\x00"}) == "12"
-    # Windows natives are .dll/.pyd; an .so-only filter skipped the NPP install.
-    assert _probe({"libtorchcodec_core7.dll": b"\x00cudart64_12.dll\x00"}) == "12"
-    assert _probe({"libtorchcodec_pybind_ops.pyd": b"cudart64_13.dll"}) == "13"
-    # The win cu130 wheel names no CUDA major; None keeps the tag-derived answer.
-    assert _probe({"libtorchcodec_core7.dll": b"\x00nvcudart_hybrid64.dll\x00nvcuda.dll"}) is None
-    # "" means needs no NPP, not unknown.
-    assert _probe({"libtorchcodec_core.so": b"nothing interesting here"}) == ""
-    assert _probe({"libtorchcodec_core7.dll": b"nothing interesting here"}) == ""
-    assert _probe({"version.txt": b"libcudart.so.12"}) is None
-    monkeypatch.setattr(mod, "_torchcodec_distribution_for_probe", lambda: None)
-    assert mod._installed_torchcodec_cuda_major() is None
-
-
 def test_the_remedy_spells_the_variable_for_the_shell_it_will_be_pasted_into(monkeypatch):
-    """PowerShell does not expand $NAME, so the POSIX spelling produced an empty --index-url.
-    The tests above ask _shell_env_ref; this pins the rule so that cannot become circular."""
+    """PowerShell does not expand $NAME; this pins the rule so tests using _shell_env_ref aren't circular."""
     fixes = _load_import_fixes_module()
     monkeypatch.setattr(fixes.sys, "platform", "win32")
     assert fixes._shell_env_ref("UNSLOTH_TORCH_INDEX_URL") == "$env:UNSLOTH_TORCH_INDEX_URL"
@@ -1295,8 +1241,7 @@ def test_the_remedy_spells_the_variable_for_the_shell_it_will_be_pasted_into(mon
 
 
 def test_a_query_authenticated_mirror_is_not_pinned_at_all(monkeypatch):
-    """No URL shape pins a query-auth index; declining beats a broken one, since --index-url makes
-    _install_env_for_cmd strip pip.conf and ~/.netrc, the only credential channel."""
+    """--index-url makes _install_env_for_cmd strip pip.conf and ~/.netrc, so query-auth mirrors are declined."""
     for base in ("https://mirror.example/whl?token=abc", "https://mirror.example/whl#tok"):
         monkeypatch.setenv("UNSLOTH_PYTORCH_MIRROR", base)
         mod = _reload_install_python_stack()
@@ -1321,7 +1266,6 @@ def test_a_query_authenticated_mirror_is_not_pinned_at_all(monkeypatch):
 
 
 def test_query_authenticated_mirror_repairs_decline_instead_of_falling_back(monkeypatch):
-    """The eight repair/flavor paths must neither mangle the token nor leave the mirror."""
     # Hidden CUDA returns before the mirror is read; index/backend pins pick another path.
     for name in (
         "CUDA_VISIBLE_DEVICES",
@@ -1470,7 +1414,6 @@ def test_an_unusable_family_pin_records_resident_flavor_provenance(monkeypatch):
 
 
 def test_a_full_query_authenticated_torch_index_stays_verbatim(monkeypatch):
-    """A complete index URL is usable because no leaf has to be appended to it."""
     full = "https://mirror.example/whl/cu130?token=secret"
     monkeypatch.setenv("UNSLOTH_PYTORCH_MIRROR", "https://mirror.example/whl?token=base")
     monkeypatch.setenv("UNSLOTH_TORCH_INSTALL_INDEX_URL", full)
@@ -1485,7 +1428,6 @@ def test_a_full_query_authenticated_torch_index_stays_verbatim(monkeypatch):
 
 
 def test_a_multi_segment_family_classifies_by_its_leaf(monkeypatch):
-    """install.sh accepts FAMILY=nightly/cu128; it is a CUDA pin, not an unknown one."""
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", "nightly/cu128")
     mod = _reload_install_python_stack()
     assert mod._explicit_torch_index_family() == "cu128"
@@ -1496,7 +1438,7 @@ def test_a_multi_segment_family_classifies_by_its_leaf(monkeypatch):
 
 
 def test_every_pytorch_mirror_leaf_goes_through_the_guarded_helper():
-    """A new direct concatenation would recreate #10516 on whichever path added it."""
+    """A new direct concatenation would recreate #10516."""
     source = (REPO_ROOT / "studio" / "install_python_stack.py").read_text(encoding = "utf-8")
     assert source.count('f"{_PYTORCH_WHL_BASE}/') == 1
     helper = source.split("def _pytorch_whl_leaf_url", 1)[1].split("\ndef ", 1)[0]
@@ -1504,8 +1446,7 @@ def test_every_pytorch_mirror_leaf_goes_through_the_guarded_helper():
 
 
 def test_an_explicit_family_is_honoured_when_torch_carries_no_tag(monkeypatch):
-    """A mirror that rebuilds torch bare needs the explicit family; a None here is never corrected,
-    since a custom leaf is authoritative."""
+    """A custom leaf is authoritative, so a None here is never corrected."""
     monkeypatch.setenv("UNSLOTH_PYTORCH_MIRROR", "https://mirror.example/whl")
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", "current")
     mod = _reload_install_python_stack()
@@ -1519,7 +1460,6 @@ def test_an_explicit_family_is_honoured_when_torch_carries_no_tag(monkeypatch):
 
 
 def test_a_plain_mirror_is_still_joined_the_obvious_way(monkeypatch):
-    """The join must not disturb the ordinary case, which is every host without a token."""
     monkeypatch.setenv("UNSLOTH_PYTORCH_MIRROR", "https://mirror.example/whl")
     mod = _reload_install_python_stack()
     assert mod._torch_accelerator_index_url("2.13.0+cu130") == "https://mirror.example/whl/cu130"
@@ -1528,3 +1468,112 @@ def test_a_plain_mirror_is_still_joined_the_obvious_way(monkeypatch):
     assert mod._torch_accelerator_index_url("2.13.0+cu130") == (
         "https://download.pytorch.org/whl/cu130"
     )
+
+
+@pytest.mark.parametrize(
+    "have, kept",
+    [
+        ("1.0.0+cpu", True),
+        ("0.11.1+cpu", True),
+        ("0.10.0", True),
+        ("0.9.1", True),
+        ("0.11.1", False),
+        ("1.0.0", False),
+        ("1.0.0+cu130", False),
+        ("0.10.0+cu128", False),
+    ],
+)
+def test_only_the_cpu_build_is_kept_beside_a_cuda_torch(have, kept):
+    ips = _load_install_python_stack()
+    commands = []
+    _run_codec_step(
+        ips,
+        {"torchcodec": have},
+        _torchcodec_blocker = lambda: None,
+        pip_install_try = lambda label, *args, **_: commands.append(args) or True,
+    )
+    assert [("--force-reinstall" in args) for args in commands] == [not kept]
+    assert commands[0][commands[0].index("--index-url") + 1].endswith("/cpu")
+
+
+def _two_updates(monkeypatch, host, torch_version, installed):
+    ips = _load_install_python_stack()
+    _patch_host(ips, monkeypatch, host)
+    monkeypatch.setattr(ips.sys, "version_info", (3, 13, 0, "final", 0))
+    asked = []
+
+    def install(label, *args, **_):
+        asked.append(args)
+        installed["torchcodec"] = "1.0.0+cpu"
+        return True
+
+    for _ in range(2):
+        asked.append("update")
+        _run_codec_step(
+            ips,
+            installed,
+            _torchcodec_blocker = lambda: None,
+            _torchcodec_spec_is_installable = ips._torchcodec_spec_is_installable,
+            _probe_installed_torch_version = lambda: torch_version,
+            _may_skip_on_evidence = lambda: True,
+            pip_install_try = install,
+        )
+    return asked
+
+
+@pytest.mark.parametrize("have", ["0.10.0+cu130", None])
+def test_arm64_linux_keeps_its_codec_where_the_cpu_index_has_none(monkeypatch, have):
+    installed = {"torchcodec": have} if have else {}
+    before = dict(installed)
+    asked = _two_updates(monkeypatch, "linux-aarch64", "2.10.0+cu130", installed)
+    assert asked == ["update", "update"]
+    assert installed == before
+
+
+@pytest.mark.parametrize("have", ["0.11.1+cu130", "0.11.1", None])
+def test_arm64_linux_with_torch_211_gets_the_cpu_build_once(monkeypatch, have):
+    installed = {"torchcodec": have} if have else {}
+    asked = _two_updates(monkeypatch, "linux-aarch64", "2.11.0+cu130", installed)
+    assert [asked[0], asked[2:]] == ["update", ["update"]]
+    assert asked[1][-1] == "torchcodec>=0.12.0"
+    assert asked[1][asked[1].index("--index-url") + 1].endswith("/cpu")
+
+
+@pytest.mark.parametrize(
+    "torch_version, codec, remedy",
+    [
+        ("2.11.0+cu130", "0.10.0", "whl/cpu 'torchcodec>=0.12.0'"),
+        ("2.10.0+cu130", "1.0.0", "whl/cu130 'torchcodec>=0.10,<0.11.0'"),
+        ("2.14.1+cu130", "0.11.1", "whl/cpu 'torchcodec>=0.12.0'"),
+    ],
+)
+def test_the_remedies_on_arm64_linux_name_a_build_that_exists(
+    monkeypatch, torch_version, codec, remedy
+):
+    import importlib.metadata
+
+    fixes = _load_import_fixes_module()
+    monkeypatch.setattr(fixes.sys, "platform", "linux")
+    monkeypatch.setattr(fixes.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: codec)
+    _stub_torch(monkeypatch, torch_version)
+    assert remedy in fixes._torchcodec_version_mismatch_hint()
+    monkeypatch.setattr(fixes, "_installed_torchcodec_version", lambda: codec + "+cu126")
+    assert remedy in fixes._torchcodec_provenance_hint()
+
+
+def test_an_untagged_cpu_build_is_not_blamed_on_the_accelerator(monkeypatch):
+    fixes = _load_import_fixes_module()
+    _stub_torch(monkeypatch, "2.10.0+cu128")
+    for codec, blamed in (("0.10.0", False), ("0.9.1", False), ("0.10.0+cu126", True)):
+        monkeypatch.setattr(fixes, "_installed_torchcodec_version", lambda: codec)
+        assert bool(fixes._torchcodec_provenance_hint()) == blamed, codec
+
+
+@pytest.mark.parametrize("host", ["linux-aarch64", "linux-x86_64"])
+@pytest.mark.parametrize("have", ["1.0.0+cu130", "0.12.0+cu130"])
+def test_a_cuda_codec_is_replaced_once_and_the_second_update_does_nothing(monkeypatch, host, have):
+    asked = _two_updates(monkeypatch, host, "2.14.1+cu130", {"torchcodec": have})
+    assert [entry for entry in asked if entry == "update"] == ["update"] * 2
+    assert asked[-1] == "update" and len(asked) == 3
+    assert "--force-reinstall" in asked[1]

@@ -18,12 +18,10 @@ LOGIN_MODE_MULTI = "multi"
 _lock = threading.Lock()
 _generation = 0
 _cached: Optional[tuple[int, int, int]] = None
-# Depth of in-flight account mutations; the cache is bypassed while any is open.
 _mutating = 0
 
 
 def invalidate_account_cache() -> None:
-    """Call after any account is created, deleted, activated or deactivated."""
     global _generation, _cached
     with _lock:
         _generation += 1
@@ -32,15 +30,14 @@ def invalidate_account_cache() -> None:
 
 @contextlib.contextmanager
 def account_mutation():
-    """Bypass the cache for the whole write, since post-commit invalidation alone leaves a stale
-    window; counted, so nested account_mutation calls work."""
+    """Bypass the cache for the whole write: post-commit invalidation alone leaves a stale window."""
     global _mutating, _generation, _cached
     with _lock:
         _mutating += 1
     try:
         yield
     finally:
-        # One critical section: unsuppressing before invalidating would reopen the window.
+        # One critical section, or the window reopens.
         with _lock:
             _mutating -= 1
             _generation += 1
@@ -64,8 +61,6 @@ def _account_counts() -> tuple[int, int]:
     except Exception:  # noqa: BLE001 - an unreadable auth.db is a one-user install
         # Never cached: a transient error would hold full access off until restart.
         from utils.account_context import is_owner_context
-
-        # A bound managed account proves a multi-user install, so isolation stays on.
         return (1 if is_owner_context() else 2), 1
     with _lock:
         if not _mutating and generation == _generation:
@@ -78,7 +73,6 @@ def active_account_count() -> int:
 
 
 def managed_account_count() -> int:
-    """Managed accounts of any state; a deactivated one still counts."""
     return _account_counts()[1]
 
 
@@ -91,24 +85,21 @@ def login_mode() -> str:
 
 
 def installation_has_managed_accounts() -> bool:
-    """Any managed account exists. Gated on this, not login mode: deactivated files stay on disk."""
+    """Deactivated accounts' files stay on disk, so do not gate on login mode."""
     return installation_is_multi_user() or managed_account_count() > 0
 
 
 def full_access_permitted() -> bool:
-    """Only the installation owner may run tools outside the sandbox."""
     from utils.account_context import is_owner_context
     return is_owner_context()
 
 
 def api_full_access_refused() -> bool:
-    """API-key/keyless full access is refused unless UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS=1."""
     from utils.account_context import via_api_key_context
     return via_api_key_context() and os.environ.get("UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS") != "1"
 
 
 def server_folder_pick_permitted() -> bool:
-    """Path-named folders run tools unsandboxed: only on a loopback bind with no tunnel/LAN (the bind decides, not the MCP env)."""
     from utils.account_context import is_owner_context, via_api_key_context
     from utils.host_policy import serves_this_machine_only
 
@@ -128,12 +119,9 @@ async def require_owner() -> None:
 
 
 def require_account_scope(resource_account_id: Optional[str]) -> None:
-    """Refuse a resource owned by another account; ``None`` predates accounts and is owner-owned."""
     from utils.account_context import OWNER_ACCOUNT_ID, current_account_id
-
     owner_of = resource_account_id or OWNER_ACCOUNT_ID
     if owner_of != current_account_id():
-        # 404 rather than 403: existence is itself information.
         raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "Not found")
 
 

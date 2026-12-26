@@ -2,18 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Advisory VirusTotal scan of the desktop release bundles.
-
-Runs after `publish-release` has uploaded the assets, which for the default
-`draft: true` dispatch means they are attached to a draft rather than published.
+"""VirusTotal scan of the signed Windows installers, before the desktop release publishes them.
 
 Stdlib only on purpose: this runs on a bare `ubuntu-latest` runner right after the
 artifacts are downloaded, before any Python environment is provisioned, so it cannot
 assume `requests` is importable.
 
 The scan is advisory by default. VirusTotal aggregates roughly 70 engines and
-Tauri/NSIS installers routinely trip one or two obscure heuristics, so a hard gate
-here would be flaky. `--fail-threshold` exists to make it blocking later.
+Tauri/NSIS installers routinely trip one or two obscure heuristics, so the gate fails on
+`--fail-threshold` engines, or on one of the `--fail-engines` most Windows users run.
 """
 
 from __future__ import annotations
@@ -28,9 +25,11 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Iterator, Sequence
 
 
 API_ROOT = "https://www.virustotal.com/api/v3"
@@ -42,21 +41,22 @@ SKIPPED_SUFFIXES = (".sig",)
 DEFAULT_REQUEST_INTERVAL = 20.0
 DEFAULT_TIMEOUT_SECONDS = 1500.0
 
-# 0 disables the gate entirely; any positive N fails when malicious + suspicious >= N.
+# 0 disables the gate.
 DEFAULT_FAIL_THRESHOLD = 0
 
 _MAX_ATTEMPTS = 4
 # Small: each retry re-sends 40+ MB and spends two requests of quota.
 _UPLOAD_ATTEMPTS = 2
 _SOCKET_TIMEOUT = 300.0
+# A poll is one short attempt, so other analyses get their turn before a repeat.
+_POLL_FAILURES = 8
+_POLL_TIMEOUT = 60.0
 
 Transport = Callable[[str, str, "dict[str, str]", "bytes | None", float], "tuple[int, bytes]"]
 
 
 @dataclass(frozen = True)
 class ScanStats:
-    """The subset of a VirusTotal stats dict we report on."""
-
     malicious: int = 0
     suspicious: int = 0
     undetected: int = 0
@@ -69,14 +69,12 @@ class ScanStats:
 
     @property
     def total(self) -> int:
-        """Engine verdicts of any kind. Zero means nothing has actually run."""
+        """Zero means no engine has run."""
         return self.malicious + self.suspicious + self.undetected + self.harmless + self.timeout
 
 
 @dataclass
 class FileReport:
-    """One row of the job summary table."""
-
     name: str
     sha256: str = ""
     size: int = 0
@@ -87,7 +85,7 @@ class FileReport:
 
 
 def parse_stats(raw: object) -> ScanStats:
-    """Coerce a VirusTotal stats dict into ScanStats. VirusTotal omits keys that are zero and has added categories over time (`confirmed-timeout`, `type-unsupported`, `failure`), so every field is read defensively rather than indexed."""
+    """VirusTotal omits zero-valued keys and adds categories over time."""
     if not isinstance(raw, dict):
         return ScanStats()
 
@@ -107,7 +105,6 @@ def parse_stats(raw: object) -> ScanStats:
 
 
 def parse_detections(raw: object) -> list[str]:
-    """Return the sorted engine names whose verdict was malicious or suspicious. The engine list is what makes a warning actionable: `3 malicious` is noise until you can see whether it is three no-name heuristics or Microsoft plus Kaspersky."""
     if not isinstance(raw, dict):
         return []
     names: list[str] = []
@@ -124,11 +121,9 @@ def parse_detections(raw: object) -> list[str]:
 
 
 def select_scan_targets(paths: Iterable[Path]) -> list[Path]:
-    """Filter a directory listing down to the bundles worth spending quota on."""
-    targets = [
+    return sorted(
         path for path in paths if path.is_file() and not path.name.endswith(SKIPPED_SUFFIXES)
-    ]
-    return sorted(targets, key = lambda path: path.name)
+    )
 
 
 def sha256_of(path: Path) -> str:
@@ -140,19 +135,24 @@ def sha256_of(path: Path) -> str:
 
 
 def exceeds_threshold(reports: Sequence[FileReport], threshold: int) -> bool:
-    """True when the run should fail. threshold <= 0 means advisory-only."""
+    """threshold <= 0 means advisory-only."""
     if threshold <= 0:
         return False
     return any(report.stats is not None and report.stats.flagged >= threshold for report in reports)
 
 
+def blocking_engines(report: FileReport, engines: Sequence[str]) -> list[str]:
+    wanted = {engine.casefold() for engine in engines}
+    return [item for item in report.detections if item.split(" (", 1)[0].casefold() in wanted]
+
+
 def _md_code(text: str) -> str:
-    """Flatten a value that gets wrapped in a Markdown code span. A backslash is literal inside a code span, so a backtick cannot be escaped there; swap it for an apostrophe rather than let it close the span."""
+    """A backtick cannot be backslash-escaped inside a code span."""
     return " ".join(text.split()).replace("`", "'")
 
 
 def _md_text(text: str) -> str:
-    """Neutralise third-party text rendered as Markdown in the job summary. Engine names and detection labels are third-party data, and the summary is appended to `$GITHUB_STEP_SUMMARY`: a newline ends the table row or bullet, `|` opens a new cell, and `<` starts raw HTML, which GitHub renders, so an engine list could otherwise break out and obscure the report."""
+    """Engine names are third-party data that could break the table or inject HTML."""
     flattened = " ".join(text.split())
     escaped = flattened.replace("\\", "\\\\")
     for char in ("`", "|", "*", "_", "[", "]", "#"):
@@ -160,12 +160,10 @@ def _md_text(text: str) -> str:
     return escaped.replace("<", "&lt;").replace(">", "&gt;")
 
 
-# Also written by the workflow's placeholder step. Names the assets since the release may be a draft.
-SUMMARY_HEADING = "### VirusTotal release asset scan"
+SUMMARY_HEADING = "### VirusTotal scan of the Windows installers"
 
 
 def submission_packet_lines(detected: Sequence[FileReport]) -> list[str]:
-    """Build a false-positive submission packet for every flagged asset."""
     lines = [
         "",
         "#### False-positive submission packet",
@@ -194,8 +192,11 @@ def submission_packet_lines(detected: Sequence[FileReport]) -> list[str]:
     return lines
 
 
-def render_markdown(reports: Sequence[FileReport], threshold: int) -> str:
-    """Render the job-summary table. Kept pure so it is unit testable."""
+def render_markdown(
+    reports: Sequence[FileReport],
+    threshold: int,
+    engines: Sequence[str] = (),
+) -> str:
     lines = [
         SUMMARY_HEADING,
         "",
@@ -218,8 +219,8 @@ def render_markdown(reports: Sequence[FileReport], threshold: int) -> str:
     if detected:
         lines += ["", "#### Flagging engines", ""]
         for report in detected:
-            engines = ", ".join(_md_text(detection) for detection in report.detections)
-            lines.append(f"- `{_md_code(report.name)}`: {engines}")
+            detections = ", ".join(_md_text(detection) for detection in report.detections)
+            lines.append(f"- `{_md_code(report.name)}`: {detections}")
 
     notes = [report for report in reports if report.note]
     if notes:
@@ -238,7 +239,9 @@ def render_markdown(reports: Sequence[FileReport], threshold: int) -> str:
 
     if threshold > 0:
         lines.append(f"Failure threshold: {threshold} malicious + suspicious detections.")
-    else:
+    if engines:
+        lines.append(f"Any detection by one of these engines fails: {', '.join(engines)}.")
+    if threshold <= 0 and not engines:
         lines.append(
             "Advisory only: detections are reported as warnings and never fail the release. "
             "Windows Defender remains the authoritative gate."
@@ -263,8 +266,6 @@ def _default_transport(
 
 
 class VirusTotalClient:
-    """Thin, rate-limited VirusTotal v3 client."""
-
     def __init__(
         self,
         api_key: str,
@@ -281,7 +282,7 @@ class VirusTotalClient:
         self._last_request_at: float | None = None
 
     def _throttle(self, deadline: float | None = None) -> None:
-        """Pace requests, without ever sleeping past the caller's budget. Capping matters because the sleep sits between the caller's deadline check and the network call: an uncapped sleep can carry execution past the deadline and start a request that then blocks for the full socket timeout. The caller re-checks the deadline once this returns."""
+        """Never sleeps past the deadline; the caller must re-check it afterwards."""
         if self._last_request_at is None:
             return
         elapsed = self._clock() - self._last_request_at
@@ -298,7 +299,7 @@ class VirusTotalClient:
         seconds: float,
         deadline: float | None = None,
     ) -> None:
-        """Sleep between retry attempts, clamped to the remaining budget. The retry sleep grows exponentially, so a 429 arriving shortly before the deadline could otherwise sleep well past `--timeout-seconds` before the next iteration notices, delaying the summary the release step depends on."""
+        """Clamped, since exponential backoff could sleep well past the deadline."""
         if deadline is None:
             self._sleep(seconds)
             return
@@ -315,8 +316,9 @@ class VirusTotalClient:
         allow_status: Sequence[int] = (),
         max_attempts: int = _MAX_ATTEMPTS,
         deadline: float | None = None,
+        timeout: float = _SOCKET_TIMEOUT,
     ) -> tuple[int, object]:
-        """Issue one API call, retrying 429s and transient network errors. Returns (status, decoded_json_or_None). Raises RuntimeError once the retry budget is spent so the caller can degrade to a warning row. `max_attempts = 1` disables retrying, which is mandatory for a POST to a single-use signed upload URL: replaying it can only ever be rejected. `deadline` is checked BEFORE each attempt, since one attempt can block for the full socket timeout and a loop that only checks afterwards can overrun the caller's budget by minutes and get the whole step killed before it writes a summary."""
+        """`max_attempts = 1` is mandatory for a POST to a single-use signed upload URL."""
         headers = {"x-apikey": self._api_key, "accept": "application/json"}
         if extra_headers:
             headers.update(extra_headers)
@@ -327,13 +329,13 @@ class VirusTotalClient:
             if deadline is not None and self._clock() >= deadline:
                 raise TimeoutError(f"deadline reached before {method} {_redact_url(url)}")
             self._throttle(deadline)
-            # Re-check: pacing may have slept past the deadline.
+            # Pacing may have slept past the deadline.
             if deadline is not None and self._clock() >= deadline:
                 raise TimeoutError(
                     f"deadline reached while pacing before {method} {_redact_url(url)}"
                 )
             try:
-                socket_timeout = _SOCKET_TIMEOUT
+                socket_timeout = timeout
                 if deadline is not None:
                     socket_timeout = max(1.0, min(socket_timeout, deadline - self._clock()))
                 status, payload = self._transport(method, url, headers, body, socket_timeout)
@@ -344,7 +346,7 @@ class VirusTotalClient:
                 self._last_request_at = self._clock()
 
             if status == 429:
-                last_error = "429 rate limited"
+                last_error = "429 rate limited or out of quota"
                 if attempt < max_attempts:
                     self._backoff(backoff * (2 ** (attempt - 1)), deadline)
                 continue
@@ -372,7 +374,7 @@ class VirusTotalClient:
         sha256: str,
         deadline: float | None = None,
     ) -> object | None:
-        """Return the existing file report, or None when VirusTotal has never seen it. Doing this first is both a quota saving and a disclosure saving: a bundle that VirusTotal already holds gains nothing from being uploaded again."""
+        """None when VirusTotal has never seen the file."""
         status, payload = self.request(
             "GET",
             f"{API_ROOT}/files/{sha256}",
@@ -382,8 +384,7 @@ class VirusTotalClient:
         if status == 404:
             return None
         if not isinstance(payload, dict):
-            # A malformed 200 body must not look like a 404, which would upload an unreleased
-            # build. Fail closed.
+            # A malformed 200 must not look like a 404, which would upload an unreleased build.
             raise RuntimeError("VirusTotal hash lookup returned a malformed body")
         return payload
 
@@ -392,7 +393,7 @@ class VirusTotalClient:
         path: Path,
         deadline: float | None = None,
     ) -> str:
-        """Upload via the large-file flow and return the analysis id. Every desktop bundle is 41-46 MB, which is over the 32 MB cap on `POST /files`, so the signed upload URL is the only path that works here. Each signed URL is SINGLE USE, so the POST is issued with retries disabled: replaying one after, say, the response body failed to read would be rejected no matter how many times we tried, and would report the asset as unavailable while an analysis was in fact already running. Retrying instead means going back for a fresh URL, which is what the loop below does."""
+        """Bundles exceed the 32 MB cap on `POST /files`; each signed upload URL is single use."""
         attempts = max(1, _UPLOAD_ATTEMPTS)
         last_error: Exception | None = None
         body, content_type = _build_multipart(path)
@@ -426,7 +427,7 @@ class VirusTotalClient:
             if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
                 analysis_id = payload["data"].get("id")
             if not isinstance(analysis_id, str) or not analysis_id:
-                # Unparsed upload ack: retry with a fresh URL, since the disclosure cost is already paid.
+                # Retry with a fresh URL, since the disclosure cost is already paid.
                 last_error = RuntimeError("VirusTotal upload did not return an analysis id")
                 if attempt < attempts:
                     continue
@@ -435,24 +436,24 @@ class VirusTotalClient:
 
         raise RuntimeError(f"VirusTotal upload failed after {attempts} attempt(s): {last_error}")
 
-    def wait_for_analysis(self, analysis_id: str, deadline: float) -> object:
-        """Poll until the analysis completes or the caller's deadline passes."""
-        while True:
-            if self._clock() >= deadline:
-                raise TimeoutError(f"analysis {analysis_id} did not complete before the deadline")
-            _, payload = self.request(
-                "GET", f"{API_ROOT}/analyses/{analysis_id}", deadline = deadline
-            )
-            attributes = _attributes(payload)
-            if attributes.get("status") == "completed":
-                return payload
-            if self._request_interval <= 0:
-                # With throttling disabled (premium key) the loop would otherwise spin.
-                self._sleep(1.0)
+    def poll_analysis(self, analysis_id: str, deadline: float) -> object | None:
+        """None while the analysis is still running."""
+        if self._clock() >= deadline:
+            raise TimeoutError(f"analysis {analysis_id} did not complete before the deadline")
+        if self._request_interval <= 0:
+            # With throttling disabled (premium key) the caller's loop would spin.
+            self._sleep(1.0)
+        _, payload = self.request(
+            "GET",
+            f"{API_ROOT}/analyses/{analysis_id}",
+            max_attempts = 1,
+            deadline = deadline,
+            timeout = _POLL_TIMEOUT,
+        )
+        return payload if _attributes(payload).get("status") == "completed" else None
 
 
 def _build_multipart(path: Path) -> tuple[bytes, str]:
-    """Encode `path` as a single-part multipart/form-data body under the field `file`."""
     boundary = f"----UnslothDesktopScan{uuid.uuid4().hex}"
     head = (
         f"--{boundary}\r\n"
@@ -464,12 +465,12 @@ def _build_multipart(path: Path) -> tuple[bytes, str]:
 
 
 def _redact_url(url: str) -> str:
-    """Strip the query string before logging: signed upload URLs carry credentials."""
+    """Signed upload URLs carry credentials in the query string."""
     return url.split("?", 1)[0]
 
 
 def _mask_in_actions(value: str) -> None:
-    """Register `value` with the runner's log scrubber. `VT_API_KEY` comes from a repository secret, so Actions masks it everywhere automatically; the signed upload URL does not, since VirusTotal mints it per call and its query string is a credential, which makes it exactly the "sensitive information that is not a GitHub secret" the Actions docs say to pass through `::add-mask::`. Without this, the only thing keeping it out of the log is us remembering to call `_redact_url` at every print site, which is a rule that holds right up until someone adds a print or a traceback escapes. No-ops off the runner so local runs are not littered with workflow commands."""
+    """Actions does not mask the signed upload URL, whose query is a credential."""
     if value and os.environ.get("GITHUB_ACTIONS") == "true":
         print(f"::add-mask::{value}", flush = True)
 
@@ -485,7 +486,7 @@ def _attributes(payload: object) -> dict:
 def _record(
     report: FileReport, source: str, raw_stats: object, raw_results: object, *, completed: bool
 ) -> None:
-    """Attach a verdict, but only when an analysis has actually completed. A hash can be known to VirusTotal with no finished analysis, in which case `last_analysis_stats` is missing and `parse_stats` yields an all-zero ScanStats, and reporting that as a clean row is the worst failure mode this script has: it looks like 70 engines cleared the bundle when none ran. Leave `stats` as None instead, which renders as dashes and never trips the gate. `completed` says whether the caller already has an authoritative completion signal: the upload path polls until `status == "completed"`, so a stats dict is enough there, while the hash lookup carries no such field and additionally has to see at least one engine verdict before believing the result."""
+    """A known hash may lack a finished analysis; all-zero stats would look clean."""
     stats = parse_stats(raw_stats)
     if not isinstance(raw_stats, dict) or (not completed and stats.total == 0):
         report.source = "no completed analysis"
@@ -499,61 +500,101 @@ def _record(
     report.detections = parse_detections(raw_results)
 
 
-def scan_file(client: VirusTotalClient, path: Path, deadline: float) -> FileReport:
-    """Scan one bundle, degrading to an annotated row rather than raising."""
-    report = FileReport(name = path.name, size = path.stat().st_size)
-    report.sha256 = sha256_of(path)
-
+@contextmanager
+def _degrading(report: FileReport) -> Iterator[None]:
     try:
-        existing = client.lookup_hash(report.sha256, deadline = deadline)
-        if existing is not None:
-            attributes = _attributes(existing)
-            _record(
-                report,
-                "known to VirusTotal (no upload)",
-                attributes.get("last_analysis_stats"),
-                attributes.get("last_analysis_results"),
-                completed = False,
-            )
-            return report
-
-        analysis_id = client.upload(path, deadline = deadline)
-        attributes = _attributes(client.wait_for_analysis(analysis_id, deadline))
-        _record(
-            report,
-            "uploaded",
-            attributes.get("stats"),
-            attributes.get("results"),
-            completed = True,
-        )
+        yield
     except TimeoutError as error:
         report.source = "timed out"
         report.note = str(error)
     except Exception as error:
         report.source = "unavailable"
         report.note = f"{type(error).__name__}: {error}"
-    return report
+
+
+def submit_file(
+    client: VirusTotalClient, path: Path, deadline: float
+) -> tuple[FileReport, str | None]:
+    """Takes at most half the time left, so a hanging bundle leaves some for others."""
+    report = FileReport(name = path.name, size = path.stat().st_size)
+    now = client._clock()
+    if now >= deadline:
+        report.source = "skipped"
+        report.note = "overall scan timeout reached before this asset was submitted"
+        return report, None
+    deadline = now + (deadline - now) / 2
+    report.sha256 = sha256_of(path)
+
+    with _degrading(report):
+        existing = client.lookup_hash(report.sha256, deadline = deadline)
+        if existing is None:
+            return report, client.upload(path, deadline = deadline)
+        attributes = _attributes(existing)
+        _record(
+            report,
+            "known to VirusTotal (no upload)",
+            attributes.get("last_analysis_stats"),
+            attributes.get("last_analysis_results"),
+            completed = False,
+        )
+    return report, None
+
+
+def scan_files(
+    client: VirusTotalClient, paths: Sequence[Path], deadline: float
+) -> Iterator[FileReport]:
+    """All are submitted before any wait, so VirusTotal can work on them side by side."""
+    pending: deque[tuple[FileReport, str, int]] = deque()
+    for report, analysis_id in [submit_file(client, path, deadline) for path in paths]:
+        if analysis_id is None:
+            yield report
+        else:
+            pending.append((report, analysis_id, 0))
+    while pending:
+        report, analysis_id, failures = pending.popleft()
+        with _degrading(report):
+            try:
+                analysis = client.poll_analysis(analysis_id, deadline)
+                failures = 0
+            except RuntimeError:
+                analysis = None
+                failures += 1
+                if failures >= _POLL_FAILURES:
+                    raise
+            if analysis is None:
+                pending.append((report, analysis_id, failures))
+                continue
+            attributes = _attributes(analysis)
+            _record(
+                report,
+                "uploaded",
+                attributes.get("stats"),
+                attributes.get("results"),
+                completed = True,
+            )
+        yield report
 
 
 def _gha_escape(text: str) -> str:
-    """Escape a string for a GH Actions `::warning::` message. Engine names, detection labels and error strings are third-party data, so they can contain anything: GH Actions truncates an annotation at the first newline unless `
-    `/`\\r` are escaped as `%0A`/`%0D`, and `%` must be replaced first to avoid double-encoding the subsequent escapes. Mirrors `_gha_escape` in scripts/lockfile_supply_chain_audit.py.
-    """
+    """`%` goes first to avoid double-encoding; mirrors scripts/lockfile_supply_chain_audit.py."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def _emit(report: FileReport) -> None:
-    """One deterministic, greppable line per asset."""
     stats = report.stats or ScanStats()
+    counts = (
+        f"malicious={stats.malicious} suspicious={stats.suspicious} "
+        f"undetected={stats.undetected} harmless={stats.harmless} timeout={stats.timeout}"
+    )
+    if report.stats is None:
+        counts = "not checked"
     print(
         f"virustotal_scan: asset={report.name} sha256={report.sha256 or 'n/a'} "
-        f"bytes={report.size} source={report.source!r} malicious={stats.malicious} "
-        f"suspicious={stats.suspicious} undetected={stats.undetected} "
-        f"harmless={stats.harmless} timeout={stats.timeout}",
+        f"bytes={report.size} source={report.source!r} {counts}",
         flush = True,
     )
     if report.detections:
-        # ::warning:: so the release still ships.
+        # A warning, so the release still ships.
         print(
             f"::warning title=VirusTotal detection::{_gha_escape(report.name)}: "
             f"{stats.malicious} malicious, {stats.suspicious} suspicious "
@@ -600,6 +641,12 @@ def build_parser() -> argparse.ArgumentParser:
         default = DEFAULT_FAIL_THRESHOLD,
         help = "exit non-zero when malicious + suspicious >= N (0 disables)",
     )
+    parser.add_argument(
+        "--fail-engines",
+        type = lambda value: [name.strip() for name in value.split(",") if name.strip()],
+        default = [],
+        help = "exit non-zero when any of these comma-separated engines flags a bundle",
+    )
     return parser
 
 
@@ -625,10 +672,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.output_markdown.write_text(text, encoding = "utf-8")
 
     if not api_key:
-        # A missing secret must not break a release.
-        # test_missing_key_skips_without_failing checks the literal name.
+        # A missing secret must not break a release; a test checks the literal name VT_API_KEY.
         print(
-            "virustotal_scan: VT_API_KEY is unset or empty; skipping the scan.",
+            "::warning title=VirusTotal scan skipped::VT_API_KEY is unset or empty; skipping the scan.",
             flush = True,
         )
         _write_markdown(f"{SUMMARY_HEADING}\n\nSkipped: no API key configured for this run.\n")
@@ -644,23 +690,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     deadline = time.monotonic() + max(0.0, args.timeout_seconds)
 
     reports: list[FileReport] = []
-    for path in targets:
-        if time.monotonic() >= deadline:
-            report = FileReport(name = path.name, size = path.stat().st_size)
-            report.source = "skipped"
-            report.note = "overall scan timeout reached before this asset was submitted"
-            reports.append(report)
-            _emit(report)
-            continue
-        report = scan_file(client, path, deadline)
+    for report in scan_files(client, targets, deadline):
         reports.append(report)
         _emit(report)
 
-    _write_markdown(render_markdown(reports, args.fail_threshold))
+    _write_markdown(render_markdown(reports, args.fail_threshold, args.fail_engines))
 
     if exceeds_threshold(reports, args.fail_threshold):
         print(
             f"virustotal_scan: detections reached the --fail-threshold of {args.fail_threshold}.",
+            file = sys.stderr,
+            flush = True,
+        )
+        return 1
+    blocking = [item for report in reports for item in blocking_engines(report, args.fail_engines)]
+    if blocking:
+        print(
+            f"virustotal_scan: flagged by --fail-engines: {', '.join(sorted(set(blocking)))}.",
             file = sys.stderr,
             flush = True,
         )

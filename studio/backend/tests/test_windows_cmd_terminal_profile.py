@@ -7,6 +7,7 @@ import ntpath
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -750,9 +751,10 @@ def test_the_key_press_check_stays_fast_on_any_line(windows, monkeypatch, tmp_pa
 
     windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
     _more_files(monkeypatch, tmp_path)
-    started = time.perf_counter()
+    # This thread's CPU time: a runner that pauses the process is not a slow check.
+    started = time.thread_time()
     tools._cmd_waits_for_a_key(command, True)
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0
 
 
 def test_deep_cmd_nesting_is_refused_not_walked(windows, monkeypatch, tmp_path):
@@ -885,9 +887,12 @@ def test_a_tool_list_without_the_terminal_never_probes(windows):
 def test_requests_reuse_the_profile_and_refresh_it_off_the_request_path(windows, monkeypatch):
     calls = windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
     started = []
-    monkeypatch.setattr(
-        tools.threading, "Thread", lambda target, daemon: started.append(target) or _NoThread()
-    )
+    # Only what `tools` sees: background work of an earlier test may start threads meanwhile.
+    seen = {
+        **vars(threading),
+        "Thread": lambda target, daemon: started.append(target) or _NoThread(),
+    }
+    monkeypatch.setattr(tools, "threading", SimpleNamespace(**seen))
     assert "cmd" in _terminal_description(tools.apply_terminal_profile_for_request(tools.ALL_TOOLS))
     probed = len(calls)
     tools.apply_terminal_profile_for_request(tools.ALL_TOOLS)

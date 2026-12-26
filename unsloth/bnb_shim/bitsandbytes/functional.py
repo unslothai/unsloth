@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes.functional for Unsloth's bitsandbytes stand-in: QuantState and the 4-bit / 8-bit
-blockwise (de)quantization subset transformers, PEFT and Unsloth call, on Unsloth's Triton kernels
-(torch elsewhere). Serialized states use the bitsandbytes layout, so checkpoints load either way."""
+"""Serialized states use the bitsandbytes layout, so checkpoints load in both this stand-in and bitsandbytes."""
 
 import os
 from typing import Any, Optional

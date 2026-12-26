@@ -47,7 +47,6 @@ def test_untouched_once_the_process_group_exists(monkeypatch):
 
 
 def _top_level_calls(tree):
-    """(line, dotted name) of every call made at module level, in source order."""
     calls = []
     for node in tree.body:
         for sub in ast.walk(node):
@@ -59,8 +58,6 @@ def _top_level_calls(tree):
 
 
 def test_init_applies_it_before_anything_can_create_a_process_group():
-    """unsloth/__init__.py must call apply_nccl_default_env before it imports torch, transformers,
-    accelerate or any Unsloth module that builds a mesh (parallel_env, models)."""
     tree = ast.parse((_UNSLOTH / "__init__.py").read_text(encoding = "utf-8"))
     calls = _top_level_calls(tree)
     applied = [line for line, name in calls if name == "_apply_nccl_default_env"]
@@ -81,15 +78,23 @@ def test_init_applies_it_before_anything_can_create_a_process_group():
                 assert sub.level == 0 or mod in (
                     "_import_gc",
                     "_import_metadata_cache",
+                    "_import_transformers_index",
+                    "_windows_refused_libraries",
+                    "_windows_without_scipy",
                     "_cpu_allocator_env",
+                    "_onednn_amx_env",
+                    "_rocm_shared_ram_copies",
+                    "_windows_clean_exit",
+                    "_fsspec_reference_guard",
+                    "_windows_hub_refs",
+                    "_windows_full_speed",
+                    "_windows_empty_cuda_mask",
                     "distributed_debug",
                     "nccl_env",
                 ), mod
 
 
 def test_process_group_sees_the_default_and_the_override():
-    """Flip test: the value NCCL reads at init_process_group (gloo here, so no GPU is needed) is 1 when the
-    user set nothing and the user's own value otherwise, with the module applied first, as unsloth/__init__ does."""
     torch = pytest.importorskip("torch")
     if not torch.distributed.is_available():
         pytest.skip("torch.distributed unavailable")

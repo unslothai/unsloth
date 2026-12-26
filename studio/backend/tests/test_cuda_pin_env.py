@@ -121,8 +121,7 @@ QWEN38_SPILLED_CMD = [
     "512",
 ]
 
-# The #671 compact fetch pin rides on Qwen4 --moe-cache-mib auto launches; it is covered in
-# test_moe_compact_fetch.py and held off here so each test sees only the pin it targets.
+# Compact fetch is off so each test sees only its own pin.
 NO_COMPACT = {"UNSLOTH_MOE_COMPACT_FETCH": "0"}
 
 
@@ -1304,10 +1303,16 @@ def test_cpu_miss_link_of_the_launch_gpu(monkeypatch):
 
 
 @pytest.fixture
-def miss_lib(tmp_path, monkeypatch):
+def miss_lib_default(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
     return tmp_path
+
+
+@pytest.fixture
+def miss_lib(miss_lib_default, monkeypatch):
+    monkeypatch.setattr(lc, "_MOE_CPU_MISS_AUTO", True)
+    return miss_lib_default
 
 
 def _miss(
@@ -1338,6 +1343,20 @@ def _miss(
         )
         or {}
     )
+
+
+@pytest.mark.parametrize("value", [None, "", "auto", "0", "off"])
+def test_cpu_miss_is_off_by_default(miss_lib_default, value):
+    switch = {} if value is None else {"UNSLOTH_MOE_CPU_MISS": value}
+    out = _miss(miss_lib_default, switch)
+    assert MISS not in out and PROMOTE not in out
+    assert _miss(miss_lib_default, switch, env = {MISS: "1"}).get(MISS, "1") == "1"
+
+
+@pytest.mark.parametrize("value", ["1", "on"])
+def test_cpu_miss_switch_works_with_the_rule_off(miss_lib_default, value):
+    out = _miss(miss_lib_default, {"UNSLOTH_MOE_CPU_MISS": value})
+    assert out[MISS] == "1" and out[PROMOTE] == "4"
 
 
 def test_cpu_miss_auto_uses_launch_gpu_total(miss_lib):

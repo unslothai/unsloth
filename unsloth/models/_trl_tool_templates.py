@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# TRL matches chat templates by exact string (add_response_schema, get_training_chat_template), rejecting
-# unsloth/* fixed templates for GRPO tools=. On rejection, reuse the TRL-known template rendering the same
-# text. The user's chat_template is never modified.
+# TRL matches chat templates by exact string, so it rejects unsloth/* fixed templates for GRPO tools=.
 
 __all__ = [
     "patch_trl_tool_chat_templates",
@@ -98,6 +96,13 @@ _IMAGE_PROBE = (
 )
 
 
+_REASONING_PROBE = (
+    [_USER, {"role": "assistant", "reasoning_content": "Three groups of four.", "content": "12."}],
+    False,
+    False,
+)
+
+
 def _tokenizer_of(processing_class):
     from transformers import ProcessorMixin
     if isinstance(processing_class, ProcessorMixin):
@@ -161,11 +166,13 @@ def _conversation_signature(tokenizer, template):
         return None
 
 
-def _image_signature(tokenizer, template):
+def _image_signature(
+    tokenizer,
+    template,
+    probe = _IMAGE_PROBE,
+):
     try:
-        return tuple(
-            _render(tokenizer, template, *_IMAGE_PROBE, kwargs) for kwargs in _TEMPLATE_KWARGS
-        )
+        return tuple(_render(tokenizer, template, *probe, kwargs) for kwargs in _TEMPLATE_KWARGS)
     except Exception:
         return None
 
@@ -202,6 +209,13 @@ def _matching_families(trl_module, tokenizer, template, kind):
     )
     if key in _matches:
         return _matches[key]
+    from unsloth._chat_template_repairs import repaired_chat_template
+
+    # The repair at load may render differently on purpose, so the probes below would miss its original.
+    for name, known in _known_templates(trl_module):
+        if known != template and repaired_chat_template(known) == template:
+            _matches[key] = [(name, known)]
+            return _matches[key]
     signature_of = _completion_signature if kind == "completion" else _conversation_signature
     target = signature_of(tokenizer, template)
     image_target = _image_signature(tokenizer, template) if kind == "conversation" else None
@@ -213,6 +227,14 @@ def _matching_families(trl_module, tokenizer, template, kind):
             if image_target is not None and _image_signature(tokenizer, known) != image_target:
                 continue
             found.append((name, known))
+        if kind == "conversation" and len(found) > 1:
+            reasoning = _image_signature(tokenizer, template, _REASONING_PROBE)
+            # Older TRL may know no family with the same reasoning: keep the matches it had.
+            found = [
+                item
+                for item in found
+                if _image_signature(tokenizer, item[1], _REASONING_PROBE) == reasoning
+            ] or found
     _matches[key] = found
     return found
 
@@ -302,9 +324,7 @@ def _wrap_get_training_chat_template(original, trl_module):
 
 
 def with_trl_known_chat_template(processing_class):
-    """A copy whose chat_template is the TRL-known one rendering conversations and tool calls identically, for
-    processes that run TRL without Unsloth (AsyncGRPO's rollout worker). Returns the input when TRL already knows the
-    template or no single family matches."""
+    """Returns the input when TRL already knows the template or no single family matches."""
     try:
         import trl.chat_template_utils as trl_module
     except Exception:
@@ -401,8 +421,7 @@ _PLAIN_RESPONSE_SCHEMA = {
 
 
 def with_response_parser(processing_class, uses_tools):
-    """A copy carrying the tool-call parser resolved here, for processes that run TRL without Unsloth: AsyncGRPO's
-    rollout worker calls add_response_schema on every run, tools or not, and skips it only when a parser is set."""
+    """AsyncGRPO's rollout worker calls add_response_schema on every run unless a parser is set."""
     try:
         import trl.chat_template_utils as trl_module
     except Exception:
@@ -424,8 +443,6 @@ def with_response_parser(processing_class, uses_tools):
     except ValueError:
         if uses_tools:
             return processing_class
-        # Without tools a completion is plain assistant text. The new-style parser falls back to decoding it; the
-        # legacy one needs a schema mapping the whole text to content.
         if getattr(trl_module, "_SUPPORTS_RESPONSE_TEMPLATE", False):
             clone_tokenizer.response_template = {}
         else:

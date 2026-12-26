@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// stored zip avoids wasted compression because WAV barely compresses.
+// Stored zip: WAV barely compresses.
 
 import { Zip, ZipPassThrough } from "fflate";
 import { AUDIO_WORKFLOWS, clipWorkflow } from "../workflows";
 
 const INVALID_CHARS = new Set('<>:"/\\|?*');
 const MAX_TITLE_CHARS = 120;
-// ext4, APFS and NTFS cap one path component at 255 bytes; a longer name fails to save or extract.
+// ext4, APFS and NTFS cap one path component at 255 bytes.
 const MAX_NAME_BYTES = 255;
 const MAX_CLIP_TITLE_CHARS = 60;
 const FALLBACK_TITLE = "Separated track";
@@ -95,10 +95,9 @@ export function uniqueStemNames(names: readonly string[]): string[] {
   });
 }
 
-// Zip output is moved into Blob parts at this size, so it leaves the JS heap as it is written.
+// Zip output moves into Blob parts at this size to leave the JS heap.
 const ZIP_FLUSH_BYTES = 32 * 1024 * 1024;
 
-/** Streams blobs in one at a time and flushes output to Blob parts, keeping the heap small. */
 export async function zipStems(
   files: readonly { name: string; blob: Blob | (() => Promise<Blob>) }[],
 ): Promise<Blob> {

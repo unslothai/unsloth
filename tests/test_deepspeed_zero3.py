@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""DeepSpeed ZeRO-3 (#225): the load must not pass a device_map transformers refuses."""
 
 import pytest
 
@@ -42,7 +28,7 @@ def test_zero3_drops_the_placement_unsloth_picked(zero3):
     "device_map", [{"model.layers.0": 0, "lm_head": 1}, {"": "cuda:1"}, "cuda:1", None]
 )
 def test_zero3_keeps_a_map_the_caller_chose(zero3, device_map):
-    """transformers rejects these under ZeRO-3; silently dropping one would move the run to another card."""
+    """transformers rejects these under ZeRO-3; dropping one would move the run to another card."""
     zero3(True)
     assert loader_utils.deepspeed_zero3_device_map(device_map) is device_map
 
@@ -226,7 +212,6 @@ def _filled_args(
 
 
 def test_forced_float32_disables_the_filled_deepspeed_fp16():
-    # T4 + Gemma3 / Qwen3-MoE: fp16 = True was filled in, then Unsloth switched to float32.
     args, config = _filled_args(fp16 = False, bf16 = False, ds_fp16 = True, ds_bf16 = False)
     assert loader_utils.sync_deepspeed_mixed_precision(args) == ["fp16"]
     assert config["fp16"]["enabled"] is False and config["bf16"]["enabled"] is False
@@ -301,7 +286,6 @@ def test_no_deepspeed_config_is_a_no_op():
 
 
 def test_rl_trainer_source_resyncs_deepspeed_after_the_precision_switch():
-    """The generated Unsloth*Trainer __init__ records the requested precision before its switches."""
     import inspect
     from unsloth.models import rl
 
@@ -369,7 +353,6 @@ def test_only_layers_with_installed_fused_kernels_are_leaves():
             m.mlp.forward = types.MethodType(fused_mlp, m.mlp)
         return m
 
-    # Qwen2 with a q_proj-only adapter: nothing fused, nothing gathered as a whole block.
     plain = layer()
     qkv = layer(qkv = llama.apply_lora_qkv)
     o = layer(o = llama.apply_lora_o)
@@ -380,7 +363,6 @@ def test_only_layers_with_installed_fused_kernels_are_leaves():
 def test_trainer_hook_redoes_zero3_setup_for_a_model_loaded_before_deepspeed(
     no_ds_env, fake_set_z3_leaf, capsys
 ):
-    """Loaded and PEFT-patched before TrainingArguments(deepspeed=...): the trainer hook marks the leaves."""
     import weakref
     import transformers.integrations.deepspeed as hf_ds
 

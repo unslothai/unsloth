@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FlashInfer dispatch: every private import lives here, behind an exact-version allowlist in one
-all-or-nothing try, plus per-device verify()"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -27,9 +24,8 @@ _VERIFIED: dict[int, tuple] = {}
 _QUANT_FN: dict[int, tuple] = {}
 _GEMM_PLAN: dict = {}
 _TRANSPOSED: dict = {}
-# device index -> (runner, workspace, tactic count): everything in a plan except the tactic.
 _RUNNERS: dict[int, tuple] = {}
-# One tune at a time: profiling launches must not overlap, and 0.6.6's tuning mode is process-global.
+# Profiling launches must not overlap, and 0.6.6's tuning mode is process-global.
 _TUNE_LOCK = threading.Lock()
 _BUCKET_CONFIGS: dict = {}
 # Own op name: a stock mm_fp4 entry (measured at some other M) must never answer a bucket.
@@ -37,7 +33,7 @@ BUCKET_OP = "fp4_gemm.studio_m_bucket"
 
 
 def fast_dispatch_env() -> str:
-    """``auto`` (default), ``0`` (never), ``1`` (skip the version check, nothing else)."""
+    """1 skips the version check, nothing else."""
     raw = os.environ.get(NVFP4_FAST_DISPATCH_ENV, "").strip().lower()
     return raw if raw in ("auto", "0", "1") else "auto"
 
@@ -112,8 +108,7 @@ def _run_verify(device: Any) -> tuple:
         import flashinfer
 
         with torch.cuda.device(device):
-            # An explicit CPU generator: up to torch 2.11 a default-generator draw raises while another thread
-            # records, and a CPU draw moved to the device needs no CUDA generator (absent on a spoofed / CPU-only torch).
+            # Up to torch 2.11 a default-generator draw raises while another thread records.
             gen = torch.Generator().manual_seed(0)
             x = torch.randn(256, 512, dtype = torch.bfloat16, generator = gen).to(device) * 0.05
             w = torch.randn(128, 512, dtype = torch.bfloat16, generator = gen).to(device) * 0.02
@@ -221,7 +216,7 @@ def _fast_quantize(
     if got is None:
         return None, None
     fn, pdl = got
-    # By keyword: 0.7 put ``is_global_scale_inversed`` before ``enable_pdl``; positional pdl inverts the scale.
+    # By keyword: 0.7 put is_global_scale_inversed before enable_pdl; positional pdl inverts the scale.
     xq, sf = fn(
         x,
         global_sf,
@@ -235,14 +230,14 @@ def _fast_quantize(
 
 
 def _drop_transposed(key: int, ref: Any) -> None:
-    """Weakref callback; lock-free because a collection can land on a thread already holding the lock."""
+    """Lock-free: a collection can land on a thread already holding the lock."""
     entry = _TRANSPOSED.get(key)
     if entry is not None and entry[0] is ref:
         _TRANSPOSED.pop(key, None)
 
 
 def transposed(t: Any):
-    """A kept ``.T`` released with the weight; views ``t.detach()`` since ``t.T`` would pin ``t`` via ``_base``."""
+    """Views t.detach() since t.T would pin t via _base."""
     key = id(t)
     stamp = (t.data_ptr(), tuple(t.shape))
     entry = _TRANSPOSED.get(key)
@@ -255,7 +250,7 @@ def transposed(t: Any):
         if len(_TRANSPOSED) >= _TRANSPOSE_CACHE_MAX:
             _TRANSPOSED.clear()
         view = t.detach().T
-        # partial, never a closure over ``t``: a callback holding the weight would pin it forever.
+        # partial, never a closure over t: a callback holding the weight would pin it forever.
         _TRANSPOSED[key] = (weakref.ref(t, partial(_drop_transposed, key)), stamp, view)
         return view
 
@@ -272,8 +267,7 @@ def gemm_plan(
     *,
     force: bool = False,
 ):
-    """``(runner, tactic, workspace)``, or None (use ``mm_fp4``), also for a COLD key under capture.
-    Keyed by M bucket; ``force`` (verify) keeps the exact-M AutoTuner lookup and caches nothing."""
+    """None means use mm_fp4."""
     from . import diffusion_nvfp4_tactics as tactics
     from .diffusion_nvfp4_ops import _device_index, _is_capturing
 
@@ -287,7 +281,7 @@ def gemm_plan(
     if backend != "cutlass" or not (force or enabled(device)):
         return None
     if _is_capturing():
-        # Never a build or a tune here; a bucket already tuned (this process or on disk) is fine.
+        # Never build or tune under capture.
         return _warm_plan(key, device) if bucketed else None
     operands = [xq, wq_t, x_sf, w_sf_t, alpha, out]
     try:
@@ -319,7 +313,7 @@ def _runner(device: Any, index: int) -> tuple:
         major, minor = get_compute_capability(device)
         runner = get_cutlass_fp4_gemm_module(major, minor).cutlass_fp4_gemm_runner()
         try:
-            # Static per module (an index into the cutlass config table); it ignores both arguments.
+            # The tactic table is static per module; get_valid_tactics ignores both arguments.
             count = len(runner.get_valid_tactics(None, None))
         except Exception:  # noqa: BLE001 - unknown table size: tactics stay in memory only
             count = None
@@ -328,7 +322,6 @@ def _runner(device: Any, index: int) -> tuple:
 
 
 def _warm_plan(key: tuple, device: Any):
-    """A plan from cached parts only (no allocation, no profiling), for use inside a capture."""
     from . import diffusion_nvfp4_tactics as tactics
 
     bucket, half_k, n, backend, index = key
@@ -364,7 +357,7 @@ def _build_bucket_plan(key: tuple, device: Any, operands: list):
                     tuned = _tune_bucket(device, runner, workspace, operands, bucket)
                 except Exception:  # noqa: BLE001 - the default tactic, this process only
                     tuned = None
-                # -1 is FlashInfer's "nothing ran" (every tactic failed, or an OOM): never persisted.
+                # -1 means every tactic failed or an OOM: never persisted.
                 persist = tuned is not None and tuned >= 0
                 tactic = tactics.record(
                     env, k, n, bucket, -1 if tuned is None else tuned, persist = persist
@@ -379,7 +372,7 @@ def _constant_bucket(bucket: int, _m: int) -> int:
 
 
 def bucket_config(base: Any, bucket: int):
-    """Profile base at one M (bucket) for all Ms, memoised so FlashInfer sees a stable spec."""
+    """Memoised so FlashInfer sees a stable spec."""
     cache_key = (id(base), int(bucket))
     got = _BUCKET_CONFIGS.get(cache_key)
     if got is not None and got[0] is base:
@@ -396,7 +389,6 @@ def bucket_config(base: Any, bucket: int):
 
 
 def _tune_bucket(device: Any, runner: Any, workspace: Any, operands: list, bucket: int) -> int:
-    """FlashInfer's own profiler (its timing, failure handling and blocklist), at M = ``bucket`` only."""
     import time
 
     from .flashinfer_import import import_flashinfer
@@ -449,7 +441,7 @@ def _build_plan(
     )
     from flashinfer.utils import get_compute_capability
 
-    # The guard spans the whole builder: both allocation and profiling hit the CURRENT device.
+    # Allocation and profiling both hit the CURRENT device.
     with torch.cuda.device(device):
         workspace = _get_cache_buf("mm_fp4_workspace", DEFAULT_WORKSPACE_SIZE, device)
         major, minor = get_compute_capability(device)
@@ -467,14 +459,13 @@ def _build_plan(
 
 
 def forget_availability() -> None:
-    """Re-probe on the next ``available()``."""
     global _AVAILABLE
     with _LOCK:
         _AVAILABLE = None
 
 
 def reset() -> None:
-    """Called on unload: the transposed views would pin a freed model."""
+    """Call on unload: the transposed views would pin a freed model."""
     global _AVAILABLE
     with _LOCK:
         _AVAILABLE = None

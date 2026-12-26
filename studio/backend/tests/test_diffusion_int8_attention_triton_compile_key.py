@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The fused INT8 attention quantiser launches (``prep_kernel``, ``kv_kernel``) and the attention kernel compile once per
-configuration, not once per sequence length or head count class: Triton specialises an int argument on ``% 16 == 0``
-and ``== 1`` unless told not to, so the token, block and head counts must stay out of the compile key (ROCm builds keep
-the attention kernel's sequence lengths in it). CPU only: the key is computed from the launch arguments with Triton's
-own specialisation function, nothing is compiled."""
-
 from __future__ import annotations
 
 import pytest
@@ -23,7 +17,6 @@ try:
 except Exception:  # noqa: BLE001 -- older Triton without the native specialiser
     pytest.skip("this Triton has no native_specialize_impl", allow_module_level = True)
 
-# Protocol token counts plus the FLUX / Wan sizes the kernels serve: every residue class mod 16, and 1-block cases.
 LENGTHS = (
     126,
     1000,
@@ -55,7 +48,6 @@ def _key(kernel, args):
     return tuple(ints)
 
 
-# Head counts of the served models; together they hit both residue classes mod 16.
 HEADS = (24, 30, 32, 40, 56)
 
 
@@ -89,7 +81,6 @@ def test_attention_kernel_compiles_once_across_lengths(monkeypatch, D):
         assert len(params) == 9 + len(args)
         keys.add(_key(T.attn_kernel, (None,) * 9 + tuple(args)))
     if T._rocm_build():
-        # the % 16 facts on sq / sk are worth 3% at 75k tokens on gfx1151: one variant per residue class there
         assert len(keys) > 1, keys
     else:
         assert len(keys) == 1, keys

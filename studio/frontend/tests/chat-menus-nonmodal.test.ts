@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -90,7 +90,7 @@ test("NonModalDropdownMenu is non-modal and guards its own dismissal", () => {
 });
 
 test("the dismiss guard is mounted only while the menu is open", () => {
-  // The content outlives the close by its exit animation; an ungated guard swallows the next click.
+  // The content outlives close by its exit animation; an ungated guard swallows the next click.
   const source = parse("components/ui/non-modal-dropdown-menu.tsx");
   const text = source.text;
   assert.match(

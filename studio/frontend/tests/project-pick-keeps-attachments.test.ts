@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import ts from "@typescript/typescript6";
+
+import * as chatUploads from "../src/features/chat/utils/chat-uploads.ts";
+import { isQueryDraftId } from "../src/features/chat/utils/composer-draft.ts";
+import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
+import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
+
+const provider = readSrc("features/chat/runtime-provider.tsx");
+const from = provider.indexOf("function ThreadNewChatSwitch({");
+const switchSource = provider.slice(from, provider.indexOf("\n}\n", from) + 2);
+
+type Search = { new?: string; project?: string; thread?: string };
+
+function chat(search: Search, detached = false) {
+  let files = 2;
+  let hasMessages = false;
+  let savedId: string | null = null;
+  let landings = 0;
+  const projects: string[] = [];
+  let request = async (_to: string) => {};
+  let folder = async () => {};
+  let filesMoved = 0;
+  let activeProject: string | null = null;
+  let chooseFolder: (selection: object) => Promise<void>;
+  const run = (effect: () => void) => effect();
+  const store = Object.assign(() => undefined, {
+    getState: () => ({
+      activeThreadId: "local",
+      setActiveThreadId() {},
+      setActiveProjectId: (id: string | null) => void (activeProject = id),
+      resetDraftChatSettings() {},
+    }),
+  });
+  const threads = { isLoading: false, mainThreadId: "local" };
+  const aui = {
+    composer: () => ({ clearAttachments: async () => void (files = 0) }),
+    threads: () => ({ getState: () => threads, switchToNewThread: async () => undefined }),
+  };
+  const Switch = new Function(
+    "useAui",
+    "useAuiState",
+    "useChatRuntimeStore",
+    "useEffect",
+    "requestTemporaryPromptQueueStop",
+    "endTemporaryChat",
+    "isChatThreadDeleted",
+    "takeCarriedDraft",
+    "openTemporaryCharacterChat",
+    `${ts.transpileModule(switchSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText}; return ThreadNewChatSwitch;`,
+  )(
+    () => aui,
+    (select: (state: object) => unknown) => select({ threads }),
+    store,
+    run,
+    () => {},
+    () => {},
+    () => false,
+    draftPick.takeCarriedDraft,
+    async () => {},
+  );
+  const state = {
+    current: {
+      activeNonce: search.new ?? null,
+      hasSwitched: true,
+      attempt: 1,
+      draftAttempt: 1,
+      pendingSavedThreadIds: [],
+      nonceThread: null,
+      landedAttempt: 1,
+    },
+  };
+  const render = async (nonce: string, projectId?: string) => {
+    Switch({ nonce, projectId, paused: false, newThreadSwitchStateRef: state });
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  // ProjectLanding mounts on the page's old nonce, then replaces it.
+  const open = async (next: Search) => {
+    search = next;
+    if (next.thread) return;
+    if (next.new) return render(next.new, next.project);
+    landings += 1;
+    await render(`old-${landings}`, next.project);
+    draftPick.settleCarriedDraft(next.project!, `new-${landings}`);
+    await render(`new-${landings}`, next.project);
+  };
+  const { useStartInProject, ChooseFolder } = loadWithStubs<{
+    useStartInProject: () => (id: string, chat?: undefined, onUnsentMoved?: () => void) => Promise<void>;
+    ChooseFolder: (props: { onChosen: () => void }) => unknown;
+  }>(new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url), {
+    ...Object.fromEntries(
+      `@/components/ui/button @/i18n/en/surfaces @/lib/folder-icons @hugeicons/react
+      ../api/chat-api ../lib/folder-path`.split(/\s+/).map((name) => [name, {}]),
+    ),
+    "@/i18n": { useT: () => String, translate: String },
+    "@/lib/toast": { toast: { error() {} } },
+    "@/lib/navigation-nonce": { createNavigationNonce: () => "minted" },
+    "react/jsx-runtime": stubJsxRuntime(),
+    "../hooks/use-chat-projects": {
+      createChatProject: async () => {
+        await folder();
+        return { id: "folder" };
+      },
+      moveChatItemToProject: async ({ id }: { id: string }, to: string) => {
+        await request(to);
+        projects.push(`${id}>${to}`);
+      },
+    },
+    "../runtime-provider": { useInDetachedChat: () => detached },
+    "../stores/active-chat-menu-store": {
+      useActiveChatMenuStore: Object.assign(() => false, { getState: () => ({ menu: null }) }),
+    },
+    "./working-folder-picker": {
+      useCanChooseFolder: () => true,
+      useFolderChoice: ({ onChange }: { onChange: typeof chooseFolder }) => {
+        chooseFolder = onChange;
+        return {};
+      },
+    },
+    "./chat-summary": {
+      chatHasMessages: () => hasMessages,
+      useChatHasMessages: () => hasMessages,
+      shownChatId: () => savedId,
+      savedUnsentChatId: () => (hasMessages ? null : savedId),
+    },
+    "../stores/chat-runtime-store": { useChatRuntimeStore: store },
+    "../utils/chat-uploads": chatUploads,
+    "../utils/composer-draft": { isQueryDraftId },
+    "../utils/draft-project-pick": draftPick,
+    "@tanstack/react-router": {
+      useNavigate: () => (to: { search: Search | ((from: Search) => Search) }) =>
+        open(typeof to.search === "function" ? to.search(search) : to.search),
+    },
+  });
+  const start = useStartInProject();
+  ChooseFolder({ onChosen() {} });
+  const locate = () => {
+    const query = new URLSearchParams(search as Record<string, string>);
+    Object.assign(globalThis, { window: { location: { search: `?${query}` } } });
+  };
+  return {
+    pick: async (project: string) => {
+      locate();
+      await start(project, undefined, () => void (filesMoved += 1));
+    },
+    chooseFolder: async () => {
+      locate();
+      await chooseFolder({ token: "lease", displayName: "docs" });
+    },
+    open,
+    files: () => files,
+    filesMoved: () => filesMoved,
+    search: () => search,
+    attach: () => void (files = 2),
+    addDocument: (id = "saved") => void (savedId = id),
+    // Another chat on screen, or the same one at a new address.
+    show: (next: Search, id: string | null) => {
+      search = next;
+      savedId = id;
+      locate();
+    },
+    activeProject: () => activeProject,
+    onFolder: (next: typeof folder) => void (folder = next),
+    projects,
+    onMove: (next: typeof request) => void (request = next),
+    send: () => void (hasMessages = true),
+  };
+}
+
+test("files attached to an unsent chat stay when a project is picked for it", async () => {
+  for (const unsent of [{ new: "draft" }, {}, { new: "draft", project: "p0" }]) {
+    const c = chat(unsent);
+    await c.pick("p1");
+    assert.equal(c.files(), 2, JSON.stringify(unsent));
+    await c.pick("p2");
+    assert.equal(c.files(), 2, "and again when the pick changes");
+  }
+});
+
+test("opening another chat or project still leaves the files behind", async () => {
+  for (const next of [{ new: "other" }, { new: "other", project: "p1" }, { project: "p1" }, { project: "p2" }]) {
+    const c = chat({ new: "draft" });
+    await c.pick("p1");
+    await c.open(next);
+    assert.equal(c.files(), 0, JSON.stringify(next));
+  }
+});
+
+test("a project picked for a link's chat does not keep its files for a later new chat", async () => {
+  for (const next of [{ new: "other", project: "p1" }, { project: "p1" }]) {
+    const c = chat({ new: "query-1" });
+    await c.pick("p1");
+    assert.equal(c.files(), 2);
+    await c.open(next);
+    assert.equal(c.files(), 0, JSON.stringify(next));
+  }
+});
+
+test("a pick that changes nothing is not saved for the next visit", async () => {
+  const c = chat({ project: "p1" });
+  await c.pick("p1");
+  c.attach();
+  await c.open({ project: "p1" });
+  assert.equal(c.files(), 0);
+});
+
+test("a project picked from a chat with messages starts clean", async () => {
+  const sent = chat({ new: "draft" });
+  sent.send();
+  await sent.pick("p1");
+  assert.equal(sent.files(), 0);
+  // A temporary chat opened by a link keeps the link's nonce after it is sent.
+  const linked = chat({ new: "query-1" });
+  linked.send();
+  await linked.pick("p1");
+  assert.deepEqual(linked.search(), { project: "p1" });
+  assert.equal(linked.files(), 0);
+  const saved = chat({ thread: "t1" });
+  await saved.pick("p1");
+  assert.equal(saved.files(), 0);
+});
+
+test("a chat saved for its documents moves to the picked project and stays open", async () => {
+  for (const [unsent, opened] of [
+    [{ new: "draft" }, { new: "draft", project: "p1" }],
+    [{ new: "draft", project: "p0" }, { new: "draft", project: "p1" }],
+    [{ new: "query-1" }, { new: "query-1", project: "p1" }],
+    [{ project: "p0" }, { thread: "saved", project: "p1" }],
+    // The page follows the project of a chat it shows by its id.
+    [{}, {}],
+    [{ thread: "saved" }, { thread: "saved" }],
+  ] satisfies [Search, Search][]) {
+    const c = chat(unsent);
+    c.addDocument();
+    await c.pick("p1");
+    assert.deepEqual(c.search(), opened, JSON.stringify(unsent));
+    assert.deepEqual(c.projects, ["saved>p1"]);
+    assert.equal(c.files(), 2);
+    await c.pick("p2");
+    assert.deepEqual(c.projects, ["saved>p1", "saved>p2"]);
+  }
+});
+
+test("Choose folder in the Files panel moves a chat saved for its documents", async () => {
+  const c = chat({ new: "draft" });
+  c.addDocument();
+  await c.chooseFolder();
+  assert.deepEqual(c.projects, ["saved>folder"]);
+  assert.deepEqual(c.search(), { new: "draft", project: "folder" });
+});
+
+test("a chat with documents and messages is left where it is", async () => {
+  const c = chat({ thread: "saved" });
+  c.addDocument();
+  c.send();
+  await c.pick("p1");
+  assert.deepEqual(c.projects, []);
+  assert.deepEqual(c.search(), { project: "p1" });
+});
+
+test("a pick waits for the files it would drop", async () => {
+  const pick = async (unsent: Search, uploads: "uploading" | "queued") => {
+    const c = chat(unsent);
+    c.addDocument();
+    chatUploads.setChatUploads("saved", uploads);
+    const picked = c.pick("p1");
+    await new Promise((resolve) => setImmediate(resolve));
+    const early = [...c.projects];
+    chatUploads.setChatUploads("saved", null);
+    await picked;
+    assert.deepEqual(c.projects, ["saved>p1"]);
+    return early;
+  };
+  assert.deepEqual(await pick({ new: "draft" }, "uploading"), ["saved>p1"]);
+  assert.deepEqual(await pick({ new: "draft" }, "queued"), []);
+  assert.deepEqual(await pick({ project: "p0" }, "uploading"), []);
+});
+
+test("a project picked in a side chat leaves the main chat's documents where they are", async () => {
+  const c = chat({ thread: "saved" }, true);
+  c.addDocument();
+  await c.pick("p1");
+  assert.deepEqual(c.projects, []);
+  assert.deepEqual(c.search(), { project: "p1" });
+});
+
+test("the last of two quick picks wins, whichever answers first", async () => {
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  for (const [unsent, refused, opened] of [
+    [{ new: "draft" }, null, { new: "draft", project: "p2" }],
+    [{ project: "p0" }, null, { thread: "saved", project: "p2" }],
+    [{ new: "draft" }, "p1", { new: "draft", project: "p2" }],
+    [{ new: "draft" }, "p2", { new: "draft", project: "p1" }],
+  ] satisfies [Search, string | null, Search][]) {
+    const c = chat(unsent);
+    c.addDocument();
+    let answerFirst = () => {};
+    c.onMove(async (to) => {
+      if (to === "p1") await new Promise<void>((resolve) => (answerFirst = resolve));
+      if (to === refused) throw new Error("refused");
+    });
+    const first = c.pick("p1");
+    await tick();
+    const second = c.pick("p2");
+    await tick();
+    answerFirst();
+    await Promise.all([first, second]);
+    assert.deepEqual(c.search(), opened, `${JSON.stringify(unsent)} refused ${refused}`);
+    assert.deepEqual(c.projects, ["saved>p1", "saved>p2"].filter((move) => move !== `saved>${refused}`));
+  }
+});
+
+test("a slow folder pick moves the chat it was made in, or nothing", async () => {
+  for (const [saved, meanwhile, moved] of [
+    ["saved", (c) => c.show({ new: "other" }, "other"), []],
+    [null, (c) => c.show({ new: "other" }, "other"), []],
+    [null, (c) => c.addDocument(), ["saved>folder"]],
+    ["saved", (c) => c.send(), ["saved>folder"]],
+  ] satisfies [string | null, (c: ReturnType<typeof chat>) => void, string[]][]) {
+    const c = chat({ new: "draft" });
+    if (saved) c.addDocument(saved);
+    c.onFolder(async () => meanwhile(c));
+    await c.chooseFolder();
+    assert.deepEqual(c.projects, moved);
+    assert.deepEqual(c.search(), moved.length ? { new: "draft", project: "folder" } : { new: "other" });
+  }
+});
+
+test("a chat sent while it moves shows its new project", async () => {
+  for (const [unsent, sent, opened] of [
+    [{ thread: "saved" }, { thread: "saved" }, { thread: "saved" }],
+    [{ new: "draft" }, { thread: "saved" }, { thread: "saved" }],
+    [{ new: "draft" }, { new: "draft" }, { new: "draft", project: "p1" }],
+    [{ project: "p0" }, { project: "p0" }, { thread: "saved", project: "p1" }],
+  ] satisfies [Search, Search, Search][]) {
+    const c = chat(unsent);
+    c.addDocument();
+    c.onMove(async () => {
+      c.send();
+      c.show(sent, "saved");
+    });
+    await c.pick("p1");
+    assert.equal(c.activeProject(), "p1", JSON.stringify(unsent));
+    assert.deepEqual(c.search(), opened);
+  }
+});
+
+test("a chat left while it moves does not change the project on screen", async () => {
+  const c = chat({ new: "draft" });
+  c.addDocument();
+  c.onMove(async () => c.show({ new: "other" }, "other"));
+  await c.pick("p1");
+  assert.equal(c.activeProject(), null);
+  assert.deepEqual(c.search(), { new: "other" });
+});
+
+test("files are told of a move only when their unsent chat made it", async () => {
+  for (const [unsent, saved, change, moved] of [
+    [{ new: "draft" }, false, () => {}, 1],
+    [{ new: "query-1" }, false, () => {}, 1],
+    [{ project: "p1" }, false, () => {}, 0],
+    [{ new: "draft" }, false, (c) => c.send(), 0],
+    [{ new: "draft" }, true, () => {}, 1],
+    [{ new: "draft" }, true, (c) => c.onMove(async () => Promise.reject(new Error("refused"))), 0],
+  ] satisfies [Search, boolean, (c: ReturnType<typeof chat>) => void, number][]) {
+    const c = chat(unsent);
+    if (saved) c.addDocument();
+    change(c);
+    await c.pick("p1");
+    assert.equal(c.filesMoved(), moved, JSON.stringify([unsent, saved]));
+  }
+});

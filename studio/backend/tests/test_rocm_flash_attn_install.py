@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""flash-attn's Triton AMD backend: installed by setup on Linux ROCm RDNA3/4 only, best effort, and
-its import switch defaulted only for a Triton-only build on ROCm torch."""
-
 from __future__ import annotations
 
 import importlib.machinery
@@ -44,8 +41,6 @@ def ips(monkeypatch):
 
 
 class _Host:
-    """install_python_stack with every host fact and side effect replaced."""
-
     def __init__(
         self,
         ips,
@@ -105,9 +100,6 @@ class _Host:
         return [args for args in self.calls if rfa.FLASH_ATTN_TRITON_AMD_SPEC in args]
 
 
-# --- installer ---------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("gfx", ["gfx1151", "gfx1100", "gfx1150", "gfx1201"])
 def test_installs_on_linux_rocm_rdna(ips, monkeypatch, gfx):
     host = _Host(ips, monkeypatch, env = _ROCM_ENV, gfx = (gfx,))
@@ -115,22 +107,26 @@ def test_installs_on_linux_rocm_rdna(ips, monkeypatch, gfx):
     assert len(host.fa_install_args) == 1
     args = host.fa_install_args[0]
     assert "--no-build-isolation" in args and "--no-deps" in args
-    # Build deps first, in a separate call.
     assert set(rfa.FLASH_ATTN_TRITON_AMD_BUILD_DEPS) <= set(host.calls[0])
-    # The Triton switch and FORCE_BUILD reach the build, then leave the installer's environment.
     assert host.env_during_install == {
         "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
         "FLASH_ATTENTION_FORCE_BUILD": "TRUE",
     }
     assert host.removed == 0
-    assert not host.wheel_urls  # no CUDA wheel lookup on ROCm
+    assert not host.wheel_urls
 
 
 def test_spec_is_a_pinned_commit_archive():
     assert rfa.FLASH_ATTN_TRITON_AMD_SPEC == (
         "flash-attn @ https://github.com/Dao-AILab/flash-attention/archive/"
         "bbe25bacff9f337568b66e69950e549df9839068.tar.gz"
+        "#sha256=49dfc672baf27cde5ec37f86320a73378e5ab012bf639ab03e73f51efeb6aebd"
     )
+
+
+def test_archive_digest_is_pinned_in_the_url():
+    import re
+    assert re.search(r"#sha256=[0-9a-f]{64}$", rfa.FLASH_ATTN_TRITON_AMD_URL)
 
 
 def test_stale_copy_is_reinstalled(ips, monkeypatch):
@@ -167,7 +163,7 @@ def test_skipped(ips, monkeypatch, case):
 
 
 def test_skipped_rocm_removes_an_unimportable_copy(ips, monkeypatch):
-    # As before: an installed flash-attn that does not import breaks diffusers / xformers imports.
+    # An installed flash-attn that does not import breaks diffusers / xformers imports.
     host = _Host(ips, monkeypatch, env = _ROCM_ENV, gfx = ("gfx1030",), installed_version = "2.8.3")
     ips._ensure_flash_attn()
     assert host.calls == [] and host.removed == 1
@@ -177,7 +173,7 @@ def test_nvidia_keeps_the_wheel_route(ips, monkeypatch):
     host = _Host(ips, monkeypatch, env = _CUDA_ENV, gfx = ())
     ips._ensure_flash_attn()
     assert host.fa_install_args == []
-    assert host.wheel_urls  # the CUDA prebuilt-wheel lookup ran as before
+    assert host.wheel_urls
 
 
 def test_cpu_torch_installs_nothing(ips, monkeypatch):
@@ -199,7 +195,6 @@ def test_skip_reason_is_linux_only():
     assert (
         rfa.install_skip_reason(platform = "linux", hip_version = "7.1", gfx_codes = ["gfx1151"]) is None
     )
-    # A mixed host installs when any visible card is RDNA3/4.
     assert (
         rfa.install_skip_reason(
             platform = "linux", hip_version = "7.1", gfx_codes = ["gfx942", "gfx1100"]
@@ -219,10 +214,10 @@ def test_failure_is_not_fatal(ips, monkeypatch, failure):
     )
     if failure == "deps_fail":
         monkeypatch.setattr(ips, "pip_install_try", lambda *a, **k: False)
-    ips._ensure_flash_attn()  # never raises or exits
+    ips._ensure_flash_attn()
     assert any("Continuing without flash-attn" in step for step in host.steps)
     if failure == "not_importable":
-        assert host.removed == 1  # an unimportable copy is never left behind
+        assert host.removed == 1
 
 
 def test_import_probe_enables_triton_only_on_rocm():
@@ -242,9 +237,6 @@ def test_installer_import_probe_uses_it(ips, monkeypatch):
     )
     assert ips._flash_attn_importable() is True
     assert seen[0][1:] == ["-c", rfa.IMPORT_PROBE]
-
-
-# --- runtime env default -------------------------------------------------------------------------
 
 
 def _fake_specs(
@@ -283,7 +275,7 @@ def test_env_default_set_on_rocm_triton_only_build(monkeypatch):
     [
         {"hip": False},  # NVIDIA / CPU torch: would misroute a CUDA flash_attn
         {"extension": True},  # CK or CUDA build: has its compiled extension
-        {"flash_attn": False},  # not installed
+        {"flash_attn": False},
     ],
 )
 def test_env_default_not_set_elsewhere(monkeypatch, kwargs):
@@ -305,7 +297,7 @@ def test_explicit_value_wins_and_opts_training_in(monkeypatch, value):
     _fake_specs(monkeypatch)
     env = {"FLASH_ATTENTION_TRITON_AMD_ENABLE": value}
     assert rfa.default_triton_amd_env(env) is False
-    assert env == {"FLASH_ATTENTION_TRITON_AMD_ENABLE": value}  # no diffusion-only marker
+    assert env == {"FLASH_ATTENTION_TRITON_AMD_ENABLE": value}
 
 
 def test_explicit_diffusion_only_zero_is_kept(monkeypatch):
@@ -339,7 +331,6 @@ def test_torch_is_rocm_prefers_imported_torch(monkeypatch):
 
 
 def test_unsloth_gates_llm_flash_attention_on_the_marker():
-    # The training side reads the marker in its hip branch, before probing flash_attn.
     source = (Path(__file__).resolve().parents[3] / "unsloth" / "models" / "_utils.py").read_text(
         encoding = "utf-8"
     )

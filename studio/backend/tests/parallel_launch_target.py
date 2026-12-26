@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training-worker stand-in for test_parallel_launch.py: gloo group, one sync_stop per step."""
+"""Training-worker stand-in for test_parallel_launch.py (gloo group)."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import time
 
 
 def _core_row_sharded_embedding_requested():
-    """Load Unsloth's reader from its file: importing the package would run its import-time patching."""
+    """Load from the file: importing the package runs import-time patching."""
     import importlib.util
 
     path = os.path.join(

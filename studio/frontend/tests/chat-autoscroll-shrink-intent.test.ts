@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -43,8 +43,7 @@ test("leaving a pinned bottom as the page changes height, with no key or pointer
 });
 
 test("a distant row skipped or released at a pinned bottom is a clamp, even when scrollHeight reads unchanged", () => {
-  // Row swaps move scrollTop but not scrollHeight; without the clamp check that reads as scrolling
-  // up.
+  // Row swaps move only scrollTop.
   assert.match(HOOK, /import \{ ROW_DISTANT_ATTRIBUTE \} from "@\/components\/assistant-ui\/distant-rows";/);
   const observe = between("mutationObserver.observe(el, {", "});");
   assert.match(observe, /attributeFilter: \[[^\]]*ROW_DISTANT_ATTRIBUTE,?\s*\]/, "the toggle reaches the hook");

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { DiffusionDownloadPlan, DiffusionLoadRequest } from "../src/features/images/api.ts";
 import type {
   ImageDownloadChoice,
