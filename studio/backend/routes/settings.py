@@ -53,6 +53,7 @@ from hub.utils.hf_tokens import (
     hf_token_arg,
 )
 
+from routes import llama_runtime_profiles
 from routes.provider_credentials import current_credential_write, require_ui_session
 
 from storage import credential_secrets
@@ -7100,6 +7101,8 @@ def put_learned_memory(
     return get_learned_memory(project_id, thread_id, current_subject)
 
 
+_account_settings_router.include_router(llama_runtime_profiles.account_router)
+_owner_settings_router.include_router(llama_runtime_profiles.owner_router)
 router.include_router(_account_settings_router)
 router.include_router(_shared_settings_router)
 router.include_router(_owner_settings_router)

@@ -479,3 +479,167 @@ def test_edit_rejects_unknown_profile_before_folder_inspection(
         service.preview(
             "session", "path", "a", 0, profile_id = "8bc009db-22e5-445a-a88d-c451ca7ddc72"
         )
+
+@pytest.fixture
+def runtime_client(registry_db, monkeypatch):
+    from contextlib import nullcontext
+
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+    from auth.authentication import (
+        authenticated_via_api_key, get_current_credential, get_current_subject,
+    )
+    from routes import llama_runtime_profiles as runtime_routes
+    from utils import llama_runtime_profiles as profiles
+    from utils.account_context import AccountContext, bind_account, reset_account
+
+    app = FastAPI()
+
+    async def subject(request: Request):
+        role = request.headers.get("x-role", "owner")
+        api_key = request.headers.get("x-api-key", "") == "1"
+        account = AccountContext(role, role, role, credential_gen = "test", via_api_key = api_key)
+        token = bind_account(account)
+        try:
+            yield role
+        finally:
+            reset_account(token)
+
+    async def via_api(request: Request):
+        return request.headers.get("x-api-key", "") == "1"
+
+    app.dependency_overrides[get_current_subject] = subject
+    app.dependency_overrides[authenticated_via_api_key] = via_api
+    app.dependency_overrides[get_current_credential] = lambda: ("owner", "test")
+    monkeypatch.setattr(runtime_routes, "current_credential_write", lambda _: nullcontext())
+    monkeypatch.setattr(runtime_routes, "_approvals", profiles.LocalRuntimeApprovals())
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", True)
+    app.include_router(runtime_routes.owner_router, prefix = "/settings")
+    app.include_router(runtime_routes.account_router, prefix = "/settings")
+    with TestClient(app) as client:
+        yield client
+
+
+def test_private_runtime_routes_deny_managed_account_and_owner_api_key(runtime_client, monkeypatch):
+    from routes import llama_runtime_profiles as runtime_routes
+
+    monkeypatch.setattr(
+        runtime_routes.profiles, "read_registry", lambda: pytest.fail("accessed private registry")
+    )
+    for header in ({"x-role": "user"}, {"x-api-key": "1"}):
+        response = runtime_client.get("/settings/llama-runtime-profiles", headers = header)
+        assert response.status_code == 403
+        response = runtime_client.post(
+            "/settings/llama-runtime-profiles/preview",
+            headers = header,
+            json = {"path": "not a folder", "label": "local", "expected_revision": 0},
+        )
+        assert response.status_code == 403
+
+
+def test_disabled_profile_feature_has_no_public_registration_path(runtime_client, monkeypatch):
+    from routes import llama_runtime_profiles as runtime_routes
+
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", False)
+    assert runtime_client.get("/settings/llama-runtime-options").status_code == 404
+    assert runtime_client.get("/settings/llama-runtime-profiles").status_code == 404
+
+
+def test_owner_preview_and_confirm_uses_exact_authenticated_session_and_sanitized_options(
+    runtime_client, monkeypatch, tmp_path
+):
+    from routes import llama_runtime_profiles as runtime_routes
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    monkeypatch.delenv("LLAMA_SERVER_PATH", raising = False)
+    monkeypatch.delenv("UNSLOTH_LLAMA_CPP_PATH", raising = False)
+    calls = []
+    monkeypatch.setattr(
+        runtime_routes,
+        "_probe_local_candidate",
+        lambda candidate: calls.append(candidate) or profiles.ProbeEvidence(state = "ready"),
+    )
+    headers = {"Authorization": "Bearer first-test-session"}
+    response = runtime_client.post(
+        "/settings/llama-runtime-profiles/preview",
+        headers = headers,
+        json = {"path": str(root), "label": "Build", "expected_revision": 0},
+    )
+    assert response.status_code == 200, response.text
+    ref = response.json()["reference"]
+    assert "first-test-session" not in response.text
+    assert calls == []
+    other = runtime_client.post(
+        "/settings/llama-runtime-profiles",
+        headers = {"Authorization": "Bearer different-test-session"},
+        json = {"reference": ref},
+    )
+    assert other.status_code == 403
+    assert calls == []
+    response = runtime_client.post(
+        "/settings/llama-runtime-profiles", headers = headers, json = {"reference": ref}
+    )
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1
+    profile_id = response.json()["id"]
+    options = runtime_client.get("/settings/llama-runtime-options", headers = {"x-role": "user"})
+    assert options.status_code == 200, options.text
+    item = next(x for x in options.json()["options"] if x["id"] == profile_id)
+    assert item["label"] == "Build"
+    for forbidden in ("path", "canonical_root", "digest", "bundle_digest", "executable"):
+        assert forbidden not in item
+    assert str(root) not in options.text
+
+def test_local_preview_cannot_register_managed_install_directory(
+    registry_db, signed_owner, tmp_path, monkeypatch
+):
+    from utils.llama_cpp_path_settings import llama_server_binary_name
+    from utils import llama_runtime_profiles as profiles
+    from utils.paths import storage_roots
+
+    studio = tmp_path / "studio"
+    managed = studio / "llama-runtime-profiles" / "instances" / "mock"
+    _native_server(managed / llama_server_binary_name())
+    monkeypatch.setattr(storage_roots, "studio_root", lambda: studio)
+    monkeypatch.setattr(
+        profiles, "inspect_local_bundle", lambda *_: pytest.fail("managed path inspection")
+    )
+    service = profiles.LocalRuntimeApprovals()
+    with pytest.raises(ValueError, match = "managed"):
+        service.preview("session", str(managed), "a", 0)
+
+
+def test_revoked_credential_prevents_native_probe(registry_db, signed_owner, tmp_path):
+    from contextlib import contextmanager
+    from utils import llama_cpp_path_settings as stock
+    from utils import llama_runtime_profiles as profiles
+
+    root = tmp_path / "bundle"
+    _native_server(root / stock.llama_server_binary_name())
+    service = profiles.LocalRuntimeApprovals()
+    preview = service.preview("session", str(root), "a", 0)
+
+    @contextmanager
+    def denied():
+        raise PermissionError("revoked")
+        yield
+
+    with pytest.raises(PermissionError):
+        service.confirm(
+            "session", preview.reference, lambda *_: pytest.fail("revoked credential probe"),
+            credential_guard = denied,
+        )
+    assert profiles.read_registry()["entries"] == {}
+
+
+def test_corrupt_registry_leaves_only_default_in_public_options(runtime_client, registry_db):
+    with registry_db() as conn:
+        conn.execute("INSERT INTO app_settings VALUES (?, ?, ?)", (KEY, "broken json", "old"))
+    result = runtime_client.get("/settings/llama-runtime-options")
+    assert result.status_code == 200
+    assert result.json()["registry_unavailable"] is True
+    assert [entry["id"] for entry in result.json()["options"]] == ["default"]
+    assert "broken json" not in result.text

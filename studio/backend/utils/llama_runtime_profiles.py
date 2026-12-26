@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -425,6 +426,24 @@ def _owner_binding(session: str):
     return (account.account_id, account.credential_gen, session)
 
 
+def managed_runtime_root() -> Path:
+    """The catalog's app-owned namespace, independent of Default's path."""
+    from utils.paths.storage_roots import studio_root
+
+    return (studio_root() / "llama-runtime-profiles").resolve(strict = False)
+
+
+def _assert_local_registration_root(raw_root: str) -> None:
+    try:
+        root = _root_for_preview(raw_root)
+        managed = managed_runtime_root()
+    except (OSError, RuntimeError):
+        raise ValueError("Runtime folder or managed destination cannot be resolved") from None
+    if root.is_relative_to(managed) or managed.is_relative_to(root):
+        raise ValueError("Local runtime folder must not overlap managed runtime storage")
+
+
+
 def _check_environment_pin():
     if stock_paths._environment_override()[1]:
         raise RuntimeError("Named runtime execution is blocked by an environment pin")
@@ -523,6 +542,7 @@ class LocalRuntimeApprovals:
             if registry["entries"][profile_id]["kind"] != "local":
                 raise ValueError("Managed runtimes cannot be edited as local folders")
         validated_label = _unique_label(registry, label, exclude = profile_id)
+        _assert_local_registration_root(raw_root)
         candidate = inspect_local_bundle(raw_root)
         ref = secrets.token_urlsafe(32)
         ref_digest = hashlib.sha256(ref.encode("ascii")).digest()
@@ -538,7 +558,7 @@ class LocalRuntimeApprovals:
             )
         return LocalApprovalPreview(ref, candidate, validated_label, expected_revision, profile_id)
 
-    def _consume(self, session, reference):
+    def _consume(self, session, reference, expected_profile_id = None):
         binding = _owner_binding(session)
         if not isinstance(reference, str) or not 1 <= len(reference) <= 128:
             raise RuntimeError("Invalid or expired runtime preview")
@@ -550,20 +570,26 @@ class LocalRuntimeApprovals:
                 raise RuntimeError("Invalid or expired runtime preview")
             if binding != pending.binding:
                 raise PermissionError("Runtime preview belongs to a different UI session")
+            if expected_profile_id is not None and pending.profile_id != expected_profile_id:
+                raise RuntimeError("Runtime preview is for a different profile")
             del self._pending[key]
         return pending
 
     @staticmethod
     def _check_bundle(candidate):
         try:
+            _assert_local_registration_root(candidate.canonical_root)
             actual = inspect_local_bundle(candidate.canonical_root)
         except ValueError:
             raise RuntimeError("Runtime bundle changed; a new preview is required") from None
         if actual != candidate:
             raise RuntimeError("Runtime bundle changed; a new preview is required")
 
-    def confirm(self, session, reference, probe):
-        pending = self._consume(session, reference)
+    def confirm(
+        self, session, reference, probe, *, expected_profile_id = None,
+        credential_guard = nullcontext,
+    ):
+        pending = self._consume(session, reference, expected_profile_id)
         _check_environment_pin()
         stored, registry = _expected_state(pending.expected_revision)
         self._check_bundle(pending.candidate)
@@ -573,6 +599,8 @@ class LocalRuntimeApprovals:
         if latest != stored:
             raise RuntimeError("Runtime registry changed; refresh and try again")
         _check_environment_pin()
+        with credential_guard():
+            pass  # short credential recheck before native execution; no DB lock across probe
         evidence = probe(pending.candidate)
         if not isinstance(evidence, ProbeEvidence):
             raise RuntimeError("Runtime validation failed")
@@ -614,7 +642,8 @@ class LocalRuntimeApprovals:
             "last_probe": last_probe,
         }
         registry["revision"] += 1
-        _commit_registry(stored, registry)
+        with credential_guard():
+            _commit_registry(stored, registry)
         return profile_id
 
     def rename(self, profile_id, label, expected_revision):
