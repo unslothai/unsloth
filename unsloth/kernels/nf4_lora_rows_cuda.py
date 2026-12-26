@@ -717,7 +717,7 @@ def nf4_base_linear(
     quant_state,
     out = None,
 ):
-    """X [M, K] @ dequant(W).T at any M <= MAX_ROWS: vLLM adds the LoRA itself, so the caller knows where it pays."""
+    """X [M, K] @ dequant(W).T for M <= MAX_ROWS, or None; vLLM adds the LoRA, so it decides where it pays."""
     return nf4_lora_linear(X, W, quant_state, None, None, 0.0, out = out, base_only = True)
 
 

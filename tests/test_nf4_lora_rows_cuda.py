@@ -194,7 +194,6 @@ def test_the_base_alone_and_many_rows(everywhere, dtype, N, K, rows):
 @pytest.mark.parametrize("N, K", [(1024, 2048), (3072, 3072), (3072, 8192), (250, 1536)])
 @pytest.mark.parametrize("rows", [1, 2, 3, 8, 9, 32])
 def test_the_base_for_vllm(dtype, nested, N, K, rows):
-    # On every card and at every row count, without UNSLOTH_NF4_LORA_ROWS_CUDA, into one part of a wider output.
     w = _weight(N, K, nested, dtype)
     X = torch.randn(rows, K, generator = torch.Generator("cuda").manual_seed(0), device = "cuda")
     X = X.to(dtype)
