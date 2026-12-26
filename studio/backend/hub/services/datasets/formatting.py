@@ -485,36 +485,65 @@ _CHECK_VIEWER_WAIT_S = 2.5
 # Longer than the wait, so a slow request counts as a wait that ran out.
 _CHECK_VIEWER_HTTP_S = 2 * _CHECK_VIEWER_WAIT_S
 _CHECK_VIEWER_PAUSE_S = 5 * 60
+_PARQUET_FOOTER_LIMIT = 512 * 1024
 _check_viewer_timeouts = 0
 _check_viewer_paused_until = 0.0
 _check_viewer_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "viewer-rows")
 
 
-def _repo_file_head(
+def _repo_file_range(
     dataset: str,
     path: str,
     revision: str,
     hf_token,
-    size: int = 64 * 1024,
-) -> str:
+    *,
+    size: int,
+    tail: bool = False,
+) -> bytes:
     import httpx
     from huggingface_hub import hf_hub_url
 
-    headers = {"Range": f"bytes=0-{size - 1}", "Accept-Encoding": "identity"}
+    byte_range = f"bytes=-{size}" if tail else f"bytes=0-{size - 1}"
+    headers = {"Range": byte_range, "Accept-Encoding": "identity"}
     if hf_token:
         headers["Authorization"] = f"Bearer {hf_token}"
     url = hf_hub_url(dataset, path, repo_type = "dataset", revision = revision)
-    data = b""
     with httpx.stream(
         "GET", url, headers = headers, timeout = _CHECK_VIEWER_HTTP_S, follow_redirects = True
     ) as response:
         response.raise_for_status()
-        # A server may ignore the range and send the whole file.
-        for chunk in response.iter_bytes(size):
-            data += chunk
-            if len(data) >= size:
-                break
-    return data[:size].decode("utf-8", errors = "ignore")
+        if not tail:
+            # A server may ignore the range, but we still need only the prefix.
+            return next(response.iter_bytes(size), b"")
+        served_range = re.fullmatch(
+            r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", "")
+        )
+        if response.status_code != 206 or not served_range:
+            return b""
+        start, end, total = map(int, served_range.groups())
+        if end != total - 1 or start != max(0, total - size):
+            return b""
+        data = next(response.iter_bytes(size), b"")
+        return data if len(data) == min(size, total) else b""
+
+
+def _repo_file_head(dataset: str, path: str, revision: str, hf_token) -> str:
+    head = _repo_file_range(dataset, path, revision, hf_token, size = 64 * 1024)
+    return head.decode("utf-8", errors = "ignore")
+
+
+def _parquet_shard_rows(dataset: str, path: str, revision: str, hf_token) -> int:
+    from pyarrow.parquet import read_metadata
+
+    tail = _repo_file_range(
+        dataset, path, revision, hf_token, size = _PARQUET_FOOTER_LIMIT, tail = True
+    )
+    if len(tail) < 8 or tail[-4:] != b"PAR1":
+        return 0
+    metadata_size = int.from_bytes(tail[-8:-4], "little")
+    if metadata_size > len(tail) - 8:
+        return 0
+    return read_metadata(io.BytesIO(tail)).num_rows
 
 
 def _fetch_streamed_rows_from_viewer(
@@ -549,6 +578,9 @@ def _fetch_streamed_rows_from_viewer(
     )
     if source is None:
         return None
+    needs_shard_count = source.file_by_name and source.more_files
+    if needs_shard_count and not source.first_file.lower().endswith(".parquet"):
+        return None
     response = _get_viewer_rows(
         server,
         request.dataset_name,
@@ -566,16 +598,10 @@ def _fetch_streamed_rows_from_viewer(
         head = _repo_file_head(request.dataset_name, source.first_file, info.sha, hf_token)
         if not starts_with_row(head, rows[0]):
             return None
-    if rows and source.file_by_name and source.more_files:
-        # The reader stops at the end of this file. Larger than all the preview rows as JSON, it holds them all.
-        sizes = api.get_paths_info(
-            request.dataset_name,
-            [source.first_file],
-            revision = info.sha,
-            repo_type = "dataset",
-            token = hf_token,
-        )
-        if not sizes or sizes[0].size < 8 * len(response.content) + 256 * 1024:
+    if rows and needs_shard_count:
+        # The viewer crosses shard boundaries, but the single-file reader stops at EOF.
+        count = _parquet_shard_rows(request.dataset_name, source.first_file, info.sha, hf_token)
+        if count < len(rows):
             return None
     return rows
 
