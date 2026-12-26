@@ -1717,11 +1717,20 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
             "class Handler(BaseHTTPRequestHandler):\n"
             " def do_GET(self):\n"
             "  self.send_response(200); self.end_headers()\n"
-            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH')).encode())\n"
+            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH', 'CC')).encode())\n"
             " def log_message(self, *args): pass\n"
             f"HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()\n"
         )
         return [sys.executable, "-u", "-c", code]
+
+    from core import _linux_cc
+
+    monkeypatch.setenv("CC", "")
+    monkeypatch.setattr(
+        _linux_cc,
+        "ensure_linux_c_compiler",
+        lambda warn: os.environ.__setitem__("CC", "/studio/unsloth-zig-cc"),
+    )
 
     engine.adapter = SimpleNamespace(
         command = command,
@@ -1761,11 +1770,12 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         assert engine.alive()
         import httpx
 
-        visible, cache_path, flashinfer_base, library_path, path = httpx.get(
+        visible, cache_path, flashinfer_base, library_path, path, cc = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
         folders = [f for f in library_path.split(os.pathsep) if f != hidden_gpu_guard.stub_dir]
         assert folders == [str(driver)]
+        assert cc == ("/studio/unsloth-zig-cc" if sys.platform.startswith("linux") else "")
         env_dir = install.installed("vllm")["path"]
         assert flashinfer_base == env_dir
         first = [env_dir + "/cuda/bin", env_dir + "/bin"] if nvcc else [env_dir + "/bin"]
