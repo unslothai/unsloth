@@ -403,7 +403,6 @@ def _whisper_retry_owed() -> bool:
 
 
 def _settle_whisper_rider(status: dict) -> dict:
-    """List a pending whisper.cpp release only beside a llama.cpp, backend or audio.cpp update, to retry a failed whisper phase, or to leave a withdrawn release."""
     whisper = status.get("whisper")
     if not whisper or not whisper.get("update_available"):
         return status
@@ -1583,14 +1582,12 @@ def _whisper_phase_plan(
 ) -> dict:
     """Whisper's half of the chained job: catch up on releases for an update, or re-pair with the new backend for a switch. A switch that installs nothing leaves llama's ggml where it was, so there is nothing to re-pair and a refused switch stays refused instead of becoming a whisper-only job. The exception is what a failed re-pair leaves behind: llama runs first and records the new backend, so a retryable whisper failure ends with llama on the requested backend and dictation still hardlinked to the old runtime, making a retry ``already_selected`` and stranding the user unless they switch away and back. So allow a repair-only job for that one refusal, and only while the pairing is genuinely stale."""
     if llama_goes_back:
-        # llama.cpp goes back, so whisper.cpp follows to the build that fits it, which may not be its newest.
         try:
             from utils import whisper_cpp_update
             follow = whisper_cpp_update.follow_llama_plan()
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("llama update: whisper follow probe failed", error = str(exc))
             return {}
-        # Nothing of llama.cpp's to follow: an ordinary first install or update still applies.
         if follow.get("skip_reason") not in ("not_installed", "self_contained"):
             return follow
     # A migration needs whisper's chained plan; the repair-only branch drops updates.

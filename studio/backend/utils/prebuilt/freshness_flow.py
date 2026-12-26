@@ -87,10 +87,9 @@ def github_rate_limit_remaining() -> float:
     return max(_api_rate_limited_until - time.monotonic(), 0.0)
 
 
-# A ``withdrawn: <reason>`` line in the release notes; it counts only while the release is a pre-release.
+# A ``withdrawn: <reason>`` line in a pre-release's notes marks it taken back.
 _WITHDRAWN_LINE = re.compile(r"^[ \t]*withdrawn:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 KEEP_WITHDRAWN_ENV = "UNSLOTH_KEEP_WITHDRAWN_ENGINE"
-# Repo -> withdrawn tag -> whether it came out after the newest release.
 _withdrawn_tags: dict[str, dict[str, bool]] = {}
 
 
@@ -127,7 +126,7 @@ def is_withdrawn(
 
 
 def latest_pointer_tag(repo: str, timeout: float = 10.0) -> Optional[str]:
-    """The tag github.com/<repo>/releases/latest leads to, or None. Not under the API's rate limit, so it can confirm what an API answer or an old cache says."""
+    """Tag that github.com's /releases/latest leads to, or None. Not API-rate-limited."""
     import urllib.parse
     import urllib.request
 
@@ -459,7 +458,6 @@ def latest_published_release(
     failed_at: Optional[dict[str, tuple[float, float]]] = None,
     not_before: float = 0.0,
 ) -> Optional[str]:
-    """``not_before``: install time; an answer older than it is asked again once, or the old latest is offered for a day."""
     if not repo:
         return None
     # Success timestamps persist to disk and need wall time. Failure timestamps are process-local and use monotonic time so clock changes cannot extend them.

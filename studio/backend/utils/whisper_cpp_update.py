@@ -208,7 +208,7 @@ def _local_link_status() -> dict:
 
 
 def _paired_release_withdrawn(marker: Optional[dict]) -> bool:
-    """A slim install still linked to a withdrawn llama.cpp that llama.cpp itself has left: its half of the way back failed."""
+    """A slim install paired with a llama.cpp that was taken back and has since moved on."""
     from utils.llama_cpp_update import _find_binary as find_llama
     from utils.llama_cpp_freshness import read_install_marker as read_llama_marker
 
@@ -713,7 +713,7 @@ def chained_phase_plan(
         # Skew note: a slim install's hardlinks to the old llama ggml inodes are still the build whisper was installed against, so skipping needs no re-wiring.
         plan["skip_reason"] = "up_to_date"
         return plan
-    # Going back, nothing is pinned: the installer picks the release that fits, and it must not be the one taken back.
+    # Going back: unpinned, so the installer picks a fitting release, never the one taken back.
     withdrawn = bool(status.get("withdrawn"))
     pin_release_tag = None if withdrawn else status.get("latest_tag")
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:
