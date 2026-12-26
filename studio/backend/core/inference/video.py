@@ -9827,6 +9827,10 @@ class VideoBackend:
                             dict.fromkeys(self._loading.asset_repos + claimed)
                         )
                     self._loading.expected_bytes = expected
+            from utils.torch_warmup import import_beside_download, wait_for_media_imports
+
+            if not local_files_only:
+                import_beside_download(self.load_progress)
             # Outside the lock so an unload can preempt the multi-GB pull.
             checkpoint_local: Optional[Path] = None
             if kwargs.get("gguf_filename") and not Path(kwargs["repo_id"]).expanduser().exists():
@@ -10144,6 +10148,7 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 ltx25_dev = ltx25_dev,
             )
+            wait_for_media_imports("video load", logger)
             # The 2.3 assembly pulls per component from the hub id (its snapshot lacks the base VAEs).
             kwargs["_base_local_dir"] = None if ltx23 else base_local
             # Reuse the exact-name check's repo: re-deciding without file names could pick a partial upstream.

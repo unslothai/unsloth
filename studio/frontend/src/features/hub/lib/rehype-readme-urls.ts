@@ -5,7 +5,7 @@ import type { Root, RootContent } from "hast";
 import type { Plugin } from "unified";
 
 const MEDIA_TAGS = new Set(["img", "video", "audio", "source", "track"]);
-// /blob/ is an HTML page; /resolve/ serves bytes.
+// /blob/ is an HTML page; /resolve/ has bytes.
 const HF_BLOB_PATH_RE = /^(\/(?:datasets\/|spaces\/)?[^/]+\/[^/]+\/)blob\//;
 const HF_HOSTS = new Set(["huggingface.co", "www.huggingface.co", "hf.co"]);
 

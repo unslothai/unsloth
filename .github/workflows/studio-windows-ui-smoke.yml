@@ -285,7 +285,7 @@ jobs:
           Write-Host "Unsloth healthy on port $foundPort (launched via the shortcut)"
 
       - name: Add Unsloth shim to GITHUB_PATH
-        # Registry PATH updates do not reach a running Git Bash, so export via GITHUB_PATH.
+        # Registry PATH updates do not reach a running Git Bash.
         run: |
           SHIM_DIR=~/.unsloth/studio/bin
           if [ ! -f "$SHIM_DIR/unsloth.exe" ]; then

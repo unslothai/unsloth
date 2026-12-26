@@ -11938,8 +11938,9 @@ class _TokenizerBoundMethod:
         return self
 
     def __deepcopy__(self, memo):
-        import copy
-        return type(self)(self.__func__, copy.deepcopy(self.__self__, memo), self._unsloth_name)
+        # Owner from memo: following __self__ would copy the processor; processor.to_dict copies attributes alone.
+        owner = memo.get(id(self.__self__), self.__self__)
+        return type(self)(self.__func__, owner, self._unsloth_name)
 
 
 def unsloth_processor_save_pretrained(self, *args, **kwargs):
@@ -11954,6 +11955,13 @@ def _bind_saving_method(func, obj, name):
     if isinstance(obj, (PreTrainedTokenizerBase, ProcessorMixin)):
         return _TokenizerBoundMethod(func, obj, name)
     return types.MethodType(func, obj)
+
+
+def _original_saving_method(obj, name):
+    method = getattr(obj, name)
+    if getattr(method, "__self__", None) is not obj or not hasattr(method, "__func__"):
+        return method
+    return _bind_saving_method(method.__func__, obj, name)
 
 
 def unsloth_tokenizer_save_pretrained(
@@ -12161,7 +12169,7 @@ def patch_saving_functions(model, vision = False):
 
     if isinstance(model, PreTrainedTokenizerBase):
         if model.save_pretrained.__name__ != "unsloth_tokenizer_save_pretrained":
-            model.original_save_pretrained = model.save_pretrained
+            model.original_save_pretrained = _original_saving_method(model, "save_pretrained")
             model.save_pretrained = _bind_saving_method(
                 unsloth_tokenizer_save_pretrained, model, "save_pretrained"
             )
@@ -12171,7 +12179,7 @@ def patch_saving_functions(model, vision = False):
         and getattr(model.save_pretrained, "__name__", "")
         not in ("unsloth_processor_save_pretrained", "unsloth_tp_world_save_pretrained")
     ):
-        model.original_save_pretrained = model.save_pretrained
+        model.original_save_pretrained = _original_saving_method(model, "save_pretrained")
         model.save_pretrained = _bind_saving_method(
             unsloth_processor_save_pretrained, model, "save_pretrained"
         )
@@ -12201,7 +12209,9 @@ def patch_saving_functions(model, vision = False):
             hasattr(original_model, "push_to_hub")
             and original_model.push_to_hub.__name__ != "unsloth_push_to_hub"
         ):
-            original_model.original_push_to_hub = original_model.push_to_hub
+            original_model.original_push_to_hub = _original_saving_method(
+                original_model, "push_to_hub"
+            )
             original_model.push_to_hub = _bind_saving_method(
                 unsloth_push_to_hub, original_model, "push_to_hub"
             )

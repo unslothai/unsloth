@@ -41,7 +41,7 @@ export function ggufVariantsQuery(
   return params;
 }
 
-/** Folds caller abort with the timeout; callers MUST dispose the result once settled. */
+/** Callers must dispose the result once settled. */
 export function ggufVariantsAbort(signal?: AbortSignal): PollSignal {
   return signal
     ? pollSignal(signal, GGUF_VARIANTS_TIMEOUT_MS)

@@ -108,7 +108,6 @@ function hasNoOffSwitch(state: ReasoningState): boolean {
   return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
 }
 
-/** With no off switch, a saved "off" is ignored. */
 export function reasoningIsOn(state: ReasoningState): boolean {
   return state.reasoningEnabled || hasNoOffSwitch(state);
 }

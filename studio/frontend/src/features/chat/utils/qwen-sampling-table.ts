@@ -88,7 +88,7 @@ export function isPresenceBumpQwen(modelId: string): boolean {
   return qwenCardThinking(familyName(modelId)) !== null;
 }
 
-// Mirrors _QUANT_LABEL_RE and _LOW_BIT_QUANT_RE in the backend's inference_config.py.
+// Mirrors _QUANT_LABEL_RE and _LOW_BIT_QUANT_RE in inference_config.py.
 const QUANT_LABEL = /(?:^|[-_./\\:@\s])((?:i?q\d|b?f16|f32)[a-z0-9_]*)/g;
 const LOW_BIT_QUANT = /^(?:iq1_|iq2_xxs(?:_|$))/;
 const LOW_BIT_SAMPLING = { minP: 0.01, presencePenalty: 1.5 };
@@ -108,7 +108,6 @@ function thinkingParams(
 ): QwenThinkingParams | null {
   const isQwen4 = /(?:^|[^a-z0-9])qwen4(?:$|[^a-z0-9])/.test(name);
   const family = MODEL_FAMILIES.find((pattern) => name.includes(pattern)) ?? "";
-  // Kimi K2.5 and K2.6 think unless told not to; instant mode has its own temperature.
   if (!isQwen4 && (family === "kimi-k2.5" || family === "kimi-k2.6")) {
     return { temperature: thinkingOn ? 1 : 0.6, topP: 0.95, topK: -1, minP: 0.01 };
   }

@@ -32,7 +32,6 @@ export function getImageInputUnavailableReason({
 }: {
   activeModel?: ChatModelSummary;
   isExternalModel: boolean;
-  // null/undefined means vision support is unknown, so images are allowed.
   externalSupportsVision?: boolean | null;
   externalModelLabel?: string | null;
   loadedIsMultimodal: boolean;

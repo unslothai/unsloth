@@ -59,7 +59,7 @@ export function WallpaperAdjustDialog({
   const [dragging, setDragging] = useState(false);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
-  // State, not a ref: the preview portal mounts after open flips, so effects key on it.
+  // State, not a ref: the portal mounts after open flips.
   const [preview, setPreview] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const pinch = useRef<number | null>(null);

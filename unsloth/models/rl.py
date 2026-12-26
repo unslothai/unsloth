@@ -1445,7 +1445,7 @@ def _decode_promote():
 
 
 def _start_rollout_parking(trainer):
-    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 1 parks, 0 never; unset, only if all offloaded layers then fit on GPU"""
+    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 1 always parks, 0 never; auto for a full lift or a busy expert cache"""
     rollout = {"record": None, "swapper": None, "model": getattr(trainer, "model", None)}
     setting = os.environ.get("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "auto").strip().lower()
     if setting not in ("1", "auto") or not _park_optimizer_enabled(trainer):
@@ -1459,10 +1459,12 @@ def _start_rollout_parking(trainer):
             trainer._unsloth_park_count = getattr(trainer, "_unsloth_park_count", 0) + 1
         return rollout["record"] is not None
 
-    def make_room(missing):
+    def make_room(missing, *, max_bytes = None):
         if rollout["record"] is not None:
             return False
         size = _parkable_optimizer_bytes(trainer)
+        if max_bytes is not None and size > max_bytes:
+            return False
         # A second rollout reuses the host buffers of the first.
         if size < missing or (
             not getattr(trainer, "_unsloth_park_buffers", None) and _host_ram_left() < size
@@ -4871,6 +4873,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     if trainer_file == "grpo_trainer":
         _patch_resume_from_checkpoint_memory(patched_trainer)
     elif RLTrainer_name in ("DPOTrainer", "KTOTrainer"):
+        from .lora_init import guard_copied_adapter_init
+
+        # Also for adapters PEFT or TRL made without Unsloth's get_peft_model.
+        guard_copied_adapter_init()
         _patch_base_reference_resume(patched_trainer)
 
     exec(
