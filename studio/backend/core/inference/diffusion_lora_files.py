@@ -76,14 +76,14 @@ REWRITE_METADATA_ENV = "UNSLOTH_DIFFUSION_LORA_REWRITE_METADATA"
 _METADATA_KEY = "lora_adapter_metadata"  # diffusers' LORA_ADAPTER_METADATA_KEY
 
 
-def read_lora_metadata(path: str) -> Optional[dict]:
+def read_lora_metadata(path: str, prefix: str = "transformer.") -> Optional[dict]:
     from safetensors import safe_open
     try:
         with safe_open(str(path), framework = "pt") as handle:
             metadata = handle.metadata()
     except Exception:  # noqa: BLE001 - unreadable header: no metadata, as diffusers treats it
         return None
-    return component_lora_config(metadata, "transformer.")
+    return component_lora_config(metadata, prefix)
 
 
 def component_lora_config(metadata: Optional[dict], prefix: str) -> Optional[dict]:
@@ -355,7 +355,9 @@ def normalize_lora(
         for key, a in renamed.items():
             if key.endswith(".lora_A.weight") and key[: -len(".lora_A.weight")] not in scales:
                 stem = key[: -len(".lora_A.weight")]
-                scales[stem] = _metadata_scale(metadata, _strip(stem), int(a.shape[0]))
+                scales[stem] = _metadata_scale(
+                    metadata, _strip(stem.removeprefix("unet.")), int(a.shape[0])
+                )
     for stem, scale in scales.items():
         if renamed.get(stem + ".lora_B.weight") is None:
             continue
@@ -1028,7 +1030,9 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
     if _ideogram4_renames(_lora_keys(path)):
         source = ideogram4_native_lora(read_lora_file(path), _rewrite_metadata(path))
     else:
-        filled = _fill_missing_alphas(path)
+        filled = _one_spelling(path, IDEOGRAM4_FAMILY)
+        if filled is None:
+            filled = _fill_missing_alphas(path)
         if filled is not None:
             source = filled
     _load_lora_weights(pipe, source, name)
@@ -1124,10 +1128,10 @@ def _restore_requires_grad(pipe: Any) -> None:
                 param.requires_grad_(True)
 
 
-def _rewrite_metadata(path: str) -> Optional[dict]:
+def _rewrite_metadata(path: str, prefix: str = "transformer.") -> Optional[dict]:
     if (os.environ.get(REWRITE_METADATA_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return None
-    return read_lora_metadata(path)
+    return read_lora_metadata(path, prefix)
 
 
 def check_alphas(path: str, name: str) -> None:
@@ -1187,25 +1191,43 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
     return state
 
 
-def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
-    """The weights under ``.lora_A`` / ``.lora_B`` names with alpha folded in; None when diffusers reads the file.
+def _diffusers_misreads(keys: list) -> bool:
+    """Whether diffusers refuses or silently drops layers over their spelling; ``keys`` in load_file's order.
 
-    diffusers refuses ``transformer.<layer>.lora_down.weight``, and in a file that mixes ``.lora_A`` with
-    ``.lora.down`` it silently drops the layers spelled unlike the first key.
+    It takes a file for PEFT-named when its first key says lora_A, and then skips every ``.lora.down`` layer.
     """
+    own = [k for k in keys if k.startswith(("transformer.", "diffusion_model.", "unet."))]
+    if any(".lora_down." in k and not k.startswith("diffusion_model.") for k in own):
+        return True
+    if not any(".lora.down." in k for k in own):
+        return False
+    if any(".lora_down." in k for k in own) or "lora_A" in own[0]:
+        return True
+    return any(".lora_A." in k for k in own) and any(k.endswith(".alpha") for k in own)
+
+
+def _down_up_names(state: dict) -> dict:
+    return {
+        k.replace(".lora.down.", ".lora_down.").replace(".lora.up.", ".lora_up."): v
+        for k, v in state.items()
+    }
+
+
+def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
+    """The weights as ``.lora_A`` / ``.lora_B`` with their strength folded in; None when diffusers reads the file."""
+    from safetensors import safe_open
+
     try:
-        keys = _lora_keys(path)
+        with safe_open(str(path), framework = "pt") as handle:
+            keys = list(getattr(handle, "offset_keys", handle.keys)())
     except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
         return None
-    named = any(k.startswith("transformer.") and ".lora_down." in k for k in keys)
-    mixed = any(".lora.down." in k for k in keys) and any(".lora_A." in k for k in keys)
-    if not (named or mixed):
+    if not _diffusers_misreads(keys):
         return None
-    state = {
-        k.replace(".lora.down.", ".lora_down.").replace(".lora.up.", ".lora_up."): v
-        for k, v in read_lora_file(path).items()
-    }
-    return normalize_lora(state, family, _rewrite_metadata(path))
+    state = _down_up_names(read_lora_file(path))
+    encoders = {k: state.pop(k) for k in list(state) if k.startswith("text_encoder")}
+    root = "unet." if family == "sdxl" else "transformer."
+    return {**normalize_lora(state, family, _rewrite_metadata(path, root)), **encoders}
 
 
 FLUX3_FAMILIES = ("flux.3-klein", "flux.3-klein-base")
@@ -1364,7 +1386,11 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
         raw = read_lora_file(path)
     except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
         raw = None
+    if raw is not None and _diffusers_misreads(list(raw)):
+        raw = _down_up_names(raw)
     native = None if raw is None else _flux3_native_lora(pipe, raw, path)
+    if native is None:
+        native = _one_spelling(path, FLUX3_FAMILIES[0])
     _load_lora_weights(pipe, path if native is None else native, name)
     _require_loaded(pipe, name)
 
@@ -1417,6 +1443,8 @@ def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> Non
         _require_loaded(pipe, name)
         return
     raw = read_lora_file(path)
+    if _diffusers_misreads(list(raw)):
+        raw = _down_up_names(raw)
     dotted = _dotted_kohya_keys(pipe, raw, family)
     if family == "krea-2":
         dotted = krea2_drop_unused_projections(dotted, pipe.transformer)
