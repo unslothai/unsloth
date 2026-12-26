@@ -53,7 +53,6 @@ _pending_drains = 0
 # Rebound whole, never mutated: request_on_lan_listener reads it without _lock.
 _bound_addresses: tuple[str, ...] = ()
 _reach_checking = False
-# ((listener, urls), checked at, silent urls)
 _reach_result: Optional[tuple[tuple, float, tuple[str, ...]]] = None
 
 
@@ -478,7 +477,7 @@ def _url_is_silent(url: str) -> bool:
     try:
         probe = socket.create_connection((parts.hostname, parts.port), timeout = _REACH_TIMEOUT)
     except OSError:
-        return False  # refused or a stale address, not a firewall
+        return False
     with probe:
         try:
             if parts.scheme == "https":
@@ -500,7 +499,6 @@ def _url_is_silent(url: str) -> bool:
 
 
 def _loop_is_responsive(loop) -> bool:
-    """A busy server is silent too, so silence only counts while its loop still turns."""
     turned = threading.Event()
     try:
         loop.call_soon_threadsafe(turned.set)
@@ -541,7 +539,6 @@ def _check_reach(server, loop, urls: tuple[str, ...]) -> None:
 
 
 def silent_lan_urls(urls: list[str], loop) -> list[str]:
-    """Served URLs that accept connections but never reply. Returns the last off-thread finding."""
     global _reach_checking, _reach_result
 
     if sys.platform != "darwin" or not urls or loop is None:
