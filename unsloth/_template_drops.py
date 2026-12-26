@@ -225,10 +225,11 @@ def _warn(template, counts):
             "it. Use a model whose chat template supports it, or set another one with get_chat_template."
         )
     total, plain = counts.get("all", 0), counts.get(_NO_THINK_BLOCK, 0)
+    # No number: TRL renders a dummy chat of its own.
     if plain * 2 > total:
         logger.warning(
-            f"Unsloth: {plain:,} of {total:,} chats in your dataset have no reasoning, but the prompt of this model "
-            "opens a <think> block. After training it may answer without closing that block. Train with reasoning in "
+            f"Unsloth: {plain / total:.0%} of the chats in your dataset have no reasoning, but the prompt of this "
+            "model opens a <think> block. After training it may answer without closing that block. Train with reasoning in "
             "the answers, or use a model that does not think."
         )
 

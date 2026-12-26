@@ -134,7 +134,7 @@ def test_most_rows_have_no_reasoning_but_the_prompt_opens_a_think_block(warnings
     for prompt in (template, PLAIN):
         with drops.counting_dropped_text("some/model"):
             _tokenizer(prompt).apply_chat_template(rows, tokenize = False)
-    assert [f"{without} of 10 chats in your dataset have no reasoning" in m for m in warnings_] == (
+    assert ["60% of the chats in your dataset have no reasoning" in m for m in warnings_] == (
         [True] if warns else []
     )
 
