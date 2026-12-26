@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cloud video models on saved connections: what each takes, and how its provider is asked, followed and answered."""
-
 from __future__ import annotations
 
 import asyncio
@@ -95,7 +93,6 @@ def _routed(
 
 _MODELS: dict[str, tuple[HostedVideoModel, ...]] = {
     # Not listed: OpenAI's Videos API (Sora) shut down on 2026-09-24, Veo left the Gemini API on 2026-10-22.
-    # https://aistudio.google.com/docs/omni, /docs/deprecations, /docs/background-execution
     "gemini": (
         HostedVideoModel(
             "gemini-omni-1.2-flash",
@@ -1018,7 +1015,6 @@ def _origin(url: str) -> tuple[str, str, int]:
 
 
 async def _public_request(url: str) -> tuple[httpx.AsyncClient, httpx.Request]:
-    """A request without the key, pinned to the public address checked here."""
     from core.inference import tools
 
     parts = urlsplit(url)
@@ -1117,7 +1113,6 @@ async def fetch(client: Any, spec: HostedVideoModel, report: Report, dest: Path)
         return
     if not report.url:
         raise HostedVideoError("The provider finished without a clip.")
-    # https://vercel.com/docs/ai-gateway/modalities/video-generation#downloading-ai-gateway-urls
     await _save_link(client, str(report.url), dest, signed = spec.api == "vercel")
 
 
@@ -1127,7 +1122,6 @@ _prices: tuple[float, dict[str, dict]] = (0.0, {})
 
 
 def _second_price(skus: Mapping[str, Any], resolution: str, sound: bool) -> Optional[float]:
-    """USD per second of clip from OpenRouter's published SKUs; None for a price it counts another way (tokens)."""
     audio = "with_audio" if sound else "without_audio"
     for name, unit in (
         (f"duration_seconds_{audio}", 1.0),
@@ -1166,7 +1160,6 @@ _reading_prices: Optional[asyncio.Task] = None
 
 
 async def refresh_prices() -> None:
-    """What OpenRouter publishes, read without a key. Never holds the model list up for long."""
     global _reading_prices
     if time.monotonic() >= _prices[0]:
         if _reading_prices is None or _reading_prices.done():
@@ -1175,7 +1168,6 @@ async def refresh_prices() -> None:
 
 
 def second_prices(spec: HostedVideoModel) -> dict[str, float]:
-    """USD per second by ``resolution|audio``; empty when the provider publishes none."""
     skus = _prices[1].get(spec.id) if spec.api == "openrouter" else None
     options = {c.field: c.options for c in spec.choices}
     out = {}

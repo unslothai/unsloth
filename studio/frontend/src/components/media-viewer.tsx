@@ -138,7 +138,6 @@ export function ScaleMenu({
   );
 }
 
-/** Room for the thumbnails. */
 function lightboxInset(rail: boolean): MediaInset {
   if (typeof window === "undefined") return { top: 0, right: 0, bottom: 0, left: 0 };
   const root = getComputedStyle(document.documentElement);
@@ -435,7 +434,6 @@ export function MediaViewer({
           event.preventDefault();
           const opener = returnFocus.current;
           returnFocus.current = null;
-          // Escape would otherwise ring a clicked opener.
           if (opener?.element.isConnected && document.activeElement === document.body)
             opener.element.focus({ preventScroll: true, focusVisible: opener.ring } as FocusOptions);
         }}

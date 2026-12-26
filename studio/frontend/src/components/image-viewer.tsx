@@ -20,7 +20,6 @@ export type ViewerImage = {
     confirm?: { title: string; description: string };
     run: () => Promise<unknown> | undefined;
   };
-  /** Local and unsent: kept out of the reload snapshot, and not offered to a new chat. */
   unsent?: boolean;
 };
 
@@ -60,7 +59,6 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
   extend: (images) => {
     const shown = get().images[get().index];
     const index = images.findIndex((image) => image.key === shown?.key);
-    // The same object, or it would load again.
     if (get().open && index >= 0) set({ images: images.map((image, at) => (at === index ? shown : image)), index });
   },
   drop: (key) => {
@@ -93,7 +91,6 @@ export function ImageViewer() {
   const open = useImageViewerStore((state) => state.open);
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
-  // Kept while the closing animation runs.
   const [last, setLast] = useState({ images, index });
   if (open && (last.images !== images || last.index !== index)) setLast({ images, index });
   if (!mounted) return null;

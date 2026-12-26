@@ -655,7 +655,6 @@ export function LibraryPreview({
     : [];
   const download = item && isFileItem(item) ? () => void saveThen(() => onDownload(item)) : undefined;
   const media = (body === "image" || body === "video") && !mediaFailed;
-  // Closing clears the item before the animation ends, and must not flash the other frame.
   const [variant, setVariant] = useState<"card" | "lightbox">("card");
   const wanted = item ? (media ? "lightbox" : "card") : variant;
   if (wanted !== variant) setVariant(wanted);

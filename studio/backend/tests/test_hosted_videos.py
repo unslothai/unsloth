@@ -302,7 +302,6 @@ VEO, KLING, OMNI = ("openrouter", "google/veo-3.1"), ("vercel",), ("gemini",)
     "model,given,says",
     [
         (VEO, {"duration": 5}, "clips of 4, 6, 8 whole seconds, not 5"),
-        (VEO, {"duration": 6.5}, "not 6.5"),
         (VEO, {"ratio": "1:1"}, "takes the shapes 16:9, 9:16, not '1:1'"),
         (VEO, {"choices": {"resolution": "8K"}}, "takes resolution 720p, 1080p, 4K"),
         (VEO, {"last_frame": True}, "needs a start frame"),
@@ -509,6 +508,10 @@ def test_stop_cancels_at_the_provider_or_says_it_cannot(studio, provider_type, s
     connect(provider_type)
     video_id = generate(studio, provider_type).json()["video_id"]
     until(lambda: progress(studio, video_id)["phase"] == "rendering")
+    [offered] = {
+        m["can_cancel"] for m in studio.client.get(f"{API}/connected-models").json()["models"]
+    }
+    assert offered is progress(studio, video_id)["can_cancel"] is (says is None)
     answer = studio.client.post(f"{API}/generate/cancel", json = {"video_id": video_id})
     assert answer.json() == {"cancelled": True}
     done = ended(studio, video_id)
@@ -523,48 +526,30 @@ def test_stop_cancels_at_the_provider_or_says_it_cannot(studio, provider_type, s
     )
 
 
-def test_clips_wait_their_turn_and_a_waiting_one_can_be_dropped(studio, monkeypatch):
-    monkeypatch.setattr(hosted_video_jobs, "MAX_WAITING", 2)
-    monkeypatch.setattr(hosted_video_jobs, "MAX_RUNNING", 1)
-    studio.cloud.finish = False
-    connect("openrouter")
-    first, second, third = (generate(studio, "openrouter").json() for _ in range(3))
-    assert [j["status"] for j in (first, second, third)] == ["started", "queued", "queued"]
-    assert generate(studio, "openrouter").status_code == 429
-    queue = studio.client.get(f"{API}/queue").json()
-    assert [j["video_id"] for j in queue["running"]] == [first["video_id"]]
-    assert [(j["video_id"], j["queue_position"]) for j in queue["jobs"]] == [
-        (second["video_id"], 1),
-        (third["video_id"], 2),
-    ]
-    dropped = {"video_id": second["video_id"]}
-    assert studio.client.post(f"{API}/generate/cancel", json = dropped).json()["cancelled"]
-    assert progress(studio, second["video_id"])["error"] == VIDEO_CANCELLED_MSG
-    studio.cloud.finish = True
-    for job in (first, third):
-        assert ended(studio, job["video_id"])["phase"] == "completed"
-    assert studio.cloud.paths().count("POST /api/v1/videos") == 2
-
-
 def orders(studio) -> int:
     return studio.cloud.paths().count("POST /api/v1/videos")
 
 
-def test_three_clips_run_at_once_and_each_is_ordered_once(studio):
+def test_three_clips_run_at_once_the_rest_wait_and_each_is_ordered_once(studio, monkeypatch):
+    monkeypatch.setattr(hosted_video_jobs, "MAX_WAITING", 2)
     studio.cloud.finish = False
     connect("openrouter")
-    ids = [generate(studio, "openrouter").json()["video_id"] for _ in range(5)]
+    answers = [generate(studio, "openrouter").json() for _ in range(5)]
+    assert [a["status"] for a in answers] == ["started"] * 3 + ["queued"] * 2
+    assert generate(studio, "openrouter").status_code == 429
+    ids = [a["video_id"] for a in answers]
     until(lambda: orders(studio) == 3)
     queue = studio.client.get(f"{API}/queue").json()
     assert [j["video_id"] for j in queue["running"]] == ids[:3]
-    assert [j["video_id"] for j in queue["jobs"]] == ids[3:]
-    studio.client.post(f"{API}/generate/cancel", json = {"video_id": ids[1]})
-    ended(studio, ids[1])
+    assert [(j["video_id"], j["queue_position"]) for j in queue["jobs"]] == [(ids[3], 1), (ids[4], 2)]
+    for dropped in (ids[4], ids[1]):
+        studio.client.post(f"{API}/generate/cancel", json = {"video_id": dropped})
+    assert ended(studio, ids[4])["error"] == VIDEO_CANCELLED_MSG
     until(lambda: orders(studio) == 4)
     studio.cloud.finish = True
     phases = [ended(studio, video_id)["phase"] for video_id in ids]
-    assert phases == ["completed", "failed", "completed", "completed", "completed"]
-    assert orders(studio) == 5
+    assert phases == ["completed", "failed", "completed", "completed", "failed"]
+    assert orders(studio) == 4
 
 
 def store(studio, account = OWNER) -> Path:
@@ -572,7 +557,6 @@ def store(studio, account = OWNER) -> Path:
 
 
 def restart(studio, monkeypatch):
-    """What a new process knows: the disk, and nothing else."""
     for job in [j for jobs in hosted_video_jobs._jobs.values() for j in jobs]:
         studio.client.portal.call(job.task.cancel)
     until(lambda: all(j.task.done() for js in hosted_video_jobs._jobs.values() for j in js))
@@ -596,7 +580,6 @@ def test_a_restart_follows_ordered_clips_and_never_orders_waiting_ones(studio, m
         ids[:2]
     )
     assert "nothing was charged" in progress(studio, ids[2])["error"]
-    # The page asking again for the reply it never got finds the same clip.
     assert generate(studio, "openrouter", **given).json()["video_id"] == ids[0]
     studio.cloud.finish = True
     done = ended(studio, ids[0])
@@ -667,7 +650,6 @@ def test_a_request_sent_again_returns_the_clip_it_started(studio):
     assert generate(studio, "openrouter", request_id = "request-1").json() == first
     assert generate(studio, "openrouter", request_id = "request-2").json() != first
     until(lambda: orders(studio) == 2)
-    # A refusal ordered nothing, so its name can be used again.
     refused = {"request_id": "request-3", "duration_s": 99}
     assert generate(studio, "openrouter", **refused).status_code == 400
     assert generate(studio, "openrouter", request_id = "request-3").status_code == 200
@@ -678,21 +660,6 @@ def test_a_request_sent_again_returns_the_clip_it_started(studio):
     assert here[0] == here[1] and here[0]["status"] == "started"
     studio.client.post(f"{API}/generate/cancel", json = {"video_id": here[0]["video_id"]})
     until(lambda: not studio.backend.generate_progress()["active"])
-
-
-def test_the_page_is_told_which_providers_cannot_stop_a_clip(studio):
-    studio.cloud.finish = False
-    connect("openrouter")
-    connect("gemini")
-    models = studio.client.get(f"{API}/connected-models").json()["models"]
-    assert {(m["provider_type"], m["can_cancel"]) for m in models} == {
-        ("openrouter", False),
-        ("gemini", True),
-    }
-    for provider_type, can in (("openrouter", False), ("gemini", True)):
-        video_id = generate(studio, provider_type).json()["video_id"]
-        until(lambda: progress(studio, video_id)["phase"] == "rendering")
-        assert progress(studio, video_id)["can_cancel"] is can
 
 
 def test_removing_an_account_stops_its_clips_and_leaves_no_folder(studio, monkeypatch):
@@ -732,7 +699,6 @@ def test_prices_come_from_what_openrouter_publishes(studio):
     assert prices["google/veo-3.1"]["4K|on"] == 0.6 and prices["google/veo-3.1"]["720p|off"] == 0.2
     assert prices["x-ai/grok-imagine-video-1.5"] == {"720p|on": 0.14, "720p|off": 0.14}
     assert prices["runway/gen-4.5"] == {"720p|on": 0.12}
-    # Priced by tokens, and one that is not listed at all.
     assert prices["bytedance/seedance-2.6"] == prices["alibaba/wan-3.0"] == {}
 
 

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cloud clips, a few at a time per account beside the local queue. What was ordered is kept on disk, so a restart
-goes on following it; what was still waiting is never ordered by a restart."""
+"""Ordered clips are kept on disk and followed after a restart; one still waiting is never ordered by a restart."""
 
 from __future__ import annotations
 
@@ -27,7 +26,6 @@ MAX_WAITING = 16
 MAX_RUNNING = 3
 _KEPT_OUTCOMES = 20
 _FIRST_POLL_S, _LAST_POLL_S = 4.0, 15.0
-# Generous, as the clip is paid for: a laptop can lose its network for a while.
 _OUT_OF_REACH_S = 60 * 60
 _LONGEST_S = 2 * 60 * 60
 _READ_TRIES = 4
@@ -47,21 +45,17 @@ def _conditioning(order: Order) -> str:
 class HostedVideoJob:
     id: str
     account_id: str
-    # None: kept from before a restart for a model this version no longer offers.
     spec: Optional[HostedVideoModel]
     order: Order
     provider: str
     generator: str
     connect: Callable[[], Awaitable[Any]]
     created_at: float = field(default_factory = time.time)
-    # Where the account's unfinished clips are kept; None keeps nothing.
     folder: Optional[Path] = None
     request_id: Optional[str] = None
     conditioning: str = ""
     handle: Any = None
-    # The order is on its way or was taken: from here on it may cost money.
     ordering: bool = False
-    # Studio is closing: the clip stays on disk for the next start.
     leaving: bool = False
     client: Any = field(default = None, repr = False)
     phase: str = "queued"
@@ -147,7 +141,6 @@ def by_request(account_id: str, request_id: str) -> Optional[HostedVideoJob]:
 
 
 def _keep_record(job: HostedVideoJob) -> bool:
-    """Write the account's unfinished clips to disk. False when that failed."""
     if job.folder is None:
         return True
     path = job.folder / _STORE
@@ -262,7 +255,6 @@ def _at_provider(job: HostedVideoJob) -> str:
 
 
 def add(job: HostedVideoJob) -> int:
-    """0 when it starts now, else its place. Call on the event loop."""
     ahead = waiting(job.account_id)
     if len(ahead) >= MAX_WAITING:
         raise TrackFull(
@@ -276,7 +268,7 @@ def add(job: HostedVideoJob) -> int:
 
 
 def cancel(account_id: str, video_id: Optional[str] = None) -> Optional[bool]:
-    """None: no such clip here. False: too late, a finished clip is paid for and is saved."""
+    """None: no such clip here. False: too late, it is paid for and is saved."""
     job = get(account_id, video_id) if video_id else next(iter(running(account_id)), None)
     if job is None:
         return None
@@ -289,8 +281,7 @@ def cancel(account_id: str, video_id: Optional[str] = None) -> Optional[bool]:
 
 
 def stop_account(account_id: str) -> bool:
-    """From a worker thread, before the account's folders move or its access ends. True while a finished clip is
-    being saved: ask again."""
+    """From a worker thread. True while a finished clip is being saved: ask again."""
     task = next((job.task for job in _open(account_id) if job.task is not None), None)
     if task is None:
         return False
@@ -409,7 +400,6 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
     else:
         from core.inference import video_gallery
 
-        # Saved by the last run, which closed before it could cross the clip off.
         if (done := await asyncio.to_thread(video_gallery.get_record, job.id)) is not None:
             return done
         try:
@@ -477,7 +467,6 @@ async def _keep(job: HostedVideoJob, client: Any, handle: Any, report: Any) -> d
             await asyncio.sleep(wait)
             wait = min(_LAST_POLL_S, wait * 1.5)
             try:
-                # A link can expire; asking again gives a fresh one.
                 again = await hosted_videos.poll(client, job.spec, handle)
                 report = again if again.done else report
             except HostedVideoError:

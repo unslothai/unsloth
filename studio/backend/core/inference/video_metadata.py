@@ -186,8 +186,6 @@ def _with_tags(udta: bytes, tags: dict[bytes, str]) -> bytes:
 
 
 def _move_chunks(moov: bytearray, after: int, delta: int, media: list[tuple[int, int]]) -> None:
-    """An offset outside the media data raises ValueError: a layout not understood here is left alone."""
-
     def walk(start: int, end: int, path: tuple[bytes, ...]) -> None:
         for kind, _, body, stop in _children(moov, start, end):
             if path and kind == path[0]:
@@ -210,7 +208,6 @@ def _move_chunks(moov: bytearray, after: int, delta: int, media: list[tuple[int,
 
 
 def tagged_header(src: BinaryIO, meta: dict[str, Any]) -> Optional[tuple[int, int, bytes]]:
-    """``(start, end, moov)`` to put in place of ``src[start:end]``, or None when it cannot be done safely."""
     try:
         settings = _shareable(meta)
         comment = json.dumps({_ROOT: settings}, ensure_ascii = False)
@@ -341,7 +338,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
                 text = value(linked.get(name), _COMFY_TEXT)
                 if isinstance(text, str) and text.strip():
                     return text
-            # An image-to-video or conditioning node passes both prompts through: output 0 and output 1.
             side = "negative" if len(link) > 1 and link[1] == 1 else "positive"
             link = linked.get(side, linked.get("conditioning"))
         return None

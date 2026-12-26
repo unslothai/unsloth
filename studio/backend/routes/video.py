@@ -967,7 +967,6 @@ async def _video_connection(provider_id: str, model: str) -> tuple[Any, str, Any
             raise HTTPException(
                 status_code = 400, detail = f"'{model}' cannot make videos on this connection."
             )
-        # A shared connection lists its models by id, so the check is made on the id that is sent.
         account_access.require_connection_model_allowed(config, spec.id)
         api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
     if not api_key:
@@ -982,7 +981,6 @@ async def _video_connection(provider_id: str, model: str) -> tuple[Any, str, Any
 
 
 def _cloud_connect(account: AccountContext, generator: str):
-    """What a cloud clip calls for its client when its turn comes, or after a restart."""
     from core.inference import hosted_videos
     from core.inference.hosted_images import parse_generator
 
@@ -1002,7 +1000,6 @@ def _cloud_connect(account: AccountContext, generator: str):
 
 
 async def resume_cloud_videos() -> None:
-    """At startup: go on following every active account's clips that a provider had already been asked for."""
     from auth import storage
     from core.inference import hosted_video_jobs
     from utils.account_context import OWNER, bind_account, reset_account
@@ -1037,7 +1034,6 @@ def _cloud_answer(job) -> VideoGenerateResponse:
     return VideoGenerateResponse(video_id = job.id)
 
 
-# The answers to requests that named themselves, so one sent again after a lost reply makes no second clip.
 _named_answers: dict[tuple[str, str], asyncio.Future] = {}
 _NAMED_ANSWERS_KEPT = 256
 
@@ -1048,7 +1044,6 @@ async def _answered_once(request_id: str, start) -> VideoGenerateResponse:
     key = (current_account_id(), request_id)
     if (earlier := _named_answers.get(key)) is not None:
         return await asyncio.shield(earlier)
-    # A restart forgets the answers but not the clips it had ordered.
     if (job := hosted_video_jobs.by_request(*key)) is not None:
         return _cloud_answer(job)
     answer = _named_answers[key] = asyncio.get_running_loop().create_future()

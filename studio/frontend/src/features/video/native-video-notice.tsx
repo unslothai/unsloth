@@ -37,7 +37,6 @@ export function NativeVideoNotice({ active, repair }: { active: boolean; repair:
         className="corner-squircle dialog-soft-surface gap-5 sm:rounded-[40px] outline-none max-sm:content-start sm:max-w-md"
         data-testid="video-native-notice"
         onOpenAutoFocus={(event) => {
-          // Focus the dialog, not its first button, so it opens without a stray focus ring.
           event.preventDefault();
           (event.currentTarget as HTMLElement).focus();
         }}
