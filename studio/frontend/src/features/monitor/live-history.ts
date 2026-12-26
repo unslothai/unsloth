@@ -397,6 +397,35 @@ export function partialRateCoverage(phase: ModelPhase): string | null {
     : null;
 }
 
+/** Only the tile falls back to a reply. Chart samples describe current activity. */
+export function generationReading(
+  phase: ModelPhase,
+  entries: readonly ApiMonitorEntry[],
+): { rate: number; live: boolean } | null {
+  if (phase.kind === "generating" && phase.rate != null) {
+    return { rate: phase.rate, live: true };
+  }
+
+  // Concurrent requests can finish in a different order than they started.
+  let latest = Number.NEGATIVE_INFINITY;
+  let rate: number | null = null;
+  for (const entry of entries) {
+    if (
+      !isRequest(entry) ||
+      entry.status !== "completed" ||
+      entry.tok_per_sec == null
+    ) {
+      continue;
+    }
+    const finished = entry.finished_at ?? entry.updated_at;
+    if (finished > latest) {
+      latest = finished;
+      rate = entry.tok_per_sec;
+    }
+  }
+  return rate == null ? null : { rate, live: false };
+}
+
 export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   if (!response) {
     return { kind: "offline" };

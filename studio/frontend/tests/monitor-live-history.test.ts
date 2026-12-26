@@ -15,6 +15,7 @@ import {
   chartGapMs,
   contextFill,
   formatRate,
+  generationReading,
   gpuLabel,
   modelLabel,
   modelPhase,
@@ -355,6 +356,59 @@ test("phase prefers generation, then prompt reading, then a model load", () => {
   assert.deepEqual(modelPhase(response([entry({ status: "running" })])), {
     kind: "busy",
   });
+});
+
+test("generation keeps the last measured reply until a live rate arrives", () => {
+  const last = entry({ tok_per_sec: 127, finished_at: 110 });
+  const next = entry({ id: "next", status: "running", started_at: 111 });
+  for (const runningPhase of [
+    null,
+    "prompt_processing",
+    "token_generation",
+  ] as const) {
+    const api = response([last, { ...next, running_phase: runningPhase }]);
+    assert.deepEqual(generationReading(modelPhase(api), api.entries), {
+      rate: 127,
+      live: false,
+    });
+    assert.equal(throughputAt(api, api).decode, 0);
+  }
+  for (const rate of [0, 110]) {
+    const api = response([
+      last,
+      { ...next, running_phase: "token_generation", live_tok_per_sec: rate },
+    ]);
+    assert.deepEqual(generationReading(modelPhase(api), api.entries), {
+      rate,
+      live: true,
+    });
+  }
+});
+
+test("generation uses finish order and skips replies without a measured rate", () => {
+  const api = response([
+    entry({ id: "no-rate", started_at: 130, finished_at: 140, ttft_ms: 10 }),
+    entry({ id: "quick", started_at: 110, finished_at: 115, tok_per_sec: 90 }),
+    entry({ id: "slow", started_at: 100, finished_at: 125, tok_per_sec: 65 }),
+  ]);
+  assert.deepEqual(generationReading(modelPhase(api), api.entries), {
+    rate: 65,
+    live: false,
+  });
+});
+
+test("generation stays blank without a measured reply for the selected model", () => {
+  const api = scopeMonitor(
+    response([
+      entry({ model: "other", tok_per_sec: 120 }),
+      entry({ id: "waiting", status: "running" }),
+      entry({ id: "failed", status: "error", tok_per_sec: 20 }),
+      entry({ id: "load", kind: "lifecycle", tok_per_sec: 10 }),
+    ]),
+    "local-model",
+  );
+  assert.ok(api);
+  assert.equal(generationReading(modelPhase(api), api.entries), null);
 });
 
 test("unreported phases need no queue and live rates can be partial", () => {

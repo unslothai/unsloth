@@ -16,10 +16,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
-import type {
-  ApiMonitorEntry,
-  ApiMonitorResponse,
-} from "@/features/chat/types/api";
+import type { ApiMonitorResponse } from "@/features/chat/types/api";
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
@@ -59,6 +56,7 @@ import {
   contextFill,
   formatRate,
   formatTokens,
+  generationReading,
   gpuLabel,
   modelLabel,
   modelPhase,
@@ -373,16 +371,6 @@ function StatTile({
   );
 }
 
-function lastFinished(
-  api: ApiMonitorResponse | null,
-): ApiMonitorEntry | undefined {
-  return recentRequests(api, Number.POSITIVE_INFINITY).find(
-    (entry) =>
-      entry.status === "completed" &&
-      (entry.tok_per_sec != null || entry.ttft_ms != null),
-  );
-}
-
 function ModelCard({
   api,
   phase,
@@ -424,21 +412,22 @@ function ModelCard({
     ...series.flatMap((line) => line.values.map((v) => v ?? 0)),
   );
   const max = niceCeiling(peak * 1.1, 10);
-  const finished = lastFinished(api);
+  const requests = recentRequests(api, Number.POSITIVE_INFINITY);
+  const generation = generationReading(phase, requests);
+  const finished = requests.find(
+    (entry) =>
+      entry.status === "completed" &&
+      (entry.tok_per_sec != null || entry.ttft_ms != null),
+  );
   // Server clock: the browser's can be minutes off over a tunnel.
   const serverNow = api?.server_time ?? Date.now() / 1000;
-  const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
+  const inWindow = requests.filter(
     (entry) => entry.started_at >= serverNow - windowMs / 1000,
   );
   const outputInWindow = inWindow.reduce(
     (sum, entry) => sum + (entry.completion_tokens ?? 0),
     0,
   );
-  const liveDecode = phase.kind === "generating" ? phase.rate : null;
-  const lastDecode =
-    phase.kind === "ready" || (selected !== null && phase.kind === "offline")
-      ? finished?.tok_per_sec
-      : null;
   const coverage = partialRateCoverage(phase);
   const livePrefill =
     phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
@@ -558,16 +547,16 @@ function ModelCard({
         )}
       >
         <StatTile
-          label={all && liveDecode != null ? "Generation (all)" : "Generation"}
+          label={all && generation?.live ? "Generation (all)" : "Generation"}
           accent={all ? undefined : series[0].color}
-          value={formatTokPerSec(liveDecode ?? lastDecode)}
+          value={formatTokPerSec(generation?.rate)}
           unit="tok/s"
           hint={
-            liveDecode != null
+            generation?.live
               ? coverage
                 ? `live · ${coverage} reporting`
                 : "live"
-              : lastDecode != null
+              : generation
                 ? "last reply"
                 : undefined
           }
