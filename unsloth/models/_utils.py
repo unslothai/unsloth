@@ -226,6 +226,10 @@ try:
 except ImportError:  # unsloth_zoo predates loading any architecture straight to host
     load_layers_to_host = None
 try:
+    from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
+except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
+    _block_swap_wrapper_bytes = None
+try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
@@ -13336,6 +13340,10 @@ def refuse_block_swap_load(offload_layers, reason):
         )
         return 0
     raise ValueError(f"Unsloth: from_pretrained(offload_layers = ...) {reason}")
+
+
+def block_swap_takes_torchao():
+    return load_layers_to_host is not None and _block_swap_wrapper_bytes is not None
 
 
 def block_swap_load_device(device_map):

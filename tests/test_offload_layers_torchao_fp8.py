@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+"""FastLanguageModel hands load_in_fp8 / torchao checkpoints with offload_layers to FastModel, whose layers swap."""
+
+import json
+import types
+
+import pytest
+
+loader = pytest.importorskip("unsloth.models.loader", exc_type = ImportError)
+_utils = pytest.importorskip("unsloth.models._utils", exc_type = ImportError)
+
+
+class _Reached(Exception):
+    pass
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    seen = []
+
+    def fast_model(*args, **kwargs):
+        seen.append(kwargs)
+        return types.SimpleNamespace(), "tokenizer"
+
+    def llama_path(*args, **kwargs):
+        raise _Reached
+
+    monkeypatch.setattr(loader.FastModel, "from_pretrained", staticmethod(fast_model))
+    monkeypatch.setattr(loader, "_mark_requested_float32", lambda model, *args: model)
+    for name in ("FastLlamaModel", "FastMistralModel", "FastQwen3Model"):
+        monkeypatch.setattr(getattr(loader, name), "from_pretrained", staticmethod(llama_path))
+    monkeypatch.setattr(_utils, "_block_swap_wrapper_bytes", lambda p: p.nbytes)
+    monkeypatch.setattr(_utils, "load_layers_to_host", lambda n, **kwargs: None)
+    return seen
+
+
+def _checkpoint(folder, model_type):
+    from transformers import AutoConfig
+
+    config = AutoConfig.for_model(
+        model_type,
+        num_hidden_layers = 2,
+        hidden_size = 64,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+    ).to_dict()
+    config["quantization_config"] = {
+        "quant_method": "torchao",
+        "quant_type": {
+            "default": {"_type": "Float8DynamicActivationFloat8WeightConfig", "_data": {}}
+        },
+    }
+    (folder / "config.json").write_text(json.dumps(config))
+    return str(folder)
+
+
+def _load(name, **kwargs):
+    return loader.FastLanguageModel.from_pretrained(
+        name, load_in_4bit = False, use_gradient_checkpointing = False, **kwargs
+    )
+
+
+@pytest.mark.parametrize("fp8", [True, "block"])
+@pytest.mark.parametrize("layers", [3, "auto"])
+def test_load_in_fp8_goes_to_fastmodel(calls, fp8, layers):
+    model, tokenizer = _load("org/model", load_in_fp8 = fp8, offload_layers = layers)
+    assert [(c["load_in_fp8"], c["offload_layers"]) for c in calls] == [(fp8, layers)]
+    assert tokenizer == "tokenizer" and model._unsloth_llama_train_padding
+
+
+@pytest.mark.parametrize("model_type", ["llama", "mistral", "qwen3"])
+def test_torchao_checkpoint_goes_to_fastmodel_only_when_offloaded(calls, tmp_path, model_type):
+    name = _checkpoint(tmp_path, model_type)
+    model, _ = _load(name, offload_layers = 1)
+    assert [c["offload_layers"] for c in calls] == [1] and model._unsloth_llama_train_padding
+    with pytest.raises(_Reached):
+        _load(name)
+    assert len(calls) == 1
+
+
+def test_an_older_unsloth_zoo_keeps_the_old_route(calls, monkeypatch, tmp_path):
+    monkeypatch.setattr(_utils, "_block_swap_wrapper_bytes", None)
+    with pytest.raises(_Reached):
+        _load(_checkpoint(tmp_path, "qwen3"), offload_layers = 1)
+    assert not calls

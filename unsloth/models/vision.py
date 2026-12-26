@@ -231,6 +231,7 @@ from ._utils import (
     _offload_embedding_for_room,
     _prepare_model_for_qat,
     load_layers_to_host,
+    block_swap_takes_torchao,
     resolve_model_class,
     resolve_remote_code_model_class,
     attention_class_for_load,
@@ -311,6 +312,7 @@ from ._utils import (
 )
 from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
 from .loader_utils import (
+    _loaded_quant_method,
     _bnb_bits_requested,
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
@@ -5928,6 +5930,16 @@ class FastBaseModel:
         if int(load_in_4bit) + int(load_in_8bit) + int(load_in_16bit) >= 2:
             raise RuntimeError(
                 "Unsloth: Can only load in 4bit or 8bit or 16bit, not a combination!"
+            )
+        if (
+            _offload_layers
+            and _loaded_quant_method(auto_config) == "torchao"
+            and not block_swap_takes_torchao()
+        ):
+            _offload_layers = refuse_block_swap_load(
+                _offload_layers,
+                "needs a newer unsloth_zoo for load_in_fp8 and torchao checkpoints "
+                "(`pip install --upgrade unsloth_zoo`).",
             )
         if (
             _offload_layers
