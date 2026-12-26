@@ -33,7 +33,7 @@ def test_every_class_of_this_transformers_version_was_measured():
 
 @pytest.fixture(scope = "module")
 def answers(tmp_path_factory):
-    """Every listed class as Unsloth's loader hands it out for a GPU, in processes of their own: its patches stay."""
+    """Listed classes as Unsloth loads them on a GPU, in separate processes so its patches stay."""
     names, count = [*LISTED, PATCHED], 3
     path = os.pathsep.join([str(SCRIPT.parents[1]), *filter(None, [os.environ.get("PYTHONPATH")])])
     runs = []
@@ -65,7 +65,7 @@ def test_a_listed_class_keeps_documents_apart_as_unsloth_loads_it(name, answers)
 
 
 def test_the_measured_classes_are_the_ones_unsloth_changed(answers):
-    """Else the test above sees only what Transformers ships: Unsloth's gpt-oss attention mixes position_ids-only rows."""
+    """Else the test above sees only what Transformers ships, not Unsloth's patched classes."""
     assert answers[f"{PATCHED} attention"].startswith("unsloth")
     assert PATCHED not in ROWS_KEPT_APART
 

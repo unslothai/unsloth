@@ -150,7 +150,7 @@ def _small_values(default, cls, unset):
     if "num_experts_per_tok" in vars(default):  # None by default in DeepSeek V2
         values["num_experts_per_tok"] = 2
     if has("qk_rope_head_dim"):
-        # Multi-head latent attention has no key / value groups: as many as heads.
+        # Multi-head latent attention: no key/value groups, so one per head.
         values["num_key_value_heads"] = values.get("num_attention_heads", 4)
     depth = 2
     if isinstance(getattr(default, "layer_types", None), (list, tuple)):
@@ -160,7 +160,7 @@ def _small_values(default, cls, unset):
     values.update({k: depth for k in _DEPTH if has(k)})
     if has("num_kv_shared_layers"):
         values["num_kv_shared_layers"] = 0
-    if "attention_types" in vars(default):  # GPT-Neo
+    if "attention_types" in vars(default):
         values["attention_types"] = [[["global", "local"], depth // 2]]
     return values
 
@@ -288,7 +288,7 @@ def _tiny_tokenizer():
 
 
 def _pretend_a_gpu():
-    """Unsloth changes models only on a GPU run (gpt-oss!), so a host without one has to look like one."""
+    """Unsloth patches models only on GPU runs (gpt-oss!), so a CPU host must pose as one."""
     import torch
     from torch.utils import _device
 

@@ -222,7 +222,7 @@ def test_an_optimizer_of_the_script_is_still_refused(tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 @pytest.mark.parametrize("kind", ["tp", "ep"])
 def test_a_lora_given_to_the_trainer_keeps_packing(tmp_path, kind):
-    # The trainer attaches it before the split, so the check cannot run: these classes are measured to keep rows apart.
+    # The trainer attaches it before the split, so the check cannot run; these classes are measured apart.
     results, text = _run(tmp_path, kind, "lora")
     for result in results:
         assert result["error"] is None and result["packing"] is True, (result, text)

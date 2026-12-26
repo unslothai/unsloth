@@ -228,7 +228,7 @@ def _measured_to_keep_rows_apart(model):
     # The tiny copies had no other kinds: MiniMax-M3's "indexed_attention" layers mix documents.
     if not set(getattr(text_config, "layer_types", None) or ()) <= _MEASURED_LAYER_TYPES:
         return False
-    # Measured with these two only: a flash attention that ignores the document borders leaks on every class.
+    # Measured with these two only: a flash attention that ignores the borders leaks on every class.
     return type(target).__name__ in ROWS_KEPT_APART and getattr(
         text_config, "_attn_implementation", None
     ) in ("sdpa", "eager")
@@ -248,7 +248,7 @@ def _unchecked_packed_rows(
     why,
     asked = False,
 ):
-    """None: rows may be packed anyway (warning printed here), else why not. Every rank must ask when one failed."""
+    """None if rows may be packed anyway (warning printed here). Every rank must ask when one failed."""
     target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     name = type(target).__name__
     if _measured_to_keep_rows_apart(model):
@@ -267,7 +267,7 @@ def _agreed_verdict(
     model_config,
     packed_lengths = True,
 ):
-    """(verdict, error) of _packed_rows_verdict, the same on every rank, so every rank has to call this."""
+    """(verdict, failure reason), the same on every rank, so every rank has to call this."""
     verdict = failure = None
     try:
         verdict = _packed_rows_verdict(model, model_config, packed_lengths = packed_lengths)
@@ -300,7 +300,7 @@ def _checked_packed_rows(
     packed_lengths = True,
     asked = False,
 ):
-    """(verdict, reason), the same on every rank; reason None where rows may be packed. Every rank has to call this."""
+    """Reason is None where rows may be packed. Every rank has to call this."""
     verdict, failure = _agreed_verdict(model, model_config, packed_lengths)
     if verdict == "mixes":
         return verdict, "mixes tokens across packed documents"

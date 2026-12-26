@@ -408,7 +408,6 @@ def test_a_measured_class_stays_packed_when_the_check_cannot_run(
 
 @pytest.mark.parametrize("asked", ASKED)
 def test_a_class_that_leaks_is_not_packed_when_the_check_cannot_run(monkeypatch, caplog, asked):
-    # Llama is listed, but this flash attention ignores the document borders.
     monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flash_attention_2", _blind_flash)
     model = _use_flash(_llama())
     assert _second_document_moves(model) > 1e-3
