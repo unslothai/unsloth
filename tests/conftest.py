@@ -255,6 +255,14 @@ _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_PATCHED",
     "UNSLOTH_TRITON_LIBHIP",
 }
+# Unsloth itself writes these at each load or training start: put back like the others, but no fault of the test.
+_ENV_SET_BY_LOADS = {
+    "UNSLOTH_FORCE_FLOAT32",
+    "UNSLOTH_MIXED_PRECISION",
+    "UNSLOTH_MODEL_NAME",
+    "UNSLOTH_RETURN_HIDDEN_STATES",
+    "UNSLOTH_RETURN_LOGITS",
+}
 
 
 def _unsloth_env() -> dict:
@@ -279,8 +287,9 @@ def _a_test_leaves_no_unsloth_env(request):
             os.environ[name] = before[name]
         else:
             del os.environ[name]
-    if changed:
-        left = ", ".join(f"{name}={after.get(name)}" for name in changed)
+    named = [name for name in changed if name not in _ENV_SET_BY_LOADS]
+    if named:
+        left = ", ".join(f"{name}={after.get(name)}" for name in named)
         warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)
 
 
