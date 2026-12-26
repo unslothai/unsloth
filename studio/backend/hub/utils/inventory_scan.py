@@ -372,6 +372,11 @@ def _recover_repo_dropped_by_scan(
     )
 
 
+def scan_repo_dir(repo_dir: Path) -> Optional[_RecoveredRepoInfo]:
+    """One repo's entry of ``all_hf_cache_scans``, without walking the other repos."""
+    return _recover_repo_dropped_by_scan(repo_dir, scan_failed = True)
+
+
 def _with_repos_dropped_by_scan(
     scan,
     cache_root: Path,

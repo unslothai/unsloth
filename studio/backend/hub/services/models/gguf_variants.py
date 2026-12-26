@@ -299,7 +299,6 @@ def _with_remembered_engram(
                 )
                 for t in tables
             ],
-            "engram_supported": _llama_loads_engram_tables(),
         }
     )
 
@@ -714,48 +713,36 @@ def _local_main_gguf_blobs_by_quant(
     companion_blobs: dict[str, set[str]] = {}
     try:
         from hub.services.models import cache_inventory
-        scans = cache_inventory.all_hf_cache_scans()
+
+        # Only this repo's folders: a scan of every cached repo held the list back for its whole duration (#26697).
+        repos = cache_inventory.cached_model_repo_infos(repo_id, repo_cache_dir)
     except Exception as e:
         logger.warning("Failed to scan local GGUF blobs for %s: %s", repo_id, e)
         return result
 
-    target_lower = repo_id.lower()
-    for hf_cache in scans:
-        for repo_info in hf_cache.repos:
-            if str(getattr(repo_info, "repo_type", "")) != "model":
+    for repo_info in repos:
+        for path, hashes in cache_inventory._repo_gguf_blob_map(
+            repo_info,
+            include_companions = True,
+            snapshot_hashes = lambda commit: _snapshot_file_hashes(repo_id, commit, hf_token),
+        ).items():
+            normalized = str(path).replace("\\", "/")
+            if not hashes:
                 continue
-            if str(getattr(repo_info, "repo_id", "")).lower() != target_lower:
+            if _is_imatrix_filename(normalized):
+                # Nothing fetches an imatrix, so a stale copy must not vouch for a variant's blobs.
                 continue
-            if repo_cache_dir is not None:
-                try:
-                    if Path(repo_info.repo_path).resolve(strict = False) != repo_cache_dir.resolve(
-                        strict = False
-                    ):
-                        continue
-                except (AttributeError, OSError, RuntimeError, ValueError):
-                    continue
-            for path, hashes in cache_inventory._repo_gguf_blob_map(
-                repo_info,
-                include_companions = True,
-                snapshot_hashes = lambda commit: _snapshot_file_hashes(repo_id, commit, hf_token),
-            ).items():
-                normalized = str(path).replace("\\", "/")
-                if not hashes:
-                    continue
-                if _is_imatrix_filename(normalized):
-                    # Nothing fetches an imatrix, so a stale copy must not vouch for a variant's blobs.
-                    continue
-                if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
-                    companion_blobs.setdefault(normalized, set()).update(
-                        str(blob) for blob in hashes if blob
-                    )
-                    continue
-                quant = gguf_variant_key(normalized).lower()
-                # The endian predicate reads a quant TOKEN; a qualified key would misread the path.
-                if is_big_endian_gguf_path(normalized, extract_quant_label(normalized)):
-                    continue
-                bucket = result.setdefault(quant, {}).setdefault(normalized, set())
-                bucket.update(str(blob) for blob in hashes if blob)
+            if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
+                companion_blobs.setdefault(normalized, set()).update(
+                    str(blob) for blob in hashes if blob
+                )
+                continue
+            quant = gguf_variant_key(normalized).lower()
+            # The endian predicate reads a quant TOKEN; a qualified key would misread the path.
+            if is_big_endian_gguf_path(normalized, extract_quant_label(normalized)):
+                continue
+            bucket = result.setdefault(quant, {}).setdefault(normalized, set())
+            bucket.update(str(blob) for blob in hashes if blob)
     if companion_blobs:
         for local_blobs in result.values():
             for path, hashes in companion_blobs.items():
@@ -1210,7 +1197,11 @@ async def _audio_cpp_variants_answer(
     umbrella = audio_cpp_models.is_umbrella_id(text)
     if not umbrella and not (
         _is_valid_repo_id(text)
-        and (text.lower().startswith("audio-cpp/") or audio_cpp_models.spec_vouched_family(text))
+        and (
+            text.lower().startswith("audio-cpp/")
+            # Off the event loop: the first call reads every installed audio.cpp model spec.
+            or await listing_thread(True, audio_cpp_models.spec_vouched_family, text)
+        )
     ):
         return None
     real_repo = audio_cpp_models.repo_of(text) or text
@@ -1698,9 +1689,16 @@ def _cached_hub_repo_architecture(repo_id: str, hf_token: Optional[str]):
 
 _LOOKUP_HOST_TTL_S = 60.0
 _lookup_host_streams: list = [None, 0.0]
+_lookup_host_probe_lock = threading.Lock()
 
 
 def _host_streams_lookup_tables() -> bool:
+    # One probe at a time: it can start llama-server and read the GPUs, slow on a cold Windows disk.
+    with _lookup_host_probe_lock:
+        return _probe_host_streams_lookup_tables()
+
+
+def _probe_host_streams_lookup_tables() -> bool:
     now = time.monotonic()
     with _lookup_arch_lock:
         streams, expires = _lookup_host_streams
@@ -2076,6 +2074,43 @@ async def _with_single_file_engram(
     except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
         logger.debug("engram: single-file tables skipped for %s (%s)", repo_id, exc)
         return answer
+
+
+_EXTRAS_WAIT_S = 1.0
+_extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+async def _with_engram_support(answer: "VariantsAnswer") -> "VariantsAnswer":
+    if not answer.response.engram_tables:
+        return answer
+    supported = await listing_thread(True, _llama_loads_engram_tables)
+    return answer._replace(
+        response = answer.response.model_copy(update = {"engram_supported": supported})
+    )
+
+
+async def _extras_or_list(key: tuple, answer: "VariantsAnswer", extras) -> "VariantsAnswer":
+    """The list with its extras, or ``extras_pending`` when they are slow; they finish behind it."""
+    inflight = _extras_inflight.setdefault(asyncio.get_running_loop(), {})
+    base, task = inflight.get(key, (None, None))
+    # Extras of an older list would bring its download states back.
+    if task is None or base != answer.response:
+        task = asyncio.ensure_future(extras())
+        inflight[key] = (answer.response, task)
+
+        def _release(finished: asyncio.Future) -> None:
+            if inflight.get(key, (None, None))[1] is finished:
+                inflight.pop(key, None)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(_release)
+    done, _pending = await asyncio.wait({task}, timeout = _EXTRAS_WAIT_S)
+    if task in done and not task.cancelled() and task.exception() is None:
+        return task.result()
+    return answer._replace(
+        response = answer.response.model_copy(update = {"extras_pending": task not in done})
+    )
 
 
 async def get_gguf_variants_answer(
@@ -3195,7 +3230,6 @@ async def get_gguf_variants_answer(
                 )
                 for table in repo_tables
             ],
-            engram_supported = _llama_loads_engram_tables() if engram_files else None,
         )
 
     def _compute_with_cleanables() -> VariantsAnswer:
@@ -3403,23 +3437,28 @@ async def get_gguf_variants_answer(
             )
             if mlx_answer is not None:
                 return mlx_answer
-        answer = await _with_lookup_tables(
-            answer,
-            repo_id,
-            hf_token = hf_token,
-            offline = bool(offline),
-            prefer_local_cache = bool(prefer_local_cache),
-            local_path = local_path,
-            listing_info = hub_model_info[-1] if hub_model_info else None,
-        )
-        return await _with_single_file_engram(
-            answer,
-            repo_id,
-            hf_token = hf_token,
-            offline = bool(offline),
-            prefer_local_cache = bool(prefer_local_cache),
-            local_path = local_path,
-        )
+
+        async def _extras() -> VariantsAnswer:
+            priced = await _with_lookup_tables(
+                answer,
+                repo_id,
+                hf_token = hf_token,
+                offline = bool(offline),
+                prefer_local_cache = bool(prefer_local_cache),
+                local_path = local_path,
+                listing_info = hub_model_info[-1] if hub_model_info else None,
+            )
+            priced = await _with_single_file_engram(
+                priced,
+                repo_id,
+                hf_token = hf_token,
+                offline = bool(offline),
+                prefer_local_cache = bool(prefer_local_cache),
+                local_path = local_path,
+            )
+            return await _with_engram_support(priced)
+
+        return await _extras_or_list(inflight_key, answer, _extras)
     except HTTPException as exc:
         # Offline, a repo with no cached GGUF raises here, before the MLX fallback above.
         if (
