@@ -16175,6 +16175,20 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
+    model, draft = (
+        os.path.basename(_last_flag_value(cmd, flags) or "").lower()
+        for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
+    )
+    return (
+        "ud-q4_k_xl" in model
+        and "q8_0" in draft
+        and _x86_64_linux()
+        and _nemochonk_draft_head_plan(cmd, env)
+    )
+
+
 def _x86_64_linux() -> bool:
     return sys.platform.startswith("linux") and _x86_64_linux_or_windows()
 
@@ -17087,6 +17101,16 @@ _PIN_OPT_INS = (
         when = _nemochonk_draft_head_plan,
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = (28 * 1024, 33 * 1024),
+    ),
+    # Windows was not measured, so the gate excludes it.
+    _PinOptIn(
+        "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
+        "UNSLOTH_NEMOCHONK_MTP_SHARE_OUTPUT",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        requires = ("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",),
+        when = _nemochonk_output_matrix_shared,
         free_mib = (28 * 1024, 33 * 1024),
     ),
     _PinOptIn(

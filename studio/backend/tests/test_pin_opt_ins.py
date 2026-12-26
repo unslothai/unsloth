@@ -43,6 +43,7 @@ ALL = (
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+    "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
     "LLAMA_Q35_ORDER",
     "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
@@ -1195,6 +1196,40 @@ def test_kept_buffer_plans_on_the_timed_launches(tmp_path, monkeypatch):
     old = tmp_path / "old"
     old.mkdir()
     assert _run(_build(old, {"libggml-base.so": ()}), whole, arch = "qwen35") == ([], {})
+
+
+def test_nemochonk_shares_the_output_matrix_only_for_the_pair_with_equal_bytes(
+    tmp_path, monkeypatch
+):
+    head, share = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT"
+    names = (head, "LLAMA_MTP_DRAFT_HEAD_EXTRA", share)
+    q4, q8 = (
+        "/m/NemoChonk-Nano-95B-A7B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "/m/mtp-NemoChonk-Q8_0.gguf",
+    )
+
+    def run(
+        model = q4,
+        draft = q8,
+        platform = "linux",
+        names = names,
+        free = (30991,),
+    ):
+        monkeypatch.setattr(lc.sys, "platform", platform)
+        folder = tmp_path / str(len(list(tmp_path.iterdir())))
+        folder.mkdir()
+        binary = _build(folder, {"libllama.so.1.1.1": names})
+        args = ["-m", model, "--model-draft", draft, *MTP, *CACHE, "--load-mode", "none"]
+        env = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1"}
+        return share in _run(binary, args, env = env, arch = "nemochonk", gpu_free_mib = free)[0]
+
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    assert run()
+    assert not run(model = q4.replace("Q4_K_XL", "Q3_K_XL"))
+    assert not run(draft = q8.replace("Q8_0", "BF16"))
+    assert not run(platform = "win32")
+    assert not run(names = names[:2])
+    assert not run(free = (24100,))
 
 
 def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):
